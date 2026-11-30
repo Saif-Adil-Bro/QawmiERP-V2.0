@@ -28,8 +28,12 @@ DECLARE m jsonb:=public.portal_locked_metadata(t); k text;
 BEGIN
   PERFORM set_config('qawmi.registry_write', 'on', true);
   FOR k IN SELECT jsonb_object_keys(patch) LOOP
-    IF k NOT IN ('biometric_devices','biometric_mappings','system_audit_logs_fallback') OR jsonb_typeof(patch->k)<>'array'
-      THEN RAISE EXCEPTION 'Invalid registry patch'; END IF;
+    IF (k IN ('biometric_devices','biometric_mappings','system_audit_logs_fallback') AND jsonb_typeof(patch->k)='array')
+       OR (k = 'board_exam' AND jsonb_typeof(patch->k)='object') THEN
+      -- allowed key and JSON type
+    ELSE
+      RAISE EXCEPTION 'Invalid registry patch';
+    END IF;
     IF (m->k) IS DISTINCT FROM (expected->k) THEN RETURN false; END IF;
   END LOOP;
   UPDATE public.madrasas SET registration_no=(m||patch)::text WHERE id=t;
@@ -37,15 +41,16 @@ BEGIN
 END $$;
 
 -- Other legacy modules still publish entire metadata documents. Refuse a
--- stale snapshot that would resurrect a deleted device, erase a mapping or
--- undo the audit. An independent edit with unchanged keys still works.
+-- stale snapshot that would resurrect a deleted device, erase a mapping,
+-- undo the audit, or clobber board_exam data. An independent edit with
+-- unchanged keys still works.
 CREATE OR REPLACE FUNCTION public.round7_guard_registry() RETURNS trigger
 LANGUAGE plpgsql SET search_path='' AS $$
 DECLARE prev jsonb; proposed jsonb; k text;
 BEGIN
   IF current_setting('qawmi.registry_write',true)='on' THEN RETURN NEW; END IF;
   prev:=public.finance_metadata(OLD); proposed:=public.finance_metadata(NEW);
-  FOREACH k IN ARRAY ARRAY['biometric_devices','biometric_mappings','biometric_logs','system_audit_logs_fallback'] LOOP
+  FOREACH k IN ARRAY ARRAY['biometric_devices','biometric_mappings','biometric_logs','system_audit_logs_fallback','board_exam'] LOOP
     IF prev->k IS DISTINCT FROM proposed->k THEN RAISE EXCEPTION 'Registry changed; reload before saving'; END IF;
   END LOOP;
   RETURN NEW;
