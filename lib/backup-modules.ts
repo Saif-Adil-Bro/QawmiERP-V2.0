@@ -159,7 +159,7 @@ const BACKUP_MODULE_SPECS: Record<string, BackupModuleSpec> = {
   },
   exams: {
     tables: ["exams", "exam_subjects", "exam_results"],
-    metadataKeys: ["published_exams", "exam_end_dates", "exam_subjects"],
+    metadataKeys: ["published_exams", "exam_end_dates", "exam_subjects", "board_exam"],
   },
   question_bank: {
     tables: ["question_bank", "exam_papers"],

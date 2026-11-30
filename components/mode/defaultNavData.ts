@@ -298,6 +298,17 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["exam", "porikkha", "result", "ফলাফল", "পরীক্ষা"],
       },
       {
+        id: "board_exam_befaq",
+        name: "বোর্ড পরীক্ষা (বেফাক)",
+        href: "/dashboard/exams/board",
+        iconName: "Award",
+        permission: "exam.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "education_secretary", "office_staff"],
+        badge: "বেফাক",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["befaq", "wifaq", "board", "board exam", "ilhaq", "marhala", "markaz", "বেফাক", "বোর্ড পরীক্ষা", "ইলহাক", "মারহালা", "মারকায"],
+      },
+      {
         id: "question_bank",
         name: "প্রশ্নব্যাংক ও প্রশ্নপত্র জেনারেটর",
         href: "/dashboard/exams/question-bank",
