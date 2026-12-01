@@ -1,18 +1,29 @@
 import { createSign } from "node:crypto";
 
 /**
- * Zero-dependency Google Drive REST API v3 client using Google Cloud Service Account JWT auth.
+ * Zero-dependency Google Drive REST API v3 client supporting two auth modes:
  *
- * Required Railway environment variables (never committed to repo):
- *   Option A (two separate vars):
- *     - GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL
- *     - GOOGLE_DRIVE_PRIVATE_KEY
- *   Option B (single JSON var):
- *     - GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON  (contains client_email + private_key)
+ * 1. User OAuth2 refresh-token mode (preferred for personal Gmail Drive accounts,
+ *    where files are owned by the user and count against their personal Drive quota):
+ *      - GOOGLE_OAUTH_CLIENT_ID
+ *      - GOOGLE_OAUTH_CLIENT_SECRET
+ *      - GOOGLE_DRIVE_REFRESH_TOKEN  (minted with scope https://www.googleapis.com/auth/drive.file)
  *
- * The director shares each madrasa's dedicated Drive folder with the service-account email
- * (Editor role). Every operation is strictly scoped to that madrasa's `folderId`.
+ * 2. Service Account JWT mode (fallback when OAuth vars are absent; requires Shared Drive):
+ *    Option A (two separate vars):
+ *      - GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL
+ *      - GOOGLE_DRIVE_PRIVATE_KEY
+ *    Option B (single JSON var):
+ *      - GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON  (contains client_email + private_key)
+ *
+ * When neither mode is configured, the client remains safely inert.
  */
+
+export const OAUTH_DRIVE_ENV_VARS = [
+  "GOOGLE_OAUTH_CLIENT_ID",
+  "GOOGLE_OAUTH_CLIENT_SECRET",
+  "GOOGLE_DRIVE_REFRESH_TOKEN",
+] as const;
 
 export const REQUIRED_DRIVE_ENV_VARS = [
   "GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL",
@@ -21,9 +32,22 @@ export const REQUIRED_DRIVE_ENV_VARS = [
 
 export const OPTIONAL_DRIVE_JSON_ENV_VAR = "GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON" as const;
 
+export type DriveAuthMode = "oauth" | "service_account" | "none";
+
+export interface DriveOAuthCredentials {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+}
+
 export interface DriveServiceAccountCredentials {
   clientEmail: string;
   privateKey: string;
+}
+
+export interface DriveConnectedIdentity {
+  mode: DriveAuthMode;
+  email: string | null;
 }
 
 export interface DriveFileMeta {
@@ -49,11 +73,42 @@ export interface DriveClientAdapter {
 
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const DRIVE_ABOUT_API = "https://www.googleapis.com/drive/v3/about";
 const DRIVE_FILES_API = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files";
 
+const TOKEN_EXPIRY_SKEW_MS = 60_000;
+const OAUTH_EMAIL_CACHE_TTL_MS = 10 * 60_000;
+
+let cachedOAuthToken: {
+  cacheKey: string;
+  accessToken: string;
+  expiresAtMs: number;
+} | null = null;
+
+let cachedOAuthEmail: {
+  cacheKey: string;
+  email: string | null;
+  expiresAtMs: number;
+} | null = null;
+
+export function clearGoogleDriveTokenCache(): void {
+  cachedOAuthToken = null;
+  cachedOAuthEmail = null;
+}
+
 function normalizePemKey(raw: string): string {
   return raw.replace(/\\n/g, "\n").trim();
+}
+
+export function getGoogleDriveOAuthCredentials(): DriveOAuthCredentials | null {
+  const clientId = (process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
+  const clientSecret = (process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
+  const refreshToken = (process.env.GOOGLE_DRIVE_REFRESH_TOKEN || "").trim();
+  if (clientId && clientSecret && refreshToken) {
+    return { clientId, clientSecret, refreshToken };
+  }
+  return null;
 }
 
 export function getGoogleDriveCredentials(): DriveServiceAccountCredentials | null {
@@ -80,8 +135,20 @@ export function getGoogleDriveCredentials(): DriveServiceAccountCredentials | nu
   return null;
 }
 
+/**
+ * Auth mode priority:
+ * 1. User OAuth2 refresh-token mode if all 3 OAuth env vars are set.
+ * 2. Service Account JWT mode if Service Account env vars are set.
+ * 3. "none" (safely inert).
+ */
+export function getGoogleDriveAuthMode(): DriveAuthMode {
+  if (getGoogleDriveOAuthCredentials()) return "oauth";
+  if (getGoogleDriveCredentials()) return "service_account";
+  return "none";
+}
+
 export function isGoogleDriveConfigured(): boolean {
-  return getGoogleDriveCredentials() !== null;
+  return getGoogleDriveAuthMode() !== "none";
 }
 
 export function getGoogleDriveServiceAccountEmail(): string | null {
@@ -113,7 +180,9 @@ function createServiceAccountJwt(creds: DriveServiceAccountCredentials): string 
   return `${unsigned}.${signature}`;
 }
 
-async function fetchAccessToken(creds: DriveServiceAccountCredentials): Promise<string> {
+async function fetchServiceAccountAccessToken(
+  creds: DriveServiceAccountCredentials
+): Promise<string> {
   const assertion = createServiceAccountJwt(creds);
   const body = new URLSearchParams({
     grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -137,14 +206,117 @@ async function fetchAccessToken(creds: DriveServiceAccountCredentials): Promise<
   return String(data.access_token);
 }
 
-function requireCredentials(): DriveServiceAccountCredentials {
-  const creds = getGoogleDriveCredentials();
-  if (!creds) {
+export async function fetchOAuthAccessToken(
+  creds: DriveOAuthCredentials
+): Promise<string> {
+  const cacheKey = `${creds.clientId}:${creds.refreshToken}`;
+  const nowMs = Date.now();
+  if (
+    cachedOAuthToken &&
+    cachedOAuthToken.cacheKey === cacheKey &&
+    cachedOAuthToken.expiresAtMs > nowMs + TOKEN_EXPIRY_SKEW_MS
+  ) {
+    return cachedOAuthToken.accessToken;
+  }
+
+  const body = new URLSearchParams({
+    client_id: creds.clientId,
+    client_secret: creds.clientSecret,
+    refresh_token: creds.refreshToken,
+    grant_type: "refresh_token",
+  });
+
+  const res = await fetch(GOOGLE_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+    cache: "no-store",
+    signal: AbortSignal.timeout(30_000),
+  });
+
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.access_token) {
     throw new Error(
-      "Google Drive credentials are not configured (set GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL and GOOGLE_DRIVE_PRIVATE_KEY)."
+      `Google OAuth refresh-token exchange failed (${res.status}): ${data?.error_description || data?.error || "Unknown error"}`
     );
   }
-  return creds;
+
+  const accessToken = String(data.access_token);
+  const expiresInSec = Math.max(60, Number(data.expires_in) || 3600);
+  cachedOAuthToken = {
+    cacheKey,
+    accessToken,
+    expiresAtMs: nowMs + expiresInSec * 1000,
+  };
+  return accessToken;
+}
+
+async function acquireAccessToken(): Promise<string> {
+  const oauthCreds = getGoogleDriveOAuthCredentials();
+  if (oauthCreds) {
+    return fetchOAuthAccessToken(oauthCreds);
+  }
+
+  const saCreds = getGoogleDriveCredentials();
+  if (saCreds) {
+    return fetchServiceAccountAccessToken(saCreds);
+  }
+
+  throw new Error(
+    "Google Drive credentials are not configured (set GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_DRIVE_REFRESH_TOKEN, or GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL / GOOGLE_DRIVE_PRIVATE_KEY)."
+  );
+}
+
+/**
+ * Resolves the active auth mode and connected Google identity email.
+ * In OAuth mode, calls GET /drive/v3/about?fields=user (cached briefly, non-fatal on transient errors).
+ */
+export async function getGoogleDriveConnectedIdentity(): Promise<DriveConnectedIdentity> {
+  const mode = getGoogleDriveAuthMode();
+  if (mode === "none") {
+    return { mode: "none", email: null };
+  }
+
+  if (mode === "service_account") {
+    return { mode: "service_account", email: getGoogleDriveServiceAccountEmail() };
+  }
+
+  const oauthCreds = getGoogleDriveOAuthCredentials();
+  if (!oauthCreds) {
+    return { mode: "none", email: null };
+  }
+
+  const cacheKey = `${oauthCreds.clientId}:${oauthCreds.refreshToken}`;
+  const nowMs = Date.now();
+  if (
+    cachedOAuthEmail &&
+    cachedOAuthEmail.cacheKey === cacheKey &&
+    cachedOAuthEmail.expiresAtMs > nowMs
+  ) {
+    return { mode: "oauth", email: cachedOAuthEmail.email };
+  }
+
+  try {
+    const token = await fetchOAuthAccessToken(oauthCreds);
+    const res = await fetch(`${DRIVE_ABOUT_API}?fields=user`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    const email = res.ok && data?.user?.emailAddress ? String(data.user.emailAddress) : null;
+    if (email) {
+      cachedOAuthEmail = {
+        cacheKey,
+        email,
+        expiresAtMs: nowMs + OAUTH_EMAIL_CACHE_TTL_MS,
+      };
+    }
+    return { mode: "oauth", email };
+  } catch {
+    return { mode: "oauth", email: null };
+  }
 }
 
 export async function uploadJsonToGoogleDrive(params: {
@@ -152,11 +324,10 @@ export async function uploadJsonToGoogleDrive(params: {
   filename: string;
   content: string;
 }): Promise<DriveFileMeta> {
-  const creds = requireCredentials();
   const folderId = params.folderId.trim();
   if (!folderId) throw new Error("Google Drive Folder ID is required.");
 
-  const token = await fetchAccessToken(creds);
+  const token = await acquireAccessToken();
   const boundary = `qawmi_backup_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const metadata = JSON.stringify({
     name: params.filename,
@@ -205,11 +376,10 @@ export async function uploadJsonToGoogleDrive(params: {
 }
 
 export async function listGoogleDriveFolderBackups(folderId: string): Promise<DriveFileMeta[]> {
-  const creds = requireCredentials();
   const cleanFolder = folderId.trim().replace(/'/g, "");
   if (!cleanFolder) throw new Error("Google Drive Folder ID is required.");
 
-  const token = await fetchAccessToken(creds);
+  const token = await acquireAccessToken();
   const q = encodeURIComponent(
     `'${cleanFolder}' in parents and trashed = false and name contains 'Qawmi_' and name contains '.json'`
   );
@@ -241,11 +411,10 @@ export async function listGoogleDriveFolderBackups(folderId: string): Promise<Dr
 }
 
 export async function downloadGoogleDriveFile(fileId: string): Promise<string> {
-  const creds = requireCredentials();
   const cleanId = encodeURIComponent(fileId.trim());
   if (!cleanId) throw new Error("Drive File ID is required.");
 
-  const token = await fetchAccessToken(creds);
+  const token = await acquireAccessToken();
   const url = `${DRIVE_FILES_API}/${cleanId}?alt=media&supportsAllDrives=true`;
 
   const res = await fetch(url, {
@@ -264,11 +433,10 @@ export async function downloadGoogleDriveFile(fileId: string): Promise<string> {
 }
 
 export async function deleteGoogleDriveFile(fileId: string): Promise<void> {
-  const creds = requireCredentials();
   const cleanId = encodeURIComponent(fileId.trim());
   if (!cleanId) return;
 
-  const token = await fetchAccessToken(creds);
+  const token = await acquireAccessToken();
   const url = `${DRIVE_FILES_API}/${cleanId}?supportsAllDrives=true`;
 
   const res = await fetch(url, {

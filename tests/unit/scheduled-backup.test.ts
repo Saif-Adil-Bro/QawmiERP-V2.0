@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
 import {
   buildScheduledBackupCronExpression,
@@ -10,7 +10,16 @@ import {
   type ScheduledBackupConfig,
   type ScheduledBackupStatus,
 } from "@/lib/backup/scheduled-backup-service";
-import type { DriveClientAdapter, DriveFileMeta } from "@/lib/backup/google-drive-client";
+import {
+  clearGoogleDriveTokenCache,
+  fetchOAuthAccessToken,
+  getGoogleDriveAuthMode,
+  getGoogleDriveConnectedIdentity,
+  isGoogleDriveConfigured,
+  uploadJsonToGoogleDrive,
+  type DriveClientAdapter,
+  type DriveFileMeta,
+} from "@/lib/backup/google-drive-client";
 import { DEFAULT_AUTOMATION_RULES } from "@/lib/automation/master-dispatcher";
 
 function makeValidBackupJson(madrasaId: string, overrides?: { tamperChecksum?: boolean; students?: any[] }) {
@@ -401,5 +410,183 @@ describe("Scheduled Off-Site Backup to Google Drive (FOLLOWUP15)", () => {
     });
     expect(ownRes.ok).toBe(true);
     expect(ownRes.fileName).toBe("own.json");
+  });
+});
+
+describe("Google Drive Auth Modes & User OAuth2 Refresh-Token Flow (FOLLOWUP20)", () => {
+  const ENV_KEYS = [
+    "GOOGLE_OAUTH_CLIENT_ID",
+    "GOOGLE_OAUTH_CLIENT_SECRET",
+    "GOOGLE_DRIVE_REFRESH_TOKEN",
+    "GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL",
+    "GOOGLE_DRIVE_PRIVATE_KEY",
+    "GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON",
+  ] as const;
+
+  let savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const k of ENV_KEYS) {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+    clearGoogleDriveTokenCache();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    clearGoogleDriveTokenCache();
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  });
+
+  it("selects auth mode with strict priority: OAuth (all 3 vars) > Service Account > none", () => {
+    // 1. Neither configured -> inert ("none")
+    expect(getGoogleDriveAuthMode()).toBe("none");
+    expect(isGoogleDriveConfigured()).toBe(false);
+
+    // 2. Service account only -> "service_account"
+    process.env.GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL = "svc@project.iam.gserviceaccount.com";
+    process.env.GOOGLE_DRIVE_PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\\nFAKE\\n-----END PRIVATE KEY-----";
+    expect(getGoogleDriveAuthMode()).toBe("service_account");
+    expect(isGoogleDriveConfigured()).toBe(true);
+
+    // 3. Partial OAuth vars (missing refresh token) -> still falls back to "service_account"
+    process.env.GOOGLE_OAUTH_CLIENT_ID = "client-id-123";
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET = "client-secret-456";
+    expect(getGoogleDriveAuthMode()).toBe("service_account");
+
+    // 4. All 3 OAuth vars set -> OAuth takes priority over Service Account
+    process.env.GOOGLE_DRIVE_REFRESH_TOKEN = "refresh-token-789";
+    expect(getGoogleDriveAuthMode()).toBe("oauth");
+    expect(isGoogleDriveConfigured()).toBe(true);
+
+    // 5. OAuth only (without Service Account) -> "oauth"
+    delete process.env.GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL;
+    delete process.env.GOOGLE_DRIVE_PRIVATE_KEY;
+    expect(getGoogleDriveAuthMode()).toBe("oauth");
+    expect(isGoogleDriveConfigured()).toBe(true);
+  });
+
+  it("exchanges refresh_token at oauth2.googleapis.com/token and caches access_token until expiry", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        access_token: "ya29.mock-access-token-1",
+        expires_in: 3600,
+        token_type: "Bearer",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const creds = {
+      clientId: "cid-1",
+      clientSecret: "csec-1",
+      refreshToken: "rtok-1",
+    };
+
+    const token1 = await fetchOAuthAccessToken(creds);
+    const token2 = await fetchOAuthAccessToken(creds);
+
+    expect(token1).toBe("ya29.mock-access-token-1");
+    expect(token2).toBe("ya29.mock-access-token-1");
+    // Second call hit the in-memory cache
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://oauth2.googleapis.com/token");
+    expect(init.method).toBe("POST");
+    const params = new URLSearchParams(init.body);
+    expect(params.get("client_id")).toBe("cid-1");
+    expect(params.get("client_secret")).toBe("csec-1");
+    expect(params.get("refresh_token")).toBe("rtok-1");
+    expect(params.get("grant_type")).toBe("refresh_token");
+  });
+
+  it("throws a clear error when OAuth refresh-token exchange fails", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        error: "invalid_grant",
+        error_description: "Token has been expired or revoked.",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchOAuthAccessToken({
+        clientId: "cid-1",
+        clientSecret: "csec-1",
+        refreshToken: "revoked-token",
+      })
+    ).rejects.toThrow(/invalid_grant|expired or revoked/i);
+  });
+
+  it("uses OAuth Bearer token for uploadJsonToGoogleDrive and resolves user email via /drive/v3/about?fields=user", async () => {
+    process.env.GOOGLE_OAUTH_CLIENT_ID = "cid-live";
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET = "csec-live";
+    process.env.GOOGLE_DRIVE_REFRESH_TOKEN = "rtok-live";
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "https://oauth2.googleapis.com/token") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: "ya29.user-token", expires_in: 3600 }),
+        };
+      }
+      if (url.startsWith("https://www.googleapis.com/drive/v3/about?fields=user")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            user: { emailAddress: "director@gmail.com", displayName: "Director" },
+          }),
+        };
+      }
+      if (url.startsWith("https://www.googleapis.com/upload/drive/v3/files")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: "drive-file-99",
+            name: "Qawmi_Test_2026-12-01.json",
+            size: "128",
+            webViewLink: "https://drive.google.com/file/d/drive-file-99/view",
+            createdTime: "2026-12-01T06:30:00.000Z",
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const identity = await getGoogleDriveConnectedIdentity();
+    expect(identity).toEqual({ mode: "oauth", email: "director@gmail.com" });
+
+    const uploaded = await uploadJsonToGoogleDrive({
+      folderId: "folder-personal-1",
+      filename: "Qawmi_Test_2026-12-01.json",
+      content: '{"ok":true}',
+    });
+    expect(uploaded.id).toBe("drive-file-99");
+    expect(uploaded.size).toBe(128);
+
+    // Token was exchanged once and reused for both /about and upload
+    const tokenCalls = fetchMock.mock.calls.filter(
+      ([u]) => u === "https://oauth2.googleapis.com/token"
+    );
+    expect(tokenCalls.length).toBe(1);
+
+    const uploadCall = fetchMock.mock.calls.find(([u]) =>
+      String(u).startsWith("https://www.googleapis.com/upload/drive/v3/files")
+    );
+    expect(uploadCall?.[1]?.headers?.Authorization).toBe("Bearer ya29.user-token");
   });
 });

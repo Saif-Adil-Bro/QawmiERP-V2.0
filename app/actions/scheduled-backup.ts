@@ -8,9 +8,11 @@ import { changeAutomationList } from "@/lib/automation/setting-cas";
 import { computeNextRunAt, DEFAULT_CRON_TIMEZONE } from "@/lib/automation/schedule-evaluator";
 import { runTrackedCronJob } from "@/lib/automation/cron-auth";
 import {
+  getGoogleDriveConnectedIdentity,
   getGoogleDriveServiceAccountEmail,
   isGoogleDriveConfigured,
   listGoogleDriveFolderBackups,
+  type DriveAuthMode,
   type DriveFileMeta,
 } from "@/lib/backup/google-drive-client";
 import {
@@ -31,6 +33,8 @@ const FALLBACK_RULES_KEY = "automation_rules";
 
 export interface ScheduledBackupState {
   driveConfigured: boolean;
+  authMode: DriveAuthMode;
+  connectedEmail: string | null;
   serviceAccountEmail: string | null;
   config: ScheduledBackupConfig;
   status: ScheduledBackupStatus | null;
@@ -101,15 +105,18 @@ export async function getScheduledBackupStateAction(): Promise<{
   if (!authz.madrasaId) return { success: false, error: "মাদরাসা পাওয়া যায়নি।" };
 
   try {
-    const [config, status] = await Promise.all([
+    const [config, status, identity] = await Promise.all([
       getScheduledBackupConfig(authz.madrasaId),
       getScheduledBackupStatus(authz.madrasaId),
+      getGoogleDriveConnectedIdentity(),
     ]);
 
     return {
       success: true,
       data: {
-        driveConfigured: isGoogleDriveConfigured(),
+        driveConfigured: identity.mode !== "none",
+        authMode: identity.mode,
+        connectedEmail: identity.email,
         serviceAccountEmail: getGoogleDriveServiceAccountEmail(),
         config,
         status,

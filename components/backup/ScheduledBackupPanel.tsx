@@ -63,8 +63,12 @@ export default function ScheduledBackupPanel({
   onLoadForRestore,
 }: ScheduledBackupPanelProps) {
   const [driveConfigured] = useState<boolean>(Boolean(initialState?.driveConfigured));
-  const [serviceAccountEmail] = useState<string | null>(
-    initialState?.serviceAccountEmail || null
+  const [authMode] = useState<"oauth" | "service_account" | "none">(
+    initialState?.authMode ||
+      (initialState?.driveConfigured ? "service_account" : "none")
+  );
+  const [connectedEmail] = useState<string | null>(
+    initialState?.connectedEmail ?? initialState?.serviceAccountEmail ?? null
   );
 
   const [enabled, setEnabled] = useState<boolean>(Boolean(initialState?.config?.enabled));
@@ -259,7 +263,12 @@ export default function ScheduledBackupPanel({
                 {driveConfigured ? (
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Drive কানেক্টেড</span>
+                    <span>
+                      Drive কানেক্টেড —{" "}
+                      {authMode === "oauth"
+                        ? "OAuth (ব্যবহারকারীর অ্যাকাউন্ট)"
+                        : "Service Account"}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -307,27 +316,50 @@ export default function ScheduledBackupPanel({
           </div>
         </div>
 
-        {/* Service Account / Env readiness info */}
+        {/* Auth Mode / Env readiness info */}
         {!driveConfigured ? (
           <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950 space-y-1.5">
             <div className="font-bold flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>Google Drive সার্ভিস অ্যাকাউন্ট এখনো Railway-তে সেট করা নেই (নিরাপদভাবে নিষ্ক্রিয়)</span>
+              <span>Google Drive এনভায়রনমেন্ট এখনো Railway-তে সেট করা নেই (নিরাপদভাবে নিষ্ক্রিয়)</span>
             </div>
             <p className="leading-relaxed">
-              সক্রিয় করতে Railway Variables-এ <code>GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL</code> এবং{" "}
-              <code>GOOGLE_DRIVE_PRIVATE_KEY</code> (অথবা <code>GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON</code>) যোগ করুন
-              এবং আপনার Google Drive ফোল্ডারটি উক্ত সার্ভিস অ্যাকাউন্ট ইমেইলের সাথে <strong>Editor</strong> হিসেবে শেয়ার করুন।
+              ব্যক্তিগত Gmail Drive-এর জন্য Railway Variables-এ{" "}
+              <code>GOOGLE_OAUTH_CLIENT_ID</code>, <code>GOOGLE_OAUTH_CLIENT_SECRET</code> এবং{" "}
+              <code>GOOGLE_DRIVE_REFRESH_TOKEN</code> যোগ করুন (অথবা Shared Drive-এর জন্য{" "}
+              <code>GOOGLE_DRIVE_SERVICE_ACCOUNT_EMAIL</code> ও <code>GOOGLE_DRIVE_PRIVATE_KEY</code>)।
             </p>
           </div>
         ) : (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
             <span>
-              <strong>সার্ভিস অ্যাকাউন্ট:</strong>{" "}
-              <code className="bg-white px-2 py-0.5 rounded border border-emerald-200">
-                {serviceAccountEmail}
-              </code>{" "}
-              — আপনার Google Drive ফোল্ডারটি এই ইমেইলের সাথে <strong>Editor</strong> হিসেবে শেয়ার করুন।
+              {authMode === "oauth" ? (
+                <>
+                  <strong>অথেনটিকেশন মোড:</strong> OAuth (ব্যবহারকারীর অ্যাকাউন্ট)
+                  {connectedEmail ? (
+                    <>
+                      {" "}—{" "}
+                      <code className="bg-white px-2 py-0.5 rounded border border-emerald-200">
+                        {connectedEmail}
+                      </code>
+                    </>
+                  ) : null}
+                  {" "}— ফাইল সরাসরি এই Google অ্যাকাউন্টের Drive কোটায় সংরক্ষিত হবে।
+                </>
+              ) : (
+                <>
+                  <strong>অথেনটিকেশন মোড:</strong> Service Account
+                  {connectedEmail ? (
+                    <>
+                      {" "}—{" "}
+                      <code className="bg-white px-2 py-0.5 rounded border border-emerald-200">
+                        {connectedEmail}
+                      </code>
+                    </>
+                  ) : null}
+                  {" "}— আপনার Google Drive ফোল্ডারটি এই ইমেইলের সাথে <strong>Editor</strong> হিসেবে শেয়ার করুন।
+                </>
+              )}
             </span>
             {status?.lastSuccessAt && (
               <span className="inline-flex items-center gap-1 text-emerald-800 font-bold">
