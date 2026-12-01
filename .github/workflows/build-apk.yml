@@ -5,6 +5,11 @@ on:
     branches:
       - android-app
   workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Optional override for live Railway URL (leave blank to use repo secret CAPACITOR_SERVER_URL)"
+        required: false
+        type: string
 
 jobs:
   build-apk:
@@ -31,9 +36,14 @@ jobs:
 
       - name: Prepare Capacitor assets & sync Android
         env:
-          CAPACITOR_SERVER_URL: ${{ vars.CAPACITOR_SERVER_URL || secrets.CAPACITOR_SERVER_URL }}
+          CAPACITOR_SERVER_URL: ${{ inputs.server_url || vars.CAPACITOR_SERVER_URL || secrets.CAPACITOR_SERVER_URL || secrets.RAILWAY_APP_URL }}
           NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL || secrets.NEXT_PUBLIC_APP_URL }}
         run: |
+          if [ -z "$CAPACITOR_SERVER_URL" ] && [ -z "$NEXT_PUBLIC_APP_URL" ]; then
+            echo "::error::CAPACITOR_SERVER_URL (or NEXT_PUBLIC_APP_URL) is required to build a live-connected APK."
+            exit 1
+          fi
+          node scripts/build-offline-hifz.mjs
           node scripts/prepare-capacitor-out.mjs
           npx cap sync android
 
@@ -41,7 +51,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
