@@ -1,6 +1,7 @@
 import { readHifz } from "@/lib/hifz/read";
 import FamilyReport from "@/components/hifz/FamilyReport";
 import LiveStudentHifzReport from "@/components/hifz/LiveStudentHifzReport";
+import HifzAnalyticsPanel from "@/components/hifz/HifzAnalyticsPanel";
 import { getStudentParaRevisions } from "@/app/actions/hifz";
 import { childLogs } from "@/lib/portal/queries";
 import {
@@ -122,6 +123,12 @@ export default async function ParentPortalAcademic(props: {
       {/* HIFZ TAB CONTENT */}
       {activeTab === "hifz" && (
         <div className="space-y-6">
+          <HifzAnalyticsPanel
+            studentId={child.id}
+            studentName={`${child.first_name} ${child.last_name || ""}`.trim()}
+            bundle={hifz}
+            revisionsMap={paraRevisions}
+          />
           <LiveStudentHifzReport
             studentId={child.id}
             studentName={`${child.first_name} ${child.last_name || ""}`.trim()}

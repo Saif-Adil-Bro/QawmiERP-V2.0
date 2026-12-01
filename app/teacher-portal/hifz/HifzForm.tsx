@@ -14,6 +14,8 @@ import { bn, studentName } from "@/components/hifz/Report";
 import DailyEntry from "./DailyEntry";
 import { ProfileForm, SpecialForm, WeeklyForm } from "./SabinaForms";
 import HifzReportPrintModal from "@/components/hifz/HifzReportPrintModal";
+import HifzAnalyticsPanel from "@/components/hifz/HifzAnalyticsPanel";
+import ClassHifzOverviewTable from "@/components/hifz/ClassHifzOverviewTable";
 export type HifzSeed = {
   classes: any[];
   students: any[];
@@ -27,6 +29,7 @@ const tabs = [
   "বৃহস্পতিবারের সবিনা",
   "বিশেষ সবিনা",
   "শিক্ষার্থী প্রোফাইল",
+  "বিশ্লেষণ ও হিটম্যাপ",
 ];
 export default function HifzForm({
   seed,
@@ -294,6 +297,24 @@ export default function HifzForm({
             )}
             submit={submit}
           />
+        ) : tab === 4 ? (
+          <div className="space-y-5">
+            {current && id && (
+              <HifzAnalyticsPanel
+                studentId={id}
+                studentName={studentName(current)}
+                bundle={b}
+                today={currentDate}
+              />
+            )}
+            <ClassHifzOverviewTable
+              students={match}
+              bundle={b}
+              selectedStudentId={id}
+              onSelectStudent={(sid) => setStudent(sid)}
+              today={currentDate}
+            />
+          </div>
         ) : !current || !p ? (
           <p className="hz-card">এই ফিল্টারে কোনো শিক্ষার্থী নেই।</p>
         ) : tab === 0 ? (
