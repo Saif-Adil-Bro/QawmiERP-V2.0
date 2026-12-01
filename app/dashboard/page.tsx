@@ -27,6 +27,9 @@ import { getPersistedSchedulerHeartbeat, type PersistedSchedulerHeartbeat } from
 import SchedulerDeadManAlert from "@/components/automation/SchedulerDeadManAlert";
 import { getScheduledBackupStatus, type ScheduledBackupStatus } from "@/lib/backup/scheduled-backup-service";
 import ScheduledBackupAlert from "@/components/backup/ScheduledBackupAlert";
+import { resolveServerBranchScope } from "@/lib/branches-server";
+import { isMissingBranchSchemaError, matchesBranchScope, type BranchScope } from "@/lib/branches";
+import BranchScopeBadge from "@/components/branches/BranchScopeBadge";
 
 
 
@@ -69,6 +72,16 @@ export default async function DashboardPage() {
   let health: Awaited<ReturnType<typeof healthWidget>> = null;
   let dashboardWidgets: WidgetConfigItem[] = [];
 
+  let branchScope: BranchScope | null = null;
+  if (profile?.madrasa_id) {
+    branchScope = await resolveServerBranchScope({
+      madrasaId: profile.madrasa_id,
+      roles: [profile.role, identity.perms.profile.primaryRole, ...identity.perms.roles],
+      userRow: profile,
+      dbClient: identity.db,
+    }).catch(() => null);
+  }
+
   try {
     const today = toDhakaDateString();
     const earlyWarningPromise = getEarlyWarningAlerts().catch(() => ({
@@ -85,6 +98,28 @@ export default async function DashboardPage() {
       : Promise.resolve([]);
 
     if (profile?.madrasa_id) {
+      const selectStudentsWithBranch = async () => {
+        const res = await supabase.from("students").select("id, branch_id").eq("madrasa_id", profile.madrasa_id);
+        if (res.error && isMissingBranchSchemaError(res.error)) {
+          return supabase.from("students").select("id").eq("madrasa_id", profile.madrasa_id);
+        }
+        return res;
+      };
+      const selectTeachersWithBranch = async () => {
+        const res = await supabase.from("teachers").select("id, branch_id").eq("madrasa_id", profile.madrasa_id);
+        if (res.error && isMissingBranchSchemaError(res.error)) {
+          return supabase.from("teachers").select("id").eq("madrasa_id", profile.madrasa_id);
+        }
+        return res;
+      };
+      const selectClassesWithBranch = async () => {
+        const res = await supabase.from("classes").select("id, branch_id").eq("madrasa_id", profile.madrasa_id);
+        if (res.error && isMissingBranchSchemaError(res.error)) {
+          return supabase.from("classes").select("id").eq("madrasa_id", profile.madrasa_id);
+        }
+        return res;
+      };
+
       // Independent widgets remain available even when an unrelated statistics query fails.
       const [widgets, hifzData, healthData, { data: school }, stats] = await Promise.all([
         widgetsPromise,
@@ -94,9 +129,9 @@ export default async function DashboardPage() {
         Promise.all([
           earlyWarningPromise,
           anomaliesPromise,
-          supabase.from("students").select("id").eq("madrasa_id", profile.madrasa_id),
-          supabase.from("teachers").select("*", { count: "exact", head: true }).eq("madrasa_id", profile.madrasa_id),
-          supabase.from("classes").select("*", { count: "exact", head: true }).eq("madrasa_id", profile.madrasa_id),
+          selectStudentsWithBranch(),
+          selectTeachersWithBranch(),
+          selectClassesWithBranch(),
           supabase.from("attendance").select("student_id, status").eq("madrasa_id", profile.madrasa_id).eq("date", today),
 
           financeAllowed ? readBooks(identity.tenant,getFeeMetadata).then(b=>dashboardFinance(b,today)).catch(()=>null) : null,
@@ -112,9 +147,9 @@ export default async function DashboardPage() {
       const [
         alerts,
         anomalies,
-        { data: rosterStudents },
-        { count: tCount },
-        { count: cCount },
+        { data: rawRosterStudents },
+        { data: rawTeachers },
+        { data: rawClasses },
         { data: todayAttRows },
 
         finance,
@@ -125,14 +160,28 @@ export default async function DashboardPage() {
       earlyWarningData = alerts;
       anomaliesData = anomalies;
 
-      const activeRoster = rosterStudents || [];
+      const filterByActiveBranch = <T extends { branch_id?: string | null }>(list: T[] | null | undefined): T[] => {
+        const items = list || [];
+        if (!branchScope) return items;
+        return items.filter((item) =>
+          matchesBranchScope(item.branch_id, branchScope!.activeBranchId, branchScope!.mainBranchId)
+        );
+      };
+
+      const activeRoster = filterByActiveBranch(rawRosterStudents as any[]);
+      const scopedTeachers = filterByActiveBranch(rawTeachers as any[]);
+      const scopedClasses = filterByActiveBranch(rawClasses as any[]);
+
       const rosterIdSet = new Set(activeRoster.map((s: any) => String(s.id)));
       const truth = computeRosterAttendanceTruth(activeRoster, todayAttRows || []);
 
       studentsCount = truth.totalStudents;
       const staffMembers = staffFullData;
-      teachersCount = Math.max(tCount || 0, staffMembers.length);
-      classesCount = cCount || 0;
+      const isSingleBranchFilter = branchScope && branchScope.activeBranchId !== "all";
+      teachersCount = isSingleBranchFilter
+        ? scopedTeachers.length
+        : Math.max(scopedTeachers.length, staffMembers.length);
+      classesCount = scopedClasses.length;
       todayPresent = truth.presentCount;
       todayAbsent = truth.absentCount;
       todayLate = truth.lateCount;
@@ -236,12 +285,23 @@ export default async function DashboardPage() {
     >
       <PremiumDashboardClient showFinance={financeAllowed && financeLoaded}
         schedulerAlertNode={
-          isDirectorOrAdmin ? (
-            <div className="space-y-3">
-              <SchedulerDeadManAlert heartbeat={schedulerHeartbeat} showLink={true} />
-              <ScheduledBackupAlert status={scheduledBackupStatus} showLink={true} />
-            </div>
-          ) : null
+          <div className="space-y-3">
+            {branchScope && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <BranchScopeBadge
+                  activeBranchId={branchScope.activeBranchId}
+                  activeBranchLabel={branchScope.activeBranchLabel}
+                  isMultiBranch={branchScope.isMultiBranch}
+                />
+              </div>
+            )}
+            {isDirectorOrAdmin && (
+              <>
+                <SchedulerDeadManAlert heartbeat={schedulerHeartbeat} showLink={true} />
+                <ScheduledBackupAlert status={scheduledBackupStatus} showLink={true} />
+              </>
+            )}
+          </div>
         }
         hifzSummaryNode={hifzSummary ? <HifzSummaryWidget summary={hifzSummary}/> : null}
         sickStudentsNode={health && dashboardWidgets.find(w => w.id === "builtin-sick-students")?.enabled !== false ? <SickStudentsWidget summary={health} tenant={profile.madrasa_id} actor={user.id} /> : null}

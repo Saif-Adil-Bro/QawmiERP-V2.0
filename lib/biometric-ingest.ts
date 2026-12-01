@@ -86,8 +86,11 @@ async function applyAttendanceFallback(
   tenant: string,
   mapping: Mapping,
   date: string,
+  deviceBranchId?: string | null,
 ): Promise<"created" | "already_present" | "conflict" | "error"> {
   const db = await createAdminClient();
+  const cleanBranchId = deviceBranchId ? String(deviceBranchId).trim() : null;
+
   if (mapping.user_type === "student") {
     const { data: studentRow, error: studentErr } = await db
       .from("students")
@@ -111,6 +114,7 @@ async function applyAttendanceFallback(
         return "conflict";
       }
       if (verdict === "already_present") {
+        // Replay protection: never alter branch_id on an existing attendance row
         if (!existing.madrasa_id) {
           await db
             .from("attendance")
@@ -125,14 +129,21 @@ async function applyAttendanceFallback(
         .eq("id", existing.id);
       return updErr ? "error" : "created";
     }
-    const { error: insErr } = await db.from("attendance").insert({
+    const baseRow: Record<string, any> = {
       madrasa_id: tenant,
       student_id: mapping.target_id,
       date,
       status: "Present",
       leave_request_id: null,
       notes: "বায়োমেট্রিক পাঞ্চ",
-    });
+    };
+    let { error: insErr } = await db.from("attendance").insert(
+      cleanBranchId ? { ...baseRow, branch_id: cleanBranchId } : baseRow
+    );
+    if (insErr && cleanBranchId && String(insErr.code || "") === "42703") {
+      // Pre-migration fallback if attendance.branch_id column does not exist yet
+      ({ error: insErr } = await db.from("attendance").insert(baseRow));
+    }
     if (insErr) {
       if (insErr.code === "23505") return "already_present";
       return "error";
@@ -176,13 +187,19 @@ async function applyAttendanceFallback(
       .eq("id", existing.id);
     return updErr ? "error" : "created";
   }
-  const { error: insErr } = await db.from("teacher_attendance").insert({
+  const baseTeacherRow: Record<string, any> = {
     madrasa_id: tenant,
     teacher_id: mapping.target_id,
     date,
     status: "Present",
     leave_request_id: null,
-  });
+  };
+  let { error: insErr } = await db.from("teacher_attendance").insert(
+    cleanBranchId ? { ...baseTeacherRow, branch_id: cleanBranchId } : baseTeacherRow
+  );
+  if (insErr && cleanBranchId && String(insErr.code || "") === "42703") {
+    ({ error: insErr } = await db.from("teacher_attendance").insert(baseTeacherRow));
+  }
   if (insErr) {
     if (insErr.code === "23505") return "already_present";
     return "error";
@@ -313,13 +330,15 @@ async function postFallback(
       continue;
     }
 
-    const attResult = await applyAttendanceFallback(tenant, matched, r.date);
+    const effectiveBranchId = (replay as any)?.branch_id ?? dev.branch_id ?? null;
+    const attResult = await applyAttendanceFallback(tenant, matched, r.date, effectiveBranchId);
     if (attResult === "created" || attResult === "already_present") {
       outcome.totalProcessed++;
       if (attResult === "created") outcome.attendanceDaysCreated++;
       newLogs.push({
         id: replay?.id || crypto.randomUUID(),
         madrasa_id: tenant,
+        branch_id: effectiveBranchId,
         device_id: deviceId,
         device_name: dev.name,
         device_user_id: r.device_user_id,

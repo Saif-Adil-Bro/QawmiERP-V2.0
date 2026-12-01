@@ -438,6 +438,17 @@ export async function teacherStudents(
   const classMap = new Map<string, string>(
     scope.classes.map((c: any) => [String(c.id), String(c.name || "")])
   );
+  const { isAdminBranchRole } = await import("@/lib/branches");
+  const isAdmin = isAdminBranchRole([
+    i.userRow?.role,
+    i.perms.profile.primaryRole,
+    ...i.perms.roles,
+  ]);
+  const lockedTeacherBranchId =
+    !isAdmin && !i.userRow?.multi_branch_access && i.userRow?.branch_id
+      ? String(i.userRow.branch_id).trim()
+      : null;
+
   return (
     await rows(() =>
       i.db
@@ -450,6 +461,10 @@ export async function teacherStudents(
   )
     .map((s) => hydrateStudentWithMetadata(s, scope.meta))
     .filter((s) => ["ACTIVE", "IRREGULAR"].includes(s.student_status))
+    .filter((s) => {
+      if (!lockedTeacherBranchId) return true;
+      return !s.branch_id || String(s.branch_id) === lockedTeacherBranchId;
+    })
     .map((s) => {
       // School directory fields only. Do not serialize financial, medical or ID-document metadata to Teacher clients.
       const computedId = getStudentIdNumber(
@@ -465,6 +480,7 @@ export async function teacherStudents(
       const {
         id,
         madrasa_id,
+        branch_id,
         first_name,
         last_name,
         class_id,
@@ -484,6 +500,7 @@ export async function teacherStudents(
         {
           id,
           madrasa_id,
+          branch_id: branch_id ?? null,
           first_name,
           last_name,
           class_id,

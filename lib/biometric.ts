@@ -26,6 +26,7 @@ export type DeviceStatus = "active" | "offline" | "maintenance";
 export interface BiometricDevice {
   id: string;
   madrasa_id: string;
+  branch_id?: string | null; // Phase 1: each device belongs to exactly one branch
   name: string; // e.g., "মেইন গেট পাঞ্চ মেশিন"
   device_model: BiometricBrand;
   serial_number: string; // Device SN / Cloud ID
@@ -64,6 +65,7 @@ export interface BiometricUserMapping {
 export interface BiometricPunchLog {
   id: string;
   madrasa_id: string;
+  branch_id?: string | null; // Preserved from the device's branch; replay never moves attendance across branches
   device_id: string;
   device_name: string;
   device_user_id: string;

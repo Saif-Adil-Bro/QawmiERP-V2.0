@@ -29,6 +29,8 @@ import { logout } from "@/app/actions/auth";
 import { SessionProvider } from "@/components/sessions/SessionContext";
 import SessionSelector from "@/components/sessions/SessionSelector";
 import ArchivedSessionBanner from "@/components/sessions/ArchivedSessionBanner";
+import { BranchProvider } from "@/components/branches/BranchContext";
+import BranchSelector from "@/components/branches/BranchSelector";
 import { PermissionProvider, usePermissions } from "@/components/permissions/PermissionContext";
 import GlobalNotificationBell from "@/components/notifications/GlobalNotificationBell";
 import dynamic from "next/dynamic";
@@ -571,6 +573,9 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
                 />
               </div>
 
+              {/* Branch Switcher (Visible on all desktop/tablet widths) */}
+              <BranchSelector />
+
               {/* Notification Bell (Positioned on the side right before User Profile) */}
               <GlobalNotificationBell />
 
@@ -613,7 +618,9 @@ export default function DashboardShell({
     <ModeProvider initialMode={initialMode}>
       <PermissionProvider>
         <SessionProvider>
-          <DashboardShellContent>{children}</DashboardShellContent>
+          <BranchProvider>
+            <DashboardShellContent>{children}</DashboardShellContent>
+          </BranchProvider>
         </SessionProvider>
       </PermissionProvider>
     </ModeProvider>
