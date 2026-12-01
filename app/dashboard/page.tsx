@@ -23,6 +23,8 @@ import { healthWidget } from "@/lib/student-health/staff";
 import { getTenantWidgets } from "@/lib/widgets/service";
 import type { WidgetConfigItem } from "@/lib/widgets/types";
 import { computeRosterAttendanceTruth } from "@/lib/attendance-truth";
+import { getPersistedSchedulerHeartbeat, type PersistedSchedulerHeartbeat } from "@/lib/automation/in-app-scheduler";
+import SchedulerDeadManAlert from "@/components/automation/SchedulerDeadManAlert";
 
 
 
@@ -197,6 +199,19 @@ export default async function DashboardPage() {
     error = { message: err?.message };
   }
 
+  const allUserRoles = [
+    String(profile.role || "").toLowerCase(),
+    String(identity.perms.profile.primaryRole || "").toLowerCase(),
+    ...identity.perms.roles.map((r) => String(r).toLowerCase()),
+  ];
+  const isDirectorOrAdmin = allUserRoles.some((r) =>
+    ["super_admin", "admin", "muhtamim", "naib_muhtamim"].includes(r)
+  );
+  let schedulerHeartbeat: PersistedSchedulerHeartbeat | null = null;
+  if (isDirectorOrAdmin && profile.madrasa_id) {
+    schedulerHeartbeat = await getPersistedSchedulerHeartbeat(profile.madrasa_id).catch(() => null);
+  }
+
   return (
     <DashboardViewSwitcher
       stats={{
@@ -214,6 +229,9 @@ export default async function DashboardPage() {
       }}
     >
       <PremiumDashboardClient showFinance={financeAllowed && financeLoaded}
+        schedulerAlertNode={
+          isDirectorOrAdmin ? <SchedulerDeadManAlert heartbeat={schedulerHeartbeat} showLink={true} /> : null
+        }
         hifzSummaryNode={hifzSummary ? <HifzSummaryWidget summary={hifzSummary}/> : null}
         sickStudentsNode={health && dashboardWidgets.find(w => w.id === "builtin-sick-students")?.enabled !== false ? <SickStudentsWidget summary={health} tenant={profile.madrasa_id} actor={user.id} /> : null}
         profile={{

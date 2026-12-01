@@ -110,6 +110,9 @@ export function updateInAppSchedulerRuntime(patch: {
   if (patch.incrementTick) state.tickCount += 1;
 }
 
+const DEFAULT_TICK_TIMEOUT_MS = 120_000; // 2 minutes
+const MAX_TICK_LOCK_MS = 180_000; // 3 minutes stale-lock safety valve
+
 export async function triggerInAppLoopbackTick(): Promise<{
   skippedOverlap?: boolean;
   ok: boolean;
@@ -119,12 +122,20 @@ export async function triggerInAppLoopbackTick(): Promise<{
 }> {
   const state = getRuntimeState();
   if (state.isTickRunning) {
-    return {
-      skippedOverlap: true,
-      ok: true,
-      totalExecuted: 0,
-      tenantsChecked: 0,
-    };
+    const startedMs = state.lastTickAt ? Date.parse(state.lastTickAt) : NaN;
+    const lockAgeMs = Number.isNaN(startedMs) ? 0 : Date.now() - startedMs;
+    if (lockAgeMs < MAX_TICK_LOCK_MS) {
+      return {
+        skippedOverlap: true,
+        ok: true,
+        totalExecuted: 0,
+        tenantsChecked: 0,
+      };
+    }
+    console.warn(
+      `[automation/scheduler-runtime] Clearing stale tick lock after ${Math.round(lockAgeMs / 1000)}s`
+    );
+    state.isTickRunning = false;
   }
 
   state.isTickRunning = true;
@@ -135,6 +146,10 @@ export async function triggerInAppLoopbackTick(): Promise<{
   try {
     const port = process.env.PORT || "3000";
     const token = getOrCreateInternalSchedulerToken();
+    const timeoutMs = Math.max(
+      10_000,
+      Number(process.env.AUTOMATION_TICK_TIMEOUT_MS || DEFAULT_TICK_TIMEOUT_MS)
+    );
     const res = await fetch(`http://127.0.0.1:${port}/api/cron/dispatch`, {
       method: "POST",
       headers: {
@@ -144,6 +159,7 @@ export async function triggerInAppLoopbackTick(): Promise<{
       },
       body: JSON.stringify({}),
       cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     const data: any = await res.json().catch(() => ({}));
@@ -151,6 +167,7 @@ export async function triggerInAppLoopbackTick(): Promise<{
       const msg = String(data?.error || `HTTP ${res.status}`).slice(0, 300);
       state.lastError = msg;
       state.tickCount += 1;
+      console.warn("[automation/scheduler-runtime] Loopback dispatch failed:", msg);
       return { ok: false, totalExecuted: 0, tenantsChecked: 0, error: msg };
     }
 
@@ -167,6 +184,7 @@ export async function triggerInAppLoopbackTick(): Promise<{
     const message = String(err?.message || "অটোমেশন শিডিউলার চালানো যায়নি").slice(0, 300);
     state.lastError = message;
     state.tickCount += 1;
+    console.warn("[automation/scheduler-runtime] Loopback tick error:", message);
     return {
       ok: false,
       totalExecuted: 0,

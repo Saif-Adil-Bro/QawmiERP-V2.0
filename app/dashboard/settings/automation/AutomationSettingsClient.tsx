@@ -26,6 +26,7 @@ import {
   type ScheduleFrequency,
 } from "@/lib/automation/schedule-evaluator";
 import { toBanglaNumber } from "@/lib/numberToBangla";
+import SchedulerDeadManAlert from "@/components/automation/SchedulerDeadManAlert";
 
 interface Props {
   initialHeartbeat:import('@/lib/automation/in-app-scheduler').PersistedSchedulerHeartbeat|null;
@@ -266,6 +267,7 @@ export default function AutomationSettingsClient({ initialRules, initialLogs, in
       </div>
 
       {readError && <p role="alert" className="rounded-lg border border-rose-200 p-3 text-rose-800">{readError}</p>}
+      <SchedulerDeadManAlert heartbeat={heartbeat} showLink={false} />
       <section
         data-testid="scheduler-health-card"
         aria-label="শিডিউলার হার্টবিট"

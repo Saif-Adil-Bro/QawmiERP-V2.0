@@ -59,6 +59,7 @@ export interface PremiumDashboardClientProps {
   showFinance?:boolean;
   earlyWarningNode: React.ReactNode;
   anomalyBannerNode?: React.ReactNode;
+  schedulerAlertNode?: React.ReactNode;
   chartsNode: React.ReactNode;
 }
 
@@ -79,6 +80,7 @@ export default function PremiumDashboardClient({
   sickStudentsNode,
   earlyWarningNode,
   anomalyBannerNode,
+  schedulerAlertNode,
   chartsNode,
 }: PremiumDashboardClientProps) {
   const [financeScope, setFinanceScope] = useState<"total" | "today">("total");
@@ -240,6 +242,8 @@ export default function PremiumDashboardClient({
           Error: {errorMessage}
         </div>
       )}
+
+      {schedulerAlertNode}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {activeWidgets.map((w) => {
