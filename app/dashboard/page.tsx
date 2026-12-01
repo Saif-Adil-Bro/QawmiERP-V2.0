@@ -25,6 +25,8 @@ import type { WidgetConfigItem } from "@/lib/widgets/types";
 import { computeRosterAttendanceTruth } from "@/lib/attendance-truth";
 import { getPersistedSchedulerHeartbeat, type PersistedSchedulerHeartbeat } from "@/lib/automation/in-app-scheduler";
 import SchedulerDeadManAlert from "@/components/automation/SchedulerDeadManAlert";
+import { getScheduledBackupStatus, type ScheduledBackupStatus } from "@/lib/backup/scheduled-backup-service";
+import ScheduledBackupAlert from "@/components/backup/ScheduledBackupAlert";
 
 
 
@@ -208,8 +210,12 @@ export default async function DashboardPage() {
     ["super_admin", "admin", "muhtamim", "naib_muhtamim"].includes(r)
   );
   let schedulerHeartbeat: PersistedSchedulerHeartbeat | null = null;
+  let scheduledBackupStatus: ScheduledBackupStatus | null = null;
   if (isDirectorOrAdmin && profile.madrasa_id) {
-    schedulerHeartbeat = await getPersistedSchedulerHeartbeat(profile.madrasa_id).catch(() => null);
+    [schedulerHeartbeat, scheduledBackupStatus] = await Promise.all([
+      getPersistedSchedulerHeartbeat(profile.madrasa_id).catch(() => null),
+      getScheduledBackupStatus(profile.madrasa_id).catch(() => null),
+    ]);
   }
 
   return (
@@ -230,7 +236,12 @@ export default async function DashboardPage() {
     >
       <PremiumDashboardClient showFinance={financeAllowed && financeLoaded}
         schedulerAlertNode={
-          isDirectorOrAdmin ? <SchedulerDeadManAlert heartbeat={schedulerHeartbeat} showLink={true} /> : null
+          isDirectorOrAdmin ? (
+            <div className="space-y-3">
+              <SchedulerDeadManAlert heartbeat={schedulerHeartbeat} showLink={true} />
+              <ScheduledBackupAlert status={scheduledBackupStatus} showLink={true} />
+            </div>
+          ) : null
         }
         hifzSummaryNode={hifzSummary ? <HifzSummaryWidget summary={hifzSummary}/> : null}
         sickStudentsNode={health && dashboardWidgets.find(w => w.id === "builtin-sick-students")?.enabled !== false ? <SickStudentsWidget summary={health} tenant={profile.madrasa_id} actor={user.id} /> : null}

@@ -61,6 +61,8 @@ import {
 } from "@/app/actions/backup";
 import { resolveBackupSelection, isTableSelected } from "@/lib/backup-modules";
 import { apiUrl } from "@/lib/api-url";
+import ScheduledBackupPanel from "@/components/backup/ScheduledBackupPanel";
+import type { ScheduledBackupState } from "@/app/actions/scheduled-backup";
 
 export interface ModuleDefinition {
   key: BackupModuleKey;
@@ -327,8 +329,10 @@ const MODULE_DEFINITIONS: ModuleDefinition[] = [
 
 export default function BackupClient({
   initialStats,
+  initialScheduledState = null,
 }: {
   initialStats: BackupOverviewStats;
+  initialScheduledState?: ScheduledBackupState | null;
 }) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<"export" | "restore" | "history" | "wipe">("export");
@@ -748,6 +752,25 @@ export default function BackupClient({
     }
   };
 
+  const handleLoadScheduledForRestore = (
+    fileName: string,
+    analysis: Awaited<ReturnType<typeof analyzeBackupFile>>
+  ) => {
+    setUploadedFile(new File([], fileName, { type: "application/json" }));
+    setAnalyzedData(analysis);
+    setRestoreResult(null);
+    setConfirmPassphrase("");
+    const availableModules = analysis.manifest?.modules?.length
+      ? (analysis.manifest.modules.filter((m) =>
+          MODULE_DEFINITIONS.some((def) => def.key === m)
+        ) as BackupModuleKey[])
+      : MODULE_DEFINITIONS.map((m) => m.key);
+    setSelectedRestoreModules(
+      availableModules.length > 0 ? availableModules : MODULE_DEFINITIONS.map((m) => m.key)
+    );
+    setActiveTab("restore");
+  };
+
   // Factory Reset / Data Wipe Execution Handler
   const handleExecuteWipe = async () => {
     const phrase = wipeConfirmationPhrase.trim().toUpperCase();
@@ -944,6 +967,12 @@ export default function BackupClient({
           </span>
         </div>
       </div>
+
+      {/* Scheduled Off-Site Google Drive Backup Panel */}
+      <ScheduledBackupPanel
+        initialState={initialScheduledState}
+        onLoadForRestore={handleLoadScheduledForRestore}
+      />
 
       {/* Navigation Tabs */}
       <div className="flex items-center gap-2 bg-slate-200/70 p-1.5 rounded-2xl w-fit">

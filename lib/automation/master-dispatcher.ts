@@ -25,6 +25,7 @@ import {
   isRuleDue,
   type CronRuleLike,
 } from "@/lib/automation/schedule-evaluator";
+import { runScheduledBackupForMadrasa } from "@/lib/backup/scheduled-backup-service";
 
 export type AutomationJobKey =
   | "monthly_fee_generation"
@@ -33,7 +34,8 @@ export type AutomationJobKey =
   | "process_queues"
   | "digest_reports"
   | "early_warning"
-  | "anomalies";
+  | "anomalies"
+  | "scheduled_backup";
 
 export interface DefaultAutomationRule {
   rule_key: AutomationJobKey;
@@ -112,6 +114,19 @@ export const DEFAULT_AUTOMATION_RULES: DefaultAutomationRule[] = [
     description: "বোর্ডিং বাজার খরচ, ডুপ্লিকেট ভাউচার ও অস্বাভাবিক ফি মওকুফ শনাক্ত করে।",
     cron_expression: "0 3 * * *", // প্রতিদিন রাত ০৩:০০ BDT
     is_enabled: true,
+  },
+  {
+    rule_key: "scheduled_backup",
+    name: "Scheduled Off-Site Google Drive Backup",
+    name_bn: "স্বয়ংক্রিয় Google Drive অফ-সাইট ব্যাকআপ",
+    description: "প্রতিদিন নির্ধারিত সময়ে এই মাদরাসার সম্পূর্ণ ডাটাবেজ Google Drive ফোল্ডারে সংরক্ষণ করে (ডিফল্ট বন্ধ)।",
+    cron_expression: "0 2 * * *", // প্রতিদিন রাত ০২:০০ BDT
+    is_enabled: false,
+    config: {
+      timezone: "Asia/Dhaka",
+      destination: "google_drive",
+      retention_days: 30,
+    },
   },
 ];
 
@@ -290,6 +305,11 @@ export async function executeAutomationJob(
           },
         };
       });
+
+    case "scheduled_backup":
+      return runTrackedCronJob("scheduled_backup", madrasaId, triggerSource, () =>
+        runScheduledBackupForMadrasa(madrasaId, triggerSource)
+      );
 
     default:
       return {

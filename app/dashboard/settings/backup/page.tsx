@@ -1,5 +1,6 @@
 import { Metadata } from "next";
 import { getBackupOverviewStats } from "@/app/actions/backup";
+import { getScheduledBackupStateAction } from "@/app/actions/scheduled-backup";
 import BackupClient from "./BackupClient";
 
 export const dynamic = "force-dynamic";
@@ -10,9 +11,17 @@ export const metadata: Metadata = {
 };
 
 export default async function BackupPage() {
-  const statsRes = await getBackupOverviewStats();
+  const [statsRes, scheduledRes] = await Promise.all([
+    getBackupOverviewStats(),
+    getScheduledBackupStateAction().catch(() => ({ success: false as const, data: undefined })),
+  ]);
 
   if (!statsRes.success || !statsRes.data)
     return <p role="alert">{statsRes.error || "ব্যাকআপের হিসাব পড়া যায়নি।"}</p>;
-  return <BackupClient initialStats={statsRes.data} />;
+  return (
+    <BackupClient
+      initialStats={statsRes.data}
+      initialScheduledState={scheduledRes.success ? scheduledRes.data || null : null}
+    />
+  );
 }
