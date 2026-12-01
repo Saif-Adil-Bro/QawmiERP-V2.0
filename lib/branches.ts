@@ -236,6 +236,60 @@ export interface BranchReconciliationReport {
   };
 }
 
+export interface NormalizedReconciliationInvoice {
+  student_id: string | null;
+  branch_id: string | null;
+  due_amount: number;
+  paid_amount: number;
+}
+
+/**
+ * Normalizes StudentFee rows returned by `getFeeMetadata(madrasaId)` (whether
+ * sourced from relational SQL `student_fees` or the JSON metadata book) into
+ * reconciliation inputs using the exact same due rules as the finance pages:
+ * - status WAIVED / CANCELLED / PAID => due_amount = 0
+ * - status CANCELLED => paid_amount = 0
+ * - otherwise outstanding due = due_amount (if present) or max(0, payable - paid)
+ */
+export function normalizeStudentFeesForReconciliation(
+  rawFees: Array<Record<string, any>> | null | undefined
+): NormalizedReconciliationInvoice[] {
+  return (rawFees || []).map((inv) => {
+    const status = String(inv?.status || "").trim().toLowerCase();
+    const isCancelled = status === "cancelled" || status === "voided";
+    const isWaived = status === "waived";
+    const isPaid = status === "paid";
+
+    const paid = isCancelled ? 0 : Math.max(0, Number(inv?.paid_amount) || 0);
+    const base = Number(inv?.base_amount ?? inv?.total_amount ?? 0) || 0;
+    const discount = Number(inv?.discount_amount) || 0;
+    const fine = Number(inv?.fine_amount) || 0;
+    const payable =
+      inv?.payable_amount !== undefined && inv?.payable_amount !== null
+        ? Math.max(0, Number(inv.payable_amount) || 0)
+        : Math.max(0, base - discount + fine);
+
+    const hasExplicitDue =
+      inv?.due_amount !== undefined &&
+      inv?.due_amount !== null &&
+      Number.isFinite(Number(inv.due_amount));
+
+    const due =
+      isWaived || isCancelled || isPaid
+        ? 0
+        : hasExplicitDue
+        ? Math.max(0, Number(inv.due_amount))
+        : Math.max(0, payable - paid);
+
+    return {
+      student_id: inv?.student_id ? String(inv.student_id) : null,
+      branch_id: inv?.branch_id ? String(inv.branch_id) : null,
+      due_amount: due,
+      paid_amount: paid,
+    };
+  });
+}
+
 /**
  * Reconciles madrasa-wide totals against the sum of per-branch totals across
  * students, dues, collections, expenses, and one attendance day.

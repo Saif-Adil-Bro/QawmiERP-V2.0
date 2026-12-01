@@ -405,16 +405,15 @@ export async function getBranchReconciliationAction(): Promise<{
   try {
     const { branches } = await loadMadrasaBranches(identity.tenant, identity.db);
     const today = toDhakaDateString();
+    const { getFeeMetadata } = await import("@/lib/fee-store");
+    const { normalizeStudentFeesForReconciliation } = await import("@/lib/branches");
 
-    const [studentsRes, invoicesRes, expensesRes, attendanceRes] = await Promise.all([
+    const [studentsRes, feeMeta, expensesRes, attendanceRes] = await Promise.all([
       identity.db
         .from("students")
         .select("id, branch_id")
         .eq("madrasa_id", identity.tenant),
-      identity.db
-        .from("student_fees")
-        .select("student_id, branch_id, due_amount, paid_amount, total_amount, discount_amount, status")
-        .eq("madrasa_id", identity.tenant),
+      getFeeMetadata(identity.tenant),
       identity.db
         .from("expenses")
         .select("branch_id, amount")
@@ -437,33 +436,9 @@ export async function getBranchReconciliationAction(): Promise<{
           ).data || []
         : studentsRes.data || [];
 
-    const rawInvoices =
-      invoicesRes.error && isMissingBranchSchemaError(invoicesRes.error)
-        ? (
-            await identity.db
-              .from("student_fees")
-              .select("student_id, due_amount, paid_amount, total_amount, discount_amount, status")
-              .eq("madrasa_id", identity.tenant)
-          ).data || []
-        : invoicesRes.data || [];
-
-    const invoices = rawInvoices.map((inv: any) => {
-      const status = String(inv.status || "").toLowerCase();
-      const paid = Number(inv.paid_amount) || 0;
-      const net = Math.max(0, (Number(inv.total_amount) || 0) - (Number(inv.discount_amount) || 0));
-      const due =
-        status === "waived" || status === "cancelled" || status === "paid"
-          ? 0
-          : inv.due_amount !== undefined && inv.due_amount !== null
-          ? Math.max(0, Number(inv.due_amount) || 0)
-          : Math.max(0, net - paid);
-      return {
-        student_id: inv.student_id,
-        branch_id: inv.branch_id ?? null,
-        due_amount: due,
-        paid_amount: paid,
-      };
-    });
+    const invoices = normalizeStudentFeesForReconciliation(
+      feeMeta?.student_fees || []
+    );
 
     const expenses =
       expensesRes.error && isMissingBranchSchemaError(expensesRes.error)

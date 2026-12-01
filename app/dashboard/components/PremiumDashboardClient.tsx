@@ -57,6 +57,7 @@ export interface PremiumDashboardClientProps {
   hifzSummaryNode?: React.ReactNode;
   sickStudentsNode?: React.ReactNode;
   showFinance?:boolean;
+  financeIsMadrasaWide?: boolean;
   earlyWarningNode: React.ReactNode;
   anomalyBannerNode?: React.ReactNode;
   schedulerAlertNode?: React.ReactNode;
@@ -77,6 +78,7 @@ export default function PremiumDashboardClient({
   widgets,
   errorMessage,
   hifzSummaryNode,showFinance=true,
+  financeIsMadrasaWide = false,
   sickStudentsNode,
   earlyWarningNode,
   anomalyBannerNode,
@@ -505,6 +507,14 @@ export default function PremiumDashboardClient({
                   {financeScope === "today"
                     ? "আজকের মোট আয়"
                     : "মোট আয় (ফান্ড কালেকশন)"}
+                  {financeIsMadrasaWide && (
+                    <span
+                      data-testid="finance-card-scope-label"
+                      className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold"
+                    >
+                      সকল শাখা মিলিয়ে
+                    </span>
+                  )}
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
                   <TrendingUp className="w-3 h-3" />
@@ -542,6 +552,14 @@ export default function PremiumDashboardClient({
                   {financeScope === "today"
                     ? "আজকের মোট ব্যয়"
                     : "মোট ব্যয় (বোর্ডিং বাজার সহ)"}
+                  {financeIsMadrasaWide && (
+                    <span
+                      data-testid="finance-card-scope-label"
+                      className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold"
+                    >
+                      সকল শাখা মিলিয়ে
+                    </span>
+                  )}
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400">
                   <TrendingDown className="w-3 h-3" />
@@ -581,6 +599,14 @@ export default function PremiumDashboardClient({
                   {financeScope === "today"
                     ? "আজকের নিট উদ্বৃত্ত"
                     : "জার্নালসহ মোট ফান্ড স্থিতি"}
+                  {financeIsMadrasaWide && (
+                    <span
+                      data-testid="finance-card-scope-label"
+                      className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold"
+                    >
+                      সকল শাখা মিলিয়ে
+                    </span>
+                  )}
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${

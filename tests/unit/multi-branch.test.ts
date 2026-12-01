@@ -5,6 +5,7 @@ import {
   ALL_BRANCHES_ID,
   computeBranchReconciliation,
   matchesBranchScope,
+  normalizeStudentFeesForReconciliation,
   resolveEffectiveBranchScope,
   type BranchRecord,
 } from "@/lib/branches";
@@ -240,5 +241,92 @@ describe("Multi-Branch Support Under One Institution (FOLLOWUP 14)", () => {
       .filter((line) => !line.trim().startsWith("--"))
       .join("\n");
     expect(executableSql).not.toMatch(/SET\s+qawmi\.registry_write\s*=/i);
+  });
+
+  it("reconciles metadata-book StudentFee records (empty SQL student_fees) with exact dues, collections, and waived/cancelled rules (FOLLOWUP21)", () => {
+    // Simulates the test madrasa's live metadata-book shape: NO branch_id on invoices,
+    // mix of PAID, PARTIAL, UNPAID, WAIVED, CANCELLED (Nov ৳10,600 billed -> ৳5,800 paid + ৳4,800 due;
+    // Dec ৳11,600 due + 1 waived; Jan ৳3,000 due; total due = ৳19,400)
+    const metadataStudentFees = [
+      // Nov paid
+      { id: "f1", student_id: "s1", status: "PAID", payable_amount: 5800, paid_amount: 5800, due_amount: 0 },
+      // Nov unpaid
+      { id: "f2", student_id: "s2", status: "UNPAID", payable_amount: 4800, paid_amount: 0, due_amount: 4800 },
+      // Dec unpaid (student s8 is in North branch)
+      { id: "f3", student_id: "s8", status: "UNPAID", payable_amount: 5000, paid_amount: 0, due_amount: 5000 },
+      // Dec partial (student s1 in Main branch: ৳6,600 remaining due, ৳1,000 paid)
+      { id: "f4", student_id: "s1", status: "PARTIAL", payable_amount: 7600, paid_amount: 1000, due_amount: 6600 },
+      // Dec waived (must contribute 0 due!)
+      { id: "f5", student_id: "s3", status: "WAIVED", payable_amount: 1500, paid_amount: 0, due_amount: 1500 },
+      // Cancelled invoice (must contribute 0 due and 0 paid!)
+      { id: "f6", student_id: "s3", status: "CANCELLED", payable_amount: 2000, paid_amount: 500, due_amount: 1500 },
+      // Jan unpaid (student s8 in North branch)
+      { id: "f7", student_id: "s8", status: "UNPAID", payable_amount: 3000, paid_amount: 0, due_amount: 3000 },
+    ];
+
+    const normalized = normalizeStudentFeesForReconciliation(metadataStudentFees);
+
+    const studentsBeforeTransfer = [
+      { id: "s1", branch_id: "b-main-a" },
+      { id: "s2", branch_id: "b-main-a" },
+      { id: "s3", branch_id: "b-main-a" },
+      { id: "s8", branch_id: "b-north-a" },
+    ];
+
+    const before = computeBranchReconciliation({
+      branches: [BRANCH_MAIN, BRANCH_NORTH],
+      students: studentsBeforeTransfer,
+      invoices: normalized,
+      expenses: [{ branch_id: null, amount: 23500 }],
+      attendanceDay: [],
+    });
+
+    const mainBefore = before.byBranch.find((b) => b.branchId === "b-main-a")!;
+    const northBefore = before.byBranch.find((b) => b.branchId === "b-north-a")!;
+
+    // Total dues = 4800 + 5000 + 6600 + 3000 = 19,400 (waived & cancelled excluded!)
+    expect(before.madrasaWide.duesTotal).toBe(19400);
+    // Total collected = 5800 + 1000 = 6,800 (cancelled 500 excluded!)
+    expect(before.madrasaWide.collectedTotal).toBe(6800);
+    expect(mainBefore.duesTotal).toBe(11400); // s2 4800 + s1 6600
+    expect(northBefore.duesTotal).toBe(8000); // s8 5000 + 3000
+    expect(mainBefore.collectedTotal).toBe(6800);
+    expect(northBefore.collectedTotal).toBe(0);
+    expect(before.reconciled.allMatch).toBe(true);
+
+    // After transferring s2 (who has ৳4,800 due) from Main -> North, dues follow s2 automatically
+    const studentsAfterTransfer = [
+      { id: "s1", branch_id: "b-main-a" },
+      { id: "s2", branch_id: "b-north-a" }, // transferred!
+      { id: "s3", branch_id: "b-main-a" },
+      { id: "s8", branch_id: "b-north-a" },
+    ];
+
+    const after = computeBranchReconciliation({
+      branches: [BRANCH_MAIN, BRANCH_NORTH],
+      students: studentsAfterTransfer,
+      invoices: normalized,
+      expenses: [{ branch_id: null, amount: 23500 }],
+      attendanceDay: [],
+    });
+
+    const mainAfter = after.byBranch.find((b) => b.branchId === "b-main-a")!;
+    const northAfter = after.byBranch.find((b) => b.branchId === "b-north-a")!;
+
+    expect(mainAfter.duesTotal).toBe(6600);
+    expect(northAfter.duesTotal).toBe(12800); // 8000 + 4800
+    expect(after.madrasaWide.duesTotal).toBe(19400);
+    expect(after.reconciled.allMatch).toBe(true);
+  });
+
+  it("reads merged getFeeMetadata in getBranchReconciliationAction (not raw SQL student_fees)", () => {
+    const actionSource = fs.readFileSync(
+      path.resolve(process.cwd(), "app/actions/branches.ts"),
+      "utf8"
+    );
+    expect(actionSource).toContain('import("@/lib/fee-store")');
+    expect(actionSource).toContain("getFeeMetadata(identity.tenant)");
+    expect(actionSource).toContain("normalizeStudentFeesForReconciliation");
+    expect(actionSource).not.toMatch(/\.from\(["']student_fees["']\)/);
   });
 });

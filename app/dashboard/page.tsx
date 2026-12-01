@@ -283,7 +283,11 @@ export default async function DashboardPage() {
         bazarSum,
       }}
     >
-      <PremiumDashboardClient showFinance={financeAllowed && financeLoaded}
+      <PremiumDashboardClient
+        showFinance={financeAllowed && financeLoaded}
+        financeIsMadrasaWide={Boolean(
+          branchScope && branchScope.isMultiBranch && branchScope.activeBranchId !== "all"
+        )}
         schedulerAlertNode={
           <div className="space-y-3">
             {branchScope && (
