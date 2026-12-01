@@ -24,9 +24,12 @@ async function handle(req: Request) {
     body.madrasaId || searchParams.get("madrasaId") || null,
   );
 
+  const { verifyInternalSchedulerToken } = await import(
+    "@/lib/automation/scheduler-runtime"
+  );
   const isInAppLoopback =
     req.headers.get("x-scheduler-source") === "in-app" &&
-    Boolean(req.headers.get("x-internal-scheduler-token"));
+    verifyInternalSchedulerToken(req.headers.get("x-internal-scheduler-token"));
   const heartbeatSource: "in-app" | "cron" = isInAppLoopback ? "in-app" : "cron";
 
   const result = await runMasterCronDispatch({

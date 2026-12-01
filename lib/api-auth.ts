@@ -82,6 +82,18 @@ export async function authorizeApi(
 export async function authorizeSuperAdminOrCron(
   req: Request
 ): Promise<{ ok: true; scopedMadrasaId?: string } | { ok: false; response: NextResponse }> {
+  // 1. Process-local in-app scheduler loopback token (256-bit random, timingSafeEqual)
+  const internalToken = req.headers.get("x-internal-scheduler-token");
+  if (internalToken) {
+    const { verifyInternalSchedulerToken } = await import(
+      "@/lib/automation/scheduler-runtime"
+    );
+    if (verifyInternalSchedulerToken(internalToken)) {
+      return { ok: true };
+    }
+  }
+
+  // 2. External cron Bearer CRON_SECRET
   const expected = (process.env.CRON_SECRET || "").trim();
   const header = req.headers.get("authorization") || "";
   const provided = header.replace(/^Bearer\s+/i, "").trim();

@@ -113,8 +113,21 @@ export function updateInAppSchedulerRuntime(patch: {
 const DEFAULT_TICK_TIMEOUT_MS = 120_000; // 2 minutes
 const MAX_TICK_LOCK_MS = 180_000; // 3 minutes stale-lock safety valve
 
-export async function triggerInAppLoopbackTick(): Promise<{
+export interface InAppTickDeps {
+  fetchFn?: typeof fetch;
+  runInProcessDispatch?: () => Promise<{
+    ok: boolean;
+    totalExecuted: number;
+    tenantsChecked: number;
+    results: Array<{ madrasaId: string; executed: Array<{ ruleKey: string; ok: boolean }>; skippedCount: number }>;
+  }>;
+  recordHeartbeat?: (result: any, source: "cron" | "in-app" | "manual") => Promise<void>;
+  recordFailure?: (errorMessage: string, source: "cron" | "in-app" | "manual") => Promise<void>;
+}
+
+export async function triggerInAppLoopbackTick(deps?: InAppTickDeps): Promise<{
   skippedOverlap?: boolean;
+  usedInProcessFallback?: boolean;
   ok: boolean;
   totalExecuted: number;
   tenantsChecked: number;
@@ -143,6 +156,23 @@ export async function triggerInAppLoopbackTick(): Promise<{
   state.lastTickAt = startedIso;
   state.lastTriggerSource = "in-app";
 
+  const persistFailure = async (msg: string) => {
+    try {
+      if (deps?.recordFailure) {
+        await deps.recordFailure(msg, "in-app");
+      } else {
+        const { recordSchedulerTickFailure } = await import(
+          "@/lib/automation/in-app-scheduler"
+        );
+        await recordSchedulerTickFailure(msg, "in-app");
+      }
+    } catch {
+      // Never throw from failure telemetry
+    }
+  };
+
+  let loopbackFailureReason: string | null = null;
+
   try {
     const port = process.env.PORT || "3000";
     const token = getOrCreateInternalSchedulerToken();
@@ -150,7 +180,8 @@ export async function triggerInAppLoopbackTick(): Promise<{
       10_000,
       Number(process.env.AUTOMATION_TICK_TIMEOUT_MS || DEFAULT_TICK_TIMEOUT_MS)
     );
-    const res = await fetch(`http://127.0.0.1:${port}/api/cron/dispatch`, {
+    const fetchImpl = deps?.fetchFn || fetch;
+    const res = await fetchImpl(`http://127.0.0.1:${port}/api/cron/dispatch`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -163,33 +194,77 @@ export async function triggerInAppLoopbackTick(): Promise<{
     });
 
     const data: any = await res.json().catch(() => ({}));
-    if (!res.ok || data?.ok === false) {
-      const msg = String(data?.error || `HTTP ${res.status}`).slice(0, 300);
-      state.lastError = msg;
-      state.tickCount += 1;
-      console.warn("[automation/scheduler-runtime] Loopback dispatch failed:", msg);
-      return { ok: false, totalExecuted: 0, tenantsChecked: 0, error: msg };
+    if (res.ok && data?.ok !== false) {
+      state.lastSuccessAt = new Date().toISOString();
+      state.lastError = null;
+      state.lastDispatchedCount = Number(data?.totalExecuted || 0);
+      state.lastTenantsChecked = Number(data?.tenantsChecked || 0);
+      return {
+        ok: true,
+        totalExecuted: state.lastDispatchedCount,
+        tenantsChecked: state.lastTenantsChecked,
+      };
     }
 
-    state.lastSuccessAt = new Date().toISOString();
-    state.lastError = null;
-    state.lastDispatchedCount = Number(data?.totalExecuted || 0);
-    state.lastTenantsChecked = Number(data?.tenantsChecked || 0);
+    loopbackFailureReason = String(data?.error || `HTTP ${res.status}`).slice(0, 200);
+    console.warn(
+      "[automation/scheduler-runtime] Loopback dispatch failed, falling back to in-process dispatch:",
+      loopbackFailureReason
+    );
+  } catch (err: any) {
+    loopbackFailureReason = String(err?.message || "Loopback fetch failed").slice(0, 200);
+    console.warn(
+      "[automation/scheduler-runtime] Loopback fetch threw, falling back to in-process dispatch:",
+      loopbackFailureReason
+    );
+  }
+
+  // Direct in-process fallback: same Node.js process, no HTTP loopback dependency
+  try {
+    const result = deps?.runInProcessDispatch
+      ? await deps.runInProcessDispatch()
+      : await (
+          await import("@/lib/automation/master-dispatcher")
+        ).runMasterCronDispatch({ triggerSource: "cron" });
+
+    if (deps?.recordHeartbeat) {
+      await deps.recordHeartbeat(result, "in-app");
+    } else {
+      const { recordDispatchHeartbeat } = await import(
+        "@/lib/automation/in-app-scheduler"
+      );
+      await recordDispatchHeartbeat(result as any, "in-app");
+    }
+
+    state.lastDispatchedCount = Number(result.totalExecuted || 0);
+    state.lastTenantsChecked = Number(result.tenantsChecked || 0);
+    if (result.ok) {
+      state.lastSuccessAt = new Date().toISOString();
+      state.lastError = null;
+    }
+
     return {
-      ok: true,
+      usedInProcessFallback: true,
+      ok: Boolean(result.ok),
       totalExecuted: state.lastDispatchedCount,
       tenantsChecked: state.lastTenantsChecked,
+      ...(result.ok ? {} : { error: state.lastError || "এক বা একাধিক জব ব্যর্থ" }),
     };
-  } catch (err: any) {
-    const message = String(err?.message || "অটোমেশন শিডিউলার চালানো যায়নি").slice(0, 300);
-    state.lastError = message;
+  } catch (fallbackErr: any) {
+    const fbMsg = String(fallbackErr?.message || "ইন-প্রসেস শিডিউলার ব্যর্থ").slice(0, 200);
+    const combinedError = loopbackFailureReason
+      ? `লুপব্যাক (${loopbackFailureReason}) ও ইন-প্রসেস ফলব্যাক ব্যর্থ: ${fbMsg}`.slice(0, 300)
+      : fbMsg;
+    state.lastError = combinedError;
     state.tickCount += 1;
-    console.warn("[automation/scheduler-runtime] Loopback tick error:", message);
+    console.warn("[automation/scheduler-runtime] In-process fallback failed:", combinedError);
+    await persistFailure(combinedError);
     return {
+      usedInProcessFallback: true,
       ok: false,
       totalExecuted: 0,
       tenantsChecked: 0,
-      error: message,
+      error: combinedError,
     };
   } finally {
     state.isTickRunning = false;

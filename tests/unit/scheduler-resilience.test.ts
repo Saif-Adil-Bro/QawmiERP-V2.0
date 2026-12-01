@@ -102,5 +102,113 @@ describe("Scheduler resilience, external backstop contract & dead-man alert", ()
       expect(dashboardPage).toContain("getPersistedSchedulerHeartbeat");
       expect(automationClient).toContain("SchedulerDeadManAlert");
     });
+
+    it("verifies x-internal-scheduler-token in authorizeSuperAdminOrCron and emits boot log in instrumentation.ts", () => {
+      const apiAuth = fs.readFileSync(path.join(ROOT, "lib/api-auth.ts"), "utf8");
+      const instr = fs.readFileSync(path.join(ROOT, "instrumentation.ts"), "utf8");
+      expect(apiAuth).toContain("x-internal-scheduler-token");
+      expect(apiAuth).toContain("verifyInternalSchedulerToken");
+      expect(instr).toContain("[automation/boot] In-app scheduler STARTED");
+      expect(instr).toContain("[automation/boot] In-app scheduler NOT started");
+    });
+  });
+
+  describe("In-process fallback & heartbeat-on-failure (FOLLOWUP19)", () => {
+    it("falls back to direct in-process dispatch when loopback HTTP fetch fails (ECONNREFUSED or 401)", async () => {
+      const {
+        triggerInAppLoopbackTick,
+        getOrCreateInternalSchedulerToken,
+        verifyInternalSchedulerToken,
+      } = await import("@/lib/automation/scheduler-runtime");
+
+      const tok = getOrCreateInternalSchedulerToken();
+      expect(verifyInternalSchedulerToken(tok)).toBe(true);
+      expect(verifyInternalSchedulerToken("wrong-token")).toBe(false);
+
+      let recordedSource: string | null = null;
+      const res = await triggerInAppLoopbackTick({
+        fetchFn: (async () => {
+          throw new Error("connect ECONNREFUSED 127.0.0.1:3000");
+        }) as unknown as typeof fetch,
+        runInProcessDispatch: async () => ({
+          ok: true,
+          totalExecuted: 2,
+          tenantsChecked: 1,
+          results: [
+            {
+              madrasaId: "tenant-1",
+              executed: [{ ruleKey: "process_queues", ok: true }],
+              skippedCount: 0,
+            },
+          ],
+        }),
+        recordHeartbeat: async (_result, source) => {
+          recordedSource = source;
+        },
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.usedInProcessFallback).toBe(true);
+      expect(res.totalExecuted).toBe(2);
+      expect(res.tenantsChecked).toBe(1);
+      expect(recordedSource).toBe("in-app");
+    });
+
+    it("falls back to in-process dispatch on HTTP 401 Unauthorized from loopback", async () => {
+      const { triggerInAppLoopbackTick } = await import("@/lib/automation/scheduler-runtime");
+
+      let fallbackRan = false;
+      const res = await triggerInAppLoopbackTick({
+        fetchFn: (async () =>
+          new Response(JSON.stringify({ error: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+        runInProcessDispatch: async () => {
+          fallbackRan = true;
+          return {
+            ok: true,
+            totalExecuted: 1,
+            tenantsChecked: 1,
+            results: [{ madrasaId: "tenant-1", executed: [], skippedCount: 1 }],
+          };
+        },
+        recordHeartbeat: async () => {},
+      });
+
+      expect(fallbackRan).toBe(true);
+      expect(res.ok).toBe(true);
+      expect(res.usedInProcessFallback).toBe(true);
+    });
+
+    it("persists lastError via heartbeat-on-failure when both loopback and in-process dispatch fail", async () => {
+      const { triggerInAppLoopbackTick, getInAppSchedulerStatus } = await import(
+        "@/lib/automation/scheduler-runtime"
+      );
+
+      let persistedError: string | null = null;
+      let persistedSource: string | null = null;
+
+      const res = await triggerInAppLoopbackTick({
+        fetchFn: (async () => {
+          throw new Error("socket hang up");
+        }) as unknown as typeof fetch,
+        runInProcessDispatch: async () => {
+          throw new Error("DB connection refused");
+        },
+        recordFailure: async (errMsg, source) => {
+          persistedError = errMsg;
+          persistedSource = source;
+        },
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.usedInProcessFallback).toBe(true);
+      expect(persistedSource).toBe("in-app");
+      expect(persistedError).toContain("socket hang up");
+      expect(persistedError).toContain("DB connection refused");
+      // Lock must be released so next interval tick is not skipped
+      expect(getInAppSchedulerStatus().isTickRunning).toBe(false);
+    });
   });
 });

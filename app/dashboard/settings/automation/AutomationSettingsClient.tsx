@@ -276,7 +276,14 @@ export default function AutomationSettingsClient({ initialRules, initialLogs, in
         <h2 className="font-bold">শিডিউলার হার্টবিট</h2>
         {!heartbeat?.lastTickAt ? <p>ডিসপ্যাচার চলার প্রমাণ এখনো নেই। হোস্ট ও cron ট্রিগার যাচাই করুন।</p> : <>
           <p>শেষ ডিসপ্যাচ: {formatBdtDateTime(heartbeat.lastTickAt)} ({heartbeat.lastTriggerSource})। শেষ সফল ডিসপ্যাচ: {formatBdtDateTime(heartbeat.lastSuccessAt)}।</p>
-          {heartbeat.lastError && <p role="alert" className="text-rose-700">{heartbeat.lastError}</p>}
+          {(heartbeat.startedAt || heartbeat.tickCount !== undefined || heartbeat.isActive !== undefined) && (
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              ইন-অ্যাপ লুপ: {heartbeat.isActive ? "সক্রিয়" : "নিষ্ক্রিয়"}
+              {heartbeat.startedAt ? ` | শুরু: ${formatBdtDateTime(heartbeat.startedAt)}` : ""}
+              {typeof heartbeat.tickCount === "number" ? ` | মোট টিক: ${toBanglaNumber(heartbeat.tickCount)}` : ""}
+            </p>
+          )}
+          {heartbeat.lastError && <p role="alert" className="text-rose-700 font-semibold">শেষ ত্রুটি: {heartbeat.lastError}</p>}
           {Date.now()-Date.parse(heartbeat.lastTickAt)>30*60_000 && <p className="text-amber-800">৩০ মিনিটের বেশি নতুন হার্টবিট নেই। ট্রিগার ও হোস্টের লগ দেখুন।</p>}
         </>}
         <p className="text-xs text-slate-500">হার্টবিট শুধু ডিসপ্যাচারের খবর। ফি তৈরি বা ডুপ্লিকেট বাদ পড়ার প্রমাণ নিচের জব লগ।</p>

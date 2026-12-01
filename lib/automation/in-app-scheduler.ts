@@ -19,6 +19,9 @@ export interface SchedulerHealthSnapshot {
 }
 
 export interface PersistedSchedulerHeartbeat {
+  isActive?: boolean;
+  startedAt?: string | null;
+  tickCount?: number;
   lastTickAt: string | null;
   lastSuccessAt: string | null;
   lastError: string | null;
@@ -108,15 +111,66 @@ export async function recordDispatchHeartbeat(
   for(const {madrasaId,executed} of result.results){
     try {
       const failures=executed.filter(r=>!r.ok);
-      const heartbeat:PersistedSchedulerHeartbeat={lastTickAt:now,lastTriggerSource:source,
+      const heartbeat:PersistedSchedulerHeartbeat={
+        isActive: state.isActive,
+        startedAt: state.startedAt,
+        tickCount: state.tickCount,
+        lastTickAt:now,
+        lastTriggerSource:source,
         lastSuccessAt:failures.length ? (await getPersistedSchedulerHeartbeat(madrasaId))?.lastSuccessAt || null : now,
-        lastError:failures.length?'ব্যর্থ: '+failures.map(r=>r.ruleKey).join(', '):null,lastDispatchedCount:executed.length,updatedAt:now};
+        lastError:failures.length?'ব্যর্থ: '+failures.map(r=>r.ruleKey).join(', '):null,
+        lastDispatchedCount:executed.length,
+        updatedAt:now,
+      };
       const saved=await saveStructuredMadrasaSetting(madrasaId,HEARTBEAT_NAMESPACE,HEARTBEAT_KEY,heartbeat);
       if(!saved.ok)errors.push(madrasaId);
     }catch{errors.push(madrasaId);}
   }
   if(errors.length){state.lastError='শিডিউলার হার্টবিট সংরক্ষণ হয়নি।';throw Error(state.lastError);}
   if(result.ok)state.lastSuccessAt=now;
+}
+
+/**
+ * Persists a failed scheduler tick into every tenant's `scheduler_heartbeat`
+ * record so a failing loop surfaces `lastError` loudly on the automation page
+ * and dashboard instead of dying silently in memory.
+ */
+export async function recordSchedulerTickFailure(
+  errorMessage: string,
+  source: "cron" | "in-app" | "manual",
+): Promise<void> {
+  const state = getRuntimeState();
+  const now = new Date().toISOString();
+  const cleanError = String(errorMessage || "শিডিউলার টিক ব্যর্থ").slice(0, 300);
+
+  try {
+    const { createAdminClient } = await import("@/lib/supabase/admin");
+    const admin = await createAdminClient();
+    const { data: madrasas } = await admin.from("madrasas").select("id");
+    for (const row of madrasas || []) {
+      const madrasaId = String((row as any)?.id || "");
+      if (!madrasaId) continue;
+      try {
+        const existing = await getPersistedSchedulerHeartbeat(madrasaId).catch(() => null);
+        const heartbeat: PersistedSchedulerHeartbeat = {
+          isActive: state.isActive,
+          startedAt: state.startedAt,
+          tickCount: state.tickCount,
+          lastTickAt: now,
+          lastSuccessAt: existing?.lastSuccessAt || null,
+          lastError: cleanError,
+          lastDispatchedCount: 0,
+          lastTriggerSource: source,
+          updatedAt: now,
+        };
+        await saveStructuredMadrasaSetting(madrasaId, HEARTBEAT_NAMESPACE, HEARTBEAT_KEY, heartbeat);
+      } catch {
+        // Best-effort per tenant
+      }
+    }
+  } catch (err: any) {
+    console.warn("[automation/in-app-scheduler] Could not persist failure heartbeat:", err?.message || err);
+  }
 }
 
 export async function runInAppSchedulerTick(): Promise<{
