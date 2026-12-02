@@ -573,9 +573,26 @@ export async function generateMonthlyFees(params: {
       created_at: now,
     });
 
+    const previousBillIds = new Set((meta.student_fees || []).map((f: any) => f.id));
+    const newlyGeneratedBills = currentStudentFees.filter((f: any) => !previousBillIds.has(f.id));
+
     const saved = await saveBillChanges(madrasaId,meta.student_fees || [],currentStudentFees,auditLogs[0]);
     if (!saved) {
       return { error: "তৈরি হওয়া ফি ইনভয়েসগুলো ডেটাবেজে সংরক্ষণ করা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন। (কোনো পরিবর্তন প্রয়োগ হয়নি)" };
+    }
+
+    if (newlyGeneratedBills.length > 0) {
+      const { postGlForFeeCharges } = await import("@/lib/finance/double-entry-server");
+      const glRes = await postGlForFeeCharges({
+        madrasaId,
+        date: toDhakaDateString(),
+        billingPeriod: params.billingPeriod,
+        bills: newlyGeneratedBills,
+        actorId: user?.id || null,
+      });
+      if (!glRes.ok) {
+        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
     }
 
     const auditWrite = await logAuditEvent({

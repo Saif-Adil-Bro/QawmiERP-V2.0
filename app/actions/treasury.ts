@@ -136,6 +136,27 @@ export async function recordJournal(
         available,
       }),
     );
+    if (kind === "TRANSFER" && src && dst) {
+      const { postGlForFundTransfer } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      const glRes = await postGlForFundTransfer(
+        {
+          madrasaId: tenant,
+          date: d,
+          journalId: String(key),
+          fromFundId: src,
+          toFundId: dst,
+          amount: n,
+          reason: field(fd, "ref"),
+          actorId: actor,
+        },
+        db,
+      );
+      if (!glRes.ok) {
+        throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+      }
+    }
     revalidatePath(base, "layout");
     revalidatePath("/dashboard/zakat", "layout");
     return { ok: true, message: `ভাউচার সংরক্ষিত: JV-${key}` };

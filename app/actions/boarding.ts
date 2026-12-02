@@ -324,6 +324,22 @@ export async function saveBazarExpense(expense: {
   const {data:savedRow,error} = await write.select().single();
   if (error) return {error:error.message};
 
+  if (!expense.id && savedRow?.id) {
+    const { postGlForBazarExpense } = await import("@/lib/finance/double-entry-server");
+    const glRes = await postGlForBazarExpense({
+      madrasaId: finalMadrasaId,
+      date: expense.expense_date,
+      bazarId: String(savedRow.id),
+      fundId,
+      amount: expense.amount,
+      buyerName,
+      actorId: user.id,
+    });
+    if (!glRes.ok) {
+      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+    }
+  }
+
   revalidatePath("/dashboard/boarding/bazar");
   revalidatePath("/dashboard/boarding");
   revalidatePath("/dashboard/accounting");

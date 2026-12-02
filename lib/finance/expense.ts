@@ -258,6 +258,21 @@ export async function postExpenseForActor(
     return { error: "মূল ভাউচার নিশ্চিত হয়নি। হিসাব যাচাই করুন।" };
   createdId = inserted.data.id;
 
+  const { postGlForExpense } = await import("./double-entry-server");
+  const glRes = await postGlForExpense({
+    madrasaId: finalMadrasaId,
+    date: expenseDate,
+    expenseId: String(createdId),
+    voucherNo,
+    category,
+    fundId,
+    amount: parsedAmount,
+    actorId: actor,
+  });
+  if (!glRes.ok) {
+    return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+  }
+
   const actorDisplayName = guard.context?.profile?.fullName || "হিসাবরক্ষক";
   await logAuditEvent({
     madrasaId: finalMadrasaId,

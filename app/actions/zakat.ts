@@ -605,6 +605,25 @@ export async function addDonation(prevState: any, formData: FormData) {
     const data=posted.receipt;
     const createdDonorObj:DonorItem|null=posted.donor ? {...posted.donor,pledge_amount:new_donor_pledge,total_donated:amount,donation_count:1,last_donation_date:donation_date} : null;
 
+    const { postGlForDonation } = await import("@/lib/finance/double-entry-server");
+    const glRes = await postGlForDonation(
+      {
+        madrasaId: finalMadrasaId,
+        date: donation_date,
+        donationId: String(data.id),
+        receiptNo: receipt_no,
+        fundId: fund.id,
+        fundName: fund.name,
+        amount,
+        donorLabel: createdDonorObj?.name || new_donor_name || "সম্মানিত দাতা",
+        actorId: user?.id || null,
+      },
+      adminClient
+    );
+    if (!glRes.ok) {
+      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+    }
+
     const auditWrite = await logAuditEvent({
         madrasaId: finalMadrasaId,
         actorId: user?.id || null,

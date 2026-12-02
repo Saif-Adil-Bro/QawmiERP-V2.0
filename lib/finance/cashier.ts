@@ -255,6 +255,26 @@ export async function cashierPayment(
         receiptNo,
         message: "অনুরোধের রসিদ ইতিমধ্যে সংরক্ষিত আছে।",
       };
+
+    const { postGlForFeePayment } = await import("./double-entry-server");
+    const glRes = await postGlForFeePayment(
+      {
+        madrasaId,
+        date: paymentDate,
+        paymentId: String(newPayment.id),
+        receiptNo,
+        studentName: studentFullName,
+        totalAmount: Number(totals.total_amount_received || 0),
+        fallbackFundId: candidate.fund_id,
+        allocations: plan.allocations,
+        actorId: user.id,
+      },
+      adminClient
+    );
+    if (!glRes.ok) {
+      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+    }
+
     await logAuditEvent({
       madrasaId,
       actorId: user.id,
