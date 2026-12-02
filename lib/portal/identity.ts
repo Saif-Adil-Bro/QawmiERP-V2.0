@@ -16,7 +16,7 @@ import {
   type ServerPermissionContext,
 } from "@/lib/permissions-server";
 import { getMadrasaMetadata, hydrateStudentWithMetadata } from "@/lib/sessions";
-import { isMadrasaSuspendedById } from "@/lib/platform-admin-server";
+import { checkMadrasaPlatformAccess } from "@/lib/platform-admin-server";
 import { linkedIds, selected, studentRoles, teacherRoles } from "./rules";
 import { rows, routines } from "./queries";
 
@@ -51,8 +51,8 @@ const resolveWebIdentity = cache(async (): Promise<Identity | null> => {
   if (tenant && !perms) throw new SessionUnavailableError();
   if (!perms || perms.status !== "ACTIVE") return null;
   if (userRow?.is_platform_admin !== true && tenant) {
-    const suspended = await isMadrasaSuspendedById(tenant, db);
-    if (suspended) return null;
+    const access = await checkMadrasaPlatformAccess(tenant, db);
+    if (!access.allowed) return null;
   }
   return { db, user, userRow, tenant, perms };
 });

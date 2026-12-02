@@ -431,16 +431,18 @@ async function resolveGuardUncached(
     const madrasaId = session.madrasa_id as string | undefined;
     if (!madrasaId) return denied(NO_MADRASA_ERROR, "NO_MADRASA");
 
-    const { isMadrasaSuspendedById, isUserPlatformAdmin } = await import(
+    const { checkMadrasaPlatformAccess, isUserPlatformAdmin } = await import(
       "@/lib/platform-admin-server"
     );
-    const { SUSPENDED_ACCOUNT_MESSAGE_BN } = await import("@/lib/platform-admin");
-    const [tenantSuspended, platformAdmin] = await Promise.all([
-      isMadrasaSuspendedById(madrasaId),
+    const [access, platformAdmin] = await Promise.all([
+      checkMadrasaPlatformAccess(madrasaId),
       isUserPlatformAdmin(user.id),
     ]);
-    if (tenantSuspended && !platformAdmin) {
-      return denied(SUSPENDED_ACCOUNT_MESSAGE_BN, "FORBIDDEN");
+    if (!access.allowed && !platformAdmin) {
+      return denied(
+        access.message || "এই প্রতিষ্ঠানের অ্যাকাউন্ট সক্রিয় নয়।",
+        "FORBIDDEN"
+      );
     }
 
     const policy = MODULE_POLICIES[module] || MODULE_POLICIES.generic;

@@ -291,15 +291,15 @@ export async function authenticateMobileRequest(
     }
 
     if ((userRow as any)?.is_platform_admin !== true) {
-      const { isMadrasaSuspendedById } = await import("@/lib/platform-admin-server");
-      if (await isMadrasaSuspendedById(madrasaId, adminClient)) {
-        const { SUSPENDED_ACCOUNT_MESSAGE_BN } = await import("@/lib/platform-admin");
+      const { checkMadrasaPlatformAccess } = await import("@/lib/platform-admin-server");
+      const access = await checkMadrasaPlatformAccess(madrasaId, adminClient);
+      if (!access.allowed) {
         return {
           ok: false,
           response: mobileError(
-            SUSPENDED_ACCOUNT_MESSAGE_BN,
+            access.message || "এই প্রতিষ্ঠানের অ্যাকাউন্ট সক্রিয় নয়।",
             403,
-            "MADRASA_SUSPENDED"
+            access.code || "MADRASA_SUSPENDED"
           ),
         };
       }

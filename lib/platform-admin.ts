@@ -3,14 +3,30 @@
  * Zero Next.js / DB side effects — safe to import anywhere and unit-test directly.
  */
 
-export type PlatformMadrasaStatus = "active" | "suspended";
+export type PlatformMadrasaStatus = "active" | "suspended" | "pending" | "rejected";
 
 /**
- * Exact Bengali message shown when a user belonging to a suspended madrasa
+ * Exact Bengali messages shown when a user belonging to a non-active madrasa
  * attempts to log in (web or mobile) or call a protected tenant action.
  */
 export const SUSPENDED_ACCOUNT_MESSAGE_BN =
   "এই প্রতিষ্ঠানের অ্যাকাউন্ট সাময়িকভাবে বন্ধ আছে। অনুগ্রহ করে কর্তৃপক্ষের সাথে যোগাযোগ করুন।";
+
+export const PENDING_ACCOUNT_MESSAGE_BN =
+  "আপনার প্রতিষ্ঠানের নিবন্ধন অনুমোদনের অপেক্ষায় আছে। অনুমোদন সম্পন্ন হলে লগইন করতে পারবেন।";
+
+export const REJECTED_ACCOUNT_MESSAGE_BN =
+  "আপনার প্রতিষ্ঠানের নিবন্ধন অনুমোদিত হয়নি। অনুগ্রহ করে কর্তৃপক্ষের সাথে যোগাযোগ করুন।";
+
+export const REGISTRATION_PENDING_NOTICE_BN =
+  "আপনার নিবন্ধন গৃহীত হয়েছে। প্ল্যাটফর্ম কর্তৃপক্ষের অনুমোদনের পর লগইন করতে পারবেন।";
+
+export const PLATFORM_STATUS_LABEL_BN: Record<PlatformMadrasaStatus, string> = {
+  active: "সক্রিয়",
+  suspended: "স্থগিত",
+  pending: "অপেক্ষমাণ",
+  rejected: "প্রত্যাখ্যাত",
+};
 
 export const PLATFORM_ADMIN_ROLES_PREVIEW = new Set([
   "super_admin",
@@ -45,6 +61,11 @@ export interface PlatformWebsiteSummary {
   slug: string | null;
 }
 
+export interface PlatformApplicantInfo {
+  full_name: string;
+  email: string;
+}
+
 export interface PlatformMadrasaRow {
   id: string;
   name: string;
@@ -56,6 +77,7 @@ export interface PlatformMadrasaRow {
   branch_count: number;
   website: PlatformWebsiteSummary;
   backup: PlatformBackupSummary;
+  applicant?: PlatformApplicantInfo | null;
 }
 
 export interface PlatformOverviewData {
@@ -64,6 +86,8 @@ export interface PlatformOverviewData {
     madrasas: number;
     active_madrasas: number;
     suspended_madrasas: number;
+    pending_madrasas: number;
+    rejected_madrasas: number;
     students: number;
     teachers: number;
     classes: number;
@@ -76,6 +100,7 @@ export interface PlatformOverviewData {
     platform_status: PlatformMadrasaStatus;
     student_count: number;
     teacher_count: number;
+    applicant?: PlatformApplicantInfo | null;
   }>;
 }
 
@@ -122,11 +147,32 @@ export interface PlatformMadrasaDetailData {
 
 export function normalizePlatformStatus(raw: unknown): PlatformMadrasaStatus {
   const s = String(raw || "").trim().toLowerCase();
-  return s === "suspended" ? "suspended" : "active";
+  if (s === "suspended") return "suspended";
+  if (s === "pending") return "pending";
+  if (s === "rejected") return "rejected";
+  return "active";
 }
 
 export function isMadrasaSuspended(rawStatus: unknown): boolean {
   return normalizePlatformStatus(rawStatus) === "suspended";
+}
+
+export function getPlatformAccessBlockMessage(
+  status: PlatformMadrasaStatus
+): string | null {
+  if (status === "suspended") return SUSPENDED_ACCOUNT_MESSAGE_BN;
+  if (status === "pending") return PENDING_ACCOUNT_MESSAGE_BN;
+  if (status === "rejected") return REJECTED_ACCOUNT_MESSAGE_BN;
+  return null;
+}
+
+export function getPlatformAccessBlockCode(
+  status: PlatformMadrasaStatus
+): "MADRASA_SUSPENDED" | "MADRASA_PENDING" | "MADRASA_REJECTED" | null {
+  if (status === "suspended") return "MADRASA_SUSPENDED";
+  if (status === "pending") return "MADRASA_PENDING";
+  if (status === "rejected") return "MADRASA_REJECTED";
+  return null;
 }
 
 /**
@@ -144,6 +190,23 @@ export function isPlatformSchemaMissingError(error: unknown): boolean {
   return (
     (text.includes("is_platform_admin") || text.includes("platform_status")) &&
     (text.includes("does not exist") || text.includes("schema cache") || text.includes("could not find"))
+  );
+}
+
+/**
+ * Detects Postgres check-constraint violation (23514) when writing 'pending' or
+ * 'rejected' before Round 13 SQL (`supabase_round13_platform_approval_migration.sql`)
+ * has widened `madrasas_platform_status_check`.
+ */
+export function isPlatformCheckConstraintError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: string; message?: string; details?: string; hint?: string };
+  const code = String(err.code || "");
+  const text = `${err.message || ""} ${err.details || ""} ${err.hint || ""}`.toLowerCase();
+  if (code === "23514") return true;
+  return (
+    text.includes("madrasas_platform_status_check") ||
+    (text.includes("check constraint") && text.includes("platform_status"))
   );
 }
 
@@ -250,7 +313,9 @@ export function buildPlatformMadrasaRows(params: {
   branches: Array<{ madrasa_id?: string | null }>;
   websiteSettings: Array<{ madrasa_id?: string | null; setting_value?: unknown; updated_at?: string | null }>;
   backupSettings: Array<{ madrasa_id?: string | null; setting_value?: unknown; updated_at?: string | null }>;
+  adminUsers?: Array<{ madrasa_id?: string | null; full_name?: string | null; email?: string | null; role?: string | null }>;
   search?: string;
+  statusFilter?: PlatformMadrasaStatus | "all";
 }): PlatformMadrasaRow[] {
   const countBy = (rows: Array<{ madrasa_id?: string | null }>) => {
     const map = new Map<string, number>();
@@ -283,7 +348,21 @@ export function buildPlatformMadrasaRows(params: {
     }
   }
 
+  const applicantMap = new Map<string, PlatformApplicantInfo>();
+  for (const u of params.adminUsers || []) {
+    const mid = String(u?.madrasa_id || "").trim();
+    const role = String(u?.role || "").trim().toLowerCase();
+    if (!mid || !PLATFORM_ADMIN_ROLES_PREVIEW.has(role)) continue;
+    if (!applicantMap.has(mid)) {
+      applicantMap.set(mid, {
+        full_name: String(u.full_name || "—").trim(),
+        email: String(u.email || "—").trim(),
+      });
+    }
+  }
+
   const query = String(params.search || "").trim().toLowerCase();
+  const statusFilter = params.statusFilter && params.statusFilter !== "all" ? params.statusFilter : null;
 
   const rows: PlatformMadrasaRow[] = params.madrasas
     .map((m) => {
@@ -305,16 +384,24 @@ export function buildPlatformMadrasaRows(params: {
           lastSuccessAt: null,
           errorMessage: null,
         },
+        applicant: applicantMap.get(id) || null,
       };
     })
     .filter((row) => {
+      if (statusFilter && row.platform_status !== statusFilter) return false;
       if (!query) return true;
       return (
         row.name.toLowerCase().includes(query) ||
-        (row.website.slug || "").toLowerCase().includes(query)
+        (row.website.slug || "").toLowerCase().includes(query) ||
+        (row.applicant?.email || "").toLowerCase().includes(query) ||
+        (row.applicant?.full_name || "").toLowerCase().includes(query)
       );
     })
     .sort((a, b) => {
+      // Surface pending registrations first so the operator sees the queue immediately
+      const pa = a.platform_status === "pending" ? 0 : 1;
+      const pb = b.platform_status === "pending" ? 0 : 1;
+      if (pa !== pb) return pa - pb;
       const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
       const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
       return tb - ta;
@@ -330,6 +417,8 @@ export function buildPlatformOverview(
 ): PlatformOverviewData {
   let active = 0;
   let suspended = 0;
+  let pending = 0;
+  let rejected = 0;
   let students = 0;
   let teachers = 0;
   let classes = 0;
@@ -337,6 +426,8 @@ export function buildPlatformOverview(
 
   for (const r of rows) {
     if (r.platform_status === "suspended") suspended += 1;
+    else if (r.platform_status === "pending") pending += 1;
+    else if (r.platform_status === "rejected") rejected += 1;
     else active += 1;
     students += r.student_count;
     teachers += r.teacher_count;
@@ -352,6 +443,8 @@ export function buildPlatformOverview(
       madrasas: rows.length,
       active_madrasas: active,
       suspended_madrasas: suspended,
+      pending_madrasas: pending,
+      rejected_madrasas: rejected,
       students,
       teachers,
       classes,
@@ -364,6 +457,7 @@ export function buildPlatformOverview(
       platform_status: r.platform_status,
       student_count: r.student_count,
       teacher_count: r.teacher_count,
+      applicant: r.applicant || null,
     })),
   };
 }

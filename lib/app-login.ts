@@ -2,8 +2,7 @@ import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "./supabase/admin";
 import { loadServerPermissions } from "./permissions-server";
 import { registerUserSession, type SessionChannel } from "./session-manager";
-import { SUSPENDED_ACCOUNT_MESSAGE_BN } from "./platform-admin";
-import { isMadrasaSuspendedById } from "./platform-admin-server";
+import { checkMadrasaPlatformAccess } from "./platform-admin-server";
 
 /** Call at password-grant issuance only. Refresh never creates or extends an app session. */
 export async function completeAppLogin(
@@ -18,12 +17,6 @@ export async function completeAppLogin(
     status: 403,
     code: "ACCOUNT_INACTIVE",
     message: "সক্রিয় অ্যাকাউন্ট সংযুক্ত নেই। প্রশাসনের সাথে যোগাযোগ করুন।",
-  } as const;
-  const suspended = {
-    ok: false,
-    status: 403,
-    code: "MADRASA_SUSPENDED",
-    message: SUSPENDED_ACCOUNT_MESSAGE_BN,
   } as const;
   const unavailable = {
     ok: false,
@@ -44,13 +37,18 @@ export async function completeAppLogin(
       : null;
     if (row?.madrasa_id && !perms) throw new Error("Permissions unavailable");
     if (perms?.status === "ACTIVE") {
-      // Platform admins are never blocked by their own tenant's suspension.
+      // Platform admins are never blocked by their own tenant's platform status.
       const isPlatformAdmin = (row as any)?.is_platform_admin === true;
       if (!isPlatformAdmin && row?.madrasa_id) {
-        const tenantSuspended = await isMadrasaSuspendedById(row.madrasa_id, db);
-        if (tenantSuspended) {
+        const access = await checkMadrasaPlatformAccess(row.madrasa_id, db);
+        if (!access.allowed) {
           await client.auth.signOut({ scope: "local" });
-          return suspended;
+          return {
+            ok: false,
+            status: 403,
+            code: access.code || "MADRASA_SUSPENDED",
+            message: access.message || "এই প্রতিষ্ঠানের অ্যাকাউন্ট সক্রিয় নয়।",
+          } as const;
         }
       }
       await registerUserSession({

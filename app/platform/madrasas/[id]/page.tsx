@@ -16,6 +16,7 @@ import {
   Shield,
 } from "lucide-react";
 import { getPlatformMadrasaDetail } from "@/lib/platform-admin-server";
+import { PLATFORM_STATUS_LABEL_BN } from "@/lib/platform-admin";
 import PlatformStatusToggle from "./PlatformStatusToggle";
 
 function formatDateBn(iso: string | null): string {
@@ -45,7 +46,16 @@ export default async function PlatformMadrasaDetailPage({
 
   const { madrasa, counts, admins, branches, website, backup, schemaReady } =
     detail;
-  const isSuspended = madrasa.platform_status === "suspended";
+  const isNonActive = madrasa.platform_status !== "active";
+  const statusBadgeClass =
+    madrasa.platform_status === "pending"
+      ? "rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800"
+      : madrasa.platform_status === "rejected"
+        ? "rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-semibold text-slate-700"
+        : madrasa.platform_status === "suspended"
+          ? "rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800"
+          : "rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800";
+  const applicant = admins[0] || null;
 
   return (
     <div className="space-y-6">
@@ -65,8 +75,9 @@ export default async function PlatformMadrasaDetailPage({
           <div>
             <p className="font-semibold">সেটআপ বাকি আছে</p>
             <p className="mt-0.5 text-amber-900">
-              স্থগিত/সক্রিয় ফিচার ব্যবহার করতে প্রথমে Supabase SQL Editor-এ{" "}
-              <code>supabase_round12_platform_admin_migration.sql</code> রান
+              স্থগিত/অনুমোদন ফিচার ব্যবহার করতে প্রথমে Supabase SQL Editor-এ{" "}
+              <code>supabase_round12_platform_admin_migration.sql</code> ও{" "}
+              <code>supabase_round13_platform_approval_migration.sql</code> রান
               করুন।
             </p>
           </div>
@@ -93,19 +104,20 @@ export default async function PlatformMadrasaDetailPage({
                 <h1 className="text-xl font-bold text-slate-900">
                   {madrasa.name}
                 </h1>
-                <span
-                  className={
-                    isSuspended
-                      ? "rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800"
-                      : "rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800"
-                  }
-                >
-                  {isSuspended ? "স্থগিত" : "সক্রিয়"}
+                <span className={statusBadgeClass}>
+                  {PLATFORM_STATUS_LABEL_BN[madrasa.platform_status]}
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-500">
                 নিবন্ধনের তারিখ: {formatDateBn(madrasa.created_at)}
               </p>
+              {(madrasa.platform_status === "pending" ||
+                madrasa.platform_status === "rejected") &&
+                applicant && (
+                  <p className="mt-1 text-xs font-medium text-amber-900">
+                    আবেদনকারী অ্যাডমিন: {applicant.full_name} ({applicant.email})
+                  </p>
+                )}
               <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-600">
                 {madrasa.address && (
                   <span className="inline-flex items-center gap-1">
@@ -184,7 +196,7 @@ export default async function PlatformMadrasaDetailPage({
             <p>
               স্লাগ:{" "}
               {website.slug ? (
-                website.enabled && !isSuspended ? (
+                website.enabled && !isNonActive ? (
                   <Link
                     href={`/s/${website.slug}`}
                     target="_blank"
@@ -197,7 +209,9 @@ export default async function PlatformMadrasaDetailPage({
                 ) : (
                   <span className="font-mono text-xs text-slate-600">
                     /s/{website.slug}
-                    {isSuspended ? " (স্থগিত থাকায় ৪0৪)" : ""}
+                    {isNonActive
+                      ? ` (${PLATFORM_STATUS_LABEL_BN[madrasa.platform_status]} থাকায় ৪০৪)`
+                      : ""}
                   </span>
                 )
               ) : (

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import {
+  createMadrasaFromPlatform,
   requirePlatformAdmin,
   setMadrasaPlatformStatus,
 } from "@/lib/platform-admin-server";
@@ -15,8 +16,19 @@ export interface TogglePlatformStatusActionResult {
   error?: string;
 }
 
+export interface CreatePlatformMadrasaActionResult {
+  success: boolean;
+  status?: number;
+  madrasaId?: string;
+  madrasaName?: string;
+  prefix?: string;
+  adminName?: string;
+  adminEmail?: string;
+  error?: string;
+}
+
 /**
- * Platform-level action to suspend or re-activate a madrasa.
+ * Platform-level action to approve, reject, suspend, or re-activate a madrasa.
  * Strictly gated by `users.is_platform_admin === true`.
  * Non-platform users (including any madrasa's `super_admin`) receive a neutral 404.
  *
@@ -59,5 +71,54 @@ export async function toggleMadrasaPlatformStatusAction(input: {
     success: true,
     previousStatus: res.previousStatus,
     nextStatus: res.nextStatus,
+  };
+}
+
+/**
+ * Platform-level action to create a new madrasa directly (active immediately)
+ * with its initial `super_admin` user and password.
+ * Strictly gated by `users.is_platform_admin === true`; non-platform users get 404.
+ */
+export async function createMadrasaFromPlatformAction(input: {
+  madrasaName: string;
+  contactEmail: string;
+  adminName: string;
+  adminEmail: string;
+  adminPassword: string;
+  prefix?: string;
+}): Promise<CreatePlatformMadrasaActionResult> {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return { success: false, status: 404, error: "Not found" };
+  }
+
+  const res = await createMadrasaFromPlatform({
+    actor: auth.actor,
+    madrasaName: input.madrasaName,
+    contactEmail: input.contactEmail,
+    adminName: input.adminName,
+    adminEmail: input.adminEmail,
+    adminPassword: input.adminPassword,
+    rawPrefix: input.prefix,
+  });
+
+  if (!res.ok || !res.madrasaId) {
+    return {
+      success: false,
+      status: 400,
+      error: res.error || "মাদরাসা তৈরি করা যায়নি।",
+    };
+  }
+
+  revalidatePath("/platform");
+  revalidatePath("/platform/madrasas");
+
+  return {
+    success: true,
+    madrasaId: res.madrasaId,
+    madrasaName: res.madrasaName,
+    prefix: res.prefix,
+    adminName: res.adminName,
+    adminEmail: res.adminEmail,
   };
 }

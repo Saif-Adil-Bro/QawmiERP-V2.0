@@ -4,7 +4,9 @@ import { logAuditEvent, type AuditEventInput } from "@/lib/audit-log";
 import {
   buildPlatformMadrasaRows,
   buildPlatformOverview,
-  isMadrasaSuspended,
+  getPlatformAccessBlockCode,
+  getPlatformAccessBlockMessage,
+  isPlatformCheckConstraintError,
   isPlatformSchemaMissingError,
   normalizePlatformStatus,
   parseBackupSummary,
@@ -105,16 +107,26 @@ export async function isUserPlatformAdmin(
   }
 }
 
+export interface MadrasaPlatformAccessResult {
+  allowed: boolean;
+  status: PlatformMadrasaStatus;
+  message: string | null;
+  code: "MADRASA_SUSPENDED" | "MADRASA_PENDING" | "MADRASA_REJECTED" | null;
+}
+
 /**
- * Pre-migration-safe check for whether a madrasa is currently suspended.
- * If the `platform_status` column has not been migrated yet, returns `false`
- * so existing tenant logins, dashboards, and public websites continue working.
+ * Single shared platform-access resolver used by login, web/mobile session guards,
+ * action authorization, and public websites.
+ * Allowed ONLY when `madrasas.platform_status === 'active'`.
+ * Pre-migration safe: if `platform_status` column is missing, returns `allowed: true` ('active').
  */
-export async function isMadrasaSuspendedById(
+export async function checkMadrasaPlatformAccess(
   madrasaId: string | null | undefined,
   dbClient?: any
-): Promise<boolean> {
-  if (!madrasaId) return false;
+): Promise<MadrasaPlatformAccessResult> {
+  if (!madrasaId) {
+    return { allowed: true, status: "active", message: null, code: null };
+  }
   try {
     const db = dbClient || (await createAdminClient());
     const { data, error } = await db
@@ -124,13 +136,37 @@ export async function isMadrasaSuspendedById(
       .maybeSingle();
 
     if (error) {
-      if (isPlatformSchemaMissingError(error)) return false;
-      return false;
+      if (isPlatformSchemaMissingError(error)) {
+        return { allowed: true, status: "active", message: null, code: null };
+      }
+      return { allowed: true, status: "active", message: null, code: null };
     }
-    return isMadrasaSuspended((data as any)?.platform_status);
+
+    const status = normalizePlatformStatus((data as any)?.platform_status);
+    if (status === "active") {
+      return { allowed: true, status: "active", message: null, code: null };
+    }
+
+    return {
+      allowed: false,
+      status,
+      message: getPlatformAccessBlockMessage(status),
+      code: getPlatformAccessBlockCode(status),
+    };
   } catch {
-    return false;
+    return { allowed: true, status: "active", message: null, code: null };
   }
+}
+
+/**
+ * Pre-migration-safe check for whether a madrasa is currently suspended.
+ */
+export async function isMadrasaSuspendedById(
+  madrasaId: string | null | undefined,
+  dbClient?: any
+): Promise<boolean> {
+  const access = await checkMadrasaPlatformAccess(madrasaId, dbClient);
+  return access.status === "suspended";
 }
 
 async function safeSelectRows<T = any>(
@@ -147,7 +183,8 @@ async function safeSelectRows<T = any>(
 
 export async function getPlatformMadrasasList(
   search?: string,
-  dbClient?: any
+  dbClient?: any,
+  statusFilter?: PlatformMadrasaStatus | "all"
 ): Promise<{ schemaReady: boolean; rows: PlatformMadrasaRow[] }> {
   const db = dbClient || (await createAdminClient());
 
@@ -179,7 +216,7 @@ export async function getPlatformMadrasasList(
     madrasas = Array.isArray(firstTry.data) ? firstTry.data : [];
   }
 
-  const [students, teachers, classes, branches, websiteSettings, backupSettings] =
+  const [students, teachers, classes, branches, websiteSettings, backupSettings, adminUsers] =
     await Promise.all([
       safeSelectRows(() => db.from("students").select("madrasa_id")),
       safeSelectRows(() => db.from("teachers").select("madrasa_id")),
@@ -201,6 +238,12 @@ export async function getPlatformMadrasasList(
           .eq("setting_key", "scheduled_backup_status")
           .order("updated_at", { ascending: false })
       ),
+      safeSelectRows(() =>
+        db
+          .from("users")
+          .select("id, madrasa_id, full_name, email, role, created_at")
+          .order("created_at", { ascending: true })
+      ),
     ]);
 
   const rows = buildPlatformMadrasaRows({
@@ -211,7 +254,9 @@ export async function getPlatformMadrasasList(
     branches,
     websiteSettings,
     backupSettings,
+    adminUsers,
     search,
+    statusFilter,
   });
 
   return { schemaReady, rows };
@@ -401,8 +446,14 @@ export interface SetPlatformStatusResult {
 }
 
 /**
- * Updates `madrasas.platform_status` ('active' <-> 'suspended') and records an
- * immutable entry in `system_audit_logs` naming the platform admin actor.
+ * Updates `madrasas.platform_status` across supported platform lifecycle
+ * transitions and records an immutable entry in `system_audit_logs` naming the
+ * platform admin actor:
+ *   - pending -> active   (PLATFORM_MADRASA_APPROVED)
+ *   - rejected -> active  (PLATFORM_MADRASA_APPROVED)
+ *   - pending -> rejected (PLATFORM_MADRASA_REJECTED)
+ *   - active -> suspended (PLATFORM_MADRASA_SUSPENDED)
+ *   - suspended -> active (PLATFORM_MADRASA_ACTIVATED)
  */
 export async function setMadrasaPlatformStatus(
   params: {
@@ -418,7 +469,11 @@ export async function setMadrasaPlatformStatus(
   if (!madrasaId) {
     return { ok: false, error: "মাদরাসা আইডি সঠিক নয়।" };
   }
-  if (nextStatus !== "active" && nextStatus !== "suspended") {
+  if (
+    nextStatus !== "active" &&
+    nextStatus !== "suspended" &&
+    nextStatus !== "rejected"
+  ) {
     return { ok: false, error: "অবৈধ স্ট্যাটাস।" };
   }
 
@@ -448,6 +503,19 @@ export async function setMadrasaPlatformStatus(
   const previousStatus = normalizePlatformStatus((current as any).platform_status);
   const madrasaName = String((current as any).name || madrasaId).trim();
 
+  if (nextStatus === "rejected" && previousStatus !== "pending") {
+    return {
+      ok: false,
+      error: "শুধুমাত্র অপেক্ষমাণ নিবন্ধন প্রত্যাখ্যান করা যাবে।",
+    };
+  }
+  if (nextStatus === "suspended" && previousStatus !== "active") {
+    return {
+      ok: false,
+      error: "শুধুমাত্র সক্রিয় মাদরাসা স্থগিত করা যাবে।",
+    };
+  }
+
   const { error: updateError } = await db
     .from("madrasas")
     .update({ platform_status: nextStatus })
@@ -462,14 +530,42 @@ export async function setMadrasaPlatformStatus(
           "ডাটাবেস সেটআপ বাকি আছে। প্রথমে supabase_round12_platform_admin_migration.sql রান করুন।",
       };
     }
+    if (isPlatformCheckConstraintError(updateError)) {
+      return {
+        ok: false,
+        schemaMissing: true,
+        error:
+          "সেটআপ বাকি আছে। প্রথমে Supabase SQL Editor-এ supabase_round13_platform_approval_migration.sql রান করুন।",
+      };
+    }
     return { ok: false, error: "মাদরাসার স্ট্যাটাস আপডেট করা যায়নি।" };
   }
 
   const cleanReason = String(reason || "").trim().slice(0, 300) || null;
-  const action =
-    nextStatus === "suspended"
-      ? "PLATFORM_MADRASA_SUSPENDED"
-      : "PLATFORM_MADRASA_ACTIVATED";
+  let action: string;
+  let summary: string;
+  let severity: "INFO" | "WARNING" | "CRITICAL" = "WARNING";
+
+  if (nextStatus === "rejected") {
+    action = "PLATFORM_MADRASA_REJECTED";
+    summary = `প্ল্যাটফর্ম অ্যাডমিন (${actor.email}) "${madrasaName}" এর নিবন্ধন প্রত্যাখ্যান করেছেন (${previousStatus} → ${nextStatus})।`;
+    severity = "WARNING";
+  } else if (
+    nextStatus === "active" &&
+    (previousStatus === "pending" || previousStatus === "rejected")
+  ) {
+    action = "PLATFORM_MADRASA_APPROVED";
+    summary = `প্ল্যাটফর্ম অ্যাডমিন (${actor.email}) "${madrasaName}" এর নিবন্ধন অনুমোদন করেছেন (${previousStatus} → ${nextStatus})।`;
+    severity = "INFO";
+  } else if (nextStatus === "suspended") {
+    action = "PLATFORM_MADRASA_SUSPENDED";
+    summary = `প্ল্যাটফর্ম অ্যাডমিন (${actor.email}) "${madrasaName}" স্থগিত করেছেন (${previousStatus} → ${nextStatus})।`;
+    severity = "CRITICAL";
+  } else {
+    action = "PLATFORM_MADRASA_ACTIVATED";
+    summary = `প্ল্যাটফর্ম অ্যাডমিন (${actor.email}) "${madrasaName}" পুনরায় সক্রিয় করেছেন (${previousStatus} → ${nextStatus})।`;
+    severity = "WARNING";
+  }
 
   await auditWriter({
     madrasaId,
@@ -482,10 +578,7 @@ export async function setMadrasaPlatformStatus(
     entityType: "madrasa",
     entityId: madrasaId,
     entityLabel: madrasaName,
-    summary:
-      nextStatus === "suspended"
-        ? `প্ল্যাটফর্ম অ্যাডমিন (${actor.email}) "${madrasaName}" স্থগিত করেছেন (${previousStatus} → ${nextStatus})।`
-        : `প্ল্যাটফর্ম অ্যাডমিন (${actor.email}) "${madrasaName}" পুনরায় সক্রিয় করেছেন (${previousStatus} → ${nextStatus})।`,
+    summary,
     oldValue: { platform_status: previousStatus },
     newValue: { platform_status: nextStatus },
     metadata: {
@@ -496,7 +589,7 @@ export async function setMadrasaPlatformStatus(
       platform_admin_email: actor.email,
       changed_at: new Date().toISOString(),
     },
-    severity: nextStatus === "suspended" ? "CRITICAL" : "WARNING",
+    severity,
   });
 
   // Read website slug so caller can revalidate `/s/<slug>`
@@ -508,6 +601,8 @@ export async function setMadrasaPlatformStatus(
       .eq("madrasa_id", madrasaId)
       .eq("namespace", "website")
       .eq("setting_key", "public_website_config")
+      .order("updated_at", { ascending: false })
+      .limit(1)
       .maybeSingle();
     websiteSlug = parseWebsiteSummary(ws?.setting_value).slug;
   } catch {
@@ -519,5 +614,102 @@ export async function setMadrasaPlatformStatus(
     previousStatus,
     nextStatus,
     websiteSlug,
+  };
+}
+
+export interface CreatePlatformMadrasaResult {
+  ok: boolean;
+  madrasaId?: string;
+  madrasaName?: string;
+  prefix?: string;
+  adminName?: string;
+  adminEmail?: string;
+  error?: string;
+}
+
+/**
+ * Platform-admin direct madrasa creation.
+ * Reuses the shared `provisionMadrasaTenant` helper with `initialStatus: 'active'`
+ * and writes a `PLATFORM_MADRASA_CREATED` audit entry naming the platform admin
+ * and the new madrasa (NEVER the password).
+ */
+export async function createMadrasaFromPlatform(
+  params: {
+    actor: PlatformAdminActor;
+    madrasaName: string;
+    contactEmail: string;
+    adminName: string;
+    adminEmail: string;
+    adminPassword: string;
+    rawPrefix?: string;
+  },
+  deps?: {
+    dbClient?: any;
+    existingPrefixes?: string[];
+    auditWriter?: (input: AuditEventInput) => Promise<unknown>;
+  }
+): Promise<CreatePlatformMadrasaResult> {
+  const { provisionMadrasaTenant } = await import("@/lib/madrasa-provisioning");
+  const res = await provisionMadrasaTenant(
+    {
+      madrasaName: params.madrasaName,
+      contactEmail: params.contactEmail,
+      adminName: params.adminName,
+      adminEmail: params.adminEmail,
+      adminPassword: params.adminPassword,
+      rawPrefix: params.rawPrefix,
+      initialStatus: "active",
+    },
+    {
+      dbClient: deps?.dbClient,
+      existingPrefixes: deps?.existingPrefixes,
+    }
+  );
+
+  if (!res.ok || !res.madrasaId) {
+    return {
+      ok: false,
+      error: res.error || "মাদরাসা তৈরি করা যায়নি।",
+    };
+  }
+
+  const auditWriter = deps?.auditWriter || logAuditEvent;
+  await auditWriter({
+    madrasaId: res.madrasaId,
+    actorId: params.actor.userId,
+    actorName: params.actor.fullName,
+    actorEmail: params.actor.email,
+    actorRole: "platform_admin",
+    module: "platform",
+    action: "PLATFORM_MADRASA_CREATED",
+    entityType: "madrasa",
+    entityId: res.madrasaId,
+    entityLabel: res.madrasaName || params.madrasaName,
+    summary: `প্ল্যাটফর্ম অ্যাডমিন (${params.actor.email}) নতুন মাদরাসা "${res.madrasaName}" তৈরি করেছেন (অ্যাডমিন: ${res.adminEmail})।`,
+    newValue: {
+      madrasa_id: res.madrasaId,
+      madrasa_name: res.madrasaName,
+      prefix: res.prefix,
+      admin_email: res.adminEmail,
+      admin_name: res.adminName,
+      platform_status: "active",
+    },
+    metadata: {
+      platform_admin_id: params.actor.userId,
+      platform_admin_email: params.actor.email,
+      admin_email: res.adminEmail,
+      prefix: res.prefix,
+      created_at: new Date().toISOString(),
+    },
+    severity: "INFO",
+  });
+
+  return {
+    ok: true,
+    madrasaId: res.madrasaId,
+    madrasaName: res.madrasaName,
+    prefix: res.prefix,
+    adminName: res.adminName,
+    adminEmail: res.adminEmail,
   };
 }

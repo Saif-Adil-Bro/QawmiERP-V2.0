@@ -407,6 +407,8 @@ describe("FOLLOWUP24 — Platform Admin Panel", () => {
         madrasas: 3,
         active_madrasas: 2,
         suspended_madrasas: 1,
+        pending_madrasas: 0,
+        rejected_madrasas: 0,
         students: 5,
         teachers: 3,
         classes: 3,

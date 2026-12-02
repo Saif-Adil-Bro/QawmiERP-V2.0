@@ -14,113 +14,39 @@ import {
 import { getAllMadrasasWithPrefixes } from "@/lib/madrasa-prefix-server";
 import { logAuditEvent } from "@/lib/audit-log";
 
+import { provisionMadrasaTenant } from "@/lib/madrasa-provisioning";
+import { REGISTRATION_PENDING_NOTICE_BN } from "@/lib/platform-admin";
+
 export async function registerMadrasa(formData: FormData) {
-  const madrasaName = formData.get("madrasaName") as string;
-  const contactEmail = formData.get("contactEmail") as string;
-  const adminName = formData.get("adminName") as string;
-  const adminEmail = formData.get("adminEmail") as string;
-  const adminPassword = formData.get("adminPassword") as string;
+  const madrasaName = (formData.get("madrasaName") as string) || "";
+  const contactEmail = (formData.get("contactEmail") as string) || "";
+  const adminName = (formData.get("adminName") as string) || "";
+  const adminEmail = (formData.get("adminEmail") as string) || "";
+  const adminPassword = (formData.get("adminPassword") as string) || "";
   const rawPrefix = (formData.get("prefix") as string)?.trim().toUpperCase() || "";
 
-  if (!madrasaName || !contactEmail || !adminName || !adminEmail || !adminPassword) {
-    return { error: "সকল প্রয়োজনীয় তথ্য পূরণ করুন।" };
-  }
-
-  const supabase = await createAdminClient();
-
-  // Determine & validate unique prefix
-  const allMadrasas = await getAllMadrasasWithPrefixes();
-  const existingPrefixes = allMadrasas.map((m) => m.prefix.toUpperCase());
-
-  let finalPrefix = rawPrefix.replace(/[^A-Z0-9]/g, "").slice(0, 4);
-  if (!finalPrefix) {
-    finalPrefix = generateSuggestedPrefix(madrasaName, existingPrefixes);
-  } else if (existingPrefixes.includes(finalPrefix)) {
-    finalPrefix = findUniquePrefix(finalPrefix, existingPrefixes);
-  }
-
-  const initialMetadata = {
-    prefix: finalPrefix,
-    short_code: finalPrefix,
-  };
-
-  // 1. Create the Madrasa record (Tenant)
-  //
-  // ⛔ MD-1/HI-6 ফিক্স: আগে মাদ্রাসার prefix/শর্ট-কোড JSON আকারে `registration_no`
-  // কলামে ঢোকানো হতো — অথচ ওই কলামটিই মাদ্রাসার আসল নিবন্ধন নম্বরের জন্য। ফলে
-  // ইউজার স্ট্যাটাস/সেশন/রোল সংক্রান্ত পূর্ণ JSON ব্লব আসল নম্বরটিকে চাপা দিত।
-  // এখন ডেডিকেটেড `metadata` কলাম ব্যবহার হয়; পুরোনো স্কিমার জন্য ফলব্যাক রাখা হয়েছে
-  // (কিন্তু ফলব্যাকেও reg_no সংরক্ষিত থাকে, তাই আসল নম্বর হারায় না)।
-  let { data: madrasaData, error: madrasaError } = await supabase
-    .from("madrasas")
-    .insert({
-      name: madrasaName,
-      contact_email: contactEmail,
-      subscription_plan: "free",
-      metadata: initialMetadata,
-    })
-    .select("id")
-    .single();
-
-  if (madrasaError && /column|schema cache|does not exist/i.test(madrasaError.message || "")) {
-    // পুরোনো ডেটাবেজ: metadata কলাম নেই — registration_no-তে JSON ফরম্যাটেই (আগের আচরণ)
-    const retry = await supabase
-      .from("madrasas")
-      .insert({
-        name: madrasaName,
-        contact_email: contactEmail,
-        subscription_plan: "free",
-        registration_no: JSON.stringify(initialMetadata),
-      })
-      .select("id")
-      .single();
-    madrasaData = retry.data;
-    madrasaError = retry.error;
-  }
-
-  if (madrasaError || !madrasaData) {
-    return { error: madrasaError?.message || "মাদরাসা তৈরিতে সমস্যা হয়েছে।" };
-  }
-
-  const madrasaId = madrasaData.id;
-
-  // 2. Create the Admin User in Supabase Auth
-  const { data: authData, error: authError } = await supabase.auth.admin.createUser({
-    email: adminEmail,
-    password: adminPassword,
-    email_confirm: true,
+  const res = await provisionMadrasaTenant({
+    madrasaName,
+    contactEmail,
+    adminName,
+    adminEmail,
+    adminPassword,
+    rawPrefix,
+    initialStatus: "pending",
   });
 
-  if (authError || !authData.user) {
-    // Rollback madrasa creation on fail
-    await supabase.from("madrasas").delete().eq("id", madrasaId);
-    return { error: authError?.message || "ব্যবহারকারী তৈরিতে সমস্যা হয়েছে।" };
+  if (!res.ok) {
+    return { error: res.error || "মাদরাসা তৈরিতে সমস্যা হয়েছে।" };
   }
 
-  const authUserId = authData.user.id;
-
-  // 3. Create the User record in public schema
-  const { error: userError } = await supabase
-    .from("users")
-    .insert({
-      id: authUserId,
-      madrasa_id: madrasaId,
-      role: "super_admin",
-      full_name: adminName,
-      email: adminEmail,
-    });
-
-  if (userError) {
-    // Rollback if failed
-    await supabase.auth.admin.deleteUser(authUserId);
-    await supabase.from("madrasas").delete().eq("id", madrasaId);
-    return { error: userError.message || "প্রোফাইল তৈরিতে সমস্যা হয়েছে।" };
-  }
-
+  const isPending = res.platformStatus === "pending";
   return {
     success: true,
-    message: `মাদরাসা সফলভাবে রেজিস্টার হয়েছে! ইউনিক প্রিফিক্স কোড: ${finalPrefix}`,
-    prefix: finalPrefix,
+    pending: isPending,
+    message: isPending
+      ? REGISTRATION_PENDING_NOTICE_BN
+      : `মাদরাসা সফলভাবে রেজিস্টার হয়েছে! ইউনিক প্রিফিক্স কোড: ${res.prefix}`,
+    prefix: res.prefix,
   };
 }
 

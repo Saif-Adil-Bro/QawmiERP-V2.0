@@ -83,6 +83,7 @@ export default function RegisterForm() {
         setError(result.error);
       } else if (result.success) {
         setMessage(result.message!);
+        setAdminPassword("");
       }
     } catch (err: any) {
       setError(err?.message || "রেজিস্ট্রেশনের সময় সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।");

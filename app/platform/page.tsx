@@ -7,10 +7,16 @@ import {
   BookOpen,
   Building2,
   CalendarPlus,
+  Clock,
   GraduationCap,
+  Plus,
   Users,
 } from "lucide-react";
 import { getPlatformOverviewData } from "@/lib/platform-admin-server";
+import {
+  PLATFORM_STATUS_LABEL_BN,
+  type PlatformMadrasaStatus,
+} from "@/lib/platform-admin";
 
 function formatDateBn(iso: string | null): string {
   if (!iso) return "—";
@@ -26,6 +32,19 @@ function formatDateBn(iso: string | null): string {
   }
 }
 
+function statusBadgeClass(status: PlatformMadrasaStatus): string {
+  if (status === "pending") {
+    return "rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800";
+  }
+  if (status === "rejected") {
+    return "rounded-full bg-slate-200 px-2.5 py-0.5 font-semibold text-slate-700";
+  }
+  if (status === "suspended") {
+    return "rounded-full bg-rose-100 px-2.5 py-0.5 font-semibold text-rose-800";
+  }
+  return "rounded-full bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-800";
+}
+
 export default async function PlatformOverviewPage() {
   const data = await getPlatformOverviewData();
   const { totals, recent_madrasas, schemaReady } = data;
@@ -38,16 +57,25 @@ export default async function PlatformOverviewPage() {
             প্ল্যাটফর্ম ওভারভিউ
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            সকল নিবন্ধিত মাদরাসার সামগ্রিক পরিসংখ্যান ও সাম্প্রতিক নিবন্ধন
+            সকল নিবন্ধিত মাদরাসার সামগ্রিক পরিসংখ্যান ও অনুমোদনের তালিকা
           </p>
         </div>
-        <Link
-          href="/platform/madrasas"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-800"
-        >
-          সকল মাদরাসা দেখুন
-          <ArrowRight className="h-4 w-4" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/platform/madrasas/new"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            নতুন মাদরাসা যোগ করুন
+          </Link>
+          <Link
+            href="/platform/madrasas"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-800"
+          >
+            সকল মাদরাসা দেখুন
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
       </div>
 
       {!schemaReady && (
@@ -58,14 +86,36 @@ export default async function PlatformOverviewPage() {
             <p className="mt-0.5 text-amber-900">
               প্ল্যাটফর্ম স্ট্যাটাস কলাম (<code>madrasas.platform_status</code>)
               এখনো মাইগ্রেট করা হয়নি। Supabase SQL Editor-এ{" "}
-              <code>supabase_round12_platform_admin_migration.sql</code> রান
+              <code>supabase_round12_platform_admin_migration.sql</code> ও{" "}
+              <code>supabase_round13_platform_approval_migration.sql</code> রান
               করুন।
             </p>
           </div>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      {totals.pending_madrasas > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-3.5 text-sm text-amber-950">
+          <div className="flex items-center gap-2.5">
+            <Clock className="h-5 w-5 shrink-0 text-amber-700" />
+            <p>
+              <span className="font-bold">
+                {totals.pending_madrasas.toLocaleString("bn-BD")}টি নতুন নিবন্ধন
+              </span>{" "}
+              অনুমোদনের অপেক্ষায় আছে।
+            </p>
+          </div>
+          <Link
+            href="/platform/madrasas?status=pending"
+            className="inline-flex items-center gap-1 rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-800"
+          >
+            অপেক্ষমাণ তালিকা দেখুন
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-xs font-medium">মোট মাদরাসা</span>
@@ -79,6 +129,22 @@ export default async function PlatformOverviewPage() {
             {totals.suspended_madrasas.toLocaleString("bn-BD")}
           </p>
         </div>
+
+        <Link
+          href="/platform/madrasas?status=pending"
+          className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 shadow-sm transition hover:border-amber-300"
+        >
+          <div className="flex items-center justify-between text-amber-800">
+            <span className="text-xs font-medium">অনুমোদনের অপেক্ষায়</span>
+            <Clock className="h-4 w-4 text-amber-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-amber-900">
+            {totals.pending_madrasas.toLocaleString("bn-BD")}
+          </p>
+          <p className="mt-1 text-xs text-amber-700">
+            প্রত্যাখ্যাত {totals.rejected_madrasas.toLocaleString("bn-BD")}
+          </p>
+        </Link>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between text-slate-500">
@@ -154,6 +220,10 @@ export default async function PlatformOverviewPage() {
                   <p className="font-medium text-slate-900">{m.name}</p>
                   <p className="text-xs text-slate-500">
                     নিবন্ধন: {formatDateBn(m.created_at)}
+                    {(m.platform_status === "pending" ||
+                      m.platform_status === "rejected") &&
+                      m.applicant &&
+                      ` · আবেদনকারী: ${m.applicant.full_name} (${m.applicant.email})`}
                   </p>
                 </div>
                 <div className="flex items-center gap-4 text-xs text-slate-600">
@@ -163,14 +233,8 @@ export default async function PlatformOverviewPage() {
                   <span>
                     শিক্ষক: {m.teacher_count.toLocaleString("bn-BD")}
                   </span>
-                  <span
-                    className={
-                      m.platform_status === "suspended"
-                        ? "rounded-full bg-rose-100 px-2.5 py-0.5 font-semibold text-rose-800"
-                        : "rounded-full bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-800"
-                    }
-                  >
-                    {m.platform_status === "suspended" ? "স্থগিত" : "সক্রিয়"}
+                  <span className={statusBadgeClass(m.platform_status)}>
+                    {PLATFORM_STATUS_LABEL_BN[m.platform_status]}
                   </span>
                 </div>
               </Link>
