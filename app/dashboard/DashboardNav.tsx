@@ -238,6 +238,16 @@ const navGroups: NavGroup[] = [
         keywords: ["routine", "schedule", "ক্লাস রুটিন", "সময়সূচি", "সময়সূচি", "বিষয়", "বিষয়"],
       },
       {
+        name: "লাইভ ক্লাস (Live Links)",
+        href: "/dashboard/academic/routine/live",
+        icon: CalendarDays,
+        permission: "routine.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "teacher", "admin", "education_secretary"],
+        badge: "লাইভ",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["live", "online class", "zoom", "meet", "youtube", "লাইভ ক্লাস", "অনলাইন ক্লাস"],
+      },
+      {
         name: "দৈনিক পড়া ও অ্যাসাইনমেন্ট (Assignments)",
         href: "/dashboard/assignments",
         icon: FileText,

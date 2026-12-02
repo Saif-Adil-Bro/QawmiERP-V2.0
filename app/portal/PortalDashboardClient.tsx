@@ -19,11 +19,18 @@ import {
   TrendingUp,
   Star,
   Trophy,
+  Video,
+  ExternalLink,
 } from "lucide-react";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
 import { useOfflinePortalSnapshot } from "@/hooks/useOfflinePortalData";
 import LiveRoutineCarousel from "@/components/routine/LiveRoutineCarousel";
-import type { HolidayRangeLike } from "@/lib/routine-helper";
+import { formatBanglaTime, type HolidayRangeLike } from "@/lib/routine-helper";
+import {
+  LIVE_PROVIDER_LABELS,
+  getLiveSessionWindow,
+  type LiveSessionRecord,
+} from "@/lib/live-sessions";
 import { toBanglaOrdinal } from "@/lib/exam-grading";
 
 export interface DashboardLatestExamInfo {
@@ -58,6 +65,7 @@ interface PortalDashboardClientProps {
   childAssignments: any[];
   routines: any[];
   holidays: HolidayRangeLike[];
+  liveSessions?: LiveSessionRecord[];
   todayDateStr: string;
 }
 
@@ -102,6 +110,7 @@ export default function PortalDashboardClient({
   childAssignments,
   routines,
   holidays,
+  liveSessions = [],
   todayDateStr,
 }: PortalDashboardClientProps) {
   const offlineSnapshot = useOfflinePortalSnapshot();
@@ -264,6 +273,83 @@ export default function PortalDashboardClient({
           </Link>
         </div>
       </div>
+
+      {/* External Live Class Links for this student's jamaat (FOLLOWUP49) */}
+      {mounted && liveSessions.length > 0 && (() => {
+        const now = new Date();
+        const liveNow = liveSessions.filter(
+          (s) => s.is_active !== false && getLiveSessionWindow(s, now) === "LIVE"
+        );
+        const upcoming = liveSessions
+          .filter(
+            (s) => s.is_active !== false && getLiveSessionWindow(s, now) === "UPCOMING"
+          )
+          .sort((a, b) =>
+            `${a.date} ${a.start_time}`.localeCompare(`${b.date} ${b.start_time}`)
+          );
+        if (liveNow.length === 0 && upcoming.length === 0) return null;
+        return (
+          <div className="space-y-2.5">
+            {liveNow.map((s) => (
+              <div
+                key={s.id}
+                className="rounded-2xl bg-gradient-to-r from-emerald-950 via-teal-900 to-emerald-950 text-white p-4 border-2 border-emerald-400/80 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-black">
+                      <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                      <span>লাইভ চলছে</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 text-emerald-100 text-[11px] font-bold">
+                      <Video className="w-3 h-3" />
+                      <span>{LIVE_PROVIDER_LABELS[s.provider]}</span>
+                    </span>
+                  </div>
+                  <p className="text-base font-black leading-snug">{s.title}</p>
+                  <p className="text-xs text-emerald-100/90">
+                    উস্তাদ: {s.teacher_name} • {formatBanglaTime(s.start_time)} –{" "}
+                    {formatBanglaTime(s.end_time)}
+                  </p>
+                </div>
+                <a
+                  href={s.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-emerald-950 text-sm font-black shadow-md transition shrink-0"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>ক্লাসে যোগ দিন</span>
+                </a>
+              </div>
+            ))}
+            {upcoming.length > 0 && (
+              <div className="rounded-2xl bg-indigo-50/80 border border-indigo-200 p-3.5 space-y-2">
+                <p className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>আসন্ন অনলাইন লাইভ ক্লাস ({toBanglaNumber(upcoming.length)}টি)</span>
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {upcoming.slice(0, 2).map((s) => (
+                    <div
+                      key={s.id}
+                      className="bg-white rounded-xl border border-indigo-100 px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">{s.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {s.date} • {formatBanglaTime(s.start_time)} –{" "}
+                          {formatBanglaTime(s.end_time)} • {LIVE_PROVIDER_LABELS[s.provider]}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Live & Upcoming Class Routine Carousel */}
       <LiveRoutineCarousel

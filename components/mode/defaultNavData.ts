@@ -170,6 +170,17 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["routine", "schedule", "ক্লাস রুটিন", "সময়সূচি"],
       },
       {
+        id: "routine_live",
+        name: "লাইভ ক্লাস (Live Links)",
+        href: "/dashboard/academic/routine/live",
+        iconName: "CalendarDays",
+        permission: "routine.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "teacher", "admin", "education_secretary"],
+        badge: "লাইভ",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["live", "online class", "zoom", "meet", "youtube", "লাইভ ক্লাস", "অনলাইন ক্লাস"],
+      },
+      {
         id: "assignments",
         name: "দৈনিক পড়া ও অ্যাসাইনমেন্ট (Assignments)",
         href: "/dashboard/assignments",

@@ -4,6 +4,10 @@ import {studentLedger} from '@/lib/portal/ledger';
 import {portalExams,studentExam} from '@/lib/portal/exams';
 import {toDhakaDateString} from '@/lib/date-utils';
 import {getPortalStudentData} from '@/lib/portal-data';
+import {
+  filterLiveSessionsForJamaat,
+  normalizeLiveSessions,
+} from '@/lib/live-sessions';
 import {AlertCircle} from 'lucide-react';
 import PortalDashboardClient, {
   type DashboardLatestExamInfo,
@@ -44,6 +48,10 @@ export default async function PortalOverview(props: {
   ]);
   const activeHolidays = portalHolidays(meta.academic_holidays,child.classes ? [child.classes] : []);
   const childAssignments = studentHomework(meta.assignments,child);
+  const liveSessions = filterLiveSessionsForJamaat(
+    normalizeLiveSessions(meta.live_sessions),
+    child.class_id || (Array.isArray(child.classes) ? child.classes[0]?.id : child.classes?.id)
+  );
   const exam = exams.find(e=>e.is_published);
   let latestExam:DashboardLatestExamInfo|null = null;
   if (exam) {
@@ -66,6 +74,7 @@ export default async function PortalOverview(props: {
       childAssignments={childAssignments || []}
       routines={parsedRoutines}
       holidays={activeHolidays}
+      liveSessions={liveSessions}
       todayDateStr={toDhakaDateString()}
     />
   );

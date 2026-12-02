@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   Sun,
   CalendarOff,
+  ExternalLink,
+  Video,
 } from "lucide-react";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import {
@@ -17,10 +19,16 @@ import {
   formatBanglaTime,
   type HolidayRangeLike,
 } from "@/lib/routine-helper";
+import {
+  LIVE_PROVIDER_LABELS,
+  getLiveSessionWindow,
+  type LiveSessionRecord,
+} from "@/lib/live-sessions";
 
 interface CurrentClassLiveBannerProps {
   routines: any[];
   holidays?: HolidayRangeLike[];
+  liveSessions?: LiveSessionRecord[];
   isTeacherView?: boolean;
   teacherName?: string;
   showFullTimeline?: boolean;
@@ -29,6 +37,7 @@ interface CurrentClassLiveBannerProps {
 export default function CurrentClassLiveBanner({
   routines = [],
   holidays = [],
+  liveSessions = [],
   isTeacherView = false,
 }: CurrentClassLiveBannerProps) {
   // Hydration-safe: initialize client clock strictly inside useEffect
@@ -65,8 +74,94 @@ export default function CurrentClassLiveBanner({
     offDayTitle,
   } = liveStatus;
 
+  const activeExternalSessions = (liveSessions || []).filter((s) => s.is_active !== false);
+  const externalLiveNow = activeExternalSessions.filter(
+    (s) => getLiveSessionWindow(s, now) === "LIVE"
+  );
+  const externalUpcoming = activeExternalSessions
+    .filter((s) => getLiveSessionWindow(s, now) === "UPCOMING")
+    .sort((a, b) =>
+      `${a.date} ${a.start_time}`.localeCompare(`${b.date} ${b.start_time}`)
+    );
+
   return (
     <div className="space-y-3">
+      {/* 0. ADDITIVE EXTERNAL LIVE CLASS SESSIONS (FOLLOWUP49) */}
+      {externalLiveNow.map((session) => (
+        <div
+          key={session.id}
+          className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-950 via-teal-900 to-emerald-950 text-white p-4 sm:p-5 border-2 border-emerald-400/80 shadow-lg shadow-emerald-950/20"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-black">
+                  <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                  <span>লাইভ চলছে</span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 text-emerald-100 text-[11px] font-bold">
+                  <Video className="w-3 h-3" />
+                  <span>{LIVE_PROVIDER_LABELS[session.provider] || "অনলাইন ক্লাস"}</span>
+                </span>
+                <span className="text-[11px] text-emerald-200 font-semibold">
+                  {session.jamaat_name}
+                </span>
+              </div>
+              <p className="text-base sm:text-lg font-black leading-snug">
+                {session.title}
+              </p>
+              <p className="text-xs text-emerald-100/90">
+                উস্তাদ: {session.teacher_name}
+                {session.subject ? ` • বিষয়: ${session.subject}` : ""} • সময়:{" "}
+                {formatBanglaTime(session.start_time)} – {formatBanglaTime(session.end_time)}
+              </p>
+            </div>
+            <a
+              href={session.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-emerald-950 text-sm font-black shadow-md transition shrink-0"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>ক্লাসে যোগ দিন</span>
+            </a>
+          </div>
+        </div>
+      ))}
+
+      {externalUpcoming.length > 0 && (
+        <div className="rounded-2xl bg-indigo-50/80 border border-indigo-200 p-3.5 sm:p-4 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+            <Video className="w-4 h-4 text-indigo-600" />
+            <span>
+              আসন্ন অনলাইন লাইভ ক্লাস ({toBanglaNumber(externalUpcoming.length)}টি)
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {externalUpcoming.slice(0, 4).map((session) => (
+              <div
+                key={session.id}
+                className="bg-white rounded-xl border border-indigo-100 px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">
+                    {session.title}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {session.date} • {formatBanglaTime(session.start_time)} –{" "}
+                    {formatBanglaTime(session.end_time)} •{" "}
+                    {LIVE_PROVIDER_LABELS[session.provider] || "অনলাইন"}
+                  </p>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 shrink-0">
+                  আসন্ন
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 1. ACADEMIC HOLIDAY */}
       {isHoliday ? (
         <div className="rounded-2xl bg-amber-50/90 p-4 sm:p-5 border border-amber-200 shadow-2xs flex items-start sm:items-center justify-between gap-3 text-amber-950">

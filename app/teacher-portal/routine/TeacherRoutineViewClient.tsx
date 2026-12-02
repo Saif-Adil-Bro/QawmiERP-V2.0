@@ -22,6 +22,8 @@ import {
 } from "@/lib/routine-helper";
 import { useOfflinePortalSnapshot } from "@/hooks/useOfflinePortalData";
 import CurrentClassLiveBanner from "@/components/routine/CurrentClassLiveBanner";
+import TeacherLiveSessionsPanel from "@/components/routine/TeacherLiveSessionsPanel";
+import type { LiveSessionRecord } from "@/lib/live-sessions";
 
 interface TeacherRoutineViewClientProps {
   schedule: {
@@ -33,6 +35,11 @@ interface TeacherRoutineViewClientProps {
   holidays?: HolidayRangeLike[];
   teacherName: string;
   teacherDesignation: string;
+  liveSessions?: LiveSessionRecord[];
+  teacherClasses?: Array<{ id: string; name: string }>;
+  teacherUserId?: string;
+  teacherId?: string | null;
+  todayDate?: string;
 }
 
 const DAY_TABS = [
@@ -50,6 +57,11 @@ export default function TeacherRoutineViewClient({
   holidays = [],
   teacherName,
   teacherDesignation,
+  liveSessions = [],
+  teacherClasses = [],
+  teacherUserId = "",
+  teacherId = null,
+  todayDate = "",
 }: TeacherRoutineViewClientProps) {
   const offlineSnapshot = useOfflinePortalSnapshot();
 
@@ -201,8 +213,18 @@ export default function TeacherRoutineViewClient({
       <CurrentClassLiveBanner
         routines={effectiveRoutines}
         holidays={effectiveHolidays}
+        liveSessions={liveSessions}
         isTeacherView={true}
         teacherName={teacherName}
+      />
+
+      {/* Teacher Online Live Class Link Manager */}
+      <TeacherLiveSessionsPanel
+        initialSessions={liveSessions}
+        teacherClasses={teacherClasses}
+        teacherUserId={teacherUserId}
+        teacherId={teacherId}
+        todayDate={todayDate}
       />
 
       {/* Summary Cards */}

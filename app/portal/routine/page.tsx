@@ -3,6 +3,10 @@ import {portalHolidays} from '@/lib/portal/rules';
 import { getPortalStudentData } from "@/lib/portal-data";
 import { getMadrasaMetadata, type MadrasaMetaWithSessions } from "@/lib/sessions";
 import { parseRoutineItem } from "@/lib/routine-helper";
+import {
+  filterLiveSessionsForJamaat,
+  normalizeLiveSessions,
+} from "@/lib/live-sessions";
 import PortalRoutineClient from "./PortalRoutineClient";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +38,10 @@ export default async function ParentPortalRoutine(props: {
 
   const routines = await getRoutines(adminClient,madrasaId,classId ? [classId] : []);
   const activeHolidays = portalHolidays(portalData.meta.academic_holidays,child.classes ? [child.classes] : []);
+  const liveSessions = filterLiveSessionsForJamaat(
+    normalizeLiveSessions(portalData.meta.live_sessions),
+    classId
+  );
   return (
     <PortalRoutineClient
       students={students}
@@ -41,6 +49,7 @@ export default async function ParentPortalRoutine(props: {
       className={className}
       routines={routines}
       holidays={activeHolidays}
+      liveSessions={liveSessions}
     />
   );
 }

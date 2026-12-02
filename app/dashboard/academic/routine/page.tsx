@@ -65,13 +65,21 @@ export default async function RoutinePage(props: {
           </div>
         </div>
 
-        <Link
-          href={`/dashboard/academic/routine/builder?class_id=${classId}&type=${routineType}`}
-          className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shadow-xs cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>রুটিন বিল্ডার / এডিটর</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Link
+            href="/dashboard/academic/routine/live"
+            className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shadow-xs cursor-pointer"
+          >
+            <span>লাইভ ক্লাস লিংক</span>
+          </Link>
+          <Link
+            href={`/dashboard/academic/routine/builder?class_id=${classId}&type=${routineType}`}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shadow-xs cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>রুটিন বিল্ডার / এডিটর</span>
+          </Link>
+        </div>
       </div>
 
       {/* Filter Bar */}

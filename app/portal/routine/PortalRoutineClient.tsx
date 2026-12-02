@@ -39,6 +39,7 @@ interface PortalRoutineClientProps {
   className: string;
   routines: any[];
   holidays: HolidayRangeLike[];
+  liveSessions?: import("@/lib/live-sessions").LiveSessionRecord[];
 }
 
 export default function PortalRoutineClient({
@@ -47,6 +48,7 @@ export default function PortalRoutineClient({
   className,
   routines,
   holidays,
+  liveSessions = [],
 }: PortalRoutineClientProps) {
   const offlineSnapshot = useOfflinePortalSnapshot();
 
@@ -279,6 +281,7 @@ export default function PortalRoutineClient({
       <CurrentClassLiveBanner
         routines={effectiveRoutines}
         holidays={effectiveHolidays}
+        liveSessions={liveSessions}
         isTeacherView={false}
       />
 
