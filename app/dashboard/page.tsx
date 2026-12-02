@@ -318,6 +318,7 @@ export default async function DashboardPage() {
             canEditSettings={Boolean(isDirectorOrAdmin)}
           />
         }
+        todayPrayerTimes={todayPrayerTimes}
         schedulerAlertNode={
           <div className="space-y-3">
             {branchScope && (

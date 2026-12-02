@@ -13,7 +13,39 @@ import {
   ArrowRight,
 } from "lucide-react";
 
-export function PrayerHijriWidget() {
+import {
+  calculatePrayerTimesForDate,
+  DEFAULT_PRAYER_TIMES_CONFIG,
+  PRAYER_SLOT_LABELS_BN,
+  type DailyPrayerTimes,
+  type PrayerSlotKey,
+} from "@/lib/prayer-times";
+import { toDhakaDateString } from "@/lib/date-utils";
+import { toBanglaNumber } from "@/lib/numberToBangla";
+
+function formatPrayerTime12Bn(time24: string): string {
+  const [hStr, mStr] = String(time24 || "").split(":");
+  const h = Number(hStr) || 0;
+  const m = Number(mStr) || 0;
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  const suffix = h < 12 ? "AM" : "PM";
+  return `${toBanglaNumber(String(h12).padStart(2, "0"))}:${toBanglaNumber(String(m).padStart(2, "0"))} ${suffix}`;
+}
+
+const PRAYER_SLOTS: PrayerSlotKey[] = [
+  "fajr",
+  "sunrise",
+  "dhuhr",
+  "asr",
+  "maghrib",
+  "isha",
+];
+
+export function PrayerHijriWidget({
+  todayPrayerTimes,
+}: {
+  todayPrayerTimes?: DailyPrayerTimes;
+}) {
   const now = new Date();
   let hijriDate = "";
   let gregDate = "";
@@ -41,13 +73,18 @@ export function PrayerHijriWidget() {
     gregDate = now.toDateString();
   }
 
-  const prayers = [
-    { name: "ফজর", time: "০৪:৫৫ AM" },
-    { name: "যোহর", time: "১২:০০ PM" },
-    { name: "আসর", time: "০৩:৪৫ PM" },
-    { name: "মাগরিব", time: "০৫:১৫ PM" },
-    { name: "এশা", time: "০৬:৪৫ PM" },
-  ];
+  const resolvedTimes =
+    todayPrayerTimes ||
+    calculatePrayerTimesForDate({
+      date: toDhakaDateString(now),
+      config: DEFAULT_PRAYER_TIMES_CONFIG,
+    });
+
+  const prayers = PRAYER_SLOTS.map((key) => ({
+    key,
+    name: PRAYER_SLOT_LABELS_BN[key],
+    time: formatPrayerTime12Bn(resolvedTimes.times24[key]),
+  }));
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
@@ -64,14 +101,14 @@ export function PrayerHijriWidget() {
         </div>
         <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
           <Clock className="w-3 h-3" />
-          ঢাকা
+          {resolvedTimes.district.nameBn}
         </span>
       </div>
 
-      <div className="grid grid-cols-5 gap-2 pt-1">
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
         {prayers.map((p) => (
           <div
-            key={p.name}
+            key={p.key}
             className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-700 p-2 text-center"
           >
             <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">

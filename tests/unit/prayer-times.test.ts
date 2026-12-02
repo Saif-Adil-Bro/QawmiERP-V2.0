@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
   BANGLADESH_DISTRICTS,
@@ -166,5 +168,20 @@ describe("FOLLOWUP44 — Prayer-Times Widget (নামাজের সময়
     expect(afterIsha.key).toBe("fajr");
     expect(afterIsha.isTomorrow).toBe(true);
     expect(afterIsha.remainingMinutes).toBe(1440 - 1320 + tomorrow.minutes.fajr);
+  });
+
+  it("5. FOLLOWUP45 guard: BuiltinExtraWidgets.tsx uses calculated prayer times and has no hardcoded time literals", () => {
+    const widgetPath = resolve(process.cwd(), "components/widgets/BuiltinExtraWidgets.tsx");
+    const src = readFileSync(widgetPath, "utf8");
+
+    // Must wire into the real solar-position calculator
+    expect(src).toContain("@/lib/prayer-times");
+    expect(src).toContain("calculatePrayerTimesForDate");
+
+    // Must not contain hardcoded Bengali or ASCII AM/PM prayer-time literals
+    expect(src).not.toMatch(/[০-৯0-9]{1,2}:[০-৯0-9]{2}\s*(AM|PM)/i);
+    for (const staleLiteral of ["০৪:৫৫", "১২:০০", "০৩:৪৫", "০৫:১৫", "০৬:৪৫"]) {
+      expect(src).not.toContain(staleLiteral);
+    }
   });
 });

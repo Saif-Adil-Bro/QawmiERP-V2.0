@@ -57,6 +57,7 @@ export interface PremiumDashboardClientProps {
   hifzSummaryNode?: React.ReactNode;
   sickStudentsNode?: React.ReactNode;
   prayerTimesNode?: React.ReactNode;
+  todayPrayerTimes?: import("@/lib/prayer-times").DailyPrayerTimes;
   showFinance?:boolean;
   financeIsMadrasaWide?: boolean;
   earlyWarningNode: React.ReactNode;
@@ -82,6 +83,7 @@ export default function PremiumDashboardClient({
   financeIsMadrasaWide = false,
   sickStudentsNode,
   prayerTimesNode,
+  todayPrayerTimes,
   earlyWarningNode,
   anomalyBannerNode,
   schedulerAlertNode,
@@ -290,7 +292,7 @@ export default function PremiumDashboardClient({
           if (w.id === "builtin-prayer-hijri") {
             return (
               <div key={w.id} className={spanClass}>
-                <PrayerHijriWidget />
+                <PrayerHijriWidget todayPrayerTimes={todayPrayerTimes} />
               </div>
             );
           }
