@@ -716,6 +716,17 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
         keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
       },
+      {
+        id: "system_committees",
+        name: "কমিটি ও সভা",
+        href: "/dashboard/committees",
+        iconName: "Users",
+        permission: "approval.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary"],
+        badge: "শুরা",
+        badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+        keywords: ["committee", "shura", "meeting", "minutes", "কমিটি", "শুরা", "সভা", "কার্যবিবরণী"],
+      },
     ],
   },
   {

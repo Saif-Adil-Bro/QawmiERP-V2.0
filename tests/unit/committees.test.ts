@@ -1,0 +1,321 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import {
+  MAX_COMMITTEE_MEETINGS,
+  enforceMeetingRetentionCap,
+  filterMeetingsByKeyword,
+  getUpcomingMeetings,
+  type CommitteeMeetingRecord,
+} from "@/lib/committees";
+
+type FakeCommitteeState = {
+  activeMadrasaId: string;
+  activeUserId: string;
+  metadataByTenant: Record<string, Record<string, any>>;
+  requestedTenantReads: string[];
+  audits: Array<Record<string, any>>;
+};
+
+const stHolder: { current: FakeCommitteeState } = {
+  current: {
+    activeMadrasaId: "m-cmt-a",
+    activeUserId: "user-admin-1",
+    metadataByTenant: {},
+    requestedTenantReads: [],
+    audits: [],
+  },
+};
+
+vi.mock("next/cache", () => ({
+  revalidatePath: vi.fn(),
+}));
+
+vi.mock("@/lib/action-authorization", () => ({
+  writeGuard: vi.fn(async () => ({
+    allowed: true,
+    madrasaId: stHolder.current.activeMadrasaId,
+    userId: stHolder.current.activeUserId,
+    actorEmail: "admin@test.com",
+    actorName: "Muhtamim",
+  })),
+}));
+
+vi.mock("@/lib/sessions", () => ({
+  getMadrasaMetadata: vi.fn(async (madrasaId: string) => {
+    stHolder.current.requestedTenantReads.push(madrasaId);
+    const existing = stHolder.current.metadataByTenant[madrasaId] || {};
+    return structuredClone(existing);
+  }),
+  saveMadrasaMetadata: vi.fn(async (madrasaId: string, meta: Record<string, any>) => {
+    stHolder.current.metadataByTenant[madrasaId] = structuredClone(meta);
+    return true;
+  }),
+}));
+
+vi.mock("@/lib/audit-log", () => ({
+  logAuditEvent: vi.fn(async (evt: Record<string, any>) => {
+    stHolder.current.audits.push(evt);
+  }),
+}));
+
+vi.mock("@/app/actions/staff", () => ({
+  getStaffRoster: vi.fn(async () => [
+    { id: "st-1", first_name: "মাওলানা", last_name: "আহমদ", designation: "মুহতামিম", phone: "01711000000" },
+  ]),
+}));
+
+describe("FOLLOWUP48 — Committee & Meeting Management (কমিটি ও সভা)", () => {
+  beforeEach(() => {
+    stHolder.current = {
+      activeMadrasaId: "m-cmt-a",
+      activeUserId: "user-admin-1",
+      metadataByTenant: {},
+      requestedTenantReads: [],
+      audits: [],
+    };
+  });
+
+  it("1. register CRUD: committee create/edit/deactivate, member add/remove, meeting create & later edit with audit logs", async () => {
+    const {
+      createCommittee,
+      updateCommittee,
+      addCommitteeMember,
+      removeCommitteeMember,
+      recordCommitteeMeeting,
+      updateCommitteeMeeting,
+      getCommitteesWorkspaceData,
+    } = await import("@/app/actions/committees");
+
+    const created = await createCommittee({
+      name: "মজলিসে শুরা ২০২৬",
+      type: "shura",
+      formed_date: "2026-01-01",
+    });
+    expect(created.success).toBe(true);
+    expect(created.committee?.created_by).toBe("user-admin-1");
+    const cId = created.committee!.id;
+
+    // Add 2 members (1 staff, 1 community)
+    const m1 = await addCommitteeMember(cId, {
+      name: "মাওলানা আহমদ",
+      role: "সভাপতি",
+      staff_id: "st-1",
+    });
+    const m2 = await addCommitteeMember(cId, {
+      name: "আলহাজ্ব করিম",
+      role: "সদস্য",
+      phone: "01812345678",
+    });
+    expect(m1.success && m2.success).toBe(true);
+
+    // Schedule a meeting without minutes first
+    const mtg = await recordCommitteeMeeting({
+      committee_id: cId,
+      date: "2026-04-10",
+      time: "সকাল ১০টা",
+      title: "বার্ষিক বাজেট সভা",
+      agenda: "বাজেট ও শিক্ষক নিয়োগ",
+      attendee_member_ids: [m1.member!.id],
+    });
+    expect(mtg.success).toBe(true);
+
+    // Edit meeting afterwards to add minutes, decisions, and both attendees
+    const edited = await updateCommitteeMeeting(mtg.meeting!.id, {
+      minutes: "বিস্তারিত আলোচনা শেষে সর্বসম্মতিক্রমে বাজেট অনুমোদিত হয়।",
+      decisions: ["  বাজেট অনুমোদন  ", "", "নতুন ২ জন শিক্ষক নিয়োগ"],
+      attendee_member_ids: [m1.member!.id, m2.member!.id],
+    });
+    expect(edited.success).toBe(true);
+    expect(edited.meeting?.decisions).toEqual([
+      "বাজেট অনুমোদন",
+      "নতুন ২ জন শিক্ষক নিয়োগ",
+    ]);
+    expect(edited.meeting?.attendee_member_ids).toEqual([
+      m1.member!.id,
+      m2.member!.id,
+    ]);
+
+    // Remove m2 and deactivate committee
+    const rem = await removeCommitteeMember(cId, m2.member!.id);
+    expect(rem.success).toBe(true);
+    const deact = await updateCommittee(cId, { is_active: false });
+    expect(deact.success).toBe(true);
+    expect(deact.committee?.is_active).toBe(false);
+
+    const data = await getCommitteesWorkspaceData();
+    expect(data.committees).toHaveLength(1);
+    expect(data.committees[0].members).toHaveLength(1);
+    expect(data.meetings).toHaveLength(1);
+
+    const actions = stHolder.current.audits.map((a) => a.action);
+    expect(actions).toContain("COMMITTEE_CREATED");
+    expect(actions).toContain("COMMITTEE_UPDATED");
+    expect(actions).toContain("MEETING_RECORDED");
+    expect(actions).toContain("MEETING_UPDATED");
+  });
+
+  it("2. upcoming-meeting derivation & keyword search: selects date >= today with no minutes, ordered soonest-first", () => {
+    const sample: CommitteeMeetingRecord[] = [
+      {
+        id: "m-past",
+        committee_id: "c1",
+        date: "2026-03-01",
+        title: "পুরনো সভা",
+        agenda: "",
+        minutes: "",
+        decisions: [],
+        attendee_member_ids: [],
+        recorded_by: "u1",
+        created_at: "2026-02-20T00:00:00Z",
+      },
+      {
+        id: "m-future-later",
+        committee_id: "c1",
+        date: "2026-04-20",
+        time: "১০:০০",
+        title: "পরবর্তী শুরা সভা",
+        agenda: "বোর্ডিং",
+        minutes: "",
+        decisions: [],
+        attendee_member_ids: [],
+        recorded_by: "u1",
+        created_at: "2026-03-10T00:00:00Z",
+      },
+      {
+        id: "m-future-soon",
+        committee_id: "c1",
+        date: "2026-04-05",
+        time: "০৯:৩০",
+        title: "ভর্তি কমিটি সভা",
+        agenda: "ভর্তি নীতিমালা",
+        minutes: "   ",
+        decisions: ["নতুন ফরম ছাপানো"],
+        attendee_member_ids: [],
+        recorded_by: "u1",
+        created_at: "2026-03-10T00:00:00Z",
+      },
+      {
+        id: "m-future-done",
+        committee_id: "c1",
+        date: "2026-04-12",
+        title: "আগাম কার্যবিবরণী সম্পন্ন",
+        agenda: "",
+        minutes: "কার্যবিবরণী লেখা হয়ে গেছে",
+        decisions: ["বেতন বৃদ্ধি অনুমোদন"],
+        attendee_member_ids: [],
+        recorded_by: "u1",
+        created_at: "2026-03-10T00:00:00Z",
+      },
+    ];
+
+    const upcoming = getUpcomingMeetings(sample, "2026-04-01");
+    expect(upcoming.map((m) => m.id)).toEqual(["m-future-soon", "m-future-later"]);
+
+    // Keyword search matches title and decisions
+    expect(filterMeetingsByKeyword(sample, "বেতন বৃদ্ধি").map((m) => m.id)).toEqual([
+      "m-future-done",
+    ]);
+    expect(filterMeetingsByKeyword(sample, "ভর্তি").map((m) => m.id)).toEqual([
+      "m-future-soon",
+    ]);
+  });
+
+  it("3. retention cap enforcement: keeps at most 500 newest meetings and drops oldest beyond cap", () => {
+    expect(MAX_COMMITTEE_MEETINGS).toBe(500);
+    const bulk: CommitteeMeetingRecord[] = Array.from({ length: 515 }, (_, idx) => {
+      const dayOffset = idx;
+      const year = 2020 + Math.floor(dayOffset / 365);
+      const dayOfYear = (dayOffset % 365) + 1;
+      const month = Math.min(12, Math.floor((dayOfYear - 1) / 30) + 1);
+      const day = Math.min(28, ((dayOfYear - 1) % 30) + 1);
+      const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      return {
+        id: `mtg-${idx}`,
+        committee_id: "c1",
+        date,
+        title: `সভা ${idx}`,
+        agenda: "",
+        minutes: "",
+        decisions: [],
+        attendee_member_ids: [],
+        recorded_by: "u1",
+        created_at: new Date(1700000000000 + idx * 1000).toISOString(),
+      };
+    });
+
+    const capped = enforceMeetingRetentionCap(bulk);
+    expect(capped).toHaveLength(500);
+    // Newest entry (mtg-514) is kept; oldest entry (mtg-0) is dropped
+    expect(capped.some((m) => m.id === "mtg-514")).toBe(true);
+    expect(capped.some((m) => m.id === "mtg-0")).toBe(false);
+  });
+
+  it("4. server-side attendee integrity: refuses attendee member IDs that do not belong to the target committee", async () => {
+    const {
+      createCommittee,
+      addCommitteeMember,
+      recordCommitteeMeeting,
+      updateCommitteeMeeting,
+    } = await import("@/app/actions/committees");
+
+    const c1 = await createCommittee({ name: "শুরা", type: "shura" });
+    const c2 = await createCommittee({ name: "নির্বাহী", type: "executive" });
+    const m1 = await addCommitteeMember(c1.committee!.id, { name: "সদস্য ১", role: "সভাপতি" });
+    const m2 = await addCommitteeMember(c2.committee!.id, { name: "সদস্য ২", role: "সদস্য" });
+
+    // Passing c2's member ID into a c1 meeting -> refused
+    const badCreate = await recordCommitteeMeeting({
+      committee_id: c1.committee!.id,
+      date: "2026-04-10",
+      title: "অবৈধ উপস্থিতি পরীক্ষা",
+      attendee_member_ids: [m1.member!.id, m2.member!.id],
+    });
+    expect(badCreate.error).toContain("সদস্য তালিকায় নেই");
+
+    // Valid create, then bad update with bogus member ID -> refused
+    const okCreate = await recordCommitteeMeeting({
+      committee_id: c1.committee!.id,
+      date: "2026-04-10",
+      title: "সঠিক সভা",
+      attendee_member_ids: [m1.member!.id],
+    });
+    expect(okCreate.success).toBe(true);
+
+    const badUpdate = await updateCommitteeMeeting(okCreate.meeting!.id, {
+      attendee_member_ids: ["mem_does_not_exist"],
+    });
+    expect(badUpdate.error).toContain("সদস্য তালিকায় নেই");
+  });
+
+  it("5. tenant isolation: loader reads strictly the caller's madrasa metadata and never leaks another tenant's committees or meetings", async () => {
+    const {
+      createCommittee,
+      recordCommitteeMeeting,
+      getCommitteesWorkspaceData,
+    } = await import("@/app/actions/committees");
+
+    stHolder.current.activeMadrasaId = "m-tenant-A";
+    const cA = await createCommittee({ name: "মাদ্রাসা এ শুরা", type: "shura" });
+    expect(cA.success).toBe(true);
+    await recordCommitteeMeeting({
+      committee_id: cA.committee!.id,
+      date: "2026-04-15",
+      title: "এ-এর গোপন সভা",
+    });
+
+    // Switch to tenant B
+    stHolder.current.activeMadrasaId = "m-tenant-B";
+    stHolder.current.requestedTenantReads = [];
+    const dataB = await getCommitteesWorkspaceData();
+    expect(stHolder.current.requestedTenantReads).toEqual(["m-tenant-B"]);
+    expect(dataB.committees).toHaveLength(0);
+    expect(dataB.meetings).toHaveLength(0);
+
+    // Tenant B cannot record a meeting under Tenant A's committee
+    const crossMtg = await recordCommitteeMeeting({
+      committee_id: cA.committee!.id,
+      date: "2026-04-16",
+      title: "ক্রস-টেন্যান্ট চেষ্টা",
+    });
+    expect(crossMtg.error).toBeDefined();
+  });
+});
