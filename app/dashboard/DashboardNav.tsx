@@ -245,6 +245,16 @@ const navGroups: NavGroup[] = [
         keywords: ["assignment", "assignments", "homework", "হোমওয়ার্ক", "অ্যাসাইনমেন্ট", "পড়া", "দৈনিক পড়া", "work", "task"],
       },
       {
+        name: "দারুল ইফতা (ফতোয়া)",
+        href: "/dashboard/ifta",
+        icon: BookOpen,
+        permission: "academic.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary", "teacher", "office_staff"],
+        badge: "ফতোয়া",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["ifta", "darul ifta", "fatwa", "mufti", "মাসআলা", "ফতোয়া", "দারুল ইফতা", "মুফতি", "দলিল"],
+      },
+      {
         name: "কিতাব ও দারস ট্র্যাকিং",
         href: "/dashboard/kitab",
         icon: Library,

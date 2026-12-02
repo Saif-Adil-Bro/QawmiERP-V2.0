@@ -100,6 +100,12 @@ export default async function PublicMadrasaWebsitePage({
             <a href="#about" className="hover:text-slate-950 transition">
               পরিচিতি
             </a>
+            <Link
+              href={`/s/${encodeURIComponent(slug)}/ifta`}
+              className="hover:text-slate-950 transition"
+            >
+              দারুল ইফতা
+            </Link>
             {config.show_departments && (
               <a href="#departments" className="hover:text-slate-950 transition">
                 বিভাগসমূহ
