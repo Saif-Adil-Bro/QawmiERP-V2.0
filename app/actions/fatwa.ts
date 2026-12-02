@@ -21,8 +21,15 @@ import {
   type PublicFatwaArchiveItem,
 } from "@/lib/fatwa";
 import type { ResolvedPublicWebsite } from "@/lib/public-website";
+import { studentRoles } from "@/lib/portal/rules";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PORTAL_NON_STAFF_ROLES = new Set(studentRoles.map((r) => r.toLowerCase()));
+
+function isAssignableStaffRole(role: unknown): boolean {
+  const norm = String(role || "").trim().toLowerCase();
+  return !PORTAL_NON_STAFF_ROLES.has(norm);
+}
 
 export interface IftaStaffOption {
   id: string;
@@ -75,13 +82,18 @@ export async function getFatwaWorkspaceData(): Promise<FatwaWorkspaceData> {
     console.error("[getFatwaWorkspaceData] fatwa_questions query failed:", fatwaRes.error);
   }
 
-  const staffUsers: IftaStaffOption[] = ((usersRes.data || []) as any[]).map((u) => ({
+  const allUsers: IftaStaffOption[] = ((usersRes.data || []) as any[]).map((u) => ({
     id: String(u.id),
     full_name: String(u.full_name || "ব্যবহারকারী"),
     role: String(u.role || "staff"),
   }));
+  // Keep name map across ALL tenant users so historical rows never lose display names
   const userNameMap = new Map<string, string>(
-    staffUsers.map((u) => [u.id, u.full_name]),
+    allUsers.map((u) => [u.id, u.full_name]),
+  );
+  // Assignable mufti/staff dropdown options exclude student/parent/guardian portal accounts
+  const staffUsers: IftaStaffOption[] = allUsers.filter((u) =>
+    isAssignableStaffRole(u.role),
   );
 
   const rawRows: FatwaQuestionRow[] =
@@ -151,12 +163,15 @@ export async function createInternalFatwaQuestion(input: {
       }
       const { data: staffRow } = await adminClient
         .from("users")
-        .select("id")
+        .select("id, role")
         .eq("id", assignedTo)
         .eq("madrasa_id", madrasaId)
         .maybeSingle();
       if (!staffRow) {
         return { error: "নির্বাচিত মুফতি/কর্মী এই প্রতিষ্ঠানের নয়।" };
+      }
+      if (!isAssignableStaffRole((staffRow as any).role)) {
+        return { error: "শিক্ষার্থী বা অভিভাবক পোর্টাল অ্যাকাউন্টে ফতোয়া নির্ধারণ করা যাবে না।" };
       }
     }
 
@@ -222,12 +237,15 @@ export async function assignFatwaQuestion(input: {
       }
       const { data: staffRow } = await adminClient
         .from("users")
-        .select("id")
+        .select("id, role")
         .eq("id", assignedTo)
         .eq("madrasa_id", madrasaId)
         .maybeSingle();
       if (!staffRow) {
         return { error: "নির্বাচিত মুফতি/কর্মী এই প্রতিষ্ঠানের নয়।" };
+      }
+      if (!isAssignableStaffRole((staffRow as any).role)) {
+        return { error: "শিক্ষার্থী বা অভিভাবক পোর্টাল অ্যাকাউন্টে ফতোয়া নির্ধারণ করা যাবে না।" };
       }
     }
 

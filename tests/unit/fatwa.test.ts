@@ -433,4 +433,92 @@ describe("FOLLOWUP41 — দারুল ইফতা (Darul Ifta / ফতোয
     });
     expect(intSub.error).toContain(ROUND19_MIGRATION_FILENAME);
   });
+
+  it("6. FOLLOWUP51: excludes student/parent/guardian portal accounts from mufti options & refuses assignment, while preserving all-user name resolution", async () => {
+    const STUDENT_USER_ID = "55555555-5555-4555-8555-555555555555";
+    const PARENT_USER_ID = "66666666-6666-4666-8666-666666666666";
+    const Q_ID = "77777777-7777-4777-8777-777777777777";
+
+    stateHolder.current.users.push(
+      {
+        id: STUDENT_USER_ID,
+        madrasa_id: MADRASA_A,
+        full_name: "আবদুল্লাহ আল আমিন",
+        role: "student",
+      },
+      {
+        id: PARENT_USER_ID,
+        madrasa_id: MADRASA_A,
+        full_name: "অভিভাবক অ্যাকাউন্ট",
+        role: "guardian",
+      },
+    );
+
+    // Historical row referencing the student user id to prove name map stays intact
+    stateHolder.current.fatwa_questions.push({
+      id: Q_ID,
+      madrasa_id: MADRASA_A,
+      asker_name: "প্রশ্নকারী",
+      asker_contact: null,
+      question: "ঐতিহাসিক প্রশ্ন যার অ্যাসাইনমেন্ট নাম ঠিক থাকতে হবে।",
+      category: "ইবাদত",
+      status: "pending",
+      assigned_to: STUDENT_USER_ID,
+      answer: null,
+      references_text: null,
+      answered_by: null,
+      answered_at: null,
+      is_public: false,
+      source: "internal",
+      created_at: "2026-12-01T10:00:00.000Z",
+      updated_at: "2026-12-01T10:00:00.000Z",
+    });
+
+    const {
+      getFatwaWorkspaceData,
+      assignFatwaQuestion,
+      createInternalFatwaQuestion,
+    } = await import("@/app/actions/fatwa");
+
+    const ws = await getFatwaWorkspaceData();
+
+    // 1. Options list excludes student & guardian portal users, keeps admin & teacher
+    const optionIds = ws.staffUsers.map((u) => u.id);
+    expect(optionIds).toContain(USER_A);
+    expect(optionIds).toContain(MUFTI_A);
+    expect(optionIds).not.toContain(STUDENT_USER_ID);
+    expect(optionIds).not.toContain(PARENT_USER_ID);
+
+    // 2. All-user name map still resolves historical assigned_to_name
+    const histRow = ws.questions.find((q) => q.id === Q_ID);
+    expect(histRow?.assigned_to_name).toBe("আবদুল্লাহ আল আমিন");
+
+    // 3. Server-side enforcement: assignFatwaQuestion & createInternalFatwaQuestion refuse portal accounts
+    const assignStudent = await assignFatwaQuestion({
+      questionId: Q_ID,
+      assignedTo: STUDENT_USER_ID,
+    });
+    expect(assignStudent.error).toContain("পোর্টাল অ্যাকাউন্টে");
+
+    const assignParent = await assignFatwaQuestion({
+      questionId: Q_ID,
+      assignedTo: PARENT_USER_ID,
+    });
+    expect(assignParent.error).toContain("পোর্টাল অ্যাকাউন্টে");
+
+    const createWithStudent = await createInternalFatwaQuestion({
+      askerName: "প্রশ্নকারী",
+      question: "শিক্ষার্থীকে অ্যাসাইন করে প্রশ্ন তৈরির চেষ্টা।",
+      assignedTo: STUDENT_USER_ID,
+    });
+    expect(createWithStudent.error).toContain("পোর্টাল অ্যাকাউন্টে");
+
+    // 4. Teacher/admin remains assignable
+    const assignTeacher = await assignFatwaQuestion({
+      questionId: Q_ID,
+      assignedTo: MUFTI_A,
+    });
+    expect(assignTeacher.success).toBe(true);
+    expect(assignTeacher.question?.assigned_to).toBe(MUFTI_A);
+  });
 });
