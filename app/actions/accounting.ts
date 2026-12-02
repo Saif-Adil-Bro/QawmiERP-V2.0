@@ -402,11 +402,11 @@ export async function deleteExpense(expenseId: string, reason?: string) {
   const finalMadrasaId = await getAuthMadrasaId(supabase, user);
   if (!finalMadrasaId) return { error: "অনুমতি নেই বা মাদ্রাসা পাওয়া যায়নি" };
 
-  // CR-2 ফিক্স: সার্ভার-সাইড অনুমতি যাচাই
+  // CR-2 ফিক্স: সার্ভার-সাইড অনুমতি যাচাই (updateExpense ও voidFeePayment-এর সাথে সামঞ্জস্যপূর্ণ)
   const guard = await requirePermission({denyRoles:financeDeniedRoles,
     userId: user.id,
     madrasaId: finalMadrasaId,
-    permissions: ["finance.delete", "finance.edit"],
+    permissions: ["finance.delete", "fee.edit"],
     roles: ["super_admin", "admin", "muhtamim", "accountant"],
   });
   if (!guard.allowed) return { error: guard.error || "খরচ বাতিলের অনুমতি আপনার নেই।" };
@@ -415,9 +415,25 @@ export async function deleteExpense(expenseId: string, reason?: string) {
   try {
     if (!await changeVoucherStatus(finalMadrasaId,user.id,expenseId,false,voidReason,true)) return {error:'মূল ভাউচার পাওয়া যায়নি।'};
   } catch (e:any) {return {error:e.message};}
+
+  const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+  const glRev = await reverseGlForSource({
+    madrasaId: finalMadrasaId,
+    sourceType: "EXPENSE",
+    sourceId: expenseId,
+    reason: voidReason,
+    actorId: user.id,
+  });
+  if (!glRev.ok) {
+    return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+  }
+
   revalidatePath("/dashboard/accounting/expenses");
   revalidatePath("/dashboard/accounting/reports");
   revalidatePath("/dashboard/accounting");
+  revalidatePath("/dashboard/accounting/chart-of-accounts");
+  revalidatePath("/dashboard/accounting/general-ledger");
+  revalidatePath("/dashboard/accounting/trial-balance");
   return { success: true, message: "খরচ সফলভাবে বাতিল (VOID) করা হয়েছে — রেকর্ড সংরক্ষিত আছে।" };
 }
 

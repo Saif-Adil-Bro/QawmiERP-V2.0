@@ -508,7 +508,21 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
     if (feeId) {
       const result=await (voiding?voidFeePayment:unvoidFeePayment)(feeId,reason.trim());
       if (result.error) return {error:result.error};
-    } else if (!await changeVoucherStatus(guard.madrasaId,guard.userId,id,type==='INCOME',reason,voiding)) return {error:'সুনির্দিষ্ট মূল ভাউচার পাওয়া যায়নি।'};
+    } else {
+      if (!await changeVoucherStatus(guard.madrasaId,guard.userId,id,type==='INCOME',reason,voiding)) return {error:'সুনির্দিষ্ট মূল ভাউচার পাওয়া যায়নি।'};
+      if (voiding) {
+        const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+        const isBazar = type === "EXPENSE" && id.startsWith("bazar_");
+        const glRev = await reverseGlForSource({
+          madrasaId: guard.madrasaId,
+          sourceType: type === "INCOME" ? "DONATION" : isBazar ? "BAZAR" : "EXPENSE",
+          sourceId: isBazar ? id.slice(6) : id,
+          reason: reason.trim(),
+          actorId: guard.userId,
+        });
+        if (!glRev.ok) return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+      }
+    }
     await logAuditEvent({
       madrasaId: guard.madrasaId,
       actorId: guard.userId,

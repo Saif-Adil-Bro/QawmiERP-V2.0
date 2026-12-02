@@ -285,6 +285,97 @@ export async function reverseJournalEntry(
 }
 
 /**
+ * Idempotent, pre-migration-safe GL auto-reversal for voided source records
+ * (EXPENSE, BAZAR, DONATION, FEE_PAYMENT).
+ *   - If Round 14 GL tables do not exist -> `{ ok: true, skippedPreMigration: true }`
+ *   - If no GL entry was posted for `(sourceType, sourceId)` -> `{ ok: true, noOriginalEntry: true }`
+ *   - If the GL entry was ALREADY reversed (e.g. manually in GL view) -> `{ ok: true, alreadyReversed: true }`
+ *   - Otherwise posts exactly one balanced reversal entry via `reverseJournalEntry`.
+ */
+export async function reverseGlForSource(
+  params: {
+    madrasaId: string;
+    sourceType: GlSourceType;
+    sourceId: string;
+    reason?: string;
+    actorId?: string | null;
+    reversalDate?: string;
+  },
+  dbClient?: any
+): Promise<
+  PostJournalEntryResult & {
+    alreadyReversed?: boolean;
+    noOriginalEntry?: boolean;
+  }
+> {
+  if (!params.madrasaId || !params.sourceId) {
+    return { ok: true, noOriginalEntry: true };
+  }
+  const db = dbClient || (await createAdminClient());
+  if (typeof db?.from !== "function") {
+    return { ok: true, skippedPreMigration: true };
+  }
+
+  const { data: original, error: origErr } = await db
+    .from("gl_journal_entries")
+    .select("id")
+    .eq("madrasa_id", params.madrasaId)
+    .eq("source_type", params.sourceType)
+    .eq("source_id", params.sourceId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (origErr) {
+    if (isMissingGlSchemaError(origErr)) {
+      return { ok: true, skippedPreMigration: true };
+    }
+    return {
+      ok: false,
+      error: `জেনারেল লেজার এন্ট্রি যাচাই ব্যর্থ: ${origErr.message}`,
+    };
+  }
+
+  if (!original?.id) {
+    return { ok: true, noOriginalEntry: true };
+  }
+
+  // Idempotency: if already reversed (manually or earlier), skip without error
+  const { data: existingRev, error: revCheckErr } = await db
+    .from("gl_journal_entries")
+    .select("id")
+    .eq("madrasa_id", params.madrasaId)
+    .eq("reversal_of", original.id)
+    .maybeSingle();
+
+  if (revCheckErr && !isMissingGlSchemaError(revCheckErr)) {
+    return {
+      ok: false,
+      error: `রিভার্সাল অবস্থা যাচাই ব্যর্থ: ${revCheckErr.message}`,
+    };
+  }
+
+  if (existingRev?.id) {
+    return {
+      ok: true,
+      entryId: String(existingRev.id),
+      alreadyReversed: true,
+    };
+  }
+
+  return reverseJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      originalEntryId: String(original.id),
+      reason: params.reason,
+      actorId: params.actorId,
+      reversalDate: params.reversalDate,
+    },
+    db
+  );
+}
+
+/**
  * Helper to look up (or dynamically create) a tenant GL account by `ref_key`.
  */
 async function resolveAccountByRef(

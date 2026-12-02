@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useTransition } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { 
   Plus, 
   ArrowLeft, 
@@ -48,11 +49,13 @@ export default function ExpensesClient({
   const [selectedCategory, setSelectedCategory] = useState("all");
   
   // Modals state
+  const router = useRouter();
   const [activeVoucherExpense, setActiveVoucherExpense] = useState<ExpenseItem | null>(null);
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
   const [expenseToDelete, setExpenseToDelete] = useState<ExpenseItem | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [isDeleting, startDeleteTransition] = useTransition();
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [notification, setNotification] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Pagination state
@@ -101,27 +104,35 @@ export default function ExpensesClient({
   const totalCombinedSum = totalExpenseSum + totalBazarSum;
 
   // Handle delete modal confirm
-  const handleConfirmDelete = () => {
-    if (!expenseToDelete) return;
+  const handleConfirmDelete = async () => {
+    if (!expenseToDelete || isDeleting) return;
     const expense = expenseToDelete;
     setDeletingId(expense.id);
-    startDeleteTransition(async () => {
-      try {
-        const res = await deleteExpense(expense.id);
-        if (res?.error) {
-          showNotification("error", "মুছে ফেলতে সমস্যা হয়েছে: " + res.error);
-        } else {
-          setExpenses((prev) => prev.filter((item) => item.id !== expense.id));
-          showNotification("success", "খরচের রেকর্ডটি সফলভাবে মুছে ফেলা হয়েছে।");
-          setExpenseToDelete(null);
-        }
-      } catch (err) {
-        console.error("Delete failed:", err);
-        showNotification("error", "একটি অপ্রত্যাশিত সমস্যা হয়েছে। অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।");
-      } finally {
-        setDeletingId(null);
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await deleteExpense(expense.id);
+      if (res?.error) {
+        const msg = "মুছে ফেলতে সমস্যা হয়েছে: " + res.error;
+        setDeleteError(msg);
+        showNotification("error", msg);
+      } else {
+        setExpenses((prev) => prev.filter((item) => item.id !== expense.id));
+        showNotification("success", res?.message || "খরচের রেকর্ডটি সফলভাবে বাতিল (VOID) করা হয়েছে।");
+        setExpenseToDelete(null);
+        router.refresh();
       }
-    });
+    } catch (err: any) {
+      console.error("Delete failed:", err);
+      const msg =
+        err?.message ||
+        "একটি অপ্রত্যাশিত সমস্যা হয়েছে। অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।";
+      setDeleteError(msg);
+      showNotification("error", msg);
+    } finally {
+      setIsDeleting(false);
+      setDeletingId(null);
+    }
   };
 
   // Handle edit success
@@ -448,7 +459,10 @@ export default function ExpensesClient({
                             {/* Delete Expense Button */}
                             <button
                               type="button"
-                              onClick={() => setExpenseToDelete(expense)}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setExpenseToDelete(expense);
+                              }}
                               disabled={isRowDeleting}
                               className="p-1.5 text-red-600 hover:text-red-800 bg-red-50 hover:bg-red-100 rounded-lg transition cursor-pointer border border-red-200 disabled:opacity-50"
                               title="খরচ বাতিল/মুছে ফেলুন"
@@ -539,10 +553,20 @@ export default function ExpensesClient({
               আপনি কি নিশ্চিত যে আপনি এই খরচের ইনভয়েসটি স্থায়ীভাবে মুছে ফেলতে চান? এটি মুছে ফেললে ফান্ড ব্যালেন্স ও লেজার স্বয়ংক্রিয়ভাবে রিক্যালকুলেট হবে।
             </p>
 
+            {deleteError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setExpenseToDelete(null)}
+                onClick={() => {
+                  setDeleteError(null);
+                  setExpenseToDelete(null);
+                }}
                 disabled={isDeleting}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition cursor-pointer"
               >

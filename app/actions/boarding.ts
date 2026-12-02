@@ -379,8 +379,22 @@ export async function deleteBazarExpense(id: string,reason:string) {
   try {
     if (!await changeVoucherStatus(finalMadrasaId,user.id,`bazar_${id}`,false,reason,true)) return {error:"ভাউচার পাওয়া যায়নি।"};
   } catch(e:any) {return {error:e.message};}
+
+  const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+  const glRev = await reverseGlForSource({
+    madrasaId: finalMadrasaId,
+    sourceType: "BAZAR",
+    sourceId: id,
+    reason,
+    actorId: user.id,
+  });
+  if (!glRev.ok) {
+    return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+  }
+
   revalidatePath("/dashboard/boarding/bazar");
   revalidatePath("/dashboard/boarding");
+  revalidatePath("/dashboard/accounting");
   return { success: true };
 }
 

@@ -18,8 +18,10 @@ import {
   postGlForFundTransfer,
   postJournalEntry,
   postOpeningBalanceJournal,
+  reverseGlForSource,
   reverseJournalEntry,
 } from "@/lib/finance/double-entry-server";
+import { shouldEnforceStepUp } from "@/lib/permissions-server";
 import type { AuditEventInput } from "@/lib/audit-log";
 
 type GlFakeState = {
@@ -504,5 +506,103 @@ describe("FOLLOWUP29 — Formal Double-Entry Accounting (Phase 1: COA + GL + Tri
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.gl_journal_lines");
     expect(nonComment).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i);
     expect(nonComment).not.toMatch(/SECURITY\s+DEFINER/i);
+  });
+
+  it("7. FOLLOWUP30: pins deleteExpense Step-Up/modal root cause and verifies GL auto-reversal on void (including already-reversed idempotency & pre-migration)", async () => {
+    // (a) Pin the exact root cause: passing two CRITICAL permissions ["finance.delete", "finance.edit"]
+    // triggered automatic Step-Up 2FA rejection; aligning with updateExpense/voidFeePayment
+    // (["finance.delete", "fee.edit"]) completes without an unhandled Step-Up wall.
+    expect(
+      shouldEnforceStepUp({ permissions: ["finance.delete", "finance.edit"] }, true)
+    ).toBe(true);
+    expect(
+      shouldEnforceStepUp({ permissions: ["finance.delete", "fee.edit"] }, true)
+    ).toBe(false);
+
+    const accountingSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "app/actions/accounting.ts"),
+      "utf8"
+    );
+    expect(accountingSrc).toContain('permissions: ["finance.delete", "fee.edit"]');
+    expect(accountingSrc).toContain("reverseGlForSource");
+
+    const expensesClientSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "app/dashboard/accounting/expenses/ExpensesClient.tsx"),
+      "utf8"
+    );
+    expect(expensesClientSrc).not.toContain("startDeleteTransition");
+    expect(expensesClientSrc).toContain("{deleteError && (");
+
+    // (b) Voiding an expense with a GL entry posts EXACTLY ONE reversal and restores balances
+    const state = makeEmptyGlState();
+    const db = createGlFakeDb(state);
+    const tenant = "madrasa-void-test";
+
+    const expPost = await postGlForExpense(
+      {
+        madrasaId: tenant,
+        date: "2026-12-02",
+        expenseId: "exp-100",
+        voucherNo: "EXP-2612-001",
+        category: "GL যাচাই",
+        fundId: "fund-general",
+        amount: 100,
+      },
+      db
+    );
+    expect(expPost.ok).toBe(true);
+    expect(state.gl_journal_entries).toHaveLength(1);
+
+    const autoRev = await reverseGlForSource(
+      {
+        madrasaId: tenant,
+        sourceType: "EXPENSE",
+        sourceId: "exp-100",
+        reason: "ভুল এন্ট্রি বাতিল",
+        actorId: "admin-1",
+      },
+      db
+    );
+    expect(autoRev.ok).toBe(true);
+    expect(autoRev.alreadyReversed).toBeUndefined();
+    expect(state.gl_journal_entries).toHaveLength(2);
+
+    const tbAfterAutoRev = await getGlTrialBalance(tenant, db);
+    expect(tbAfterAutoRev.report.isBalanced).toBe(true);
+    const genCash = tbAfterAutoRev.report.rows.find(
+      (r) => r.account.ref_key === GL_REF_KEYS.cashForFund("fund-general")
+    );
+    expect(genCash?.signedBalance).toBe(0);
+
+    // (c) Idempotency (live EXP-2612-001 cleanup scenario): voiding an expense whose GL entry
+    // was ALREADY reversed manually posts ZERO additional reversals and succeeds cleanly
+    const secondAutoRev = await reverseGlForSource(
+      {
+        madrasaId: tenant,
+        sourceType: "EXPENSE",
+        sourceId: "exp-100",
+        reason: "ভুল এন্ট্রি বাতিল",
+        actorId: "admin-1",
+      },
+      db
+    );
+    expect(secondAutoRev.ok).toBe(true);
+    expect(secondAutoRev.alreadyReversed).toBe(true);
+    expect(state.gl_journal_entries).toHaveLength(2);
+
+    // (d) Pre-migration safety: voiding with GL tables absent returns ok + skippedPreMigration
+    const preState = makeEmptyGlState();
+    preState.simulateMissingGlTables = true;
+    const preRev = await reverseGlForSource(
+      {
+        madrasaId: tenant,
+        sourceType: "EXPENSE",
+        sourceId: "exp-pre-1",
+        reason: "ভুল এন্ট্রি বাতিল",
+      },
+      createGlFakeDb(preState)
+    );
+    expect(preRev.ok).toBe(true);
+    expect(preRev.skippedPreMigration).toBe(true);
   });
 });

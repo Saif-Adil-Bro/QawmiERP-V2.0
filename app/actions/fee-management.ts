@@ -912,6 +912,20 @@ async function changeFeeReceipt(id:string,reason:string,status:'REVERSED'|'VOID'
     const db=await createAdminClient();
     const {error}=await db.rpc('finance_fee_status',{p_tenant:tenant,p_actor:user.id,p_id:id,p_status:status,p_reason:reason.trim()});
     if (error) return {error:postingError(error)};
+    if (status === "VOID" || status === "REVERSED") {
+      const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+      const glRev = await reverseGlForSource(
+        {
+          madrasaId: tenant,
+          sourceType: "FEE_PAYMENT",
+          sourceId: id,
+          reason: reason.trim(),
+          actorId: user.id,
+        },
+        db
+      );
+      if (!glRev.ok) return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+    }
     await logAuditEvent({madrasaId:tenant,actorId:user.id,actorEmail:user.email || null,actorRole:guard.context?.role || null,module:'fees',action:`FEE_PAYMENT_${status==='COMPLETED'?'RESTORED':status==='VOID'?'VOIDED':'REVERSED'}`,
       entityType:'fee_payment',entityId:id,summary:reason.trim(),newValue:{status},severity:'CRITICAL'});
     for (const path of ['','/accounting','/accounting/payments','/accounting/due','/accounting/income','/accounting/receipts','/zakat/funds']) revalidatePath(`/dashboard${path}`);
