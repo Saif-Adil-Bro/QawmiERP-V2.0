@@ -895,3 +895,92 @@ export async function getZakatReportStats() {
     return null;
   }
 }
+
+export async function getZakatCalculatorRates(): Promise<{
+  rates: import("@/lib/zakat-calculator").ZakatCalculatorRates;
+  canEditRates: boolean;
+}> {
+  const {
+    DEFAULT_ZAKAT_CALCULATOR_RATES,
+    sanitizeZakatCalculatorRates,
+    ZAKAT_CALCULATOR_RATES_KEY,
+    ZAKAT_SETTINGS_NAMESPACE,
+  } = await import("@/lib/zakat-calculator");
+  const { getStructuredMadrasaSetting } = await import("@/lib/structured-config");
+
+  const supabase = await createClient();
+  const user = await getAuthUser(supabase);
+  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+  if (!madrasaId) {
+    return { rates: { ...DEFAULT_ZAKAT_CALCULATOR_RATES }, canEditRates: false };
+  }
+
+  const [settingRes, writeCheck] = await Promise.all([
+    getStructuredMadrasaSetting<import("@/lib/zakat-calculator").ZakatCalculatorRates>(
+      madrasaId,
+      ZAKAT_SETTINGS_NAMESPACE,
+      ZAKAT_CALCULATOR_RATES_KEY,
+    ),
+    writeGuard("zakat").catch(() => ({ allowed: false as const })),
+  ]);
+
+  const rates =
+    settingRes.found && settingRes.value
+      ? sanitizeZakatCalculatorRates(settingRes.value)
+      : { ...DEFAULT_ZAKAT_CALCULATOR_RATES };
+
+  return {
+    rates,
+    canEditRates: Boolean(writeCheck.allowed),
+  };
+}
+
+export async function saveZakatCalculatorRates(payload: {
+  goldRatePerGram: number;
+  silverRatePerGram: number;
+}): Promise<{
+  success?: boolean;
+  rates?: import("@/lib/zakat-calculator").ZakatCalculatorRates;
+  error?: string;
+}> {
+  const guard = await writeGuard("zakat");
+  if (!guard.allowed) return guard.fallback;
+  if (!guard.madrasaId) return { error: "প্রতিষ্ঠান পাওয়া যায়নি।" };
+
+  const gold = Number(payload?.goldRatePerGram);
+  const silver = Number(payload?.silverRatePerGram);
+  if (!Number.isFinite(gold) || gold <= 0) {
+    return { error: "স্বর্ণের দর (প্রতি গ্রাম) ০-এর বেশি হতে হবে।" };
+  }
+  if (!Number.isFinite(silver) || silver <= 0) {
+    return { error: "রৌপ্যের দর (প্রতি গ্রাম) ০-এর বেশি হতে হবে।" };
+  }
+
+  const {
+    sanitizeZakatCalculatorRates,
+    ZAKAT_CALCULATOR_RATES_KEY,
+    ZAKAT_SETTINGS_NAMESPACE,
+  } = await import("@/lib/zakat-calculator");
+  const { saveStructuredMadrasaSetting } = await import("@/lib/structured-config");
+
+  const sanitized = sanitizeZakatCalculatorRates({
+    goldRatePerGram: gold,
+    silverRatePerGram: silver,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const saved = await saveStructuredMadrasaSetting(
+    guard.madrasaId,
+    ZAKAT_SETTINGS_NAMESPACE,
+    ZAKAT_CALCULATOR_RATES_KEY,
+    sanitized,
+    guard.userId || null,
+  );
+
+  if (!saved.ok) {
+    return { error: "স্বর্ণ ও রৌপ্যের দর সংরক্ষণ করা যায়নি।" };
+  }
+
+  revalidatePath("/dashboard/zakat/calculator");
+  return { success: true, rates: sanitized };
+}

@@ -8,6 +8,7 @@ import {
   Users, 
   HeartHandshake, 
   FileText,
+  Calculator,
   PlusCircle
 } from "lucide-react";
 
@@ -31,6 +32,11 @@ export default function ZakatNav({
       name: "যাকাত ও অনুদান সংগ্রহ",
       href: "/dashboard/zakat/collection",
       icon: HeartHandshake,
+    },
+    {
+      name: "যাকাত ক্যালকুলেটর",
+      href: "/dashboard/zakat/calculator",
+      icon: Calculator,
     },
     {
       name: "কেন্দ্রীয় দাতা রেজিস্টার",

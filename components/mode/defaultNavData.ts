@@ -476,6 +476,17 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["zakat register", "history", "যাকাত রেজিস্টার", "কালেকশন হিস্ট্রি"],
       },
       {
+        id: "zakat_calculator",
+        name: "যাকাত ক্যালকুলেটর",
+        href: "/dashboard/zakat/calculator",
+        iconName: "Calculator",
+        permission: "finance.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
+        badge: "নিসাব",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["zakat calculator", "nisab", "gold", "silver", "যাকাত ক্যালকুলেটর", "নিসাব", "হিসাব"],
+      },
+      {
         id: "donors_register",
         name: "কেন্দ্রীয় সম্মানিত দাতা রেজিস্টার",
         href: "/dashboard/fundraising/donors",

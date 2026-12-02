@@ -50,6 +50,7 @@ interface CollectionClientProps {
   madrasaInfo: any;
   preselectedDonorId?: string;
   preselectedFundName?: string;
+  preselectedAmount?: string;
 }
 
 export default function CollectionClient({
@@ -59,6 +60,7 @@ export default function CollectionClient({
   madrasaInfo,
   preselectedDonorId,
   preselectedFundName,
+  preselectedAmount,
 }: CollectionClientProps) {
   const [donations, setDonations] = useState<DonationItem[]>(initialDonations);
   const [donorList, setDonorList] = useState<DonorItem[]>(initialDonors);
@@ -83,7 +85,11 @@ export default function CollectionClient({
   // Collection form state
   const [selectedFundId, setSelectedFundId] = useState((funds.find(f => f.is_active!==false && f.id === preselectedFundName) || exactFundLabel(funds.filter(f=>f.is_active!==false),preselectedFundName))?.id || "");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
-  const [amount, setAmount] = useState("");
+  const [amount, setAmount] = useState(
+    preselectedAmount && /^\d+(?:\.\d{1,2})?$/.test(preselectedAmount.trim())
+      ? preselectedAmount.trim()
+      : ""
+  );
   const [donationDate, setDonationDate] = useState(toDhakaDateString());
   const [receiptNo, setReceiptNo] = useState("");
   const [notes, setNotes] = useState("");

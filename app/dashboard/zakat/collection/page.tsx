@@ -7,7 +7,7 @@ import CollectionClient from "./CollectionClient";
 export default async function ZakatCollectionPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ donor_id?: string; fund?: string }>;
+  searchParams?: Promise<{ donor_id?: string; fund?: string; amount?: string }>;
 }) {
   const resolvedParams = searchParams ? await searchParams : {};
   const [donations, donors, funds, madrasaInfo] = await Promise.all([
@@ -27,6 +27,7 @@ export default async function ZakatCollectionPage({
         madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
         preselectedDonorId={resolvedParams.donor_id}
         preselectedFundName={resolvedParams.fund}
+        preselectedAmount={resolvedParams.amount}
       />
     </div>
   );

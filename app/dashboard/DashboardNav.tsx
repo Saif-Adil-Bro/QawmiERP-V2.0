@@ -6,6 +6,7 @@ import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Calculator,
   Stethoscope,
   LayoutDashboard,
   Users,
@@ -512,6 +513,16 @@ const navGroups: NavGroup[] = [
         badge: "হিস্ট্রি",
         badgeColor: "bg-cyan-500/20 text-cyan-300 border-cyan-500/30",
         keywords: ["zakat register", "history", "যাকাত রেজিস্টার", "কালেকশন হিস্ট্রি"],
+      },
+      {
+        name: "যাকাত ক্যালকুলেটর",
+        href: "/dashboard/zakat/calculator",
+        icon: Calculator,
+        permission: "finance.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
+        badge: "নিসাব",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["zakat calculator", "nisab", "gold", "silver", "যাকাত ক্যালকুলেটর", "নিসাব", "হিসাব"],
       },
       {
         name: "কেন্দ্রীয় সম্মানিত দাতা রেজিস্টার",
