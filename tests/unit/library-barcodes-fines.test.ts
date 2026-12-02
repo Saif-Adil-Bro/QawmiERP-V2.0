@@ -382,8 +382,15 @@ describe("FOLLOWUP33 — Library Barcodes, Scan Issue/Return & Overdue Fines", (
     const col1 = await collectLibraryFine("issue-overdue-1", "Cash");
     expect(col1).toMatchObject({ success: true, alreadyPaid: false, fineStatus: "PAID" });
     expect(stHolder.current.donationRpcs).toHaveLength(1);
-    expect(stHolder.current.donationRpcs[0].p_receipt.amount).toBe(expectedFine);
-    expect(stHolder.current.donationRpcs[0].p_receipt.fund_id).toBe("fund-general");
+    const postedReceipt = stHolder.current.donationRpcs[0].p_receipt;
+    expect(postedReceipt.amount).toBe(expectedFine);
+    expect(postedReceipt.fund_id).toBe("fund-general");
+    expect(postedReceipt.fund_name).toBe("সাধারণ ফান্ড");
+    // Regression pin (FOLLOWUP34): finance_guard_posting trigger rejects any donation_type
+    // other than fund name/id/code; collectFineInternal must omit donation_type like addDonation.
+    expect(postedReceipt).not.toHaveProperty("donation_type");
+    expect(postedReceipt.receipt_no).toMatch(/^LF-/);
+    expect(postedReceipt.notes).toContain("[লাইব্রেরি জরিমানা]");
     expect(
       stHolder.current.gl_journal_entries.filter(
         (e) => e.source_type === "LIBRARY_FINE" && e.source_id === "issue-overdue-1"

@@ -544,7 +544,6 @@ async function collectFineInternal(params: {
       amount: fineAmount,
       fund_id: fund.id,
       fund_name: fund.name,
-      donation_type: "লাইব্রেরি জরিমানা",
       donation_date: today,
       receipt_no: receiptNo,
       notes,
