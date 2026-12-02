@@ -15,6 +15,7 @@ import {
   PieChart
 } from "lucide-react";
 import { FundItem, DonorItem, DonationItem, getFundCategoryBadge, getDonorTypeBadge } from "@/lib/fund-utils";
+import { isDonationVoided, summarizeZakatReportDonations } from "@/lib/zakat-report-totals";
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
 import { printElementIsolated } from "@/lib/printUtils";
 import { getActiveMadrasaHeaderInfo } from "@/app/actions/zakat";
@@ -75,22 +76,18 @@ export default function ReportsClient({
     return matchesFund && matchesType && matchesStart && matchesEnd;
   });
 
-  const totalFilteredAmount = filteredDonations.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+  const allSummary = summarizeZakatReportDonations(donations);
+  const filteredSummary = summarizeZakatReportDonations(filteredDonations);
+  const totalFilteredAmount = filteredSummary.totalAmount;
 
   const isFiltered = selectedFund !== "ALL" || selectedDonorType !== "ALL" || Boolean(startDate) || Boolean(endDate);
 
-  const displayTotal = isFiltered ? totalFilteredAmount : (stats?.grandTotal || totalFilteredAmount);
-  const displayCount = isFiltered ? filteredDonations.length : donations.length;
+  const displayTotal = isFiltered ? totalFilteredAmount : (stats?.grandTotal ?? allSummary.totalAmount);
+  const displayCount = isFiltered ? filteredSummary.activeCount : allSummary.activeCount;
 
-  const filteredMonthly = filteredDonations
-    .filter((d) => (d.donors?.donor_type || "OneTime") === "Monthly")
-    .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
-  const filteredAnnual = filteredDonations
-    .filter((d) => d.donors?.donor_type === "Annual")
-    .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
-  const filteredOneTime = filteredDonations
-    .filter((d) => (d.donors?.donor_type || "OneTime") === "OneTime")
-    .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+  const filteredMonthly = filteredSummary.monthlyAmount;
+  const filteredAnnual = filteredSummary.annualAmount;
+  const filteredOneTime = filteredSummary.oneTimeAmount;
 
   const displayMonthly = isFiltered ? filteredMonthly : (stats?.donorTypeStats?.monthly?.collected || 0);
   const displayAnnual = isFiltered ? filteredAnnual : (stats?.donorTypeStats?.annual?.collected || 0);
@@ -390,7 +387,12 @@ export default function ReportsClient({
           <div>
             <h3 className="font-bold text-slate-900 text-sm">অনুদান কালেকশন লগ ও তালিকা</h3>
             <p className="text-xs text-slate-500">
-              ফিল্টার অনুযায়ী মোট {toBanglaNumber(filteredDonations.length)} টি রেকর্ড
+              ফিল্টার অনুযায়ী মোট {toBanglaNumber(filteredSummary.activeCount)} টি সক্রিয় রেকর্ড
+              {filteredSummary.voidCount > 0 && (
+                <span className="text-red-600 ml-1">
+                  ({toBanglaNumber(filteredSummary.voidCount)} টি বাতিল)
+                </span>
+              )}
             </p>
           </div>
           <div className="font-bold text-sm text-emerald-800 font-mono">
@@ -413,19 +415,29 @@ export default function ReportsClient({
             <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
               {filteredDonations.map((d) => {
                 const donorBadge = getDonorTypeBadge(d.donors?.donor_type);
+                const isVoid = isDonationVoided(d);
                 return (
-                  <tr key={d.id} className="hover:bg-slate-50/80">
+                  <tr key={d.id} className={isVoid ? "bg-red-50/40 text-slate-400" : "hover:bg-slate-50/80"}>
                     <td className="py-3 px-4 sm:px-6">
-                      <div className="font-bold text-slate-900">
+                      <div className={`font-bold ${isVoid ? "text-slate-500" : "text-slate-900"}`}>
                         {toBanglaNumber(new Date(d.donation_date).toLocaleDateString("en-GB"))}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-400">
-                        {d.receipt_no || "ZR-Auto"}
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        <span className="text-[11px] font-mono text-slate-400">
+                          {d.receipt_no || "ZR-Auto"}
+                        </span>
+                        {isVoid && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold">
+                            বাতিল
+                          </span>
+                        )}
                       </div>
                     </td>
 
                     <td className="py-3 px-4">
-                      <div className="font-bold text-slate-900">{d.donors?.name || "সাধারণ দাতা"}</div>
+                      <div className={`font-bold ${isVoid ? "text-slate-500 line-through" : "text-slate-900"}`}>
+                        {d.donors?.name || "সাধারণ দাতা"}
+                      </div>
                       {d.donors?.phone && (
                         <div className="text-[11px] text-slate-500 font-mono">{toBanglaNumber(d.donors.phone)}</div>
                       )}
@@ -437,15 +449,15 @@ export default function ReportsClient({
                       </span>
                     </td>
 
-                    <td className="py-3 px-4 font-semibold text-slate-800">
+                    <td className={`py-3 px-4 font-semibold ${isVoid ? "text-slate-400" : "text-slate-800"}`}>
                       {d.fund_name || d.donation_type}
                     </td>
 
-                    <td className="py-3 px-4 text-slate-600">
+                    <td className={`py-3 px-4 ${isVoid ? "text-slate-400" : "text-slate-600"}`}>
                       {d.payment_method || "Cash"}
                     </td>
 
-                    <td className="py-3 px-4 sm:px-6 text-right font-black text-emerald-800 font-mono text-sm">
+                    <td className={`py-3 px-4 sm:px-6 text-right font-black font-mono text-sm ${isVoid ? "line-through text-slate-400" : "text-emerald-800"}`}>
                       ৳ {formatBanglaCurrency(d.amount)}
                     </td>
                   </tr>
