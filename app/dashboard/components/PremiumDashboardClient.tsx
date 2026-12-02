@@ -56,6 +56,7 @@ export interface PremiumDashboardClientProps {
   errorMessage?: string | null;
   hifzSummaryNode?: React.ReactNode;
   sickStudentsNode?: React.ReactNode;
+  prayerTimesNode?: React.ReactNode;
   showFinance?:boolean;
   financeIsMadrasaWide?: boolean;
   earlyWarningNode: React.ReactNode;
@@ -80,6 +81,7 @@ export default function PremiumDashboardClient({
   hifzSummaryNode,showFinance=true,
   financeIsMadrasaWide = false,
   sickStudentsNode,
+  prayerTimesNode,
   earlyWarningNode,
   anomalyBannerNode,
   schedulerAlertNode,
@@ -246,6 +248,8 @@ export default function PremiumDashboardClient({
       )}
 
       {schedulerAlertNode}
+
+      {prayerTimesNode}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {activeWidgets.map((w) => {

@@ -30,6 +30,13 @@ import ScheduledBackupAlert from "@/components/backup/ScheduledBackupAlert";
 import { resolveServerBranchScope } from "@/lib/branches-server";
 import { isMissingBranchSchemaError, matchesBranchScope, type BranchScope } from "@/lib/branches";
 import BranchScopeBadge from "@/components/branches/BranchScopeBadge";
+import PrayerTimesWidget from "@/components/widgets/PrayerTimesWidget";
+import { getPrayerTimesConfig } from "@/app/actions/prayer-times";
+import {
+  addDaysIso,
+  calculatePrayerTimesForDate,
+  DEFAULT_PRAYER_TIMES_CONFIG,
+} from "@/lib/prayer-times";
 
 
 
@@ -267,6 +274,21 @@ export default async function DashboardPage() {
     ]);
   }
 
+  const todayForPrayer = toDhakaDateString();
+  const prayerConfig = profile?.madrasa_id
+    ? await getPrayerTimesConfig(profile.madrasa_id).catch(() => ({
+        ...DEFAULT_PRAYER_TIMES_CONFIG,
+      }))
+    : { ...DEFAULT_PRAYER_TIMES_CONFIG };
+  const todayPrayerTimes = calculatePrayerTimesForDate({
+    date: todayForPrayer,
+    config: prayerConfig,
+  });
+  const tomorrowPrayerTimes = calculatePrayerTimesForDate({
+    date: addDaysIso(todayForPrayer, 1),
+    config: prayerConfig,
+  });
+
   return (
     <DashboardViewSwitcher
       stats={{
@@ -288,6 +310,14 @@ export default async function DashboardPage() {
         financeIsMadrasaWide={Boolean(
           branchScope && branchScope.isMultiBranch && branchScope.activeBranchId !== "all"
         )}
+        prayerTimesNode={
+          <PrayerTimesWidget
+            initialConfig={prayerConfig}
+            initialTodayTimes={todayPrayerTimes}
+            initialTomorrowFajrMinutes={tomorrowPrayerTimes.minutes.fajr}
+            canEditSettings={Boolean(isDirectorOrAdmin)}
+          />
+        }
         schedulerAlertNode={
           <div className="space-y-3">
             {branchScope && (
