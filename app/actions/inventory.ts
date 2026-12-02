@@ -49,9 +49,12 @@ export async function getInventoryData(): Promise<InventoryMetadata> {
   try {
     const meta = await getMadrasaMetadata(madrasaId);
     if (!meta.inventory || !meta.inventory.items || meta.inventory.items.length === 0) {
-      // Seed default Madrasa inventory items
+      // Seed default Madrasa inventory items while preserving any existing shop POS data
       const seed = getDefaultInventorySeed(madrasaId);
-      meta.inventory = seed;
+      meta.inventory = {
+        ...(meta.inventory || {}),
+        ...seed,
+      };
       await saveMadrasaMetadata(madrasaId, meta);
       return seed;
     }

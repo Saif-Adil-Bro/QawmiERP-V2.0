@@ -1520,6 +1520,101 @@ export async function postGlForLibraryFine(
   );
 }
 
+/**
+ * 12. Shop / Canteen POS Sale (দোকান বিক্রয়):
+ *    Dr Cash — General (`cash:fund-general`)
+ *    Cr Shop / Canteen Sales Income (`4220`, `income:shop_sale`)
+ *    Protected by `findUnreversedGlEntryId` on `("SHOP_SALE", saleId)` so
+ *    repeat calls never double-post.
+ */
+export async function postGlForShopSale(
+  params: {
+    madrasaId: string;
+    date: string;
+    saleId: string;
+    amount: number;
+    receiptNo?: string;
+    itemSummary?: string;
+    actorId?: string | null;
+  },
+  dbClient?: any
+): Promise<PostJournalEntryResult> {
+  const poisha = toPoisha(Number(params.amount || 0));
+  if (poisha <= 0) return { ok: true };
+
+  const db = dbClient || (await createAdminClient());
+  const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
+  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "SHOP_SALE",
+    params.saleId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
+  const accounts = [...seeded.accounts];
+  const cashAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.cashForFund("fund-general"),
+      fallbackCodePrefix: "1001",
+      nameBn: "ক্যাশ — সাধারণ ফান্ড",
+      nameEn: "Cash — fund-general",
+      accountType: "asset",
+      fundId: "fund-general",
+    },
+    db
+  );
+  const shopIncAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.INCOME_SHOP_SALE,
+      fallbackCodePrefix: "4220",
+      nameBn: "দোকান বিক্রয় আয়",
+      nameEn: "Shop / Canteen Sales Income",
+      accountType: "income",
+      fundId: "fund-general",
+    },
+    db
+  );
+
+  if (!cashAcc || !shopIncAcc) {
+    return { ok: false, error: "দোকান বিক্রয় আয় বা ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+
+  const amt = fromPoisha(poisha);
+  const summary = params.itemSummary ? ` — ${params.itemSummary}` : "";
+  return postJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      entryDate: params.date || toDhakaDateString(),
+      narration: `দোকান / ক্যান্টিন বিক্রয়${summary}${params.receiptNo ? ` (${params.receiptNo})` : ""}`,
+      sourceType: "SHOP_SALE",
+      sourceId: params.saleId,
+      createdBy: params.actorId || null,
+      lines: [
+        {
+          accountId: cashAcc.id,
+          debit: amt,
+          credit: 0,
+          memo: params.receiptNo || `দোকান বিক্রয় (${params.saleId})`,
+        },
+        {
+          accountId: shopIncAcc.id,
+          debit: 0,
+          credit: amt,
+          memo: params.itemSummary || "দোকান / ক্যান্টিন বিক্রয় আয়",
+        },
+      ],
+    },
+    db
+  );
+}
+
 // ============================================================================
 // OPENING BALANCES (IDEMPOTENT ONE-TIME ACTIVATION)
 // ============================================================================

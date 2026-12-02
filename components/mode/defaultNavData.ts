@@ -582,6 +582,14 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
         keywords: ["inventory", "asset", "সম্পত্তি", "মালামাল"],
       },
+      {
+        id: "inventory_shop",
+        name: "দোকান / ক্যান্টিন (POS)",
+        href: "/dashboard/inventory/shop",
+        iconName: "Store",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
+        keywords: ["shop", "canteen", "pos", "দোকান", "ক্যান্টিন", "বিক্রয়"],
+      },
     ],
   },
   {

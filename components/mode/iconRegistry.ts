@@ -45,6 +45,7 @@ import {
   Send,
   Puzzle,
   CreditCard,
+  Store,
 } from "lucide-react";
 
 export const ICON_MAP: Record<string, any> = {
@@ -94,6 +95,7 @@ export const ICON_MAP: Record<string, any> = {
   Send,
   Puzzle,
   CreditCard,
+  Store,
 };
 
 export function getIconComponent(iconName?: string | null, fallback = FileText) {

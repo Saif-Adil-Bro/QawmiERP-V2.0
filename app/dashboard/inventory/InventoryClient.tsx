@@ -6,6 +6,7 @@ import { useState } from "react";
 import Link from "next/link";
 import {
   Boxes,
+  Store,
   Plus,
   Search,
   Filter,
@@ -470,6 +471,15 @@ export default function InventoryClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Shop / Canteen POS link */}
+          <Link
+            href="/dashboard/inventory/shop"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-xs transition"
+          >
+            <Store className="w-4 h-4" />
+            <span>দোকান / ক্যান্টিন (POS)</span>
+          </Link>
+
           {/* Print button */}
           <button
             onClick={() => window.print()}
