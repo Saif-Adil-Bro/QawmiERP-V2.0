@@ -102,17 +102,22 @@ export interface PlatformMadrasaDetailData {
     full_name: string;
     email: string;
     role: string;
-    status: string;
+    created_at?: string | null;
   }>;
   branches: Array<{
     id: string;
     name: string;
-    code: string;
+    name_bn: string;
+    name_en: string;
     is_main: boolean;
     is_active: boolean;
   }>;
   website: PlatformWebsiteSummary;
   backup: PlatformBackupSummary;
+  queryErrors?: {
+    branches?: string | null;
+    admins?: string | null;
+  };
 }
 
 export function normalizePlatformStatus(raw: unknown): PlatformMadrasaStatus {
@@ -170,26 +175,55 @@ export function isSameDhakaMonth(isoDate: string | null | undefined, now: Date =
   return getDhakaYearMonth(parsed) === getDhakaYearMonth(now);
 }
 
+/**
+ * Parses `ScheduledBackupStatus` stored in `madrasa_settings` under
+ * `namespace = 'backup'`, `setting_key = 'scheduled_backup_status'`
+ * (see `lib/backup/scheduled-backup-service.ts`).
+ */
 export function parseBackupSummary(settingValue: unknown): PlatformBackupSummary {
   if (!settingValue || typeof settingValue !== "object") {
     return { status: "never", lastRunAt: null, lastSuccessAt: null, errorMessage: null };
   }
   const v = settingValue as Record<string, unknown>;
-  const rawStatus = String(v.last_status || v.status || "").trim().toLowerCase();
-  const lastRunAt = typeof v.last_run_at === "string" ? v.last_run_at : null;
-  const lastSuccessAt = typeof v.last_success_at === "string" ? v.last_success_at : null;
-  const errorMessage = typeof v.last_error === "string" && v.last_error.trim()
-    ? v.last_error.trim()
-    : null;
+  const rawStatus = String(
+    v.lastStatus ?? v.last_status ?? v.status ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  const lastRunAt =
+    typeof v.lastRunAt === "string"
+      ? v.lastRunAt
+      : typeof v.last_run_at === "string"
+        ? v.last_run_at
+        : null;
+  const lastSuccessAt =
+    typeof v.lastSuccessAt === "string"
+      ? v.lastSuccessAt
+      : typeof v.last_success_at === "string"
+        ? v.last_success_at
+        : null;
+  const rawError = v.lastError ?? v.last_error;
+  const errorMessage =
+    typeof rawError === "string" && rawError.trim() ? rawError.trim() : null;
 
   if (rawStatus === "success" || rawStatus === "ok" || rawStatus === "completed") {
-    return { status: "success", lastRunAt, lastSuccessAt: lastSuccessAt || lastRunAt, errorMessage: null };
+    return {
+      status: "success",
+      lastRunAt,
+      lastSuccessAt: lastSuccessAt || lastRunAt,
+      errorMessage: null,
+    };
   }
   if (rawStatus === "failed" || rawStatus === "error") {
     return { status: "failed", lastRunAt, lastSuccessAt, errorMessage };
   }
   if (lastSuccessAt) {
-    return { status: "success", lastRunAt: lastRunAt || lastSuccessAt, lastSuccessAt, errorMessage: null };
+    return {
+      status: "success",
+      lastRunAt: lastRunAt || lastSuccessAt,
+      lastSuccessAt,
+      errorMessage: null,
+    };
   }
   return { status: "never", lastRunAt, lastSuccessAt, errorMessage };
 }

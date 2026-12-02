@@ -592,4 +592,296 @@ describe("FOLLOWUP24 — Platform Admin Panel", () => {
       expect(offenders).toEqual([]);
     });
   });
+
+  describe("5. FOLLOWUP25 regressions — real branches/users columns, schema-error logging & real backup shape", () => {
+    // Real Postgres column sets verified from supabase_round11_multi_branch_migration.sql
+    // and supabase_schema.sql + migrations. Requesting any column outside these sets
+    // returns Postgres 42703 — exactly what happened in production before FOLLOWUP25.
+    const REAL_TABLE_COLUMNS: Record<string, Set<string>> = {
+      branches: new Set([
+        "id",
+        "madrasa_id",
+        "name_bn",
+        "name_en",
+        "address",
+        "phone",
+        "is_main",
+        "is_active",
+        "created_by",
+        "updated_by",
+        "created_at",
+        "updated_at",
+      ]),
+      users: new Set([
+        "id",
+        "madrasa_id",
+        "role",
+        "full_name",
+        "email",
+        "phone",
+        "student_id",
+        "teacher_id",
+        "is_platform_admin",
+        "created_at",
+        "updated_at",
+      ]),
+    };
+
+    function createStrictDb(state: FixtureDbState) {
+      const base = createFakeDb(state);
+      return {
+        ...base,
+        from(table: string) {
+          const allowed = REAL_TABLE_COLUMNS[table];
+          const inner = base.from(table);
+          const origSelect = inner.select.bind(inner);
+          const origMaybeSingle = inner.maybeSingle.bind(inner);
+          const origThen = inner.then.bind(inner);
+          let badColumn: string | null = null;
+
+          inner.select = (cols = "*") => {
+            if (allowed && cols.trim() !== "*") {
+              const requested = cols
+                .split(",")
+                .map((c: string) => c.trim())
+                .filter(Boolean);
+              for (const col of requested) {
+                if (!allowed.has(col)) {
+                  badColumn = col;
+                  break;
+                }
+              }
+            }
+            return origSelect(cols);
+          };
+
+          inner.maybeSingle = () => {
+            if (badColumn) {
+              return Promise.resolve({
+                data: null,
+                error: {
+                  code: "42703",
+                  message: `column ${table}.${badColumn} does not exist`,
+                },
+              });
+            }
+            return origMaybeSingle();
+          };
+
+          inner.then = (resolve: any, reject: any) => {
+            if (badColumn) {
+              return Promise.resolve({
+                data: null,
+                error: {
+                  code: "42703",
+                  message: `column ${table}.${badColumn} does not exist`,
+                },
+              }).then(resolve, reject);
+            }
+            return origThen(resolve, reject);
+          };
+
+          return inner;
+        },
+      };
+    }
+
+    it("returns branches with name_bn (and name_en fallback) using REAL branches columns (no name/code)", async () => {
+      const state = makeBaseFixture();
+      state.branches = [
+        {
+          id: "br-real-1",
+          madrasa_id: "madrasa-a",
+          name_bn: "মূল শাখা (ঢাকা)",
+          name_en: "Main Campus",
+          address: "ঢাকা",
+          phone: "01700000001",
+          is_main: true,
+          is_active: true,
+        },
+        {
+          id: "br-real-2",
+          madrasa_id: "madrasa-a",
+          name_bn: "",
+          name_en: "Uttara Branch",
+          address: "উত্তরা",
+          phone: "01700000002",
+          is_main: false,
+          is_active: true,
+        },
+      ];
+      state.users = [
+        {
+          id: "u-muse-1",
+          madrasa_id: "madrasa-a",
+          full_name: "Muse Admin",
+          email: "muse@test.com",
+          role: "super_admin",
+          created_at: "2026-11-01T00:00:00.000Z",
+          is_platform_admin: false,
+        },
+      ];
+
+      const strictDb = createStrictDb(state);
+      const detail = await getPlatformMadrasaDetail("madrasa-a", strictDb);
+
+      expect(detail).not.toBeNull();
+      expect(detail?.queryErrors).toBeUndefined();
+      expect(detail?.counts.branches).toBe(2);
+      expect(detail?.branches).toHaveLength(2);
+      expect(detail?.branches[0].name).toBe("মূল শাখা (ঢাকা)");
+      expect(detail?.branches[0].name_bn).toBe("মূল শাখা (ঢাকা)");
+      expect(detail?.branches[0].name_en).toBe("Main Campus");
+      expect(detail?.branches[0].is_main).toBe(true);
+      // Fallback to name_en when name_bn is empty
+      expect(detail?.branches[1].name).toBe("Uttara Branch");
+    });
+
+    it("lists super_admin user row (muse@test.com) using REAL users columns (no status column)", async () => {
+      const state = makeBaseFixture();
+      state.users = [
+        {
+          id: "u-muse-super",
+          madrasa_id: "madrasa-a",
+          full_name: "Muse Test Muhtamim",
+          email: "muse@test.com",
+          role: "super_admin",
+          created_at: "2026-11-01T00:00:00.000Z",
+          is_platform_admin: false,
+        },
+        {
+          id: "u-muse-teacher",
+          madrasa_id: "madrasa-a",
+          full_name: "Regular Teacher",
+          email: "ustad@test.com",
+          role: "teacher",
+          created_at: "2026-11-02T00:00:00.000Z",
+          is_platform_admin: false,
+        },
+      ];
+      state.branches = [];
+
+      const strictDb = createStrictDb(state);
+      const detail = await getPlatformMadrasaDetail("madrasa-a", strictDb);
+
+      expect(detail).not.toBeNull();
+      expect(detail?.queryErrors).toBeUndefined();
+      expect(detail?.admins).toHaveLength(1);
+      expect(detail?.admins[0]).toMatchObject({
+        id: "u-muse-super",
+        full_name: "Muse Test Muhtamim",
+        email: "muse@test.com",
+        role: "super_admin",
+      });
+    });
+
+    it("logs and flags schema errors distinctly from empty results in getPlatformMadrasaDetail", async () => {
+      const state = makeBaseFixture();
+      const base = createFakeDb(state);
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const brokenDb = {
+        ...base,
+        from(table: string) {
+          if (table === "branches") {
+            const chain: any = {
+              select: () => chain,
+              eq: () => chain,
+              order: () => chain,
+              then: (resolve: any) =>
+                Promise.resolve({
+                  data: null,
+                  error: { code: "42703", message: "column branches.missing_col does not exist" },
+                }).then(resolve),
+            };
+            return chain;
+          }
+          return base.from(table);
+        },
+      };
+
+      const detail = await getPlatformMadrasaDetail("madrasa-a", brokenDb);
+      expect(detail?.queryErrors?.branches).toContain("42703");
+      expect(errorSpy).toHaveBeenCalledWith(
+        "[platform-admin] Query failed (detail.branches):",
+        expect.stringContaining("42703")
+      );
+      errorSpy.mockRestore();
+    });
+
+    it("parses real ScheduledBackupStatus stored shape (camelCase from scheduled-backup-service.ts) to success + timestamp", async () => {
+      // Exact shape written by saveScheduledBackupStatus in lib/backup/scheduled-backup-service.ts
+      // and verified in tests/unit/scheduled-backup.test.ts
+      const realStoredBackupStatus = {
+        madrasa_id: "madrasa-a",
+        lastRunAt: "2026-12-01T08:15:00.000Z",
+        lastStatus: "SUCCESS",
+        lastError: null,
+        lastSuccessAt: "2026-12-01T08:15:00.000Z",
+        lastFileId: "drive-file-123",
+        lastFileName: "qawmi-backup-madrasa-a-2026-12-01.json",
+        lastFileSizeBytes: 54321,
+        lastDriveLink: "https://drive.google.com/file/d/drive-file-123/view",
+        lastKeptCount: 3,
+        lastDeletedCount: 0,
+        recentRuns: [
+          {
+            id: "run-1",
+            timestamp: "2026-12-01T08:15:00.000Z",
+            triggerSource: "manual",
+            status: "SUCCESS",
+            fileId: "drive-file-123",
+          },
+        ],
+        updatedAt: "2026-12-01T08:15:00.000Z",
+      };
+
+      const parsed = parseBackupSummary(realStoredBackupStatus);
+      expect(parsed).toEqual({
+        status: "success",
+        lastRunAt: "2026-12-01T08:15:00.000Z",
+        lastSuccessAt: "2026-12-01T08:15:00.000Z",
+        errorMessage: null,
+      });
+
+      // Also verify end-to-end through getPlatformMadrasasList
+      const state = makeBaseFixture();
+      state.madrasa_settings = [
+        {
+          madrasa_id: "madrasa-a",
+          namespace: "backup",
+          setting_key: "scheduled_backup_status",
+          setting_value: realStoredBackupStatus,
+        },
+        {
+          madrasa_id: "madrasa-b",
+          namespace: "backup",
+          setting_key: "scheduled_backup_status",
+          setting_value: {
+            madrasa_id: "madrasa-b",
+            lastRunAt: "2026-12-01T09:00:00.000Z",
+            lastStatus: "FAILED",
+            lastError: "Google Drive 503 Service Unavailable",
+            lastSuccessAt: "2026-11-30T02:00:00.000Z",
+            lastFileId: null,
+            lastFileName: null,
+            lastFileSizeBytes: null,
+            lastDriveLink: null,
+            lastKeptCount: 1,
+            lastDeletedCount: 0,
+            recentRuns: [],
+            updatedAt: "2026-12-01T09:00:00.000Z",
+          },
+        },
+      ];
+
+      const { rows } = await getPlatformMadrasasList(undefined, createFakeDb(state));
+      const rowA = rows.find((r) => r.id === "madrasa-a")!;
+      const rowB = rows.find((r) => r.id === "madrasa-b")!;
+      expect(rowA.backup.status).toBe("success");
+      expect(rowA.backup.lastSuccessAt).toBe("2026-12-01T08:15:00.000Z");
+      expect(rowB.backup.status).toBe("failed");
+      expect(rowB.backup.errorMessage).toContain("503");
+    });
+  });
 });

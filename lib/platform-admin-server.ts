@@ -223,6 +223,25 @@ export async function getPlatformOverviewData(
   return buildPlatformOverview(rows, schemaReady, now);
 }
 
+async function selectRowsTracked<T = any>(
+  label: string,
+  queryFn: () => Promise<{ data: T[] | null; error: any }>
+): Promise<{ rows: T[]; error: string | null }> {
+  try {
+    const { data, error } = await queryFn();
+    if (error) {
+      const msg = [error.code, error.message].filter(Boolean).join(": ") || String(error);
+      console.error(`[platform-admin] Query failed (${label}):`, msg);
+      return { rows: [], error: msg };
+    }
+    return { rows: Array.isArray(data) ? data : [], error: null };
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    console.error(`[platform-admin] Query threw (${label}):`, msg);
+    return { rows: [], error: msg };
+  }
+}
+
 export async function getPlatformMadrasaDetail(
   madrasaId: string,
   dbClient?: any
@@ -269,22 +288,22 @@ export async function getPlatformMadrasaDetail(
     }
   }
 
-  const [students, teachers, classes, branches, users, websiteSetting, backupSetting] =
+  const [students, teachers, classes, branchesRes, usersRes, websiteSetting, backupSetting] =
     await Promise.all([
       safeSelectRows(() => db.from("students").select("id").eq("madrasa_id", madrasaId)),
       safeSelectRows(() => db.from("teachers").select("id").eq("madrasa_id", madrasaId)),
       safeSelectRows(() => db.from("classes").select("id").eq("madrasa_id", madrasaId)),
-      safeSelectRows(() =>
+      selectRowsTracked("detail.branches", () =>
         db
           .from("branches")
-          .select("id, name, code, is_main, is_active")
+          .select("id, name_bn, name_en, is_main, is_active")
           .eq("madrasa_id", madrasaId)
           .order("is_main", { ascending: false })
       ),
-      safeSelectRows(() =>
+      selectRowsTracked("detail.users", () =>
         db
           .from("users")
-          .select("id, full_name, email, role, status")
+          .select("id, full_name, email, role, created_at")
           .eq("madrasa_id", madrasaId)
           .order("created_at", { ascending: true })
       ),
@@ -308,6 +327,9 @@ export async function getPlatformMadrasaDetail(
       ),
     ]);
 
+  const branches = branchesRes.rows;
+  const users = usersRes.rows;
+
   const admins = users
     .filter((u: any) =>
       PLATFORM_ADMIN_ROLES_PREVIEW.has(String(u?.role || "").trim().toLowerCase())
@@ -317,8 +339,16 @@ export async function getPlatformMadrasaDetail(
       full_name: String(u.full_name || "—").trim(),
       email: String(u.email || "—").trim(),
       role: String(u.role || "admin").trim(),
-      status: String(u.status || "ACTIVE").trim(),
+      created_at: u.created_at || null,
     }));
+
+  const queryErrors =
+    branchesRes.error || usersRes.error
+      ? {
+          branches: branchesRes.error,
+          admins: usersRes.error,
+        }
+      : undefined;
 
   return {
     schemaReady,
@@ -339,15 +369,21 @@ export async function getPlatformMadrasaDetail(
       branches: branches.length,
     },
     admins,
-    branches: branches.map((b: any) => ({
-      id: String(b.id),
-      name: String(b.name || "শাখা").trim(),
-      code: String(b.code || "").trim(),
-      is_main: Boolean(b.is_main),
-      is_active: b.is_active !== false,
-    })),
+    branches: branches.map((b: any) => {
+      const nameBn = String(b.name_bn || "").trim();
+      const nameEn = String(b.name_en || "").trim();
+      return {
+        id: String(b.id),
+        name: nameBn || nameEn || "শাখা",
+        name_bn: nameBn,
+        name_en: nameEn,
+        is_main: Boolean(b.is_main),
+        is_active: b.is_active !== false,
+      };
+    }),
     website: parseWebsiteSummary(websiteSetting[0]?.setting_value),
     backup: parseBackupSummary(backupSetting[0]?.setting_value),
+    ...(queryErrors ? { queryErrors } : {}),
   };
 }
 

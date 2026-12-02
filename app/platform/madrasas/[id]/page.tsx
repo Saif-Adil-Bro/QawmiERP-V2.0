@@ -253,7 +253,11 @@ export default async function PlatformMadrasaDetailPage({
             মাদরাসার অ্যাডমিন ইউজার (শুধুমাত্র দেখার জন্য)
           </h2>
         </div>
-        {admins.length === 0 ? (
+        {detail.queryErrors?.admins ? (
+          <p className="px-5 py-4 text-sm text-rose-700">
+            অ্যাডমিন ইউজার তালিকা লোড করা যায়নি ({detail.queryErrors.admins})।
+          </p>
+        ) : admins.length === 0 ? (
           <p className="px-5 py-6 text-sm text-slate-500">
             কোনো অ্যাডমিন ইউজার পাওয়া যায়নি।
           </p>
@@ -265,7 +269,6 @@ export default async function PlatformMadrasaDetailPage({
                   <th className="px-5 py-2.5">নাম</th>
                   <th className="px-5 py-2.5">ইমেইল</th>
                   <th className="px-5 py-2.5">রোল</th>
-                  <th className="px-5 py-2.5">অবস্থা</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -277,9 +280,6 @@ export default async function PlatformMadrasaDetailPage({
                     <td className="px-5 py-2.5 text-slate-600">{u.email}</td>
                     <td className="px-5 py-2.5 font-mono text-xs text-slate-700">
                       {u.role}
-                    </td>
-                    <td className="px-5 py-2.5 text-xs text-slate-600">
-                      {u.status}
                     </td>
                   </tr>
                 ))}
@@ -297,7 +297,11 @@ export default async function PlatformMadrasaDetailPage({
             শাখাসমূহ ({branches.length.toLocaleString("bn-BD")})
           </h2>
         </div>
-        {branches.length === 0 ? (
+        {detail.queryErrors?.branches ? (
+          <p className="px-5 py-4 text-sm text-rose-700">
+            শাখা তালিকা লোড করা যায়নি ({detail.queryErrors.branches})।
+          </p>
+        ) : branches.length === 0 ? (
           <p className="px-5 py-6 text-sm text-slate-500">
             এখনো কোনো শাখা কনফিগার করা হয়নি।
           </p>
@@ -310,9 +314,9 @@ export default async function PlatformMadrasaDetailPage({
               >
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-slate-900">{b.name}</span>
-                  {b.code && (
-                    <span className="font-mono text-xs text-slate-500">
-                      ({b.code})
+                  {b.name_bn && b.name_en && b.name_en !== b.name_bn && (
+                    <span className="text-xs text-slate-500">
+                      ({b.name_en})
                     </span>
                   )}
                   {b.is_main && (
