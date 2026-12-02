@@ -340,6 +340,16 @@ const navGroups: NavGroup[] = [
         keywords: ["leave", "chuti", "ছুটি", "দরখাস্ত"],
       },
       {
+        name: "গেট পাস ও ভিজিটর",
+        href: "/dashboard/attendance/gate",
+        icon: ShieldCheck,
+        permission: "attendance.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "attendance_manager"],
+        badge: "গেট রেজিস্টার",
+        badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+        keywords: ["gate pass", "visitor", "guest", "গেট পাস", "ভিজিটর", "অতিথি", "রেজিস্টার", "প্রবেশ", "প্রস্থান"],
+      },
+      {
         name: "বার্ষিক ছুটি ও ক্যালেন্ডার (Holidays)",
         href: "/dashboard/attendance/holidays",
         icon: CalendarDays,

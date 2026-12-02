@@ -59,3 +59,119 @@ export const COMMON_CHILD_CONDITIONS = [
   "চর্ম অ্যালার্জি বা র‍্যাশ (Skin Rash / Eczema)",
   "ঠান্ডা লাগার দ্রুত প্রবণতা",
 ];
+
+export type VisitorStatus = "IN" | "OUT";
+
+export interface VisitorEntry {
+  id: string;
+  date: string; // YYYY-MM-DD (Asia/Dhaka)
+  name: string;
+  phone: string;
+  purpose: string; // উদ্দেশ্য
+  meetWith: string; // কার সাথে দেখা
+  studentId?: string;
+  entryTime: string; // ISO
+  exitTime: string | null; // ISO | null
+  status: VisitorStatus;
+  notes?: string;
+  recordedBy: string; // acting user id string
+}
+
+export const VISITOR_RETENTION_LIMIT = 1000;
+
+export const VISITOR_SUGGESTED_PURPOSES = [
+  "অভিভাবক সাক্ষাৎ",
+  "ভর্তি সংক্রান্ত",
+  "দাতা / কাফিল",
+  "ম্যানেজমেন্ট মিটিং",
+  "সরবরাহকারী / কাজ",
+  "অন্যান্য",
+] as const;
+
+/**
+ * Prepends a new visitor entry and trims oldest entries beyond `limit`
+ * (default 1000) to keep madrasa metadata bounded.
+ */
+export function appendVisitorWithRetention(
+  existing: VisitorEntry[],
+  entry: VisitorEntry,
+  limit: number = VISITOR_RETENTION_LIMIT,
+): VisitorEntry[] {
+  const combined = [entry, ...(Array.isArray(existing) ? existing : [])];
+  if (combined.length <= limit) return combined;
+  return combined.slice(0, limit);
+}
+
+/**
+ * Filters visitor entries by Dhaka date (YYYY-MM-DD) and optional text query
+ * over name, phone, purpose, and meetWith. Always returns newest first.
+ */
+export function filterVisitorEntries(
+  entries: VisitorEntry[],
+  options: { date?: string; query?: string },
+): VisitorEntry[] {
+  const date = options.date ? String(options.date).trim() : "";
+  const q = options.query ? String(options.query).trim().toLowerCase() : "";
+
+  return (Array.isArray(entries) ? entries : [])
+    .filter((v) => {
+      if (date && v.date !== date) return false;
+      if (!q) return true;
+      return (
+        String(v.name || "").toLowerCase().includes(q) ||
+        String(v.phone || "").toLowerCase().includes(q) ||
+        String(v.purpose || "").toLowerCase().includes(q) ||
+        String(v.meetWith || "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => String(b.entryTime || "").localeCompare(String(a.entryTime || "")));
+}
+
+/**
+ * Marks a visitor entry as OUT idempotently.
+ * Checking out an already-OUT entry is a clean no-op preserving its original exitTime.
+ */
+export function markVisitorCheckedOut(
+  entries: VisitorEntry[],
+  entryId: string,
+  exitIso: string,
+): {
+  found: boolean;
+  alreadyOut: boolean;
+  entry: VisitorEntry | null;
+  updatedEntries: VisitorEntry[];
+} {
+  const list = Array.isArray(entries) ? [...entries] : [];
+  const idx = list.findIndex((e) => e.id === entryId);
+  if (idx === -1) {
+    return { found: false, alreadyOut: false, entry: null, updatedEntries: list };
+  }
+  const target = list[idx];
+  if (target.status === "OUT") {
+    return { found: true, alreadyOut: true, entry: target, updatedEntries: list };
+  }
+  const updated: VisitorEntry = {
+    ...target,
+    status: "OUT",
+    exitTime: exitIso,
+  };
+  list[idx] = updated;
+  return { found: true, alreadyOut: false, entry: updated, updatedEntries: list };
+}
+
+export function computeGateSummary(
+  visitorsToday: VisitorEntry[],
+  gatePassesToday: StudentGatePassRecord[],
+): {
+  totalVisitorsToday: number;
+  currentlyInside: number;
+  todayGatePasses: number;
+} {
+  const vList = Array.isArray(visitorsToday) ? visitorsToday : [];
+  const gList = Array.isArray(gatePassesToday) ? gatePassesToday : [];
+  return {
+    totalVisitorsToday: vList.length,
+    currentlyInside: vList.filter((v) => v.status === "IN").length,
+    todayGatePasses: gList.length,
+  };
+}
