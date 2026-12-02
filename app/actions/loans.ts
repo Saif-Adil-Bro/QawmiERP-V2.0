@@ -10,7 +10,6 @@ import { fundCatalog, postingError, postingFund } from "@/lib/finance/funds";
 import { readBooks } from "@/lib/finance/read-books";
 import { spendable } from "@/lib/finance/daybook";
 import { getFeeMetadata } from "@/lib/fee-store";
-import { changeVoucherStatus } from "@/lib/finance/voucher-status";
 import { logAuditEvent } from "@/lib/audit-log";
 import {
   computeLoanSummary,
@@ -80,57 +79,52 @@ async function resolveLoanFund(
 }
 
 /**
- * Money-IN seam for loans (`taken` receipt and `given` repayment received):
- * Posts into fund books via `finance_receive_donation` RPC (mirroring `collectFineInternal`
- * and `collectShopSaleInternal`; NO custom `donation_type` so `finance_guard_posting` accepts it).
+ * Money-IN seam for loans (`taken` receipt, `given` repayment received, and `given` loan void offset):
+ * Uses `treasury_post_journal` with `kind_ = 'ADJUST_IN'` (from_fund = null, to_fund = fundId).
+ *
+ * WHY this seam (FOLLOWUP47B):
+ *   - Increases the fund's cash balance in `dashboardFinance.balance`, `periodLines.closingBalance`,
+ *     and `spendable()` (via `journalLegs`) WITHOUT creating a donation ledger entry or inflating
+ *     dashboard `totalIncome` / `todayIncome` (loan principal is NOT income).
+ *   - Paired with `postGlForLoanMovement` (Dr Cash—<fund> / Cr 2210 or Cr 1210), keeping the
+ *     double-entry GL strictly balance-sheet accurate.
  */
 async function postLoanMoneyIn(params: {
   adminClient: any;
   madrasaId: string;
-  actorId: string | null;
-  fund: { id: string; name: string };
+  actorId: string;
+  journalId: string;
+  fundId: string;
   amount: number;
   date: string;
-  receiptNo: string;
-  notes: string;
-  paymentMethod?: string;
-}): Promise<{ ok: true; fundTxnRef: string | null } | { ok: false; error: string }> {
-  const method = String(params.paymentMethod || "Cash").trim() || "Cash";
-  const { data: posted, error } = await params.adminClient.rpc(
-    "finance_receive_donation",
-    {
-      t: params.madrasaId,
-      p_operator: params.actorId,
-      p_method: method,
-      p_donor: null,
-      p_receipt: {
-        donor_id: null,
-        member_id: null,
-        amount: params.amount,
-        fund_id: params.fund.id,
-        fund_name: params.fund.name,
-        donation_date: params.date,
-        receipt_no: params.receiptNo,
-        notes: params.notes,
-      },
-    }
-  );
+  memo: string;
+}): Promise<{ ok: true; fundTxnRef: string } | { ok: false; error: string }> {
+  const { data: key, error } = await params.adminClient.rpc("treasury_post_journal", {
+    t: params.madrasaId,
+    a: params.actorId,
+    k: params.journalId,
+    d: params.date,
+    kind_: "ADJUST_IN",
+    src: null,
+    dst: params.fundId,
+    n: params.amount,
+    memo: params.memo.slice(0, 500),
+    rev: null,
+    available: null,
+  });
 
   if (error) {
     return {
       ok: false,
-      error: `ফান্ড খতিয়ানে জমা পোস্টিং ব্যর্থ: ${postingError(error)}`,
+      error: `ফান্ড জার্নাল (টাকা গ্রহণ) পোস্টিং ব্যর্থ: ${postingError(error)}`,
     };
   }
 
-  return {
-    ok: true,
-    fundTxnRef: posted?.receipt?.id ? String(posted.receipt.id) : null,
-  };
+  return { ok: true, fundTxnRef: String(key || params.journalId) };
 }
 
 /**
- * Money-OUT seam for loans (`given` disbursement and `taken` repayment paid):
+ * Money-OUT seam for loans (`given` disbursement, `taken` repayment paid, and `taken` loan void offset):
  * Uses `treasury_post_journal` with `kind_ = 'ADJUST_OUT'` (from_fund = fundId, to_fund = null).
  *
  * WHY this seam:
@@ -194,44 +188,6 @@ async function postLoanMoneyOut(params: {
   }
 
   return { ok: true, fundTxnRef: String(key || params.journalId) };
-}
-
-/**
- * Offsetting `ADJUST_IN` treasury journal used ONLY when voiding a `given` loan
- * that has zero payments, restoring the fund cash balance without inflating `totalIncome`.
- */
-async function postLoanMoneyOutReversal(params: {
-  adminClient: any;
-  madrasaId: string;
-  actorId: string;
-  reversalJournalId: string;
-  fundId: string;
-  amount: number;
-  date: string;
-  memo: string;
-}): Promise<{ ok: true; fundTxnRef: string } | { ok: false; error: string }> {
-  const { data: key, error } = await params.adminClient.rpc("treasury_post_journal", {
-    t: params.madrasaId,
-    a: params.actorId,
-    k: params.reversalJournalId,
-    d: params.date,
-    kind_: "ADJUST_IN",
-    src: null,
-    dst: params.fundId,
-    n: params.amount,
-    memo: params.memo.slice(0, 500),
-    rev: null,
-    available: null,
-  });
-
-  if (error) {
-    return {
-      ok: false,
-      error: `ফান্ড জার্নাল রিভার্সাল ব্যর্থ: ${postingError(error)}`,
-    };
-  }
-
-  return { ok: true, fundTxnRef: String(key || params.reversalJournalId) };
 }
 
 /**
@@ -320,7 +276,7 @@ export async function getLoansWorkspaceData(): Promise<LoansWorkspaceData> {
  *       1. Fund book OUT via `treasury_post_journal` (`ADJUST_OUT`) — no expense misclassification
  *       2. GL via `postGlForLoanMovement` (`LOAN_GIVEN`: Dr 1210 ঋণ প্রাপ্য / Cr Cash—<fund>)
  *   - direction = "taken":
- *       1. Fund book IN via `finance_receive_donation` (no custom `donation_type`, notes `"[ঋণ গ্রহণ]"`)
+ *       1. Fund book IN via `treasury_post_journal` (`ADJUST_IN`, memo `"[ঋণ গ্রহণ]"`) — no income misclassification
  *       2. GL via `postGlForLoanMovement` (`LOAN_TAKEN`: Dr Cash—<fund> / Cr 2210 ঋণ দায়)
  *   3. Only after BOTH succeed: save loan into `meta.loans.loans` and log `LOAN_CREATED`.
  */
@@ -412,12 +368,11 @@ export async function createLoan(input: {
         adminClient,
         madrasaId: guard.madrasaId,
         actorId,
-        fund,
+        journalId: loanId,
+        fundId: fund.id,
         amount: principal,
         date: disbursedDate,
-        receiptNo,
-        notes: `[ঋণ গ্রহণ] ${partyName} — ${purpose}${notes ? ` | ${notes}` : ""}`,
-        paymentMethod: input?.payment_method || "Cash",
+        memo: `[ঋণ গ্রহণ] ${partyName} — ${purpose} (${receiptNo})${notes ? ` | ${notes}` : ""}`,
       });
       if (!inRes.ok) return { error: inRes.error };
       fundTxnRef = inRes.fundTxnRef;
@@ -506,7 +461,7 @@ export async function createLoan(input: {
  * Records a principal repayment for an active/overdue loan:
  *   - Refuses overpayment (`amount > current balance`).
  *   - For `given` loan (repayment IN):
- *       1. `finance_receive_donation` (notes `"[ঋণ পরিশোধ]"`, no custom `donation_type`)
+ *       1. `treasury_post_journal` (`ADJUST_IN`, memo `"[ঋণ পরিশোধ]"`) — no income misclassification
  *       2. GL `LOAN_REPAYMENT_IN`: Dr Cash—<fund> / Cr 1210 ঋণ প্রাপ্য
  *   - For `taken` loan (repayment OUT):
  *       1. `treasury_post_journal` (`ADJUST_OUT`) — no expense misclassification
@@ -570,17 +525,16 @@ export async function recordLoanPayment(input: {
     // 1. Fund book movement FIRST
     let fundTxnRef: string | null = null;
     if (loan.direction === "given") {
-      // Repayment received (money IN)
+      // Repayment received (money IN via treasury_post_journal ADJUST_IN)
       const inRes = await postLoanMoneyIn({
         adminClient,
         madrasaId: guard.madrasaId,
         actorId,
-        fund,
+        journalId: paymentId,
+        fundId: fund.id,
         amount,
         date: payDate,
-        receiptNo,
-        notes: `[ঋণ পরিশোধ] ${loan.party_name} — ${loan.purpose}${notes ? ` | ${notes}` : ""}`,
-        paymentMethod: input?.payment_method || "Cash",
+        memo: `[ঋণ পরিশোধ] ${loan.party_name} — ${loan.purpose} (${receiptNo})${notes ? ` | ${notes}` : ""}`,
       });
       if (!inRes.ok) return { error: inRes.error };
       fundTxnRef = inRes.fundTxnRef;
@@ -675,8 +629,8 @@ export async function recordLoanPayment(input: {
 /**
  * Voids a loan ONLY when it has ZERO payments.
  *   - Refuses if any payment exists against the loan.
- *   - Reverses BOTH the fund-book leg (`changeVoucherStatus` for taken, offsetting
- *     `ADJUST_IN` treasury journal for given) AND the GL entry (`reverseGlForSource`).
+ *   - Reverses BOTH the fund-book leg (offsetting `ADJUST_OUT` guarded by spendable balance for taken,
+ *     offsetting `ADJUST_IN` for given) AND the GL entry (`reverseGlForSource`).
  *   - Marks the loan voided in `meta.loans` and logs `LOAN_VOIDED`.
  */
 export async function voidLoan(
@@ -720,27 +674,28 @@ export async function voidLoan(
     const adminClient = await createAdminClient();
     const today = toDhakaDateString();
 
-    // 1. Reverse fund-book leg FIRST
+    // 1. Reverse fund-book leg FIRST (symmetric treasury journal offsets)
+    const reversalJournalId = crypto.randomUUID();
     if (loan.direction === "taken") {
-      const voucherVoided = await changeVoucherStatus(
-        guard.madrasaId,
-        actorId,
-        loan.fund_txn_ref,
-        true,
-        `[ঋণ গ্রহণ বাতিল] ${loan.party_name}: ${cleanReason}`,
-        true
-      );
-      if (!voucherVoided) {
-        return { error: "ফান্ড খতিয়ানে মূল ঋণ গ্রহণের রসিদ খুঁজে পাওয়া যায়নি।" };
-      }
-    } else {
-      // Offsetting ADJUST_IN to restore fund cash balance without inflating totalIncome
-      const reversalJournalId = crypto.randomUUID();
-      const revRes = await postLoanMoneyOutReversal({
+      // Offsetting ADJUST_OUT (guarded by spendable balance — refuses if borrowed cash was already spent)
+      const revRes = await postLoanMoneyOut({
         adminClient,
         madrasaId: guard.madrasaId,
         actorId,
-        reversalJournalId,
+        journalId: reversalJournalId,
+        fundId: loan.fund_id,
+        amount: loan.principal,
+        date: today,
+        memo: `[ঋণ গ্রহণ বাতিল] ${loan.party_name}: ${cleanReason}`,
+      });
+      if (!revRes.ok) return { error: revRes.error };
+    } else {
+      // Offsetting ADJUST_IN to restore fund cash balance without inflating totalIncome
+      const revRes = await postLoanMoneyIn({
+        adminClient,
+        madrasaId: guard.madrasaId,
+        actorId,
+        journalId: reversalJournalId,
         fundId: loan.fund_id,
         amount: loan.principal,
         date: today,

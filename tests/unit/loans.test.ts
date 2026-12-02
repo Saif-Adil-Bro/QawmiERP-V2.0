@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   computeLoanSummary,
@@ -10,6 +12,7 @@ import {
   buildDefaultChartOfAccountsSeed,
 } from "@/lib/finance/double-entry";
 import { getGlTrialBalance } from "@/lib/finance/double-entry-server";
+import { dashboardFinance } from "@/lib/finance/dashboard";
 
 type FakeLoanState = {
   activeMadrasaId: string;
@@ -408,7 +411,7 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
       n: 10000,
     });
 
-    // B) GIVEN repayment received -> finance_receive_donation (no donation_type, "[ঋণ পরিশোধ]") + GL Dr Cash / Cr 1210
+    // B) GIVEN repayment received -> treasury_post_journal ADJUST_IN + GL Dr Cash / Cr 1210
     const givenRepay = await recordLoanPayment({
       id: "pay-given-1",
       loan_id: "loan-given-1",
@@ -416,11 +419,17 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
       date: "2026-02-05",
     });
     expect(givenRepay.success).toBe(true);
-    expect(stHolder.current.donationRpcs).toHaveLength(1);
-    expect(stHolder.current.donationRpcs[0].p_receipt.notes).toMatch(/^\[ঋণ পরিশোধ\]/);
-    expect("donation_type" in stHolder.current.donationRpcs[0].p_receipt).toBe(false);
+    expect(stHolder.current.treasuryJournalRpcs).toHaveLength(2);
+    expect(stHolder.current.treasuryJournalRpcs[1]).toMatchObject({
+      kind_: "ADJUST_IN",
+      src: null,
+      dst: "fund-general",
+      n: 4000,
+    });
+    expect(stHolder.current.treasuryJournalRpcs[1].memo).toMatch(/^\[ঋণ পরিশোধ\]/);
+    expect(givenRepay.payment?.fund_txn_ref).toBe("pay-given-1");
 
-    // C) TAKEN receipt -> finance_receive_donation (no donation_type, "[ঋণ গ্রহণ]") + GL Dr Cash / Cr 2210
+    // C) TAKEN receipt -> treasury_post_journal ADJUST_IN + GL Dr Cash / Cr 2210
     const takenLoan = await createLoan({
       id: "loan-taken-1",
       direction: "taken",
@@ -431,9 +440,15 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
       disbursed_date: "2026-01-12",
     });
     expect(takenLoan.success).toBe(true);
-    expect(stHolder.current.donationRpcs).toHaveLength(2);
-    expect(stHolder.current.donationRpcs[1].p_receipt.notes).toMatch(/^\[ঋণ গ্রহণ\]/);
-    expect("donation_type" in stHolder.current.donationRpcs[1].p_receipt).toBe(false);
+    expect(stHolder.current.treasuryJournalRpcs).toHaveLength(3);
+    expect(stHolder.current.treasuryJournalRpcs[2]).toMatchObject({
+      kind_: "ADJUST_IN",
+      src: null,
+      dst: "fund-general",
+      n: 25000,
+    });
+    expect(stHolder.current.treasuryJournalRpcs[2].memo).toMatch(/^\[ঋণ গ্রহণ\]/);
+    expect(takenLoan.loan?.fund_txn_ref).toBe("loan-taken-1");
 
     // D) TAKEN repayment paid -> treasury_post_journal ADJUST_OUT + GL Dr 2210 / Cr Cash
     const takenRepay = await recordLoanPayment({
@@ -443,13 +458,16 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
       date: "2026-02-15",
     });
     expect(takenRepay.success).toBe(true);
-    expect(stHolder.current.treasuryJournalRpcs).toHaveLength(2);
-    expect(stHolder.current.treasuryJournalRpcs[1]).toMatchObject({
+    expect(stHolder.current.treasuryJournalRpcs).toHaveLength(4);
+    expect(stHolder.current.treasuryJournalRpcs[3]).toMatchObject({
       kind_: "ADJUST_OUT",
       src: "fund-general",
       dst: null,
       n: 10000,
     });
+
+    // ZERO calls to finance_receive_donation across all 4 movements
+    expect(stHolder.current.donationRpcs).toHaveLength(0);
 
     // Verify all 4 GL source types posted ONCE each
     expect(stHolder.current.gl_journal_entries.map((e) => e.source_type)).toEqual([
@@ -493,7 +511,7 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
     expect(stHolder.current.gl_journal_entries).toHaveLength(4);
   });
 
-  it("4. void rules: refuses void when payments exist; voids 0-payment given & taken loans cleanly with fund + GL reversals", async () => {
+  it("4. void rules: refuses void when payments exist or taken-loan cash is spent; voids 0-payment given & taken loans via symmetric treasury offsets + GL reversal", async () => {
     const { createLoan, recordLoanPayment, voidLoan } = await import(
       "@/app/actions/loans"
     );
@@ -515,8 +533,8 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
     const refused = await voidLoan("ln-with-pay", "বাতিল চেষ্টা");
     expect(refused.error).toContain("পরিশোধ");
 
-    // 0-payment TAKEN loan -> voided via changeVoucherStatus + reverseGlForSource
-    const taken = await createLoan({
+    // 0-payment TAKEN loan -> if cash was spent meanwhile (spendable < principal), refuse void cleanly
+    await createLoan({
       id: "ln-taken-void",
       direction: "taken",
       party_type: "other",
@@ -524,16 +542,23 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
       purpose: "ভুল এন্ট্রি",
       principal: 5000,
     });
+    stHolder.current.spendableBalance = 2000;
+    const voidTakenInsufficient = await voidLoan("ln-taken-void", "ভুল এন্ট্রি");
+    expect(voidTakenInsufficient.error).toContain("পর্যাপ্ত স্থিতি নেই");
+
+    // Restore sufficient spendable balance -> void succeeds via offsetting ADJUST_OUT + reverseGlForSource(LOAN_TAKEN)
+    stHolder.current.spendableBalance = 100000;
     const voidTaken = await voidLoan("ln-taken-void", "ভুল এন্ট্রি");
     expect(voidTaken.success).toBe(true);
-    expect(stHolder.current.voucherStatusCalls).toHaveLength(1);
-    expect(stHolder.current.voucherStatusCalls[0]).toMatchObject({
-      id: taken.loan!.fund_txn_ref,
-      income: true,
-      voiding: true,
+    expect(stHolder.current.voucherStatusCalls).toHaveLength(0);
+    expect(stHolder.current.treasuryJournalRpcs.at(-1)).toMatchObject({
+      kind_: "ADJUST_OUT",
+      src: "fund-general",
+      dst: null,
+      n: 5000,
     });
 
-    // 0-payment GIVEN loan -> voided via offsetting ADJUST_IN + reverseGlForSource
+    // 0-payment GIVEN loan -> voided via offsetting ADJUST_IN + reverseGlForSource(LOAN_GIVEN)
     await createLoan({
       id: "ln-given-void",
       direction: "given",
@@ -544,8 +569,7 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
     });
     const voidGiven = await voidLoan("ln-given-void", "ভুল এন্ট্রি");
     expect(voidGiven.success).toBe(true);
-    const lastTreasury = stHolder.current.treasuryJournalRpcs.at(-1);
-    expect(lastTreasury).toMatchObject({
+    expect(stHolder.current.treasuryJournalRpcs.at(-1)).toMatchObject({
       kind_: "ADJUST_IN",
       src: null,
       dst: "fund-general",
@@ -605,5 +629,72 @@ describe("FOLLOWUP47 — Loan Management (ঋণ ব্যবস্থাপন�
       amount: 1000,
     });
     expect(crossPay.error).toBeDefined();
+  });
+
+  it("7. FOLLOWUP47B regression guard: loan money-IN never calls finance_receive_donation and never inflates dashboard totalIncome", async () => {
+    const { createLoan, recordLoanPayment } = await import("@/app/actions/loans");
+
+    // Borrow ৳2,000 (taken) + lend ৳1,000 (given) + receive ৳500 repayment (given repayment IN)
+    await createLoan({
+      id: "ln-reg-taken",
+      direction: "taken",
+      party_type: "other",
+      party_name: "দাতা ক",
+      purpose: "জরুরি",
+      principal: 2000,
+      disbursed_date: "2026-03-01",
+    });
+    await createLoan({
+      id: "ln-reg-given",
+      direction: "given",
+      party_type: "staff",
+      party_name: "উস্তাদ খ",
+      purpose: "জরুরি",
+      principal: 1000,
+      disbursed_date: "2026-03-01",
+    });
+    await recordLoanPayment({
+      id: "pay-reg-in",
+      loan_id: "ln-reg-given",
+      amount: 500,
+      date: "2026-03-02",
+    });
+
+    // Zero donation RPCs created
+    expect(stHolder.current.donationRpcs).toHaveLength(0);
+    expect(stHolder.current.treasuryJournalRpcs).toHaveLength(3);
+
+    // Feed the resulting treasury_journals into dashboardFinance -> totalIncome & totalExpense stay 0, balance = +1500
+    const journals = stHolder.current.treasuryJournalRpcs.map((j) => ({
+      id: String(j.k),
+      posting_date: String(j.d),
+      kind: j.kind_,
+      from_fund: j.src,
+      to_fund: j.dst,
+      amount: j.n,
+      reason: String(j.memo),
+    }));
+    const dash = dashboardFinance(
+      {
+        funds: [{ id: "fund-general", name: "সাধারণ ফান্ড" } as any],
+        donations: [],
+        expenses: [],
+        bazar: [],
+        meta: {},
+        payments: [],
+        journals,
+      },
+      "2026-03-05"
+    );
+    expect(dash.totalIncome).toBe(0);
+    expect(dash.totalExpense).toBe(0);
+    expect(dash.balance).toBe(1500);
+
+    // Static guard: app/actions/loans.ts must not reference finance_receive_donation at all
+    const loansActionSrc = readFileSync(
+      resolve(process.cwd(), "app/actions/loans.ts"),
+      "utf8"
+    );
+    expect(loansActionSrc).not.toContain("finance_receive_donation");
   });
 });
