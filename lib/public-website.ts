@@ -277,6 +277,12 @@ export function projectPublicWebsiteData(params: {
   const notices: PublicNoticeItem[] = config.show_notices
     ? rawNotices
         .filter(belongsToTenant)
+        .filter(
+          (n) =>
+            n?.target_audience === undefined ||
+            n?.target_audience === null ||
+            String(n.target_audience) === "All"
+        )
         .filter((n) => Boolean(String(n?.title || "").trim()))
         .map((n) => ({
           id: String(n.id || ""),

@@ -260,8 +260,9 @@ export async function resolvePublicWebsiteBySlug(
     config.show_notices
       ? db
           .from("notices")
-          .select("id, madrasa_id, title, content, created_at")
+          .select("id, madrasa_id, title, content, target_audience, created_at")
           .eq("madrasa_id", madrasaId)
+          .eq("target_audience", "All")
           .order("created_at", { ascending: false })
           .limit(20)
       : Promise.resolve({ data: [] }),

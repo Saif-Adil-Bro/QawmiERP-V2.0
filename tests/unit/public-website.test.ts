@@ -219,8 +219,8 @@ describe("Per-Madrasa Public Website /s/[slug] (FOLLOWUP22)", () => {
         { id: "c-a1", madrasa_id: MADRASA_AHM, name: "দাওরায়ে হাদিস (AHM)", description: "তাকমীল", student_count: 50 },
       ],
       notices: [
-        { id: "n-m1", madrasa_id: MADRASA_MUSE, title: "ওয়েবসাইট যাচাই নোটিশ", content: "Muse নোটিশ", created_at: "2026-12-01T10:00:00Z" },
-        { id: "n-a1", madrasa_id: MADRASA_AHM, title: "AHM গোপন নোটিশ", content: "AHM কনটেন্ট", created_at: "2026-12-01T10:00:00Z" },
+        { id: "n-m1", madrasa_id: MADRASA_MUSE, title: "ওয়েবসাইট যাচাই নোটিশ", content: "Muse নোটিশ", target_audience: "All", created_at: "2026-12-01T10:00:00Z" },
+        { id: "n-a1", madrasa_id: MADRASA_AHM, title: "AHM গোপন নোটিশ", content: "AHM কনটেন্ট", target_audience: "All", created_at: "2026-12-01T10:00:00Z" },
       ],
       teachers: [
         { id: "t-m1", madrasa_id: MADRASA_MUSE, first_name: "মাওলানা", last_name: "আহমাদ", designation: "মুহতামিম", phone: "01999999999", salary: 25000 },
@@ -260,11 +260,56 @@ describe("Per-Madrasa Public Website /s/[slug] (FOLLOWUP22)", () => {
       madrasaId: MADRASA_MUSE,
       madrasaName: "Muse Test",
       config: { ...museConfig, show_notices: false, show_teachers: false },
-      rawNotices: [{ id: "n1", madrasa_id: MADRASA_MUSE, title: "Hidden", content: "x", created_at: "2026-12-01" }],
+      rawNotices: [{ id: "n1", madrasa_id: MADRASA_MUSE, title: "Hidden", content: "x", target_audience: "All", created_at: "2026-12-01" }],
       rawTeachers: [{ id: "t1", madrasa_id: MADRASA_MUSE, first_name: "Hidden", last_name: "Teacher" }],
     });
     expect(noticesOff.notices).toEqual([]);
     expect(noticesOff.teachers).toEqual([]);
+  });
+
+  it("excludes Teachers-only and Students-only notices from public site even when show_notices is ON (FOLLOWUP23)", async () => {
+    const museConfig = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse Test Madrasah" }),
+      enabled: true,
+      slug: "muse-test",
+      show_notices: true,
+    };
+    mockedSettingsStore.set(`${MADRASA_MUSE}:website:public_website_config`, museConfig);
+
+    const mixedNotices = [
+      { id: "n-all", madrasa_id: MADRASA_MUSE, title: "সকলের জন্য সাধারণ নোটিশ", content: "পাবলিক", target_audience: "All", created_at: "2026-12-01T10:00:00Z" },
+      { id: "n-teachers", madrasa_id: MADRASA_MUSE, title: "শিক্ষকদের অভ্যন্তরীণ মিটিং", content: "বেতন ও শৃঙ্খলা", target_audience: "Teachers", created_at: "2026-12-01T11:00:00Z" },
+      { id: "n-students", madrasa_id: MADRASA_MUSE, title: "আবাসিক ছাত্রদের নির্দেশনা", content: "হোস্টেল নিয়ম", target_audience: "Students", created_at: "2026-12-01T12:00:00Z" },
+    ];
+
+    // 1. Server query filter in resolvePublicWebsiteBySlug
+    const db = buildMockDb({
+      madrasas: [{ id: MADRASA_MUSE, name: "Muse Test Madrasah" }],
+      settings: [
+        {
+          madrasa_id: MADRASA_MUSE,
+          namespace: "website",
+          setting_key: "public_website_config",
+          setting_value: museConfig,
+        },
+      ],
+      classes: [],
+      notices: mixedNotices,
+      teachers: [],
+    });
+
+    const resolved = await resolvePublicWebsiteBySlug("muse-test", db);
+    expect(resolved).not.toBeNull();
+    expect(resolved!.notices.map((n) => n.title)).toEqual(["সকলের জন্য সাধারণ নোটিশ"]);
+
+    // 2. Defense-in-depth filter directly in projectPublicWebsiteData
+    const projected = projectPublicWebsiteData({
+      madrasaId: MADRASA_MUSE,
+      madrasaName: "Muse Test Madrasah",
+      config: museConfig,
+      rawNotices: mixedNotices,
+    });
+    expect(projected.notices.map((n) => n.title)).toEqual(["সকলের জন্য সাধারণ নোটিশ"]);
   });
 
   it("registers /s in middleware PUBLIC_ROUTE_PREFIXES with exact-prefix isSameOrChildPath guard", () => {
