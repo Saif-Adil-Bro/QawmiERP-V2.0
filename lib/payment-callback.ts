@@ -60,5 +60,29 @@ export async function verifyPaymentCallback(req: Request): Promise<Outcome> {
     p_ref: valId,
   });
   if (error || !receipt) return fail("অনুদানের অবস্থা নিশ্চিত হয়নি।", error?.code === "P0001" ? 409 : 503);
+  // Mirror verified gateway donation into double-entry GL (idempotent across success + IPN callbacks).
+  try {
+    const { postGlForDonation } = await import("./finance/double-entry-server");
+    const { toDhakaDateString } = await import("./date-utils");
+    const glRes = await postGlForDonation(
+      {
+        madrasaId: tenant,
+        date: d.donation_date || toDhakaDateString(),
+        donationId: d.id,
+        receiptNo: String(receipt),
+        fundId: d.fund_id || "fund-general",
+        fundName: d.fund_category,
+        amount: Number(d.amount),
+        donorLabel: d.donor_name || "অনলাইন দাতা",
+        actorId: null,
+      },
+      db,
+    );
+    if (!glRes.ok) {
+      console.warn("Online donation confirmed; GL posting returned error:", glRes.error);
+    }
+  } catch {
+    console.warn("Online donation confirmed; GL posting unavailable.");
+  }
   return { ok: true, httpStatus: 200, path, params: { receipt, success: "true", txn: id } };
 }

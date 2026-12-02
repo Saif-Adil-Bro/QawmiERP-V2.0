@@ -16,6 +16,8 @@ export type GlSourceType =
   | "DONATION"
   | "FUND_TRANSFER"
   | "BAZAR"
+  | "SALARY_ACCRUAL"
+  | "JOURNAL_ADJUST"
   | "REVERSAL"
   | "MANUAL";
 
@@ -125,17 +127,23 @@ export const GL_SOURCE_LABELS_BN: Record<string, string> = {
   DONATION: "অনুদান / দান",
   FUND_TRANSFER: "ফান্ড স্থানান্তর",
   BAZAR: "বোর্ডিং বাজার",
+  SALARY_ACCRUAL: "বেতন বকেয়া (অ্যাক্রুয়াল)",
+  JOURNAL_ADJUST: "ফান্ড সমন্বয় জার্নাল",
   REVERSAL: "রিভার্সাল (সংশোধনী)",
   MANUAL: "ম্যানুয়াল জার্নাল",
 };
 
 export const GL_REF_KEYS = {
   FEE_RECEIVABLES: "ar:student_fees",
+  LIABILITY_SALARY_PAYABLE: "liability:salary_payable",
   OPENING_AR_RESERVE: "fund:opening_ar",
   BOARDING_FUND_ID: "fund-boarding",
   EXPENSE_BAZAR: "expense:head:boarding_bazar",
+  EXPENSE_SALARY: "expense:head:salary",
   EXPENSE_GENERAL: "expense:head:general",
+  EXPENSE_ADJUSTMENT: "expense:adjustment",
   INCOME_FEE_GENERIC: "income:fee:generic",
+  INCOME_ADJUSTMENT: "income:adjustment",
   cashForFund: (fundId: string) => `cash:${fundId}`,
   fundBalanceForFund: (fundId: string) => `fund:${fundId}`,
   donationIncomeForFund: (fundId: string) => `income:donation:${fundId}`,
@@ -148,7 +156,8 @@ export function toPoisha(amount: number): number {
 }
 
 export function fromPoisha(poisha: number): number {
-  return Math.round(poisha) / 100;
+  const val = Math.round(poisha) / 100;
+  return val === 0 ? 0 : val;
 }
 
 /**
@@ -343,6 +352,19 @@ export function buildDefaultChartOfAccountsSeed(params: {
     is_active: true,
   });
 
+  // 2xxx — Liabilities: Salary Payable (বকেয়া বেতন)
+  pushUnique({
+    madrasa_id: madrasaId,
+    code: "2010",
+    name_bn: "বকেয়া বেতন (Salary Payable)",
+    name_en: "Salary Payable",
+    account_type: "liability",
+    fund_id: null,
+    ref_key: GL_REF_KEYS.LIABILITY_SALARY_PAYABLE,
+    is_system: true,
+    is_active: true,
+  });
+
   // 3xxx — Fund Balances (Equity/Fund): one per fund + distinct Boarding Fund + Opening AR Reserve
   let fundCode = 3001;
   for (const f of allFunds) {
@@ -442,7 +464,19 @@ export function buildDefaultChartOfAccountsSeed(params: {
     is_active: true,
   });
 
-  // 5xxx — Expense: default heads + tenant expense heads
+  pushUnique({
+    madrasa_id: madrasaId,
+    code: "4290",
+    name_bn: "সমন্বয় আয় (Adjustment Income)",
+    name_en: "Adjustment Income",
+    account_type: "income",
+    fund_id: null,
+    ref_key: GL_REF_KEYS.INCOME_ADJUSTMENT,
+    is_system: true,
+    is_active: true,
+  });
+
+  // 5xxx — Expense: default heads + tenant expense heads + Adjustment Expense
   let expCode = 5001;
   for (const h of DEFAULT_GL_EXPENSE_HEADS) {
     pushUnique({
@@ -474,6 +508,18 @@ export function buildDefaultChartOfAccountsSeed(params: {
       is_active: true,
     });
   }
+
+  pushUnique({
+    madrasa_id: madrasaId,
+    code: "5290",
+    name_bn: "সমন্বয় ব্যয় (Adjustment Expense)",
+    name_en: "Adjustment Expense",
+    account_type: "expense",
+    fund_id: null,
+    ref_key: GL_REF_KEYS.EXPENSE_ADJUSTMENT,
+    is_system: true,
+    is_active: true,
+  });
 
   return seed;
 }

@@ -156,6 +156,45 @@ export async function recordJournal(
       if (!glRes.ok) {
         throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
       }
+    } else if (kind === "OPENING" && dst) {
+      const { postGlForJournalOpening } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      const glRes = await postGlForJournalOpening(
+        {
+          madrasaId: tenant,
+          date: d,
+          journalId: String(key),
+          fundId: dst,
+          amount: n,
+          reason: field(fd, "ref"),
+          actorId: actor,
+        },
+        db,
+      );
+      if (!glRes.ok) {
+        throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+      }
+    } else if ((kind === "ADJUST_IN" && dst) || (kind === "ADJUST_OUT" && src)) {
+      const { postGlForJournalAdjustment } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      const glRes = await postGlForJournalAdjustment(
+        {
+          madrasaId: tenant,
+          date: d,
+          journalId: String(key),
+          direction: kind,
+          fundId: kind === "ADJUST_IN" ? dst! : src!,
+          amount: n,
+          reason: field(fd, "ref"),
+          actorId: actor,
+        },
+        db,
+      );
+      if (!glRes.ok) {
+        throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+      }
     }
     revalidatePath(base, "layout");
     revalidatePath("/dashboard/zakat", "layout");

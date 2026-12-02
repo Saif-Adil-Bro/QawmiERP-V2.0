@@ -168,4 +168,54 @@ export async function postCollection(
     p_edit: edit,
   });
   if (error) throw new Error(postingError(error));
+
+  if (row.id) {
+    const { postGlForDonation, postGlForExpense, reverseGlForSource } = await import(
+      "./double-entry-server"
+    );
+    if (kind === "donation") {
+      const glRes = await postGlForDonation(
+        {
+          madrasaId: tenant,
+          date: row.date,
+          donationId: row.id,
+          receiptNo: row.receipt_no,
+          fundId: row.fund_id,
+          fundName: row.fund_name,
+          amount: row.amount,
+          donorLabel: row.notes ? row.notes.slice(0, 120) : "অনুদান",
+          actorId: row.tender?.operator || null,
+        },
+        db,
+      );
+      if (!glRes.ok) throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+    } else if (kind === "mahfil_deficit") {
+      const glRes = await postGlForExpense(
+        {
+          madrasaId: tenant,
+          date: row.date,
+          expenseId: row.id,
+          voucherNo: row.receipt_no,
+          category: "মাহফিল ঘাটতি সমন্বয়",
+          fundId: row.fund_id,
+          amount: row.amount,
+          actorId: row.tender?.operator || null,
+        },
+        db,
+      );
+      if (!glRes.ok) throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+    } else if (kind === "void_surplus" || kind === "void_deficit") {
+      const glRev = await reverseGlForSource(
+        {
+          madrasaId: tenant,
+          sourceType: kind === "void_surplus" ? "DONATION" : "EXPENSE",
+          sourceId: row.id,
+          reason: row.notes || "মাহফিল সমন্বয় বাতিল",
+          actorId: row.tender?.operator || null,
+        },
+        db,
+      );
+      if (!glRev.ok) throw new Error(glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।");
+    }
+  }
 }

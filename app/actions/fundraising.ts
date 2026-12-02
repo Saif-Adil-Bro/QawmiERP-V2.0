@@ -1490,6 +1490,68 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
     else if (previous && saleAmount(previous) > 0) return {error:"জমাকৃত চালান বাতিলের জন্য হিসাব যাচাই করুন।"};
     else await replaceSources(finalMadrasaId,before,meta,__authz.userId);
 
+    // GL sync for (a) edited leather sale amount and (b) Qurbani leather transport cost
+    // (transport cost enters fund books directly from metadata with ledger ID `leather_exp_<id>`).
+    const prevSaleAmount = previous ? saleAmount(previous) : 0;
+    const prevTransportCost = previous
+      ? Number(previous.transport_labour_cost ?? previous.transport_labor_cost ?? 0)
+      : 0;
+    const saleAmountChanged = Boolean(previous && voucherId && prevSaleAmount > 0 && prevSaleAmount !== depositAmount);
+    const transportNeedsGl = transportCost > 0 || (Boolean(previous) && prevTransportCost > 0 && prevTransportCost !== transportCost);
+    if (saleAmountChanged || transportNeedsGl) {
+      const { postGlForDonation, postGlForExpense, reverseGlForSource } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      if (saleAmountChanged && voucherId) {
+        const revRes = await reverseGlForSource({
+          madrasaId: finalMadrasaId,
+          sourceType: "DONATION",
+          sourceId: voucherId,
+          reason: "কুরবানির চামড়া চালান সংশোধন",
+          actorId: __authz.userId || null,
+        });
+        if (!revRes.ok) return { error: revRes.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+        const postRes = await postGlForDonation({
+          madrasaId: finalMadrasaId,
+          date: recordDate,
+          donationId: voucherId,
+          receiptNo,
+          fundId: fund.id,
+          fundName: fund.name,
+          amount: depositAmount,
+          donorLabel: data.buyer_name || "কুরবানির চামড়া বিক্রয়",
+          actorId: __authz.userId || null,
+        });
+        if (!postRes.ok) return { error: postRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
+      if (transportNeedsGl) {
+        const transportSourceId = `leather_exp_${targetId}`;
+        if (previous && prevTransportCost > 0 && prevTransportCost !== transportCost) {
+          const revTrans = await reverseGlForSource({
+            madrasaId: finalMadrasaId,
+            sourceType: "EXPENSE",
+            sourceId: transportSourceId,
+            reason: "চামড়া পরিবহন খরচ সংশোধন",
+            actorId: __authz.userId || null,
+          });
+          if (!revTrans.ok) return { error: revTrans.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+        }
+        if (transportCost > 0) {
+          const transRes = await postGlForExpense({
+            madrasaId: finalMadrasaId,
+            date: recordDate,
+            expenseId: transportSourceId,
+            voucherNo: `EXP-LTH-${targetId}`,
+            category: "চামড়া পরিবহন ও শ্রমিক মজুরি",
+            fundId: fund.id,
+            amount: transportCost,
+            actorId: __authz.userId || null,
+          });
+          if (!transRes.ok) return { error: transRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+        }
+      }
+    }
+
     await logAuditEvent({
       madrasaId: finalMadrasaId,
       actorId: __authz.userId || null,

@@ -39,6 +39,7 @@ export interface PostJournalEntryResult {
   ok: boolean;
   entryId?: string;
   skippedPreMigration?: boolean;
+  alreadyPosted?: boolean;
   error?: string;
 }
 
@@ -79,11 +80,14 @@ export async function ensureChartOfAccountsSeeded(
     return { schemaReady: false, accounts: [] };
   }
 
-  const { data: existing, error: readError } = await db
-    .from("gl_accounts")
-    .select("*")
-    .eq("madrasa_id", madrasaId)
-    .order("code", { ascending: true });
+  const eqQuery = db.from("gl_accounts")?.select?.("*")?.eq?.("madrasa_id", madrasaId);
+  if (typeof eqQuery?.order !== "function") {
+    return { schemaReady: false, accounts: [] };
+  }
+
+  const { data: existing, error: readError } = await eqQuery.order("code", {
+    ascending: true,
+  });
 
   if (readError) {
     if (isMissingGlSchemaError(readError)) {
@@ -376,6 +380,46 @@ export async function reverseGlForSource(
 }
 
 /**
+ * Checks whether an active (unreversed) GL journal entry already exists for
+ * `(madrasaId, sourceType, sourceId)`. Used as a structural idempotency guard
+ * against double-posting (e.g. origin+mirror fundraising flows, SSLCommerz
+ * success+IPN retries, or replayed journal IDs) and to check whether a payroll
+ * record was accrued before disbursement.
+ */
+async function findUnreversedGlEntryId(
+  madrasaId: string,
+  sourceType: GlSourceType,
+  sourceId: string | null | undefined,
+  db: any
+): Promise<string | null> {
+  if (!madrasaId || !sourceId || typeof db?.from !== "function") return null;
+
+  const { data: candidates, error } = await db
+    .from("gl_journal_entries")
+    .select("id")
+    .eq("madrasa_id", madrasaId)
+    .eq("source_type", sourceType)
+    .eq("source_id", sourceId)
+    .order("created_at", { ascending: false })
+    .limit(5);
+
+  if (error || !Array.isArray(candidates) || candidates.length === 0) return null;
+
+  for (const row of candidates) {
+    if (!row?.id) continue;
+    const { data: rev } = await db
+      .from("gl_journal_entries")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("reversal_of", row.id)
+      .maybeSingle();
+    if (!rev?.id) return String(row.id);
+  }
+
+  return null;
+}
+
+/**
  * Helper to look up (or dynamically create) a tenant GL account by `ref_key`.
  */
 async function resolveAccountByRef(
@@ -553,6 +597,14 @@ export async function postGlForFeePayment(
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
   if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
 
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "FEE_PAYMENT",
+    params.paymentId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
   const accounts = [...seeded.accounts];
   const arAcc = accounts.find((a) => a.ref_key === GL_REF_KEYS.FEE_RECEIVABLES);
   if (!arAcc) return { ok: false, error: "ছাত্র বকেয়া অ্যাকাউন্ট পাওয়া যায়নি।" };
@@ -644,6 +696,14 @@ export async function postGlForExpense(
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
   if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
 
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "EXPENSE",
+    params.expenseId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
   const accounts = [...seeded.accounts];
   const slug = slugifyExpenseHead(params.category);
   const expAcc = await resolveAccountByRef(
@@ -726,6 +786,14 @@ export async function postGlForDonation(
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
   if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
 
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "DONATION",
+    params.donationId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
   const cashAcc = await resolveAccountByRef(
@@ -802,6 +870,14 @@ export async function postGlForFundTransfer(
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
   if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
 
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "FUND_TRANSFER",
+    params.journalId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
   const accounts = [...seeded.accounts];
   const fromCash = await resolveAccountByRef(
     params.madrasaId,
@@ -876,6 +952,14 @@ export async function postGlForBazarExpense(
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
   if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
 
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "BAZAR",
+    params.bazarId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
   const accounts = [...seeded.accounts];
   const bazarExp = accounts.find((a) => a.ref_key === GL_REF_KEYS.EXPENSE_BAZAR);
   const fId = params.fundId || "fund-lillah";
@@ -909,6 +993,431 @@ export async function postGlForBazarExpense(
       lines: [
         { accountId: bazarExp.id, debit: amt, credit: 0, memo: params.buyerName || "বোর্ডিং বাজার" },
         { accountId: cashAcc.id, debit: 0, credit: amt, memo: `বোর্ডিং বাজার (${params.bazarId})` },
+      ],
+    },
+    db
+  );
+}
+
+// ============================================================================
+// PHASE-2 EVENT POSTING HELPERS (non-TRANSFER journals, payroll accrual/payment)
+// ============================================================================
+
+/**
+ * 7. Treasury OPENING journal (`recordJournal` with `kind = "OPENING"`):
+ *    - Positive amount (> 0): Dr Cash — <fund> / Cr Fund Balance — <fund>
+ *    - Negative amount (< 0): Dr Fund Balance — <fund> / Cr Cash — <fund>
+ */
+export async function postGlForJournalOpening(
+  params: {
+    madrasaId: string;
+    date: string;
+    journalId: string;
+    fundId: string;
+    amount: number;
+    reason?: string;
+    actorId?: string | null;
+  },
+  dbClient?: any
+): Promise<PostJournalEntryResult> {
+  const poisha = toPoisha(Number(params.amount || 0));
+  if (poisha === 0) return { ok: true };
+
+  const db = dbClient || (await createAdminClient());
+  const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
+  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+
+  const sourceId = `jv:${params.journalId}`;
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "OPENING",
+    sourceId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
+  const accounts = [...seeded.accounts];
+  const fId = params.fundId || "fund-general";
+  const cashAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.cashForFund(fId),
+      fallbackCodePrefix: "1050",
+      nameBn: `ক্যাশ — ${fId}`,
+      nameEn: `Cash — ${fId}`,
+      accountType: "asset",
+      fundId: fId,
+    },
+    db
+  );
+  const fundAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.fundBalanceForFund(fId),
+      fallbackCodePrefix: "3050",
+      nameBn: `তহবিল স্থিতি — ${fId}`,
+      nameEn: `Fund Balance — ${fId}`,
+      accountType: "fund",
+      fundId: fId,
+    },
+    db
+  );
+
+  if (!cashAcc || !fundAcc) {
+    return { ok: false, error: "প্রারম্ভিক জার্নালের ক্যাশ বা তহবিল অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+
+  const absAmt = fromPoisha(Math.abs(poisha));
+  const lines: GlPostingLineInput[] =
+    poisha > 0
+      ? [
+          { accountId: cashAcc.id, debit: absAmt, credit: 0, memo: `প্রারম্ভিক স্থিতি (${fId})` },
+          { accountId: fundAcc.id, debit: 0, credit: absAmt, memo: `প্রারম্ভিক তহবিল (${fId})` },
+        ]
+      : [
+          { accountId: fundAcc.id, debit: absAmt, credit: 0, memo: `প্রারম্ভিক তহবিল ঘাটতি (${fId})` },
+          { accountId: cashAcc.id, debit: 0, credit: absAmt, memo: `প্রারম্ভিক ক্যাশ ঘাটতি (${fId})` },
+        ];
+
+  return postJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      entryDate: params.date || toDhakaDateString(),
+      narration: `ফান্ড প্রারম্ভিক স্থিতি (JV-${params.journalId}): ${params.reason || ""}`.trim(),
+      sourceType: "OPENING",
+      sourceId,
+      createdBy: params.actorId || null,
+      lines,
+    },
+    db
+  );
+}
+
+/**
+ * 8. Treasury adjustment journals (`recordJournal` with `ADJUST_IN` / `ADJUST_OUT`):
+ *    - ADJUST_IN:  Dr Cash — <fund> / Cr Adjustment Income (`income:adjustment`)
+ *    - ADJUST_OUT: Dr Adjustment Expense (`expense:adjustment`) / Cr Cash — <fund>
+ */
+export async function postGlForJournalAdjustment(
+  params: {
+    madrasaId: string;
+    date: string;
+    journalId: string;
+    direction: "ADJUST_IN" | "ADJUST_OUT";
+    fundId: string;
+    amount: number;
+    reason?: string;
+    actorId?: string | null;
+  },
+  dbClient?: any
+): Promise<PostJournalEntryResult> {
+  const poisha = toPoisha(Number(params.amount || 0));
+  if (poisha <= 0) return { ok: true };
+
+  const db = dbClient || (await createAdminClient());
+  const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
+  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "JOURNAL_ADJUST",
+    params.journalId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
+  const accounts = [...seeded.accounts];
+  const fId = params.fundId || "fund-general";
+  const cashAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.cashForFund(fId),
+      fallbackCodePrefix: "1050",
+      nameBn: `ক্যাশ — ${fId}`,
+      nameEn: `Cash — ${fId}`,
+      accountType: "asset",
+      fundId: fId,
+    },
+    db
+  );
+  if (!cashAcc) {
+    return { ok: false, error: "সমন্বয় জার্নালের ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+
+  const amt = fromPoisha(poisha);
+  if (params.direction === "ADJUST_IN") {
+    const adjIncAcc = await resolveAccountByRef(
+      params.madrasaId,
+      accounts,
+      {
+        refKey: GL_REF_KEYS.INCOME_ADJUSTMENT,
+        fallbackCodePrefix: "4290",
+        nameBn: "সমন্বয় আয় (Adjustment Income)",
+        nameEn: "Adjustment Income",
+        accountType: "income",
+        fundId: null,
+      },
+      db
+    );
+    if (!adjIncAcc) {
+      return { ok: false, error: "সমন্বয় আয় অ্যাকাউন্ট পাওয়া যায়নি।" };
+    }
+    return postJournalEntry(
+      {
+        madrasaId: params.madrasaId,
+        entryDate: params.date || toDhakaDateString(),
+        narration: `ফান্ড সমন্বয় জমা (JV-${params.journalId}): ${params.reason || ""}`.trim(),
+        sourceType: "JOURNAL_ADJUST",
+        sourceId: params.journalId,
+        createdBy: params.actorId || null,
+        lines: [
+          { accountId: cashAcc.id, debit: amt, credit: 0, memo: `সমন্বয় জমা (${fId})` },
+          { accountId: adjIncAcc.id, debit: 0, credit: amt, memo: params.reason || "সমন্বয় আয়" },
+        ],
+      },
+      db
+    );
+  }
+
+  const adjExpAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.EXPENSE_ADJUSTMENT,
+      fallbackCodePrefix: "5290",
+      nameBn: "সমন্বয় ব্যয় (Adjustment Expense)",
+      nameEn: "Adjustment Expense",
+      accountType: "expense",
+      fundId: null,
+    },
+    db
+  );
+  if (!adjExpAcc) {
+    return { ok: false, error: "সমন্বয় ব্যয় অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+  return postJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      entryDate: params.date || toDhakaDateString(),
+      narration: `ফান্ড সমন্বয় কর্তন (JV-${params.journalId}): ${params.reason || ""}`.trim(),
+      sourceType: "JOURNAL_ADJUST",
+      sourceId: params.journalId,
+      createdBy: params.actorId || null,
+      lines: [
+        { accountId: adjExpAcc.id, debit: amt, credit: 0, memo: params.reason || "সমন্বয় ব্যয়" },
+        { accountId: cashAcc.id, debit: 0, credit: amt, memo: `সমন্বয় কর্তন (${fId})` },
+      ],
+    },
+    db
+  );
+}
+
+/**
+ * 9. Payroll accrual (`generateMonthlyPayroll` -> `finance_draft_payroll`):
+ *    Dr Expense — শিক্ষক ও স্টাফ বেতন (`expense:head:salary`)
+ *    Cr Liability — বকেয়া বেতন (`liability:salary_payable`)
+ */
+export async function postGlForSalaryAccrual(
+  params: {
+    madrasaId: string;
+    date: string;
+    payrollRecordId: string;
+    staffName: string;
+    month: string;
+    year: string;
+    amount: number;
+    actorId?: string | null;
+  },
+  dbClient?: any
+): Promise<PostJournalEntryResult> {
+  const poisha = toPoisha(Number(params.amount || 0));
+  if (poisha <= 0) return { ok: true };
+
+  const db = dbClient || (await createAdminClient());
+  const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
+  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "SALARY_ACCRUAL",
+    params.payrollRecordId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
+  const accounts = [...seeded.accounts];
+  const salaryExpAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.EXPENSE_SALARY,
+      fallbackCodePrefix: "5002",
+      nameBn: "শিক্ষক ও স্টাফ বেতন",
+      nameEn: "Staff & Teacher Salary",
+      accountType: "expense",
+      fundId: null,
+    },
+    db
+  );
+  const salaryPayableAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.LIABILITY_SALARY_PAYABLE,
+      fallbackCodePrefix: "2010",
+      nameBn: "বকেয়া বেতন (Salary Payable)",
+      nameEn: "Salary Payable",
+      accountType: "liability",
+      fundId: null,
+    },
+    db
+  );
+
+  if (!salaryExpAcc || !salaryPayableAcc) {
+    return { ok: false, error: "বেতন ব্যয় বা বকেয়া বেতন অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+
+  const amt = fromPoisha(poisha);
+  const periodLabel = `${params.month}/${params.year}`;
+  return postJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      entryDate: params.date || toDhakaDateString(),
+      narration: `মাসিক বেতন বকেয়া (অ্যাক্রুয়াল) — ${params.staffName} (${periodLabel})`,
+      sourceType: "SALARY_ACCRUAL",
+      sourceId: params.payrollRecordId,
+      createdBy: params.actorId || null,
+      lines: [
+        { accountId: salaryExpAcc.id, debit: amt, credit: 0, memo: `বেতন ব্যয় (${periodLabel})` },
+        { accountId: salaryPayableAcc.id, debit: 0, credit: amt, memo: `${params.staffName} (${periodLabel})` },
+      ],
+    },
+    db
+  );
+}
+
+/**
+ * 10. Payroll disbursement (`processSalaryPayment` -> `finance_pay_salary`):
+ *    - If an unreversed `SALARY_ACCRUAL` entry exists for `payrollRecordId`:
+ *        Dr Liability — বকেয়া বেতন (`liability:salary_payable`)
+ *        Cr Cash — <fund>
+ *    - Otherwise (historical pre-Phase-2 PENDING payroll draft, no backfill):
+ *        Dr Expense — শিক্ষক ও স্টাফ বেতন (`expense:head:salary`)
+ *        Cr Cash — <fund>
+ *    Posted with `sourceType: "EXPENSE"`, `sourceId: expenseId` so voiding the
+ *    salary expense voucher automatically reverses the GL entry once.
+ */
+export async function postGlForSalaryPayment(
+  params: {
+    madrasaId: string;
+    date: string;
+    expenseId: string;
+    payrollRecordId: string;
+    fundId?: string;
+    amount: number;
+    description?: string;
+    actorId?: string | null;
+  },
+  dbClient?: any
+): Promise<PostJournalEntryResult> {
+  const poisha = toPoisha(Number(params.amount || 0));
+  if (poisha <= 0) return { ok: true };
+
+  const db = dbClient || (await createAdminClient());
+  const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
+  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "EXPENSE",
+    params.expenseId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
+  const accounts = [...seeded.accounts];
+  const fId = params.fundId || "fund-general";
+  const cashAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.cashForFund(fId),
+      fallbackCodePrefix: "1050",
+      nameBn: `ক্যাশ — ${fId}`,
+      nameEn: `Cash — ${fId}`,
+      accountType: "asset",
+      fundId: fId,
+    },
+    db
+  );
+  if (!cashAcc) {
+    return { ok: false, error: "বেতন পরিশোধের ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+
+  const accrualEntryId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "SALARY_ACCRUAL",
+    params.payrollRecordId,
+    db
+  );
+
+  const debitAcc = accrualEntryId
+    ? await resolveAccountByRef(
+        params.madrasaId,
+        accounts,
+        {
+          refKey: GL_REF_KEYS.LIABILITY_SALARY_PAYABLE,
+          fallbackCodePrefix: "2010",
+          nameBn: "বকেয়া বেতন (Salary Payable)",
+          nameEn: "Salary Payable",
+          accountType: "liability",
+          fundId: null,
+        },
+        db
+      )
+    : await resolveAccountByRef(
+        params.madrasaId,
+        accounts,
+        {
+          refKey: GL_REF_KEYS.EXPENSE_SALARY,
+          fallbackCodePrefix: "5002",
+          nameBn: "শিক্ষক ও স্টাফ বেতন",
+          nameEn: "Staff & Teacher Salary",
+          accountType: "expense",
+          fundId: null,
+        },
+        db
+      );
+
+  if (!debitAcc) {
+    return { ok: false, error: "বেতন ডেবিট অ্যাকাউন্ট নির্ধারণ করা যায়নি।" };
+  }
+
+  const amt = fromPoisha(poisha);
+  return postJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      entryDate: params.date || toDhakaDateString(),
+      narration: params.description || `স্টাফ বেতন পরিশোধ (${params.payrollRecordId})`,
+      sourceType: "EXPENSE",
+      sourceId: params.expenseId,
+      createdBy: params.actorId || null,
+      lines: [
+        {
+          accountId: debitAcc.id,
+          debit: amt,
+          credit: 0,
+          memo: accrualEntryId ? `বকেয়া বেতন পরিশোধ (${params.payrollRecordId})` : "স্টাফ বেতন",
+        },
+        {
+          accountId: cashAcc.id,
+          debit: 0,
+          credit: amt,
+          memo: `বেতন ভাউচার (${params.expenseId})`,
+        },
       ],
     },
     db

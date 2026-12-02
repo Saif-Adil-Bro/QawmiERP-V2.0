@@ -1003,8 +1003,29 @@ export async function generateMonthlyPayroll(month: string, year: string) {
     }
 
     if(additions.length){
-      const {error}=await (await createAdminClient()).rpc('finance_draft_payroll',{t:madrasaId,actor:user.id,staff_before:meta.staff_members || [],payroll_before:salaryRecords,additions});
+      const adminDb = await createAdminClient();
+      const {error}=await adminDb.rpc('finance_draft_payroll',{t:madrasaId,actor:user.id,staff_before:meta.staff_members || [],payroll_before:salaryRecords,additions});
       if(error) return {error:'পেরোল সংরক্ষণ হয়নি। বর্তমান চুক্তি ও মাসের পেরোল যাচাই করুন।'};
+      const { postGlForSalaryAccrual } = await import("@/lib/finance/double-entry-server");
+      const accrualDate = toDhakaDateString();
+      for (const rec of additions) {
+        const glRes = await postGlForSalaryAccrual(
+          {
+            madrasaId,
+            date: accrualDate,
+            payrollRecordId: rec.id,
+            staffName: rec.staff_name,
+            month: rec.month,
+            year: rec.year,
+            amount: rec.net_salary,
+            actorId: user.id,
+          },
+          adminDb,
+        );
+        if (!glRes.ok) {
+          return { error: glRes.error || "বেতন বকেয়া জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+        }
+      }
     }
 
     revalidatePath("/dashboard/teachers");
@@ -1034,6 +1055,33 @@ export async function processSalaryPayment(payload: {
       p_method: payload.paymentMethod, p_ref: payload.transactionRef || "", p_remarks: payload.remarks || "",
     });
     if (error || !data?.expense_id) return { error: error ? postingError(error) : "বেতন ভাউচার নিশ্চিত হয়নি।" };
+    if (!data.already_paid && typeof db?.from === "function") {
+      const { data: expRow } = await db
+        .from("expenses")
+        .select("id, amount, expense_date, fund_id, description")
+        .eq("madrasa_id", guard.madrasaId)
+        .eq("id", data.expense_id)
+        .maybeSingle();
+      if (expRow && Number(expRow.amount) > 0) {
+        const { postGlForSalaryPayment } = await import("@/lib/finance/double-entry-server");
+        const glRes = await postGlForSalaryPayment(
+          {
+            madrasaId: guard.madrasaId,
+            date: expRow.expense_date || toDhakaDateString(),
+            expenseId: String(data.expense_id),
+            payrollRecordId: payload.recordId,
+            fundId: expRow.fund_id || "fund-general",
+            amount: Number(expRow.amount),
+            description: expRow.description || undefined,
+            actorId: guard.userId,
+          },
+          db,
+        );
+        if (!glRes.ok) {
+          return { error: glRes.error || "বেতন পরিশোধের জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+        }
+      }
+    }
     for (const path of ["/dashboard/staff", "/dashboard/teachers", "/dashboard/accounting", "/dashboard/accounting/expenses", "/dashboard/accounting/reports"]) revalidatePath(path);
     return { success: true, expenseId: data.expense_id, alreadyPaid: data.already_paid };
   } catch (err: any) {
