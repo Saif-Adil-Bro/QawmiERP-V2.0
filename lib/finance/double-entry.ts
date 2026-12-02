@@ -18,6 +18,7 @@ export type GlSourceType =
   | "BAZAR"
   | "SALARY_ACCRUAL"
   | "JOURNAL_ADJUST"
+  | "LIBRARY_FINE"
   | "REVERSAL"
   | "MANUAL";
 
@@ -129,6 +130,7 @@ export const GL_SOURCE_LABELS_BN: Record<string, string> = {
   BAZAR: "বোর্ডিং বাজার",
   SALARY_ACCRUAL: "বেতন বকেয়া (অ্যাক্রুয়াল)",
   JOURNAL_ADJUST: "ফান্ড সমন্বয় জার্নাল",
+  LIBRARY_FINE: "লাইব্রেরি জরিমানা",
   REVERSAL: "রিভার্সাল (সংশোধনী)",
   MANUAL: "ম্যানুয়াল জার্নাল",
 };
@@ -143,6 +145,7 @@ export const GL_REF_KEYS = {
   EXPENSE_GENERAL: "expense:head:general",
   EXPENSE_ADJUSTMENT: "expense:adjustment",
   INCOME_FEE_GENERIC: "income:fee:generic",
+  INCOME_LIBRARY_FINE: "income:library_fine",
   INCOME_ADJUSTMENT: "income:adjustment",
   cashForFund: (fundId: string) => `cash:${fundId}`,
   fundBalanceForFund: (fundId: string) => `fund:${fundId}`,
@@ -460,6 +463,18 @@ export function buildDefaultChartOfAccountsSeed(params: {
     account_type: "income",
     fund_id: "fund-general",
     ref_key: GL_REF_KEYS.INCOME_FEE_GENERIC,
+    is_system: true,
+    is_active: true,
+  });
+
+  pushUnique({
+    madrasa_id: madrasaId,
+    code: "4210",
+    name_bn: "লাইব্রেরি জরিমানা আয় (Library Fines)",
+    name_en: "Library Fine Income",
+    account_type: "income",
+    fund_id: "fund-general",
+    ref_key: GL_REF_KEYS.INCOME_LIBRARY_FINE,
     is_system: true,
     is_active: true,
   });

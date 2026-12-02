@@ -1424,6 +1424,102 @@ export async function postGlForSalaryPayment(
   );
 }
 
+/**
+ * 11. Collected library overdue fine:
+ *    Dr Cash — General (`cash:fund-general`)
+ *    Cr Library Fine Income (`4210`, `income:library_fine`)
+ *    Protected by `findUnreversedGlEntryId` on `("LIBRARY_FINE", issueId)` so
+ *    repeat collect calls never double-post.
+ */
+export async function postGlForLibraryFine(
+  params: {
+    madrasaId: string;
+    date: string;
+    issueId: string;
+    amount: number;
+    bookTitle?: string;
+    studentName?: string;
+    receiptNo?: string;
+    actorId?: string | null;
+  },
+  dbClient?: any
+): Promise<PostJournalEntryResult> {
+  const poisha = toPoisha(Number(params.amount || 0));
+  if (poisha <= 0) return { ok: true };
+
+  const db = dbClient || (await createAdminClient());
+  const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
+  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    "LIBRARY_FINE",
+    params.issueId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
+  const accounts = [...seeded.accounts];
+  const cashAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.cashForFund("fund-general"),
+      fallbackCodePrefix: "1001",
+      nameBn: "ক্যাশ — সাধারণ ফান্ড",
+      nameEn: "Cash — fund-general",
+      accountType: "asset",
+      fundId: "fund-general",
+    },
+    db
+  );
+  const fineIncAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.INCOME_LIBRARY_FINE,
+      fallbackCodePrefix: "4210",
+      nameBn: "লাইব্রেরি জরিমানা আয় (Library Fines)",
+      nameEn: "Library Fine Income",
+      accountType: "income",
+      fundId: "fund-general",
+    },
+    db
+  );
+
+  if (!cashAcc || !fineIncAcc) {
+    return { ok: false, error: "লাইব্রেরি জরিমানা বা ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+
+  const amt = fromPoisha(poisha);
+  const label = [params.bookTitle, params.studentName].filter(Boolean).join(" — ");
+  return postJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      entryDate: params.date || toDhakaDateString(),
+      narration: `লাইব্রেরি বিলম্ব জরিমানা আদায়${label ? ` — ${label}` : ""}${params.receiptNo ? ` (${params.receiptNo})` : ""}`,
+      sourceType: "LIBRARY_FINE",
+      sourceId: params.issueId,
+      createdBy: params.actorId || null,
+      lines: [
+        {
+          accountId: cashAcc.id,
+          debit: amt,
+          credit: 0,
+          memo: params.receiptNo || `লাইব্রেরি জরিমানা (${params.issueId})`,
+        },
+        {
+          accountId: fineIncAcc.id,
+          debit: 0,
+          credit: amt,
+          memo: label || "লাইব্রেরি বিলম্ব জরিমানা",
+        },
+      ],
+    },
+    db
+  );
+}
+
 // ============================================================================
 // OPENING BALANCES (IDEMPOTENT ONE-TIME ACTIVATION)
 // ============================================================================

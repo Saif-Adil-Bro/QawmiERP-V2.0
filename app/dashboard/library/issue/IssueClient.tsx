@@ -2,14 +2,16 @@
 
 import { toDhakaDateString } from "@/lib/date-utils";
 import { useState } from "react";
-import { BookUp, BookOpen, User, Calendar, CheckCircle2, AlertCircle, Search } from "lucide-react";
+import { BookUp, BookOpen, Calendar, CheckCircle2, AlertCircle, Search, ScanBarcode } from "lucide-react";
 import { issueBook } from "@/app/actions/library";
 import StudentSearchSelector from "@/components/common/StudentSearchSelector";
 import { convertToBanglaNumber } from "@/lib/student-utils";
+import { resolveScannedBook } from "@/lib/library/library-domain";
 
 interface Book {
   id: string;
   title: string;
+  barcode?: string | null;
   available_copies: number;
 }
 
@@ -32,6 +34,7 @@ interface BookIssue {
   books: {
     title: string;
     author: string | null;
+    barcode?: string | null;
   } | null;
   students: {
     first_name: string;
@@ -58,11 +61,41 @@ export default function IssueClient({ books, students, initialIssues }: IssueCli
   const [statusFilter, setStatusFilter] = useState("All");
   const [searchTerm, setSearchTerm] = useState("");
 
+  // Barcode scan state
+  const [scanCode, setScanCode] = useState("");
+  const [scanFeedback, setScanFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
   const availableBooks = books.filter(b => b.available_copies > 0);
+
+  const handleBarcodeScan = () => {
+    const code = scanCode.trim();
+    if (!code) return;
+    const matched = resolveScannedBook(books, code);
+    if (!matched) {
+      setScanFeedback({
+        type: "err",
+        text: `"${code}" কোডে কোনো কিতাব পাওয়া যায়নি।`,
+      });
+      return;
+    }
+    if (matched.available_copies <= 0) {
+      setScanFeedback({
+        type: "err",
+        text: `"${matched.title}" (${matched.barcode || code}) বর্তমানে স্টকে নেই (সব কপি ইস্যু আছে)।`,
+      });
+      return;
+    }
+    setSelectedBookId(matched.id);
+    setScanCode("");
+    setScanFeedback({
+      type: "ok",
+      text: `কিতাব নির্বাচিত: ${matched.title} (${matched.barcode || code})`,
+    });
+  };
 
   const handleIssueSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,6 +118,7 @@ export default function IssueClient({ books, students, initialIssues }: IssueCli
         setSelectedBookId("");
         setSelectedStudentId("");
         setDueDate("");
+        setScanFeedback(null);
         // Reload page to refresh all lists dynamically
         setTimeout(() => {
           window.location.reload();
@@ -101,9 +135,10 @@ export default function IssueClient({ books, students, initialIssues }: IssueCli
     const studentName = `${issue.students?.first_name || ""} ${issue.students?.last_name || ""}`.toLowerCase();
     const roll = (issue.students?.roll_number || "").toLowerCase();
     const bookTitle = (issue.books?.title || "").toLowerCase();
+    const barcode = (issue.books?.barcode || "").toLowerCase();
     const search = searchTerm.toLowerCase();
 
-    const matchesSearch = studentName.includes(search) || roll.includes(search) || bookTitle.includes(search);
+    const matchesSearch = studentName.includes(search) || roll.includes(search) || bookTitle.includes(search) || barcode.includes(search);
     const matchesFilter = statusFilter === "All" || issue.status === statusFilter;
 
     return matchesSearch && matchesFilter;
@@ -122,6 +157,45 @@ export default function IssueClient({ books, students, initialIssues }: IssueCli
           </div>
 
           <form onSubmit={handleIssueSubmit} className="p-6 space-y-4">
+            {/* Barcode Scan Box (USB scanner Enter-terminated or manual type) */}
+            <div className="p-3.5 bg-indigo-50/60 border border-indigo-200 rounded-xl space-y-2">
+              <label className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                <ScanBarcode className="w-4 h-4 text-indigo-600" />
+                বারকোড স্ক্যান করুন (অথবা কোড লিখুন)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={scanCode}
+                  onChange={(e) => setScanCode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleBarcodeScan();
+                    }
+                  }}
+                  placeholder="যেমন: LIB-0001 (স্ক্যান করে Enter চাপুন)"
+                  className="flex-1 px-3 py-2 bg-white border border-indigo-200 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+                <button
+                  type="button"
+                  onClick={handleBarcodeScan}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition cursor-pointer"
+                >
+                  খুঁজুন
+                </button>
+              </div>
+              {scanFeedback && (
+                <p
+                  className={`text-xs font-medium ${
+                    scanFeedback.type === "ok" ? "text-emerald-700" : "text-rose-700"
+                  }`}
+                >
+                  {scanFeedback.text}
+                </p>
+              )}
+            </div>
+
             {error && (
               <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
                 {error}
@@ -150,7 +224,7 @@ export default function IssueClient({ books, students, initialIssues }: IssueCli
                 <option value="">কিতাব বেছে নিন...</option>
                 {availableBooks.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.title} (অবশিষ্ট: {convertToBanglaNumber(b.available_copies)}টি)
+                    {b.barcode ? `[${b.barcode}] ` : ""}{b.title} (অবশিষ্ট: {convertToBanglaNumber(b.available_copies)}টি)
                   </option>
                 ))}
               </select>

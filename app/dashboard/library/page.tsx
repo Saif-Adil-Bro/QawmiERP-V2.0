@@ -1,6 +1,6 @@
 import { toDhakaDateString } from "@/lib/date-utils";
 import Link from "next/link";
-import { Library, BookUp, BookDown, AlertCircle, Bookmark, ChevronRight } from "lucide-react";
+import { Library, BookUp, BookDown, AlertCircle, Bookmark, ChevronRight, Banknote } from "lucide-react";
 import { getBooks, getBookIssues } from "@/app/actions/library";
 import { convertToBanglaNumber } from "@/lib/student-utils";
 
@@ -19,6 +19,9 @@ export default async function LibraryDashboardPage() {
   const totalCopiesCount = books.reduce((sum, book) => sum + (book.total_copies || 0), 0);
   const currentlyIssuedCount = issues.filter(i => i.status === 'Issued').length;
   const overdueCount = issues.filter(i => i.status === 'Issued' && i.due_date && i.due_date < todayStr).length;
+  const dueFinesTotal = issues
+    .filter((i: any) => String(i.fine_status || "").toUpperCase() === "DUE")
+    .reduce((sum: number, i: any) => sum + Number(i.fine_amount || 0), 0);
 
   return (
     <div className="space-y-8">
@@ -30,7 +33,7 @@ export default async function LibraryDashboardPage() {
           <span className="text-slate-800">কুতুবখানা</span>
         </div>
         <h1 className="text-2xl font-bold text-slate-800">কুতুবখানা (Library)</h1>
-        <p className="text-slate-500">কিতাবসমূহের লাইভ ইনভেন্টরি, কিতাব ইস্যু এবং রিটার্ন ট্র্যাকিং</p>
+        <p className="text-slate-500">কিতাবসমূহের লাইভ ইনভেন্টরি, বারকোড, ইস্যু-রিটার্ন এবং বিলম্ব জরিমানা ব্যবস্থাপনা</p>
       </div>
 
       {/* Live Statistics Cards */}
@@ -85,16 +88,16 @@ export default async function LibraryDashboardPage() {
       </div>
 
       {/* Main Feature Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 pb-24 lg:pb-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 pb-24 lg:pb-6">
         <Link href="/dashboard/library/books" className="block">
           <div className="bg-white p-6 rounded-xl border shadow-sm hover:shadow-md hover:border-slate-300 transition group cursor-pointer h-full">
             <div className="flex items-center space-x-4 mb-4">
               <div className="bg-indigo-50 p-3 rounded-lg group-hover:bg-indigo-100 transition">
                 <Library className="w-6 h-6 text-indigo-600" />
               </div>
-              <h2 className="text-lg font-bold text-slate-800">কিতাবের তালিকা</h2>
+              <h2 className="text-lg font-bold text-slate-800">কিতাবের তালিকা ও বারকোড</h2>
             </div>
-            <p className="text-sm text-slate-600">কুতুবখানার সকল কিতাবের নাম, লেখক, এবং রিয়েল-টাইম স্টক আপডেট ও সংশোধন।</p>
+            <p className="text-sm text-slate-600">সকল কিতাবের স্টক, বারকোড তৈরি ও প্রিন্টযোগ্য লেবেল শিট।</p>
             <div className="mt-4 flex items-center text-xs font-bold text-indigo-600 group-hover:underline">
               তালিকা দেখুন <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
             </div>
@@ -109,7 +112,7 @@ export default async function LibraryDashboardPage() {
               </div>
               <h2 className="text-lg font-bold text-slate-800">কিতাব ইস্যু (Issue)</h2>
             </div>
-            <p className="text-sm text-slate-600">শিক্ষার্থী বা শিক্ষকদের নতুন কিতাব ইস্যু এন্ট্রি এবং ইস্যু ট্র্যাকিং রেকর্ড।</p>
+            <p className="text-sm text-slate-600">বারকোড স্ক্যান বা ম্যানুয়াল নির্বাচনের মাধ্যমে দ্রুত কিতাব ইস্যু।</p>
             <div className="mt-4 flex items-center text-xs font-bold text-amber-600 group-hover:underline">
               কিতাব ইস্যু করুন <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
             </div>
@@ -124,9 +127,31 @@ export default async function LibraryDashboardPage() {
               </div>
               <h2 className="text-lg font-bold text-slate-800">কিতাব ফেরত (Return)</h2>
             </div>
-            <p className="text-sm text-slate-600">ইস্যু করা কিতাবসমূহ ফেরত নেওয়ার রিসিভ পোর্টাল ও ট্র্যাকিং হিস্ট্রি।</p>
+            <p className="text-sm text-slate-600">বারকোড স্ক্যান করে কিতাব ফেরত গ্রহণ ও তাৎক্ষণিক জরিমানা হিসাব।</p>
             <div className="mt-4 flex items-center text-xs font-bold text-emerald-600 group-hover:underline">
               ফেরত গ্রহণ করুন <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
+            </div>
+          </div>
+        </Link>
+
+        <Link href="/dashboard/library/fines" className="block">
+          <div className="bg-white p-6 rounded-xl border shadow-sm hover:shadow-md hover:border-slate-300 transition group cursor-pointer h-full">
+            <div className="flex items-center space-x-4 mb-4">
+              <div className="bg-rose-50 p-3 rounded-lg group-hover:bg-rose-100 transition">
+                <Banknote className="w-6 h-6 text-rose-600" />
+              </div>
+              <h2 className="text-lg font-bold text-slate-800">জরিমানা ও নীতিমালা</h2>
+            </div>
+            <p className="text-sm text-slate-600">
+              বকেয়া জরিমানা আদায়/মওকুফ এবং দৈনিক জরিমানার হার সেটিংস।
+              {dueFinesTotal > 0 && (
+                <span className="block mt-1 font-bold text-rose-700">
+                  বকেয়া: ৳{convertToBanglaNumber(dueFinesTotal)}
+                </span>
+              )}
+            </p>
+            <div className="mt-4 flex items-center text-xs font-bold text-rose-600 group-hover:underline">
+              জরিমানা দেখুন <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
             </div>
           </div>
         </Link>
