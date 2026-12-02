@@ -81,6 +81,30 @@ export default function AttendanceDashboardPage() {
           </div>
         </Link>
 
+        <Link href="/dashboard/attendance/prayer" className="block">
+          <div className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-xs hover:shadow-md hover:border-emerald-400 ring-1 ring-emerald-400/20 transition group cursor-pointer h-full flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center space-x-3">
+                  <div className="bg-emerald-50 p-3 rounded-xl group-hover:bg-emerald-100 transition text-emerald-700">
+                    <Sparkles className="w-6 h-6" />
+                  </div>
+                  <h2 className="text-base font-bold text-slate-800">জামাতে নামাজের হাজিরা</h2>
+                </div>
+                <span className="text-[10px] bg-emerald-600 text-white font-bold px-2 py-0.5 rounded-full">
+                  ৫ ওয়াক্ত
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                ফজর, যোহর, আসর, মাগরিব ও এশার জামাতে উপস্থিতি লিপিবদ্ধ, সাপ্তাহিক/মাসিক রিপোর্ট ও অচিহ্নিত ওয়াক্তের সতর্কতা।
+              </p>
+            </div>
+            <div className="mt-4 pt-3 border-t border-slate-100 text-xs font-semibold text-emerald-700 flex items-center gap-1 group-hover:translate-x-1 transition">
+              নামাজের হাজিরা ও রিপোর্ট &rarr;
+            </div>
+          </div>
+        </Link>
+
         <Link href="/dashboard/attendance/teachers" className="block">
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs hover:shadow-md hover:border-emerald-300 transition group cursor-pointer h-full flex flex-col justify-between">
             <div>

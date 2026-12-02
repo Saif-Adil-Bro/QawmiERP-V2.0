@@ -13,11 +13,20 @@ import {
 } from "lucide-react";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import { useOfflinePortalSnapshot } from "@/hooks/useOfflinePortalData";
+import {
+  groupChildPrayerByDate,
+  PRAYER_STATUS_LABELS_BN,
+  WAQT_LABELS_BN,
+  WAQT_LIST,
+  type PrayerAttendanceRecord,
+} from "@/lib/prayer-attendance";
 
 interface PortalAttendanceClientProps {
   students: any[];
   child: any;
-  attendanceLogs: any[];month?:string;
+  attendanceLogs: any[];
+  prayerLogs?: PrayerAttendanceRecord[];
+  month?: string;
 }
 
 type AttendanceFilter = "all" | "Present" | "Absent" | "Other";
@@ -46,8 +55,11 @@ function formatBanglaAttendanceDate(dateStr?: string | null): string {
 export default function PortalAttendanceClient({
   students,
   child,
-  attendanceLogs,month,
+  attendanceLogs,
+  prayerLogs = [],
+  month,
 }: PortalAttendanceClientProps) {
+  const prayerSummary = useMemo(() => groupChildPrayerByDate(prayerLogs), [prayerLogs]);
   const offlineSnapshot = useOfflinePortalSnapshot();
   const [filter, setFilter] = useState<AttendanceFilter>("all");
   const [mounted, setMounted] = useState(false);
@@ -323,6 +335,89 @@ export default function PortalAttendanceClient({
                 <tr>
                   <td colSpan={3} className="text-center py-10 text-slate-400 text-sm">
                     কোনো হাজিরার রেকর্ড পাওয়া যায়নি।
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Read-Only Congregational Prayer Attendance (জামাতে নামাজের হাজিরা) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-emerald-50/40">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              জামাতে নামাজের হাজিরা (৫ ওয়াক্ত)
+            </h2>
+            <p className="text-xs text-slate-500">
+              উপস্থিত: {toBanglaNumber(prayerSummary.present)} | অনুপস্থিত:{" "}
+              {toBanglaNumber(prayerSummary.absent)} | ছুটি: {toBanglaNumber(prayerSummary.leave)}
+              {prayerSummary.markedWaqt > 0 && (
+                <>
+                  {" "}
+                  • জামাত হার:{" "}
+                  <strong className="text-emerald-700">
+                    {toBanglaNumber(prayerSummary.jamaatRate)}%
+                  </strong>
+                </>
+              )}
+            </p>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500">
+            শুধুমাত্র পাঠযোগ্য (Read-only)
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold">
+                <th className="px-4 py-3">তারিখ</th>
+                {WAQT_LIST.map((w) => (
+                  <th key={w} className="px-3 py-3 text-center">
+                    {WAQT_LABELS_BN[w]}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {prayerSummary.days.length > 0 ? (
+                prayerSummary.days.map((day) => (
+                  <tr key={day.date} className="hover:bg-slate-50/60">
+                    <td className="px-4 py-3 font-semibold text-slate-800 whitespace-nowrap">
+                      {mounted ? formatBanglaAttendanceDate(day.date) : day.date}
+                    </td>
+                    {WAQT_LIST.map((w) => {
+                      const st = day.waqts[w];
+                      return (
+                        <td key={w} className="px-3 py-3 text-center">
+                          {st === "Present" ? (
+                            <span className="inline-flex px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800">
+                              {PRAYER_STATUS_LABELS_BN.Present}
+                            </span>
+                          ) : st === "Absent" ? (
+                            <span className="inline-flex px-2 py-0.5 rounded-full font-bold bg-rose-100 text-rose-800">
+                              {PRAYER_STATUS_LABELS_BN.Absent}
+                            </span>
+                          ) : st === "Leave" ? (
+                            <span className="inline-flex px-2 py-0.5 rounded-full font-bold bg-blue-100 text-blue-800">
+                              {PRAYER_STATUS_LABELS_BN.Leave}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400" title="অচিহ্নিত">
+                              —
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={6} className="text-center py-8 text-slate-400">
+                    এখনো কোনো জামাতে নামাজের হাজিরা রেকর্ড পাওয়া যায়নি।
                   </td>
                 </tr>
               )}

@@ -1,5 +1,6 @@
-import {childLogs} from '@/lib/portal/queries';
+import { childLogs } from "@/lib/portal/queries";
 import { getPortalStudentData } from "@/lib/portal-data";
+import { getPortalChildPrayerAttendance } from "@/app/actions/prayer-attendance";
 import PortalAttendanceClient from "./PortalAttendanceClient";
 
 export const dynamic = "force-dynamic";
@@ -22,13 +23,22 @@ export default async function ParentPortalAttendance(props: {
     );
   }
 
-  const attendanceLogs = (await childLogs(adminClient,portalData.madrasaId,'attendance',[child.id]))
-    .filter(log=> !params.month || log.date.startsWith(params.month));
+  const [rawLogs, prayerData] = await Promise.all([
+    childLogs(adminClient, portalData.madrasaId, "attendance", [child.id]),
+    getPortalChildPrayerAttendance(child.id, params.month),
+  ]);
+
+  const attendanceLogs = rawLogs.filter(
+    (log) => !params.month || log.date.startsWith(params.month)
+  );
+
   return (
     <PortalAttendanceClient
       students={students}
       child={child}
-      month={params.month} attendanceLogs={attendanceLogs || []}
+      month={params.month}
+      attendanceLogs={attendanceLogs || []}
+      prayerLogs={prayerData.rows || []}
     />
   );
 }

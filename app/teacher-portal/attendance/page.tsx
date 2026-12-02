@@ -1,7 +1,9 @@
+import Link from "next/link";
 import {teacherClass} from '@/lib/portal/teacher-entry';
 import {childLogs} from '@/lib/portal/queries';
 import {toDhakaDateString} from '@/lib/date-utils';
 import AttendanceForm from "./AttendanceForm";
+import PrayerMarkingForm from "@/components/attendance/PrayerMarkingForm";
 import {checkHolidayForDate} from "@/app/actions/holidays";
 export const dynamic = 'force-dynamic';
 
@@ -22,8 +24,9 @@ function buildRecentDates(anchorDateStr: string, days = 7): string[] {
   return list;
 }
 
-export default async function Page({searchParams}:{searchParams:Promise<{class_id?:string;date?:string}>}) {
+export default async function Page({searchParams}:{searchParams:Promise<{class_id?:string;date?:string;mode?:string}>}) {
   const params = await searchParams;
+  const mode = params.mode === "prayer" ? "prayer" : "class";
   const t = await teacherClass(params.class_id);
   if (!t) return null;
   const {students,current,i,scope} = t;
@@ -76,23 +79,61 @@ export default async function Page({searchParams}:{searchParams:Promise<{class_i
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold text-slate-900">দৈনিক হাজিরা গ্রহণ</h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          আপনার নির্ধারিত জামাতের শিক্ষার্থীদের দৈনিক উপস্থিতি ও অনুপস্থিতি লিপিবদ্ধ করুন।
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+            {mode === "prayer" ? "জামাতে নামাজের হাজিরা (৫ ওয়াক্ত)" : "দৈনিক হাজিরা গ্রহণ"}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            {mode === "prayer"
+              ? "আপনার নির্ধারিত জামাত ও শাখার শিক্ষার্থীদের ৫ ওয়াক্ত জামাতের উপস্থিতি লিপিবদ্ধ করুন।"
+              : "আপনার নির্ধারিত জামাতের শিক্ষার্থীদের দৈনিক উপস্থিতি ও অনুপস্থিতি লিপিবদ্ধ করুন।"}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Link
+            href={`/teacher-portal/attendance${classId ? `?class_id=${classId}` : ""}`}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+              mode === "class"
+                ? "bg-slate-900 text-white border-slate-900"
+                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            দৈনিক ক্লাস হাজিরা
+          </Link>
+          <Link
+            href={`/teacher-portal/attendance?mode=prayer${classId ? `&class_id=${classId}` : ""}`}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+              mode === "prayer"
+                ? "bg-emerald-700 text-white border-emerald-700"
+                : "bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+            }`}
+          >
+            জামাতে নামাজের হাজিরা
+          </Link>
+        </div>
       </div>
 
-      <AttendanceForm 
-        classes={classes || []} 
-        students={students} 
-        existingAttendance={logs}
-        currentDate={dateStr}
-        currentClassId={classId}
-        madrasaId={madrasaId}
-        holidayInfo={holidayInfo}
-        recentDateStatuses={recentDateStatuses}
-      />
+      {mode === "prayer" ? (
+        <PrayerMarkingForm
+          classes={classes || []}
+          students={students}
+          initialDate={dateStr}
+          initialClassId={classId}
+        />
+      ) : (
+        <AttendanceForm 
+          classes={classes || []} 
+          students={students} 
+          existingAttendance={logs}
+          currentDate={dateStr}
+          currentClassId={classId}
+          madrasaId={madrasaId}
+          holidayInfo={holidayInfo}
+          recentDateStatuses={recentDateStatuses}
+        />
+      )}
     </div>
   );
 }
