@@ -455,7 +455,15 @@ export default function SettingsClient({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href="/dashboard/settings/website"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-xl border border-sky-200/80 transition shadow-xs"
+          >
+            <Globe className="w-4 h-4 text-sky-600" />
+            <span>ওয়েবসাইট</span>
+          </Link>
+
           <Link
             href="/dashboard/settings/backup"
             className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-xl border border-emerald-200/80 transition shadow-xs"

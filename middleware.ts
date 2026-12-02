@@ -15,6 +15,7 @@ function isSameOrChildPath(pathname: string, prefix: string): boolean {
 }
 
 const PUBLIC_ROUTE_PREFIXES = [
+  "/s",
   "/admission",
   "/verify",
   "/pay",

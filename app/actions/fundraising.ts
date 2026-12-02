@@ -1899,9 +1899,11 @@ export async function recordDonationBoxCollection(log: Partial<DonationBoxCollec
   }
 }
 
-export async function getOnlineDonationSettings(): Promise<OnlineDonationSettings> {
+export async function getOnlineDonationSettings(
+  specificMadrasaId?: string | null
+): Promise<OnlineDonationSettings> {
   try {
-    const finalMadrasaId = await getSafeMadrasaId();
+    const finalMadrasaId = specificMadrasaId?.trim() || (await getSafeMadrasaId());
     if (!finalMadrasaId) return DEFAULT_ONLINE_DONATION_SETTINGS;
 
     const meta = await getMadrasaMetadata(finalMadrasaId, true);

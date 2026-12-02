@@ -1,0 +1,378 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import {
+  BookOpen,
+  Bell,
+  Users,
+  Phone,
+  Mail,
+  MapPin,
+  HeartHandshake,
+  GraduationCap,
+  Calendar,
+} from "lucide-react";
+import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
+
+export const dynamic = "force-dynamic";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  const site = await resolvePublicWebsiteBySlug(slug);
+  if (!site) {
+    return {
+      title: "পেজটি পাওয়া যায়নি",
+      description: "অনুরোধকৃত পেজটি পাওয়া যায়নি।",
+      robots: { index: false, follow: false },
+    };
+  }
+
+  const description =
+    site.config.about_text?.slice(0, 160) ||
+    site.config.tagline ||
+    `${site.madrasaName} — অফিসিয়াল ওয়েবসাইট`;
+
+  return {
+    title: site.madrasaName,
+    description,
+  };
+}
+
+function formatNoticeDate(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("bn-BD", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "Asia/Dhaka",
+  });
+}
+
+export default async function PublicMadrasaWebsitePage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const site = await resolvePublicWebsiteBySlug(slug);
+  if (!site) {
+    notFound();
+  }
+
+  const { madrasaId, madrasaName, config, theme, departments, notices, teachers } = site;
+  const admissionHref = `/admission?madrasa=${encodeURIComponent(madrasaId)}`;
+  const donateHref = `/donate?madrasa=${encodeURIComponent(madrasaId)}`;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {/* Sticky Header */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200/80">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <a href="#home" className="flex items-center gap-3 min-w-0">
+            {config.logo_url ? (
+              <img
+                src={config.logo_url}
+                alt={madrasaName}
+                className="w-10 h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+              />
+            ) : (
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-white shrink-0 ${theme.swatchClass}`}
+              >
+                {madrasaName.charAt(0)}
+              </div>
+            )}
+            <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate">
+              {madrasaName}
+            </span>
+          </a>
+
+          <nav className="hidden md:flex items-center gap-5 text-xs font-bold text-slate-600">
+            <a href="#home" className="hover:text-slate-950 transition">
+              হোম
+            </a>
+            <a href="#about" className="hover:text-slate-950 transition">
+              পরিচিতি
+            </a>
+            {config.show_departments && (
+              <a href="#departments" className="hover:text-slate-950 transition">
+                বিভাগসমূহ
+              </a>
+            )}
+            {config.show_notices && (
+              <a href="#notices" className="hover:text-slate-950 transition">
+                নোটিশ
+              </a>
+            )}
+            {config.show_teachers && (
+              <a href="#teachers" className="hover:text-slate-950 transition">
+                শিক্ষকবৃন্দ
+              </a>
+            )}
+            <a href="#contact" className="hover:text-slate-950 transition">
+              যোগাযোগ
+            </a>
+          </nav>
+
+          <Link
+            href={admissionHref}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition shrink-0 ${theme.primaryBtnClass}`}
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>অনলাইন ভর্তি</span>
+          </Link>
+        </div>
+      </header>
+
+      {/* Hero Section */}
+      <section
+        id="home"
+        className={`relative overflow-hidden bg-gradient-to-br ${theme.heroBgClass} text-white`}
+      >
+        {config.banner_url && (
+          <img
+            src={config.banner_url}
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover opacity-25"
+          />
+        )}
+        <div className="relative max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24 text-center space-y-5">
+          {config.logo_url && (
+            <img
+              src={config.logo_url}
+              alt={madrasaName}
+              className="w-20 h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
+            />
+          )}
+          <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-tight">
+            {madrasaName}
+          </h1>
+          {config.tagline && (
+            <p className="text-base sm:text-lg text-white/90 max-w-2xl mx-auto font-medium">
+              {config.tagline}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              href={admissionHref}
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white text-slate-900 hover:bg-slate-100 font-extrabold text-sm shadow-md transition"
+            >
+              <GraduationCap className="w-4 h-4" />
+              <span>অনলাইন ভর্তি</span>
+            </Link>
+            <Link
+              href={donateHref}
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/30 font-extrabold text-sm backdrop-blur transition"
+            >
+              <HeartHandshake className="w-4 h-4" />
+              <span>দান করুন</span>
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-12 space-y-14">
+        {/* পরিচিতি (About) */}
+        <section id="about" className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-3">
+          <h2 className={`text-xl sm:text-2xl font-extrabold ${theme.accentTextClass}`}>
+            পরিচিতি
+          </h2>
+          <p className="text-sm sm:text-base text-slate-700 leading-relaxed whitespace-pre-line">
+            {config.about_text ||
+              `${madrasaName} একটি দ্বীনি শিক্ষাপ্রতিষ্ঠান। বিস্তারিত তথ্যের জন্য যোগাযোগ বিভাগে দেওয়া নম্বরে যোগাযোগ করুন।`}
+          </p>
+        </section>
+
+        {/* বিভাগসমূহ (Departments / Jamaats — names + optional description only, NO student counts) */}
+        {config.show_departments && (
+          <section id="departments" className="space-y-4">
+            <div className="flex items-center gap-2">
+              <BookOpen className={`w-5 h-5 ${theme.accentTextClass}`} />
+              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                বিভাগসমূহ / জামাত
+              </h2>
+            </div>
+            {departments.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-sm text-slate-500">
+                বিভাগ ও জামাতের তালিকা শীঘ্রই হালনাগাদ করা হবে।
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {departments.map((dept) => (
+                  <div
+                    key={dept.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1.5"
+                  >
+                    <h3 className="font-extrabold text-slate-900 text-base">{dept.name}</h3>
+                    {dept.description && (
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {dept.description}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* নোটিশ (Only when toggle is ON — title + date + body only) */}
+        {config.show_notices && (
+          <section id="notices" className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Bell className={`w-5 h-5 ${theme.accentTextClass}`} />
+              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                নোটিশ বোর্ড
+              </h2>
+            </div>
+            {notices.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-sm text-slate-500">
+                বর্তমানে কোনো প্রকাশিত নোটিশ নেই।
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {notices.map((notice) => (
+                  <article
+                    key={notice.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-extrabold text-slate-900 text-base">
+                        {notice.title}
+                      </h3>
+                      {notice.published_at && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${theme.accentBadgeClass}`}
+                        >
+                          <Calendar className="w-3 h-3" />
+                          {formatNoticeDate(notice.published_at)}
+                        </span>
+                      )}
+                    </div>
+                    {notice.content && (
+                      <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                        {notice.content}
+                      </p>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* শিক্ষকবৃন্দ (Only when toggle is ON — name + designation only, NO phones or personal data) */}
+        {config.show_teachers && (
+          <section id="teachers" className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Users className={`w-5 h-5 ${theme.accentTextClass}`} />
+              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                শিক্ষকবৃন্দ
+              </h2>
+            </div>
+            {teachers.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-sm text-slate-500">
+                শিক্ষকবৃন্দের তালিকা শীঘ্রই হালনাগাদ করা হবে।
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {teachers.map((teacher) => (
+                  <div
+                    key={teacher.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
+                  >
+                    <div
+                      className={`w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-white shrink-0 ${theme.swatchClass}`}
+                    >
+                      {teacher.name.charAt(0)}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-extrabold text-slate-900 text-sm truncate">
+                        {teacher.name}
+                      </h3>
+                      {teacher.designation && (
+                        <p className="text-xs text-slate-500 truncate">
+                          {teacher.designation}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* যোগাযোগ (Public Contact Only) */}
+        <section
+          id="contact"
+          className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-5"
+        >
+          <h2 className={`text-xl sm:text-2xl font-extrabold ${theme.accentTextClass}`}>
+            যোগাযোগ
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+            {config.address && (
+              <div className="flex items-start gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/70">
+                <MapPin className={`w-5 h-5 shrink-0 mt-0.5 ${theme.accentTextClass}`} />
+                <div>
+                  <div className="text-xs font-bold text-slate-500">ঠিকানা</div>
+                  <div className="font-semibold text-slate-900 mt-0.5">{config.address}</div>
+                </div>
+              </div>
+            )}
+            {config.contact_phone && (
+              <div className="flex items-start gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/70">
+                <Phone className={`w-5 h-5 shrink-0 mt-0.5 ${theme.accentTextClass}`} />
+                <div>
+                  <div className="text-xs font-bold text-slate-500">ফোন</div>
+                  <a
+                    href={`tel:${config.contact_phone}`}
+                    className="font-semibold text-slate-900 hover:underline mt-0.5 block"
+                  >
+                    {config.contact_phone}
+                  </a>
+                </div>
+              </div>
+            )}
+            {config.contact_email && (
+              <div className="flex items-start gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/70">
+                <Mail className={`w-5 h-5 shrink-0 mt-0.5 ${theme.accentTextClass}`} />
+                <div>
+                  <div className="text-xs font-bold text-slate-500">ইমেইল</div>
+                  <a
+                    href={`mailto:${config.contact_email}`}
+                    className="font-semibold text-slate-900 hover:underline mt-0.5 block break-all"
+                  >
+                    {config.contact_email}
+                  </a>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </main>
+
+      {/* Footer */}
+      <footer className="bg-slate-900 text-slate-300 py-8 mt-8">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
+          <div className="font-bold text-white">{madrasaName}</div>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href={admissionHref} className="hover:text-white transition">
+              অনলাইন ভর্তি
+            </Link>
+            <Link href={donateHref} className="hover:text-white transition">
+              দান করুন
+            </Link>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
