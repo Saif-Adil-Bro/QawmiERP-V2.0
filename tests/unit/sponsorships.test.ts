@@ -20,6 +20,8 @@ const USER_ID = "88888888-8888-4888-8888-888888888888";
 type FakeState = {
   madrasaId: string;
   missingSponsorshipTable: boolean;
+  studentsError?: { code?: string; message: string } | null;
+  lastStudentsSelect?: string;
   donors: Array<Record<string, any>>;
   students: Array<Record<string, any>>;
   classes: Array<Record<string, any>>;
@@ -33,6 +35,8 @@ const stateHolder: { current: FakeState } = {
   current: {
     madrasaId: MADRASA_A,
     missingSponsorshipTable: false,
+    studentsError: null,
+    lastStudentsSelect: "",
     donors: [],
     students: [],
     classes: [],
@@ -53,6 +57,13 @@ function createFakeAdminDb() {
 
     const run = async (mode: "many" | "single" | "maybeSingle") => {
       const st = stateHolder.current;
+
+      if (st.studentsError && table === "students") {
+        return {
+          data: null,
+          error: st.studentsError,
+        };
+      }
 
       if (st.missingSponsorshipTable && (table === "sponsorships" || table === "donations")) {
         return {
@@ -90,7 +101,12 @@ function createFakeAdminDb() {
     };
 
     const builder: any = {
-      select: () => builder,
+      select: (cols?: string) => {
+        if (table === "students" && cols) {
+          stateHolder.current.lastStudentsSelect = cols;
+        }
+        return builder;
+      },
       insert: (payload: any) => {
         pendingInsert = payload;
         return builder;
@@ -458,5 +474,35 @@ describe("FOLLOWUP39 — Orphan Sponsorship (এতিম স্পনসর / �
       fundId: "fund-lillah",
     });
     expect(pRes.error).toContain(ROUND18_MIGRATION_FILENAME);
+  });
+
+  it("6. surfaces students query error visibly (instead of silent empty list) and selects only valid students columns", async () => {
+    const { getSponsorshipWorkspaceData } = await import("@/app/actions/sponsorships");
+
+    // Normal empty students list -> no error
+    stateHolder.current.students = [];
+    stateHolder.current.studentsError = null;
+    const emptyOk = await getSponsorshipWorkspaceData("2026-12-02");
+    expect(emptyOk.error).toBeNull();
+    expect(emptyOk.allStudents).toEqual([]);
+    // Verify students select does NOT request non-existent `status` column
+    const selectedCols = String(stateHolder.current.lastStudentsSelect || "")
+      .split(",")
+      .map((c) => c.trim());
+    expect(selectedCols).not.toContain("status");
+
+    // Simulated PostgREST error on students query -> surfaced as Bengali error & logged
+    stateHolder.current.studentsError = {
+      code: "42703",
+      message: 'column students.status does not exist',
+    };
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const errRes = await getSponsorshipWorkspaceData("2026-12-02");
+      expect(errRes.error).toBe("শিক্ষার্থীদের তালিকা লোড করা যায়নি।");
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

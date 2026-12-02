@@ -325,6 +325,17 @@ export default function SponsorsClient({
         </div>
       )}
 
+      {/* Workspace Load Error Banner */}
+      {data.error && (
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-300 rounded-2xl p-4 flex items-center gap-3 text-rose-800 text-xs sm:text-sm font-semibold"
+        >
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+          <span>{data.error}</span>
+        </div>
+      )}
+
       {/* Feedback Banner */}
       {feedback && (
         <div

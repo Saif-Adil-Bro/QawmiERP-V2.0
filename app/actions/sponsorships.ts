@@ -41,6 +41,7 @@ export interface SponsorDonorOption {
 
 export interface SponsorshipWorkspaceData {
   migrationMissing: boolean;
+  error?: string | null;
   asOfDate: string;
   sponsorships: SponsorshipWithDetails[];
   orphanStudents: OrphanStudentSummary[];
@@ -84,7 +85,7 @@ export async function getSponsorshipWorkspaceData(
     getMadrasaMetadata(madrasaId, false).catch(() => ({} as any)),
     adminClient
       .from("students")
-      .select("id, first_name, last_name, roll_number, class_id, father_name, status")
+      .select("id, first_name, last_name, roll_number, class_id, father_name")
       .eq("madrasa_id", madrasaId)
       .order("first_name"),
     adminClient
@@ -110,6 +111,18 @@ export async function getSponsorshipWorkspaceData(
       .eq("madrasa_id", madrasaId)
       .not("sponsorship_id", "is", null),
   ]);
+
+  if (studentsRes.error) {
+    console.error("[getSponsorshipWorkspaceData] students query failed:", studentsRes.error);
+  }
+  if (classesRes.error) {
+    console.error("[getSponsorshipWorkspaceData] classes query failed:", classesRes.error);
+  }
+  if (donorsRes.error) {
+    console.error("[getSponsorshipWorkspaceData] donors query failed:", donorsRes.error);
+  }
+
+  const workspaceError = studentsRes.error ? "শিক্ষার্থীদের তালিকা লোড করা যায়নি।" : null;
 
   const migrationMissing =
     isMissingSponsorshipTableError(sponsorshipsRes.error) ||
@@ -157,7 +170,7 @@ export async function getSponsorshipWorkspaceData(
       class_name: className,
       father_name: String(h.father_name || ""),
       is_orphan: orphan,
-      student_status: String(h.student_status || raw.status || "ACTIVE").toUpperCase(),
+      student_status: String(h.student_status || "ACTIVE").toUpperCase(),
     };
   });
 
@@ -238,6 +251,7 @@ export async function getSponsorshipWorkspaceData(
 
   return {
     migrationMissing,
+    error: workspaceError,
     asOfDate,
     sponsorships,
     orphanStudents,
