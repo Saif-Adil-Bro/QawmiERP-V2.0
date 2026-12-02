@@ -1615,6 +1615,150 @@ export async function postGlForShopSale(
   );
 }
 
+/**
+ * 13. Loan Management (ঋণ ব্যবস্থাপনা / কর্জে হাসানা — principal only):
+ *    - LOAN_GIVEN:         Dr 1210 ঋণ প্রাপ্য (asset:loans_receivable) / Cr Cash — <fund>
+ *    - LOAN_TAKEN:         Dr Cash — <fund> / Cr 2210 ঋণ দায় (liability:loans_payable)
+ *    - LOAN_REPAYMENT_IN:  Dr Cash — <fund> / Cr 1210 ঋণ প্রাপ্য (asset:loans_receivable)
+ *    - LOAN_REPAYMENT_OUT: Dr 2210 ঋণ দায় (liability:loans_payable) / Cr Cash — <fund>
+ *    Protected by `findUnreversedGlEntryId` on `(movementType, sourceId)`.
+ */
+export async function postGlForLoanMovement(
+  params: {
+    madrasaId: string;
+    date: string;
+    movementType: "LOAN_GIVEN" | "LOAN_TAKEN" | "LOAN_REPAYMENT_IN" | "LOAN_REPAYMENT_OUT";
+    sourceId: string;
+    fundId: string;
+    fundName?: string;
+    amount: number;
+    partyName?: string;
+    receiptNo?: string;
+    actorId?: string | null;
+  },
+  dbClient?: any
+): Promise<PostJournalEntryResult> {
+  const poisha = toPoisha(Number(params.amount || 0));
+  if (poisha <= 0) return { ok: true };
+
+  const db = dbClient || (await createAdminClient());
+  const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
+  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+
+  const existingId = await findUnreversedGlEntryId(
+    params.madrasaId,
+    params.movementType,
+    params.sourceId,
+    db
+  );
+  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+
+  const accounts = [...seeded.accounts];
+  const fundId = String(params.fundId || "fund-general").trim() || "fund-general";
+  const cashAcc = await resolveAccountByRef(
+    params.madrasaId,
+    accounts,
+    {
+      refKey: GL_REF_KEYS.cashForFund(fundId),
+      fallbackCodePrefix: fundId === "fund-general" ? "1001" : "1090",
+      nameBn: `ক্যাশ — ${params.fundName || (fundId === "fund-general" ? "সাধারণ ফান্ড" : fundId)}`,
+      nameEn: `Cash — ${fundId}`,
+      accountType: "asset",
+      fundId,
+    },
+    db
+  );
+
+  const isReceivable =
+    params.movementType === "LOAN_GIVEN" || params.movementType === "LOAN_REPAYMENT_IN";
+  const counterAcc = isReceivable
+    ? await resolveAccountByRef(
+        params.madrasaId,
+        accounts,
+        {
+          refKey: GL_REF_KEYS.ASSET_LOANS_RECEIVABLE,
+          fallbackCodePrefix: "1210",
+          nameBn: "ঋণ প্রাপ্য (Loans Receivable)",
+          nameEn: "Loans Receivable",
+          accountType: "asset",
+          fundId: null,
+        },
+        db
+      )
+    : await resolveAccountByRef(
+        params.madrasaId,
+        accounts,
+        {
+          refKey: GL_REF_KEYS.LIABILITY_LOANS_PAYABLE,
+          fallbackCodePrefix: "2210",
+          nameBn: "ঋণ দায় (Loans Payable)",
+          nameEn: "Loans Payable",
+          accountType: "liability",
+          fundId: null,
+        },
+        db
+      );
+
+  if (!cashAcc || !counterAcc) {
+    return { ok: false, error: "ঋণ বা ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি।" };
+  }
+
+  const amt = fromPoisha(poisha);
+  const partyLabel = params.partyName ? ` — ${params.partyName}` : "";
+  const refSuffix = params.receiptNo ? ` (${params.receiptNo})` : "";
+
+  const narrationMap: Record<typeof params.movementType, string> = {
+    LOAN_GIVEN: `ঋণ প্রদান${partyLabel}${refSuffix}`,
+    LOAN_TAKEN: `ঋণ গ্রহণ${partyLabel}${refSuffix}`,
+    LOAN_REPAYMENT_IN: `প্রদত্ত ঋণ আদায়${partyLabel}${refSuffix}`,
+    LOAN_REPAYMENT_OUT: `গৃহীত ঋণ পরিশোধ${partyLabel}${refSuffix}`,
+  };
+
+  const cashIsDebit =
+    params.movementType === "LOAN_TAKEN" || params.movementType === "LOAN_REPAYMENT_IN";
+
+  return postJournalEntry(
+    {
+      madrasaId: params.madrasaId,
+      entryDate: params.date || toDhakaDateString(),
+      narration: narrationMap[params.movementType],
+      sourceType: params.movementType,
+      sourceId: params.sourceId,
+      createdBy: params.actorId || null,
+      lines: cashIsDebit
+        ? [
+            {
+              accountId: cashAcc.id,
+              debit: amt,
+              credit: 0,
+              memo: params.receiptNo || narrationMap[params.movementType],
+            },
+            {
+              accountId: counterAcc.id,
+              debit: 0,
+              credit: amt,
+              memo: params.partyName || narrationMap[params.movementType],
+            },
+          ]
+        : [
+            {
+              accountId: counterAcc.id,
+              debit: amt,
+              credit: 0,
+              memo: params.partyName || narrationMap[params.movementType],
+            },
+            {
+              accountId: cashAcc.id,
+              debit: 0,
+              credit: amt,
+              memo: params.receiptNo || narrationMap[params.movementType],
+            },
+          ],
+    },
+    db
+  );
+}
+
 // ============================================================================
 // OPENING BALANCES (IDEMPOTENT ONE-TIME ACTIVATION)
 // ============================================================================

@@ -20,6 +20,10 @@ export type GlSourceType =
   | "JOURNAL_ADJUST"
   | "LIBRARY_FINE"
   | "SHOP_SALE"
+  | "LOAN_GIVEN"
+  | "LOAN_TAKEN"
+  | "LOAN_REPAYMENT_IN"
+  | "LOAN_REPAYMENT_OUT"
   | "REVERSAL"
   | "MANUAL";
 
@@ -133,13 +137,19 @@ export const GL_SOURCE_LABELS_BN: Record<string, string> = {
   JOURNAL_ADJUST: "ফান্ড সমন্বয় জার্নাল",
   LIBRARY_FINE: "লাইব্রেরি জরিমানা",
   SHOP_SALE: "দোকান / ক্যান্টিন বিক্রয়",
+  LOAN_GIVEN: "ঋণ প্রদান (কর্জে হাসানা)",
+  LOAN_TAKEN: "ঋণ গ্রহণ",
+  LOAN_REPAYMENT_IN: "প্রদত্ত ঋণ আদায়",
+  LOAN_REPAYMENT_OUT: "গৃহীত ঋণ পরিশোধ",
   REVERSAL: "রিভার্সাল (সংশোধনী)",
   MANUAL: "ম্যানুয়াল জার্নাল",
 };
 
 export const GL_REF_KEYS = {
   FEE_RECEIVABLES: "ar:student_fees",
+  ASSET_LOANS_RECEIVABLE: "asset:loans_receivable",
   LIABILITY_SALARY_PAYABLE: "liability:salary_payable",
+  LIABILITY_LOANS_PAYABLE: "liability:loans_payable",
   OPENING_AR_RESERVE: "fund:opening_ar",
   BOARDING_FUND_ID: "fund-boarding",
   EXPENSE_BAZAR: "expense:head:boarding_bazar",
@@ -358,7 +368,20 @@ export function buildDefaultChartOfAccountsSeed(params: {
     is_active: true,
   });
 
-  // 2xxx — Liabilities: Salary Payable (বকেয়া বেতন)
+  // Loans Receivable (ঋণ প্রাপ্য)
+  pushUnique({
+    madrasa_id: madrasaId,
+    code: "1210",
+    name_bn: "ঋণ প্রাপ্য (Loans Receivable)",
+    name_en: "Loans Receivable",
+    account_type: "asset",
+    fund_id: null,
+    ref_key: GL_REF_KEYS.ASSET_LOANS_RECEIVABLE,
+    is_system: true,
+    is_active: true,
+  });
+
+  // 2xxx — Liabilities: Salary Payable (বকেয়া বেতন) & Loans Payable (ঋণ দায়)
   pushUnique({
     madrasa_id: madrasaId,
     code: "2010",
@@ -367,6 +390,18 @@ export function buildDefaultChartOfAccountsSeed(params: {
     account_type: "liability",
     fund_id: null,
     ref_key: GL_REF_KEYS.LIABILITY_SALARY_PAYABLE,
+    is_system: true,
+    is_active: true,
+  });
+
+  pushUnique({
+    madrasa_id: madrasaId,
+    code: "2210",
+    name_bn: "ঋণ দায় (Loans Payable)",
+    name_en: "Loans Payable",
+    account_type: "liability",
+    fund_id: null,
+    ref_key: GL_REF_KEYS.LIABILITY_LOANS_PAYABLE,
     is_system: true,
     is_active: true,
   });

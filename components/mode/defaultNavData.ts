@@ -397,6 +397,15 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["expense", "voucher", "খরচ", "ভাউচার"],
       },
       {
+        id: "finance_loans",
+        name: "ঋণ ব্যবস্থাপনা",
+        href: "/dashboard/accounting/loans",
+        iconName: "HeartHandshake",
+        permission: "finance.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
+        keywords: ["loan", "qarz", "advance", "ঋণ", "কর্জে হাসানা", "অগ্রিম"],
+      },
+      {
         id: "finance_reports",
         name: "আর্থিক রিপোর্ট ও লেজার",
         href: "/dashboard/accounting/reports",

@@ -444,6 +444,14 @@ const navGroups: NavGroup[] = [
         keywords: ["expense", "voucher", "খরচ", "ভাউচার"],
       },
       {
+        name: "ঋণ ব্যবস্থাপনা",
+        href: "/dashboard/accounting/loans",
+        icon: HeartHandshake,
+        permission: "finance.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
+        keywords: ["loan", "qarz", "advance", "ঋণ", "কর্জে হাসানা", "অগ্রিম"],
+      },
+      {
         name: "আর্থিক রিপোর্ট ও লেজার",
         href: "/dashboard/accounting/reports",
         icon: Scale,
