@@ -59,7 +59,11 @@ import {
   executeMadrasaDataWipe,
   WipeMadrasaOptions,
 } from "@/app/actions/backup";
-import { resolveBackupSelection, isTableSelected } from "@/lib/backup-modules";
+import {
+  resolveBackupSelection,
+  isTableSelected,
+  resolveLatestBackupSummary,
+} from "@/lib/backup-modules";
 import { apiUrl } from "@/lib/api-url";
 import ScheduledBackupPanel from "@/components/backup/ScheduledBackupPanel";
 import type { ScheduledBackupState } from "@/app/actions/scheduled-backup";
@@ -943,13 +947,18 @@ export default function BackupClient({
               <span>সর্বশেষ ব্যাকআপ</span>
             </div>
             <p className="text-xs font-bold text-slate-800 mt-1.5 truncate">
-              {stats.last_backup?.timestamp
-                ? `${new Date(stats.last_backup.timestamp).toLocaleDateString("bn-BD", {
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                  })} (${stats.last_backup.status === "SUCCESS" ? "সফল" : "সতর্কতা"})`
-                : "এখনও নেওয়া হয়নি"}
+              {(() => {
+                const latestBackup = resolveLatestBackupSummary(
+                  stats.last_backup,
+                  initialScheduledState?.status,
+                );
+                if (!latestBackup) return "এখনও নেওয়া হয়নি";
+                return `${new Date(latestBackup.timestamp).toLocaleDateString("bn-BD", {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                })} (${latestBackup.status === "SUCCESS" ? "সফল" : "সতর্কতা"})`;
+              })()}
             </p>
           </div>
         </div>

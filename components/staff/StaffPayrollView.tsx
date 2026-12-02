@@ -38,7 +38,7 @@ interface StaffPayrollViewProps {
   staffList: StaffMember[];
   madrasaName?: string;
   madrasaInfo?: any;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void> | void;
 }
 
 const MONTH_NAMES_BN: Record<string, string> = {
@@ -124,8 +124,8 @@ export default function StaffPayrollView({
     try {
       const res = await generateMonthlyPayroll(selectedMonth, selectedYear);
       if (res.success) {
+        await onRefresh();
         alert(`${toBanglaNumber(res.count || 0)} জন কর্মীর মাসিক পেরোল শিট সফলভাবে তৈরি করা হয়েছে।`);
-        onRefresh();
       } else {
         alert(res.error || "পেরোল তৈরি করতে সমস্যা হয়েছে।");
       }
@@ -150,10 +150,10 @@ export default function StaffPayrollView({
       });
 
       if (res.success) {
+        await onRefresh();
         setSelectedRecordToPay(null);
         setTransactionRef("");
         setRemarks("");
-        onRefresh();
       } else {
         alert(res.error || "বেতন পরিশোধ সম্পন্ন করা যায়নি।");
       }
@@ -174,10 +174,10 @@ export default function StaffPayrollView({
         reason: cancelReason.trim() || undefined,
       });
       if (res?.success) {
+        await onRefresh();
         setSelectedRecordToCancel(null);
         setCancelReason("");
         setCancelError(null);
-        onRefresh();
       } else {
         setCancelError(res?.error || "পেরোল ড্রাফট বাতিল সম্পন্ন করা যায়নি।");
       }

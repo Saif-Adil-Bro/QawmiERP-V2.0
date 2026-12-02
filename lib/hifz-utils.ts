@@ -767,3 +767,29 @@ export function personalEvent(e: SpecialSabina, child: string): SpecialSabina {
       })),
   };
 }
+
+const HIFZ_CLASS_NAME_RE = /হিফজ|হেফজ|হেফয|hifz/i;
+
+/**
+ * Resolves the default class ID for Hifz workspace/analytics selectors:
+ * 1. Explicit / teacher-assigned `explicitClassId` keeps precedence when provided.
+ * 2. Otherwise prefer the Hifz class (matching হিফজ / Hifz in name or programme).
+ * 3. Fall back to the first class in the list, or "".
+ */
+export function pickDefaultHifzClassId(
+  classes: Array<{ id?: string | null; name?: string | null; programme?: string | null; department?: string | null }>,
+  explicitClassId?: string | null,
+): string {
+  const explicit = String(explicitClassId || "").trim();
+  if (explicit) {
+    if (!Array.isArray(classes) || classes.length === 0) return explicit;
+    if (classes.some((c) => String(c?.id || "") === explicit)) return explicit;
+  }
+  if (!Array.isArray(classes) || classes.length === 0) return "";
+  const hifzClass = classes.find((c) =>
+    HIFZ_CLASS_NAME_RE.test(
+      `${c?.name || ""} ${c?.programme || ""} ${c?.department || ""}`,
+    ),
+  );
+  return String(hifzClass?.id || classes[0]?.id || "");
+}

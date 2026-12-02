@@ -189,6 +189,7 @@ vi.mock("@/app/actions/students", () => ({
 vi.mock("@/lib/sessions", () => ({
   getMadrasaMetadata: vi.fn(async () => structuredClone(stateHolder.current.meta)),
   saveMadrasaMetadata: vi.fn(async () => true),
+  invalidateMadrasaMetadataCache: vi.fn(),
 }));
 
 vi.mock("@/lib/action-authorization", () => ({

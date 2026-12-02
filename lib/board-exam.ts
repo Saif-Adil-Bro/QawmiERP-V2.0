@@ -500,3 +500,27 @@ export function isValidBoardStatusTransition(
   if (isAdmin && (next === "draft" || next === "submitted" || next === "confirmed")) return true;
   return false;
 }
+
+export const BOARD_ALL_MARHALAS = "ALL" as const;
+
+/**
+ * Filters registrations for the active board exam and marhala filter.
+ * When `marhalaId` is empty or `BOARD_ALL_MARHALAS` ("ALL"), returns
+ * registrations across every marhala for that exam.
+ */
+export function filterBoardRegistrations(
+  registrations: BoardStudentRegistration[],
+  examId: string | null | undefined,
+  marhalaId: string | null | undefined
+): BoardStudentRegistration[] {
+  if (!examId) return [];
+  const showAll = !marhalaId || marhalaId === BOARD_ALL_MARHALAS;
+  return registrations
+    .filter((r) => r.exam_id === examId && (showAll || r.marhala_id === marhalaId))
+    .sort((a, b) => {
+      if (showAll && a.marhala_id !== b.marhala_id) {
+        return a.marhala_id.localeCompare(b.marhala_id);
+      }
+      return a.serial_no - b.serial_no;
+    });
+}

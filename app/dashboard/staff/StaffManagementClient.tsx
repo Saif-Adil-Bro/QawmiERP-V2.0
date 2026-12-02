@@ -54,6 +54,10 @@ export default function StaffManagementClient({ initialData }: StaffManagementCl
   const [currentTab, setCurrentTab] = useState<StaffTabType>("dashboard");
   const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null);
 
+  useEffect(() => {
+    setData(initialData);
+  }, [initialData]);
+
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);

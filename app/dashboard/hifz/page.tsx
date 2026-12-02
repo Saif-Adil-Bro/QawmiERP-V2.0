@@ -1,5 +1,6 @@
 import { webScope } from "@/lib/hifz/access";
 import { readHifz, summarizeHifz } from "@/lib/hifz/read";
+import { pickDefaultHifzClassId } from "@/lib/hifz-utils";
 import { rows } from "@/lib/portal/queries";
 import { validDate } from "@/lib/portal/rules";
 import { toDhakaDateString } from "@/lib/date-utils";
@@ -37,10 +38,7 @@ export default async function HifzPage({
       (parseInt(a.roll_number) || 999999) - (parseInt(b.roll_number) || 999999),
   );
 
-  const currentClassId =
-    classes.find((c: any) => c.id === params.class_id)?.id ||
-    classes[0]?.id ||
-    "";
+  const currentClassId = pickDefaultHifzClassId(classes, params.class_id);
   const currentDate = validDate(params.date) ? params.date! : toDhakaDateString();
   const summary = summarizeHifz(bundle, toDhakaDateString());
 

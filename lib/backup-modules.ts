@@ -363,3 +363,70 @@ export function isMetadataKeySelected(
 export function isTableSelected(table: string, selection: ResolvedBackupSelection): boolean {
   return selection.tables === "ALL" || selection.tables.has(table);
 }
+
+export interface LatestBackupSummary {
+  timestamp: string;
+  status: string;
+  source: "local" | "scheduled";
+}
+
+/**
+ * Resolves the most recent backup overall by comparing the local download
+ * `stats.last_backup` with the scheduled Google Drive backup status
+ * (`madrasa_settings` namespace "backup", key "scheduled_backup_status").
+ */
+export function resolveLatestBackupSummary(
+  localLastBackup: { timestamp?: string | null; status?: string | null } | null | undefined,
+  scheduledStatus:
+    | {
+        lastRunAt?: string | null;
+        lastSuccessAt?: string | null;
+        lastStatus?: "SUCCESS" | "FAILED" | "SKIPPED" | string | null;
+      }
+    | null
+    | undefined,
+): LatestBackupSummary | null {
+  const localTs = localLastBackup?.timestamp ? Date.parse(localLastBackup.timestamp) : NaN;
+  const hasLocal = Number.isFinite(localTs) && Boolean(localLastBackup?.timestamp);
+
+  let schedTimestamp: string | null = null;
+  let schedStatus: string | null = null;
+  let schedTs = NaN;
+
+  if (scheduledStatus) {
+    const runTs = scheduledStatus.lastRunAt ? Date.parse(scheduledStatus.lastRunAt) : NaN;
+    const succTs = scheduledStatus.lastSuccessAt ? Date.parse(scheduledStatus.lastSuccessAt) : NaN;
+    const hasRun = Number.isFinite(runTs) && Boolean(scheduledStatus.lastRunAt);
+    const hasSucc = Number.isFinite(succTs) && Boolean(scheduledStatus.lastSuccessAt);
+
+    if (hasSucc && (!hasRun || succTs >= runTs)) {
+      schedTimestamp = scheduledStatus.lastSuccessAt!;
+      schedStatus = "SUCCESS";
+      schedTs = succTs;
+    } else if (hasRun) {
+      schedTimestamp = scheduledStatus.lastRunAt!;
+      schedStatus = scheduledStatus.lastStatus || "FAILED";
+      schedTs = runTs;
+    }
+  }
+
+  const hasSched = Number.isFinite(schedTs) && Boolean(schedTimestamp);
+
+  if (hasSched && (!hasLocal || schedTs > localTs)) {
+    return {
+      timestamp: schedTimestamp!,
+      status: schedStatus || "SUCCESS",
+      source: "scheduled",
+    };
+  }
+
+  if (hasLocal) {
+    return {
+      timestamp: localLastBackup!.timestamp!,
+      status: localLastBackup?.status || "SUCCESS",
+      source: "local",
+    };
+  }
+
+  return null;
+}

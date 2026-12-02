@@ -31,19 +31,42 @@ async function fetchMadrasaBaseProfile(madrasaId: string, dbClient?: any) {
   const db = dbClient || (await createAdminClient());
   const { data } = await db
     .from("madrasas")
-    .select("id, name, address, phone, email, logo_url")
+    .select("id, name, address, phone, email, logo_url, registration_no")
     .eq("id", madrasaId)
     .maybeSingle();
 
-  let logoUrl = String((data as any)?.logo_url || "").trim();
-  if (!logoUrl && data?.id) {
+  let logoUrl = sanitizeUrl((data as any)?.logo_url);
+  if (!logoUrl && typeof (data as any)?.registration_no === "string") {
+    const raw = (data as any).registration_no.trimStart();
+    if (raw.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(raw);
+        logoUrl = sanitizeUrl(parsed?.logo_url);
+      } catch {
+        // non-JSON registration_no
+      }
+    }
+  }
+  if (!logoUrl && data?.id && db?.storage?.from) {
     try {
-      const { data: pub } = db.storage
-        .from("logos")
-        .getPublicUrl(`madrasa_logo_${data.id}.png`);
-      if (pub?.publicUrl) logoUrl = pub.publicUrl;
+      const fileName = `madrasa_logo_${data.id}.png`;
+      const bucket = db.storage.from("logos");
+      if (typeof bucket?.list === "function") {
+        const { data: files, error: listErr } = await bucket.list("", {
+          search: fileName,
+          limit: 10,
+        });
+        const exists =
+          !listErr &&
+          Array.isArray(files) &&
+          files.some((f: any) => String(f?.name || "") === fileName);
+        if (exists && typeof bucket?.getPublicUrl === "function") {
+          const { data: pub } = bucket.getPublicUrl(fileName);
+          if (pub?.publicUrl) logoUrl = sanitizeUrl(pub.publicUrl);
+        }
+      }
     } catch {
-      // non-fatal
+      // non-fatal — leave logoUrl empty so UI renders graceful text fallback
     }
   }
 

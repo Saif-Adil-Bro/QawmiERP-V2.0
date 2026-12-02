@@ -255,6 +255,17 @@ export async function getMadrasaMetadata(
 }
 
 /**
+ * Invalidate the per-request madrasa metadata cache after direct DB or RPC
+ * updates that bypass saveMadrasaMetadata (e.g. payroll RPCs / direct updates).
+ */
+export function invalidateMadrasaMetadataCache(madrasaId: string): void {
+  if (!madrasaId) return;
+  const cacheMap = getRequestMadrasaMetaCache();
+  cacheMap.delete(`${madrasaId}:0`);
+  cacheMap.delete(`${madrasaId}:1`);
+}
+
+/**
  * Helper to save metadata to madrasas table and immediately update the request cache
  * so no post-write read within the same request can observe stale metadata.
  */

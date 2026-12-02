@@ -29,11 +29,13 @@ import {
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import {
   BDRIS_VERIFY_URL,
+  BOARD_ALL_MARHALAS,
   BoardExamStore,
   BoardExamineeType,
   BoardPaymentStatus,
   BoardRegistrationStatus,
   computeBoardFeeSummary,
+  filterBoardRegistrations,
   isBoardRegistrationLocked,
 } from "@/lib/board-exam";
 import {
@@ -68,11 +70,10 @@ export default function BoardExamClient({ initialData }: { initialData: BoardExa
   const [setupSubTab, setSetupSubTab] = useState<SetupSubTab>("madrasa");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  // Active exam & marhala selection shared across Registration, Names, Prints
+  // Active exam & marhala filter shared across Registration, Names, Prints
+  // Defaults to "ALL" (সব মারহালা) so a fresh page load shows every marhala's registrations.
   const [selectedExamId, setSelectedExamId] = useState<string>(initialData.store.exams[0]?.id || "");
-  const [selectedMarhalaId, setSelectedMarhalaId] = useState<string>(
-    initialData.store.marhalas[0]?.id || ""
-  );
+  const [selectedMarhalaId, setSelectedMarhalaId] = useState<string>(BOARD_ALL_MARHALAS);
 
   // 1. Madrasa Board Details form state
   const [madrasaForm, setMadrasaForm] = useState({ ...initialData.store.madrasaDetails });
@@ -198,7 +199,10 @@ export default function BoardExamClient({ initialData }: { initialData: BoardExa
     [store.exams, selectedExamId]
   );
   const activeMarhala = useMemo(
-    () => store.marhalas.find((m) => m.id === selectedMarhalaId) || store.marhalas[0] || null,
+    () =>
+      selectedMarhalaId === BOARD_ALL_MARHALAS
+        ? null
+        : store.marhalas.find((m) => m.id === selectedMarhalaId) || null,
     [store.marhalas, selectedMarhalaId]
   );
   const activeMarkaz = useMemo(
@@ -222,12 +226,10 @@ export default function BoardExamClient({ initialData }: { initialData: BoardExa
     [store.centres, activeMarkaz]
   );
 
-  const activeRegistrations = useMemo(() => {
-    if (!activeExam || !activeMarhala) return [];
-    return store.registrations
-      .filter((r) => r.exam_id === activeExam.id && r.marhala_id === activeMarhala.id)
-      .sort((a, b) => a.serial_no - b.serial_no);
-  }, [store.registrations, activeExam, activeMarhala]);
+  const activeRegistrations = useMemo(
+    () => filterBoardRegistrations(store.registrations, activeExam?.id, selectedMarhalaId),
+    [store.registrations, activeExam, selectedMarhalaId]
+  );
 
   const activePaymentRecord = useMemo(() => {
     if (!activeExam || !activeMarhala) return null;
@@ -756,10 +758,11 @@ export default function BoardExamClient({ initialData }: { initialData: BoardExa
             <div className="min-w-[220px]">
               <label className="block text-xs font-bold text-slate-600 mb-1">মারহালা নির্বাচন</label>
               <select
-                value={activeMarhala?.id || ""}
+                value={selectedMarhalaId}
                 onChange={(e) => setSelectedMarhalaId(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
               >
+                <option value={BOARD_ALL_MARHALAS}>সব মারহালা</option>
                 {store.marhalas.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name_bn} ({m.name_en})

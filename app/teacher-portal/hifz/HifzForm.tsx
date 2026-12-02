@@ -7,6 +7,7 @@ import { backgroundSync, postTeacherEntry } from "@/lib/portal-sync";
 import {
   latestThursday,
   participantIds,
+  pickDefaultHifzClassId,
   type HifzBundle,
 } from "@/lib/hifz-utils";
 import { projectDraft, snapshotBundle } from "@/lib/hifz/drafts";
@@ -44,7 +45,9 @@ export default function HifzForm({
 }) {
   const { owner } = seed;
   const [tab, setTab] = useState(0),
-    [cls, setClass] = useState(currentClassId || seed.classes[0]?.id || ""),
+    [cls, setClass] = useState(() =>
+      pickDefaultHifzClassId(seed.classes, currentClassId),
+    ),
     [student, setStudent] = useState(""),
     [date, setDate] = useState(currentDate),
     [week, setWeek] = useState(latestThursday(currentDate)),

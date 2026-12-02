@@ -10,7 +10,11 @@ import { toDhakaDateStringFrom, toDhakaDateString, getDhakaYear } from "@/lib/da
 import { writeGuard } from "@/lib/action-authorization";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
-import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import {
+  getMadrasaMetadata,
+  invalidateMadrasaMetadataCache,
+  saveMadrasaMetadata,
+} from "@/lib/sessions";
 import { editStaff, promoteStaff, type StaffEdit, type StaffPromotion } from '@/lib/finance/staff-edit';
 import {
   listStructuredStaffLeaves,
@@ -1006,6 +1010,7 @@ export async function generateMonthlyPayroll(month: string, year: string) {
       const adminDb = await createAdminClient();
       const {error}=await adminDb.rpc('finance_draft_payroll',{t:madrasaId,actor:user.id,staff_before:meta.staff_members || [],payroll_before:salaryRecords,additions});
       if(error) return {error:'পেরোল সংরক্ষণ হয়নি। বর্তমান চুক্তি ও মাসের পেরোল যাচাই করুন।'};
+      invalidateMadrasaMetadataCache?.(madrasaId);
       const { postGlForSalaryAccrual } = await import("@/lib/finance/double-entry-server");
       const accrualDate = toDhakaDateString();
       for (const rec of additions) {
@@ -1028,6 +1033,7 @@ export async function generateMonthlyPayroll(month: string, year: string) {
       }
     }
 
+    revalidatePath("/dashboard/staff");
     revalidatePath("/dashboard/teachers");
     return { success: true, count: generatedCount };
   } catch (err: any) {
@@ -1055,6 +1061,7 @@ export async function processSalaryPayment(payload: {
       p_method: payload.paymentMethod, p_ref: payload.transactionRef || "", p_remarks: payload.remarks || "",
     });
     if (error || !data?.expense_id) return { error: error ? postingError(error) : "বেতন ভাউচার নিশ্চিত হয়নি।" };
+    invalidateMadrasaMetadataCache?.(guard.madrasaId);
     if (!data.already_paid && typeof db?.from === "function") {
       const { data: expRow } = await db
         .from("expenses")
@@ -1182,6 +1189,7 @@ export async function cancelPendingSalaryRecord(payload: {
         error: saveError.message || "পেরোল ড্রাফট বাতিল সংরক্ষণ করা যায়নি।",
       };
     }
+    invalidateMadrasaMetadataCache?.(madrasaId);
 
     // Auto-reverse the GL salary accrual entry idempotently (pre-migration safe: no-op if GL tables absent).
     const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
