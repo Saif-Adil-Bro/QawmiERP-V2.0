@@ -248,8 +248,8 @@ export function buildPlatformMadrasaRows(params: {
   teachers: Array<{ madrasa_id?: string | null }>;
   classes: Array<{ madrasa_id?: string | null }>;
   branches: Array<{ madrasa_id?: string | null }>;
-  websiteSettings: Array<{ madrasa_id?: string | null; setting_value?: unknown }>;
-  backupSettings: Array<{ madrasa_id?: string | null; setting_value?: unknown }>;
+  websiteSettings: Array<{ madrasa_id?: string | null; setting_value?: unknown; updated_at?: string | null }>;
+  backupSettings: Array<{ madrasa_id?: string | null; setting_value?: unknown; updated_at?: string | null }>;
   search?: string;
 }): PlatformMadrasaRow[] {
   const countBy = (rows: Array<{ madrasa_id?: string | null }>) => {
@@ -270,13 +270,17 @@ export function buildPlatformMadrasaRows(params: {
   const websiteMap = new Map<string, PlatformWebsiteSummary>();
   for (const row of params.websiteSettings) {
     const mid = String(row?.madrasa_id || "").trim();
-    if (mid) websiteMap.set(mid, parseWebsiteSummary(row.setting_value));
+    if (mid && !websiteMap.has(mid)) {
+      websiteMap.set(mid, parseWebsiteSummary(row.setting_value));
+    }
   }
 
   const backupMap = new Map<string, PlatformBackupSummary>();
   for (const row of params.backupSettings) {
     const mid = String(row?.madrasa_id || "").trim();
-    if (mid) backupMap.set(mid, parseBackupSummary(row.setting_value));
+    if (mid && !backupMap.has(mid)) {
+      backupMap.set(mid, parseBackupSummary(row.setting_value));
+    }
   }
 
   const query = String(params.search || "").trim().toLowerCase();

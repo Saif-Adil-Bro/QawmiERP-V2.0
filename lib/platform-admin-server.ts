@@ -188,16 +188,18 @@ export async function getPlatformMadrasasList(
       safeSelectRows(() =>
         db
           .from("madrasa_settings")
-          .select("madrasa_id, setting_value")
+          .select("madrasa_id, setting_value, updated_at")
           .eq("namespace", "website")
           .eq("setting_key", "public_website_config")
+          .order("updated_at", { ascending: false })
       ),
       safeSelectRows(() =>
         db
           .from("madrasa_settings")
-          .select("madrasa_id, setting_value")
+          .select("madrasa_id, setting_value, updated_at")
           .eq("namespace", "backup")
           .eq("setting_key", "scheduled_backup_status")
+          .order("updated_at", { ascending: false })
       ),
     ]);
 
@@ -310,19 +312,21 @@ export async function getPlatformMadrasaDetail(
       safeSelectRows(() =>
         db
           .from("madrasa_settings")
-          .select("setting_value")
+          .select("setting_value, updated_at")
           .eq("madrasa_id", madrasaId)
           .eq("namespace", "website")
           .eq("setting_key", "public_website_config")
+          .order("updated_at", { ascending: false })
           .limit(1)
       ),
       safeSelectRows(() =>
         db
           .from("madrasa_settings")
-          .select("setting_value")
+          .select("setting_value, updated_at")
           .eq("madrasa_id", madrasaId)
           .eq("namespace", "backup")
           .eq("setting_key", "scheduled_backup_status")
+          .order("updated_at", { ascending: false })
           .limit(1)
       ),
     ]);

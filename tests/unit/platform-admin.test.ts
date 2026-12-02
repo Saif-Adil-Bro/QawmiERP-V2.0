@@ -884,4 +884,167 @@ describe("FOLLOWUP24 — Platform Admin Panel", () => {
       expect(rowB.backup.errorMessage).toContain("503");
     });
   });
+
+  describe("6. FOLLOWUP26 regressions — duplicate settings rows & deterministic updated_at DESC ordering", () => {
+    it("keeps the latest (first) backup-status and website-config row when duplicates exist in buildPlatformMadrasaRows", async () => {
+      const { buildPlatformMadrasaRows } = await import("@/lib/platform-admin");
+
+      // Ordered updated_at DESC (latest first, older empty/stale row second).
+      // Before FOLLOWUP26, buildPlatformMadrasaRows overwrote the map on every row,
+      // so the older second row clobbered the newer SUCCESS / enabled row.
+      const rows = buildPlatformMadrasaRows({
+        madrasas: [
+          {
+            id: "madrasa-dup",
+            name: "মাদরাসা ডুপ্লিকেট টেস্ট",
+            created_at: "2026-11-01T00:00:00.000Z",
+            platform_status: "active",
+          },
+        ],
+        students: [],
+        teachers: [],
+        classes: [],
+        branches: [],
+        backupSettings: [
+          {
+            madrasa_id: "madrasa-dup",
+            updated_at: "2026-12-01T08:15:00.000Z",
+            setting_value: {
+              madrasa_id: "madrasa-dup",
+              lastRunAt: "2026-12-01T08:15:00.000Z",
+              lastStatus: "SUCCESS",
+              lastError: null,
+              lastSuccessAt: "2026-12-01T08:15:00.000Z",
+              recentRuns: [],
+              updatedAt: "2026-12-01T08:15:00.000Z",
+            },
+          },
+          {
+            madrasa_id: "madrasa-dup",
+            updated_at: "2026-11-20T01:00:00.000Z",
+            setting_value: {},
+          },
+        ],
+        websiteSettings: [
+          {
+            madrasa_id: "madrasa-dup",
+            updated_at: "2026-12-01T09:00:00.000Z",
+            setting_value: { enabled: true, slug: "muse-test" },
+          },
+          {
+            madrasa_id: "madrasa-dup",
+            updated_at: "2026-11-15T01:00:00.000Z",
+            setting_value: { enabled: false, slug: "" },
+          },
+        ],
+      });
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0].backup.status).toBe("success");
+      expect(rows[0].backup.lastSuccessAt).toBe("2026-12-01T08:15:00.000Z");
+      expect(rows[0].website).toEqual({ enabled: true, slug: "muse-test" });
+    });
+
+    it("orders madrasa_settings by updated_at DESC in both getPlatformMadrasasList and getPlatformMadrasaDetail", async () => {
+      const state = makeBaseFixture();
+      // Deliberately store the older empty row BEFORE the newer SUCCESS row in table order.
+      // Only a query that sorts by updated_at DESC will return the newer row first.
+      state.madrasa_settings = [
+        {
+          madrasa_id: "madrasa-a",
+          namespace: "backup",
+          setting_key: "scheduled_backup_status",
+          updated_at: "2026-11-20T01:00:00.000Z",
+          setting_value: {},
+        },
+        {
+          madrasa_id: "madrasa-a",
+          namespace: "backup",
+          setting_key: "scheduled_backup_status",
+          updated_at: "2026-12-01T08:15:00.000Z",
+          setting_value: {
+            madrasa_id: "madrasa-a",
+            lastRunAt: "2026-12-01T08:15:00.000Z",
+            lastStatus: "SUCCESS",
+            lastError: null,
+            lastSuccessAt: "2026-12-01T08:15:00.000Z",
+          },
+        },
+        {
+          madrasa_id: "madrasa-a",
+          namespace: "website",
+          setting_key: "public_website_config",
+          updated_at: "2026-11-15T01:00:00.000Z",
+          setting_value: { enabled: false, slug: "" },
+        },
+        {
+          madrasa_id: "madrasa-a",
+          namespace: "website",
+          setting_key: "public_website_config",
+          updated_at: "2026-12-01T09:00:00.000Z",
+          setting_value: { enabled: true, slug: "al-hera-live" },
+        },
+      ];
+
+      // Order-aware DB wrapper that actually applies .order(col, { ascending })
+      const base = createFakeDb(state);
+      const orderedDb = {
+        ...base,
+        from(table: string) {
+          const filters: Array<(r: any) => boolean> = [];
+          let orderSpec: { col: string; ascending: boolean } | null = null;
+          let limitCount: number | null = null;
+
+          const run = async (singleMode: "many" | "maybeSingle") => {
+            const raw = Array.isArray((state as any)[table])
+              ? [...((state as any)[table] as Array<Record<string, any>>)]
+              : [];
+            let matched = raw.filter((r) => filters.every((fn) => fn(r)));
+            if (orderSpec) {
+              const { col, ascending } = orderSpec;
+              matched.sort((a, b) => {
+                const av = String(a?.[col] ?? "");
+                const bv = String(b?.[col] ?? "");
+                return ascending ? av.localeCompare(bv) : bv.localeCompare(av);
+              });
+            }
+            if (limitCount !== null) matched = matched.slice(0, limitCount);
+            return singleMode === "maybeSingle"
+              ? { data: matched[0] ?? null, error: null }
+              : { data: matched, error: null };
+          };
+
+          const chain: any = {
+            select: () => chain,
+            eq: (col: string, val: any) => {
+              filters.push((r) => r[col] === val);
+              return chain;
+            },
+            order: (col: string, opts?: { ascending?: boolean }) => {
+              orderSpec = { col, ascending: opts?.ascending !== false };
+              return chain;
+            },
+            limit: (n: number) => {
+              limitCount = n;
+              return chain;
+            },
+            maybeSingle: () => run("maybeSingle"),
+            then: (resolve: any, reject: any) => run("many").then(resolve, reject),
+          };
+          return chain;
+        },
+      };
+
+      const { rows } = await getPlatformMadrasasList(undefined, orderedDb);
+      const listRow = rows.find((r) => r.id === "madrasa-a")!;
+      expect(listRow.backup.status).toBe("success");
+      expect(listRow.backup.lastSuccessAt).toBe("2026-12-01T08:15:00.000Z");
+      expect(listRow.website).toEqual({ enabled: true, slug: "al-hera-live" });
+
+      const detail = await getPlatformMadrasaDetail("madrasa-a", orderedDb);
+      expect(detail?.backup.status).toBe("success");
+      expect(detail?.backup.lastSuccessAt).toBe("2026-12-01T08:15:00.000Z");
+      expect(detail?.website).toEqual({ enabled: true, slug: "al-hera-live" });
+    });
+  });
 });
