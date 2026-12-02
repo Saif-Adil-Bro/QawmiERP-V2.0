@@ -50,6 +50,63 @@ export async function registerMadrasa(formData: FormData) {
   };
 }
 
+/**
+ * Privacy-safe re-check used ONLY when a public registration submit hits a
+ * network/proxy timeout. Checks whether a `super_admin` user for `adminEmail`
+ * was created within the last 10 minutes and returns the corresponding notice
+ * so the applicant never sees a false failure for a registration that landed.
+ */
+export async function checkRecentRegistrationOutcomeAction(adminEmail: string): Promise<{
+  landed: boolean;
+  pending?: boolean;
+  message?: string;
+}> {
+  const cleanEmail = String(adminEmail || "").trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes("@")) {
+    return { landed: false };
+  }
+  try {
+    const supabase = await createAdminClient();
+    const { data: userRow } = await supabase
+      .from("users")
+      .select("id, madrasa_id, role, created_at")
+      .ilike("email", cleanEmail)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!userRow?.madrasa_id || userRow.role !== "super_admin") {
+      return { landed: false };
+    }
+
+    const createdMs = userRow.created_at ? new Date(userRow.created_at).getTime() : 0;
+    const TEN_MINUTES_MS = 10 * 60 * 1000;
+    if (!createdMs || Date.now() - createdMs > TEN_MINUTES_MS) {
+      return { landed: false };
+    }
+
+    const { checkMadrasaPlatformAccess } = await import("@/lib/platform-admin-server");
+    const access = await checkMadrasaPlatformAccess(userRow.madrasa_id, supabase);
+    if (access.status === "pending") {
+      return {
+        landed: true,
+        pending: true,
+        message: REGISTRATION_PENDING_NOTICE_BN,
+      };
+    }
+    if (access.status === "active") {
+      return {
+        landed: true,
+        pending: false,
+        message: "মাদরাসা সফলভাবে রেজিস্টার হয়েছে! আপনি এখন লগইন করতে পারবেন।",
+      };
+    }
+    return { landed: false };
+  } catch {
+    return { landed: false };
+  }
+}
+
 
 export async function getMadrasaDetails() {
   const i=await webIdentity(); if (!i) return null;

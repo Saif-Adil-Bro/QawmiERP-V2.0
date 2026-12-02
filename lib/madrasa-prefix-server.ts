@@ -47,14 +47,23 @@ export async function getMadrasaPrefixById(
  * Fetches all existing prefixes across all madrasas in the database.
  * SERVER-ONLY function. Guarantees 100% uniqueness across all madrasas.
  */
-export async function getAllMadrasasWithPrefixes(): Promise<
+export async function getAllMadrasasWithPrefixes(dbClient?: any): Promise<
   Array<{ id: string; name: string; prefix: string; raw: any }>
 > {
-  const adminClient = await createAdminClient();
-  const { data: madrasas, error } = await adminClient
+  const adminClient = dbClient || (await createAdminClient());
+  let { data: madrasas, error } = await adminClient
     .from("madrasas")
-    .select("*")
+    .select("id, name, registration_no, metadata, created_at")
     .order("created_at", { ascending: true });
+
+  if (error && /column|schema cache|does not exist/i.test(error.message || "")) {
+    const fallback = await adminClient
+      .from("madrasas")
+      .select("id, name, registration_no, created_at")
+      .order("created_at", { ascending: true });
+    madrasas = fallback.data;
+    error = fallback.error;
+  }
 
   if (error || !madrasas) return [];
 

@@ -662,4 +662,75 @@ describe("FOLLOWUP27 — Platform Phase 2: Registration Approval Queue & Direct 
     expect(access.allowed).toBe(false);
     expect(access.message).toBe(SUSPENDED_ACCOUNT_MESSAGE_BN);
   });
+
+  it("7. FOLLOWUP28: slow registration resolves directly to pending notice, and post-timeout re-check recovers a landed signup", async () => {
+    const {
+      submitRegistrationWithRecovery,
+      REGISTRATION_RETRY_ERROR_BN,
+    } = await import("@/lib/register-submit");
+
+    // (a) Slow server response (resolves after 60ms, within generous window) -> returns pending notice directly
+    const recheckUnused = vi.fn();
+    const slowOutcome = await submitRegistrationWithRecovery({
+      adminEmail: "slow@madrasa.test",
+      timeoutMs: 500,
+      submitFn: () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                success: true,
+                pending: true,
+                message: REGISTRATION_PENDING_NOTICE_BN,
+                prefix: "SLW",
+              }),
+            60
+          )
+        ),
+      recheckFn: recheckUnused,
+    });
+
+    expect(slowOutcome.success).toBe(true);
+    expect(slowOutcome.pending).toBe(true);
+    expect(slowOutcome.message).toBe(REGISTRATION_PENDING_NOTICE_BN);
+    expect(recheckUnused).not.toHaveBeenCalled();
+
+    // (b) Submit exceeds client timeout even though registration landed on server -> re-check recovers pending notice
+    const recheckLanded = vi.fn().mockResolvedValue({
+      landed: true,
+      pending: true,
+      message: REGISTRATION_PENDING_NOTICE_BN,
+    });
+    const recoveredOutcome = await submitRegistrationWithRecovery({
+      adminEmail: "landed@madrasa.test",
+      timeoutMs: 25,
+      submitFn: () => new Promise(() => {}), // never resolves (simulating dropped/timed-out response)
+      recheckFn: recheckLanded,
+    });
+
+    expect(recheckLanded).toHaveBeenCalledWith("landed@madrasa.test");
+    expect(recoveredOutcome.success).toBe(true);
+    expect(recoveredOutcome.pending).toBe(true);
+    expect(recoveredOutcome.message).toBe(REGISTRATION_PENDING_NOTICE_BN);
+
+    // (c) Genuine failure (re-check says not landed) -> plain Bengali error, never internal Supabase text
+    const recheckNotLanded = vi.fn().mockResolvedValue({ landed: false });
+    const failedOutcome = await submitRegistrationWithRecovery({
+      adminEmail: "failed@madrasa.test",
+      timeoutMs: 25,
+      submitFn: () => Promise.reject(new Error("Network error")),
+      recheckFn: recheckNotLanded,
+    });
+
+    expect(failedOutcome.success).toBeUndefined();
+    expect(failedOutcome.error).toBe(REGISTRATION_RETRY_ERROR_BN);
+    expect(failedOutcome.error).not.toMatch(/supabase/i);
+
+    // (d) Guard against re-introducing internal diagnostic string in RegisterForm.tsx
+    const registerFormSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "app/RegisterForm.tsx"),
+      "utf8"
+    );
+    expect(registerFormSrc).not.toMatch(/verify your Supabase configuration/i);
+  });
 });

@@ -93,7 +93,7 @@ export async function provisionMadrasaTenant(
   if (deps?.existingPrefixes) {
     existingPrefixes = deps.existingPrefixes.map((p) => p.toUpperCase());
   } else {
-    const allMadrasas = await getAllMadrasasWithPrefixes();
+    const allMadrasas = await getAllMadrasasWithPrefixes(supabase);
     existingPrefixes = allMadrasas.map((m) => m.prefix.toUpperCase());
   }
 
@@ -205,34 +205,37 @@ export async function provisionMadrasaTenant(
 
   const authUserId = String(authData.user.id);
 
-  // 4. Insert the User profile row in public.users (role: super_admin)
-  const { error: userError } = await supabase.from("users").insert({
-    id: authUserId,
-    madrasa_id: madrasaId,
-    role: "super_admin",
-    full_name: adminName,
-    email: adminEmail,
-  });
+  // 4. Insert public.users row (role: super_admin) and seed default main branch in parallel
+  const [userInsertRes] = await Promise.all([
+    supabase.from("users").insert({
+      id: authUserId,
+      madrasa_id: madrasaId,
+      role: "super_admin",
+      full_name: adminName,
+      email: adminEmail,
+    }),
+    Promise.resolve()
+      .then(() =>
+        supabase.from("branches").insert({
+          madrasa_id: madrasaId,
+          name_bn: madrasaName,
+          is_main: true,
+          is_active: true,
+        })
+      )
+      .catch(() => null),
+  ]);
 
+  const userError = userInsertRes?.error;
   if (userError) {
-    await supabase.auth.admin.deleteUser(authUserId);
-    await supabase.from("madrasas").delete().eq("id", madrasaId);
+    await Promise.all([
+      supabase.auth.admin.deleteUser(authUserId),
+      supabase.from("madrasas").delete().eq("id", madrasaId),
+    ]);
     return {
       ok: false,
       error: userError.message || "প্রোফাইল তৈরিতে সমস্যা হয়েছে।",
     };
-  }
-
-  // 5. Seed default main branch (non-fatal if Round 11 branches table is absent)
-  try {
-    await supabase.from("branches").insert({
-      madrasa_id: madrasaId,
-      name_bn: madrasaName,
-      is_main: true,
-      is_active: true,
-    });
-  } catch {
-    // non-fatal
   }
 
   return {

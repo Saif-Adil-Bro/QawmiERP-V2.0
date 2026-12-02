@@ -1,8 +1,14 @@
 "use client";
 
-import { useState } from "react";
-import { registerMadrasa, getSuggestedMadrasaPrefixAction, checkPrefixAvailabilityAction } from "./actions/tenant";
+import { useRef, useState } from "react";
+import {
+  registerMadrasa,
+  checkRecentRegistrationOutcomeAction,
+  getSuggestedMadrasaPrefixAction,
+  checkPrefixAvailabilityAction,
+} from "./actions/tenant";
 import { generateSuggestedPrefix } from "@/lib/madrasa-prefix";
+import { submitRegistrationWithRecovery } from "@/lib/register-submit";
 import Link from "next/link";
 import { Sparkles, ShieldCheck, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft, BookOpen } from "lucide-react";
 
@@ -20,13 +26,38 @@ export default function RegisterForm() {
   const [adminPassword, setAdminPassword] = useState("");
   const [isManualPrefix, setIsManualPrefix] = useState(false);
   const [prefixStatus, setPrefixStatus] = useState<{ available?: boolean; message?: string } | null>(null);
+  const prefixCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCheckedPrefixRef = useRef<string>("");
+
+  const scheduleAvailabilityCheck = (code: string) => {
+    if (prefixCheckTimerRef.current) {
+      clearTimeout(prefixCheckTimerRef.current);
+      prefixCheckTimerRef.current = null;
+    }
+    if (code.length < 2) {
+      lastCheckedPrefixRef.current = "";
+      setPrefixStatus(null);
+      return;
+    }
+    if (code === lastCheckedPrefixRef.current) return;
+
+    prefixCheckTimerRef.current = setTimeout(async () => {
+      lastCheckedPrefixRef.current = code;
+      try {
+        const res = await checkPrefixAvailabilityAction(code);
+        setPrefixStatus(res);
+      } catch {
+        setPrefixStatus(null);
+      }
+    }, 400);
+  };
 
   const handleMadrasaNameChange = (val: string) => {
     setMadrasaName(val);
     if (!isManualPrefix) {
       const suggested = generateSuggestedPrefix(val);
       setPrefix(suggested);
-      checkAvailability(suggested);
+      scheduleAvailabilityCheck(suggested);
     }
   };
 
@@ -34,20 +65,7 @@ export default function RegisterForm() {
     setIsManualPrefix(true);
     const cleaned = val.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
     setPrefix(cleaned);
-    checkAvailability(cleaned);
-  };
-
-  const checkAvailability = async (code: string) => {
-    if (code.length >= 2) {
-      try {
-        const res = await checkPrefixAvailabilityAction(code);
-        setPrefixStatus(res);
-      } catch {
-        setPrefixStatus(null);
-      }
-    } else {
-      setPrefixStatus(null);
-    }
+    scheduleAvailabilityCheck(cleaned);
   };
 
   const handleAutoSuggestClick = async () => {
@@ -56,12 +74,16 @@ export default function RegisterForm() {
     if (res?.prefix) {
       setPrefix(res.prefix);
       setIsManualPrefix(false);
-      checkAvailability(res.prefix);
+      scheduleAvailabilityCheck(res.prefix);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (prefixCheckTimerRef.current) {
+      clearTimeout(prefixCheckTimerRef.current);
+      prefixCheckTimerRef.current = null;
+    }
     setLoading(true);
     setMessage("");
     setError("");
@@ -69,15 +91,12 @@ export default function RegisterForm() {
     try {
       const formData = new FormData(e.currentTarget);
       formData.set("prefix", prefix);
-      
-      const timeoutPromise = new Promise<any>((_, reject) => 
-        setTimeout(() => reject(new Error("Request timed out. Please verify your Supabase configuration.")), 8000)
-      );
 
-      const result = await Promise.race([
-        registerMadrasa(formData),
-        timeoutPromise
-      ]);
+      const result = await submitRegistrationWithRecovery({
+        adminEmail,
+        submitFn: () => registerMadrasa(formData),
+        recheckFn: (email) => checkRecentRegistrationOutcomeAction(email),
+      });
 
       if (result.error) {
         setError(result.error);
@@ -85,8 +104,8 @@ export default function RegisterForm() {
         setMessage(result.message!);
         setAdminPassword("");
       }
-    } catch (err: any) {
-      setError(err?.message || "রেজিস্ট্রেশনের সময় সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।");
+    } catch {
+      setError("নিবন্ধন সম্পন্ন করতে সমস্যা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।");
     } finally {
       setLoading(false);
     }
