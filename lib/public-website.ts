@@ -1,11 +1,14 @@
 /**
- * Pure domain types, slug validation, preset colour palettes, and public-safe
- * projection helpers for per-madrasa public websites (/s/[slug]) — FOLLOWUP22.
+ * Pure domain types, slug validation, preset colour palettes, custom pages,
+ * gallery validation, and public-safe projection helpers for per-madrasa
+ * public websites (/s/[slug]) — FOLLOWUP22 + FOLLOWUP50.
  */
 
 export type WebsiteThemeKey =
   | "emerald"
   | "teal"
+  | "maroon"
+  | "navy"
   | "indigo"
   | "amber"
   | "rose"
@@ -24,7 +27,7 @@ export interface WebsiteThemePreset {
 export const WEBSITE_THEME_PRESETS: Record<WebsiteThemeKey, WebsiteThemePreset> = {
   emerald: {
     key: "emerald",
-    labelBn: "সবুজ (ইসলামিক এমারেল্ড)",
+    labelBn: "সবুজ (এমারেল্ড)",
     swatchClass: "bg-emerald-600",
     heroBgClass: "from-emerald-900 via-emerald-800 to-teal-900",
     primaryBtnClass: "bg-emerald-600 hover:bg-emerald-700 text-white",
@@ -39,6 +42,24 @@ export const WEBSITE_THEME_PRESETS: Record<WebsiteThemeKey, WebsiteThemePreset> 
     primaryBtnClass: "bg-teal-600 hover:bg-teal-700 text-white",
     accentTextClass: "text-teal-700",
     accentBadgeClass: "bg-teal-50 text-teal-800 border-teal-200",
+  },
+  maroon: {
+    key: "maroon",
+    labelBn: "মেরুন (ঐতিহ্যবাহী)",
+    swatchClass: "bg-rose-900",
+    heroBgClass: "from-rose-950 via-red-950 to-stone-900",
+    primaryBtnClass: "bg-rose-800 hover:bg-rose-900 text-white",
+    accentTextClass: "text-rose-800",
+    accentBadgeClass: "bg-rose-50 text-rose-900 border-rose-200",
+  },
+  navy: {
+    key: "navy",
+    labelBn: "নেভি (গাঢ় নীল)",
+    swatchClass: "bg-blue-900",
+    heroBgClass: "from-slate-950 via-blue-950 to-indigo-950",
+    primaryBtnClass: "bg-blue-800 hover:bg-blue-900 text-white",
+    accentTextClass: "text-blue-800",
+    accentBadgeClass: "bg-blue-50 text-blue-900 border-blue-200",
   },
   indigo: {
     key: "indigo",
@@ -78,9 +99,21 @@ export const WEBSITE_THEME_PRESETS: Record<WebsiteThemeKey, WebsiteThemePreset> 
   },
 };
 
+export const FEATURED_WEBSITE_THEME_KEYS: WebsiteThemeKey[] = [
+  "emerald",
+  "teal",
+  "maroon",
+  "navy",
+];
+
 export const WEBSITE_THEME_KEYS = Object.keys(
   WEBSITE_THEME_PRESETS
 ) as WebsiteThemeKey[];
+
+/** Maximum published custom pages rendered in the public site's top navigation bar. */
+export const MAX_NAV_CUSTOM_PAGES = 6;
+export const MAX_CUSTOM_PAGES = 20;
+export const MAX_GALLERY_ITEMS = 24;
 
 export const RESERVED_WEBSITE_SLUGS = new Set([
   "api",
@@ -102,6 +135,25 @@ export const RESERVED_WEBSITE_SLUGS = new Set([
   "verify",
 ]);
 
+export interface PublicWebsitePageItem {
+  slug: string; // unique per site, URL-safe [a-z0-9-]
+  title: string;
+  body: string; // plain text with paragraph breaks
+  is_published: boolean;
+  sort_order: number;
+}
+
+export interface PublicWebsiteGalleryItem {
+  image_url: string; // validated https:// URL
+  caption?: string;
+}
+
+export interface PublicWebsiteStats {
+  establishedYear: string | null;
+  departmentsCount: number;
+  teachersCount: number;
+}
+
 export interface PublicWebsiteConfig {
   enabled: boolean; // Default OFF
   slug: string; // Separate from student-ID prefix; lowercase [a-z0-9-]
@@ -113,9 +165,14 @@ export interface PublicWebsiteConfig {
   contact_email: string;
   address: string;
   theme_color: WebsiteThemeKey;
+  theme?: WebsiteThemeKey; // FOLLOWUP50 alias synced with theme_color
   show_departments: boolean; // Default ON
   show_notices: boolean; // Default OFF
   show_teachers: boolean; // Default OFF
+  show_stats?: boolean; // Default OFF (never shows student counts)
+  established_year?: string; // Optional year string (e.g. "১৯৯৫")
+  pages?: PublicWebsitePageItem[];
+  gallery?: PublicWebsiteGalleryItem[];
   updated_at?: string;
 }
 
@@ -146,6 +203,12 @@ export interface ResolvedPublicWebsite {
   departments: PublicDepartmentItem[];
   notices: PublicNoticeItem[];
   teachers: PublicTeacherItem[];
+  /** Strictly published custom pages sorted by sort_order asc. */
+  pages: PublicWebsitePageItem[];
+  /** Validated https:// gallery items. */
+  gallery: PublicWebsiteGalleryItem[];
+  /** Optional public stats strip (NO student counts). */
+  stats: PublicWebsiteStats | null;
 }
 
 export function normalizeWebsiteSlug(raw: string): string {
@@ -192,6 +255,138 @@ export function validateWebsiteSlug(slug: string): {
 }
 
 /**
+ * Auto-derives a URL-safe lowercase `[a-z0-9-]` slug for a custom page from its title.
+ * Falls back to `page-<n>` when the title is purely non-ASCII (e.g. Bengali only).
+ */
+export function deriveCustomPageSlug(title: string, fallbackIndex = 1): string {
+  const ascii = normalizeWebsiteSlug(title);
+  if (ascii.length >= 2) return ascii;
+  return `page-${Math.max(1, Math.floor(fallbackIndex))}`;
+}
+
+export function validateCustomPageSlug(rawSlug: string): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const normalized = String(rawSlug || "").trim().toLowerCase();
+  if (!normalized) {
+    return { valid: false, normalized, error: "পেজ স্লাগ খালি রাখা যাবে না।" };
+  }
+  if (normalized.length < 2 || normalized.length > 64) {
+    return {
+      valid: false,
+      normalized,
+      error: "পেজ স্লাগ ২ থেকে ৬৪ অক্ষরের মধ্যে হতে হবে।",
+    };
+  }
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "পেজ স্লাগে শুধু ছোট হাতের ইংরেজি অক্ষর (a-z), সংখ্যা (0-9) ও হাইফেন (-) ব্যবহার করা যাবে।",
+    };
+  }
+  return { valid: true, normalized };
+}
+
+/**
+ * Validates and normalizes custom pages array, enforcing per-site slug uniqueness.
+ */
+export function validateAndNormalizeCustomPages(
+  raw: unknown
+):
+  | { ok: true; pages: PublicWebsitePageItem[] }
+  | { ok: false; error: string } {
+  if (!Array.isArray(raw)) return { ok: true, pages: [] };
+  const seenSlugs = new Set<string>();
+  const out: PublicWebsitePageItem[] = [];
+
+  for (let i = 0; i < Math.min(raw.length, MAX_CUSTOM_PAGES); i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const title = String(r.title || "").trim().slice(0, 120);
+    if (!title) {
+      return { ok: false, error: `পেজ #${i + 1}-এর শিরোনাম আবশ্যক।` };
+    }
+
+    const rawSlug =
+      typeof r.slug === "string" && r.slug.trim()
+        ? r.slug.trim()
+        : deriveCustomPageSlug(title, i + 1);
+    const slugCheck = validateCustomPageSlug(rawSlug);
+    if (!slugCheck.valid) {
+      return { ok: false, error: `পেজ ‘${title}’: ${slugCheck.error}` };
+    }
+    if (seenSlugs.has(slugCheck.normalized)) {
+      return {
+        ok: false,
+        error: `একই স্লাগ ‘${slugCheck.normalized}’ একাধিক পেজে ব্যবহার করা যাবে না।`,
+      };
+    }
+    seenSlugs.add(slugCheck.normalized);
+
+    out.push({
+      slug: slugCheck.normalized,
+      title,
+      body: String(r.body || "").trim().slice(0, 12000),
+      is_published: Boolean(r.is_published),
+      sort_order: Number.isFinite(Number(r.sort_order))
+        ? Math.floor(Number(r.sort_order))
+        : i,
+    });
+  }
+
+  out.sort((a, b) => a.sort_order - b.sort_order);
+  return { ok: true, pages: out };
+}
+
+/**
+ * Validates a gallery image URL: strictly requires `https://` (rejects `http:`, `javascript:`, `data:`).
+ */
+export function validateGalleryImageUrl(
+  rawUrl: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) {
+    return { ok: false, error: "ছবির লিংক (URL) আবশ্যক।" };
+  }
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+    return { ok: false, error: "অনিরাপদ লিংক অনুমোদিত নয় — শুধুমাত্র https:// লিংক দিন।" };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || !parsed.hostname || !parsed.hostname.includes(".")) {
+      return {
+        ok: false,
+        error: "গ্যালারির ছবি অবশ্যই নিরাপদ https:// লিংক হতে হবে।",
+      };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return { ok: false, error: "সঠিক https:// ইমেজ লিংক প্রদান করুন।" };
+  }
+}
+
+export function sanitizeGalleryItems(raw: unknown): PublicWebsiteGalleryItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PublicWebsiteGalleryItem[] = [];
+  for (const item of raw.slice(0, MAX_GALLERY_ITEMS)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const check = validateGalleryImageUrl(String(r.image_url || ""));
+    if (!check.ok) continue;
+    const caption =
+      typeof r.caption === "string" && r.caption.trim()
+        ? r.caption.trim().slice(0, 160)
+        : undefined;
+    out.push({ image_url: check.url, caption });
+  }
+  return out;
+}
+
+/**
  * Auto-suggests a URL-safe lowercase slug from a madrasa's name.
  * Falls back to `madrasa-<shortId>` if the name contains only non-ASCII characters.
  * Never touches or overloads the student-ID prefix.
@@ -234,16 +429,21 @@ export function defaultPublicWebsiteConfig(profile?: {
     contact_email: String(profile?.email || "").trim(),
     address: String(profile?.address || "").trim(),
     theme_color: "emerald",
+    theme: "emerald",
     show_departments: true,
     show_notices: false,
     show_teachers: false,
+    show_stats: false,
+    established_year: "",
+    pages: [],
+    gallery: [],
   };
 }
 
 /**
  * Pure whitelist projector: guarantees NO sensitive fields (student counts,
- * student names, fees/dues, teacher phones/emails/salaries, branch internals)
- * can ever leak into the public site payload.
+ * student names, fees/dues, teacher phones/emails/salaries, branch internals,
+ * or UNPUBLISHED custom page bodies) can ever leak into the public site payload.
  */
 export function projectPublicWebsiteData(params: {
   madrasaId: string;
@@ -260,18 +460,34 @@ export function projectPublicWebsiteData(params: {
   const belongsToTenant = (row: Record<string, any>) =>
     !row?.madrasa_id || String(row.madrasa_id) === String(madrasaId);
 
+  const tenantClasses = rawClasses
+    .filter(belongsToTenant)
+    .filter((c) => Boolean(String(c?.name || "").trim()));
+
+  const tenantTeachers = rawTeachers
+    .filter(belongsToTenant)
+    .map((t) => {
+      const fullName =
+        `${t.first_name || ""} ${t.last_name || ""}`.trim() || String(t.name || "").trim();
+      const designation =
+        String(t.designation || t.subject || t.specialization || "").trim() || null;
+      return {
+        id: String(t.id || fullName),
+        name: fullName,
+        designation,
+      };
+    })
+    .filter((t) => Boolean(t.name));
+
   const departments: PublicDepartmentItem[] = config.show_departments
-    ? rawClasses
-        .filter(belongsToTenant)
-        .filter((c) => Boolean(String(c?.name || "").trim()))
-        .map((c) => ({
-          id: String(c.id || c.name),
-          name: String(c.name).trim(),
-          description:
-            typeof c.description === "string" && c.description.trim()
-              ? c.description.trim().slice(0, 180)
-              : null,
-        }))
+    ? tenantClasses.map((c) => ({
+        id: String(c.id || c.name),
+        name: String(c.name).trim(),
+        description:
+          typeof c.description === "string" && c.description.trim()
+            ? c.description.trim().slice(0, 180)
+            : null,
+      }))
     : [];
 
   const notices: PublicNoticeItem[] = config.show_notices
@@ -292,29 +508,45 @@ export function projectPublicWebsiteData(params: {
         }))
     : [];
 
-  const teachers: PublicTeacherItem[] = config.show_teachers
-    ? rawTeachers
-        .filter(belongsToTenant)
-        .map((t) => {
-          const fullName = `${t.first_name || ""} ${t.last_name || ""}`.trim() || String(t.name || "").trim();
-          const designation =
-            String(t.designation || t.subject || t.specialization || "").trim() || null;
-          return {
-            id: String(t.id || fullName),
-            name: fullName,
-            designation,
-          };
-        })
-        .filter((t) => Boolean(t.name))
+  const teachers: PublicTeacherItem[] = config.show_teachers ? tenantTeachers : [];
+
+  // Project ONLY published custom pages — unpublished page bodies must NEVER enter public payload
+  const validatedPages = validateAndNormalizeCustomPages(config.pages);
+  const publishedPages: PublicWebsitePageItem[] = validatedPages.ok
+    ? validatedPages.pages.filter((p) => p.is_published)
     : [];
+
+  const gallery = sanitizeGalleryItems(config.gallery);
+  const resolvedTheme = resolveWebsiteTheme(config.theme ?? config.theme_color);
+
+  const stats: PublicWebsiteStats | null = config.show_stats
+    ? {
+        establishedYear:
+          String(config.established_year || "").trim() || null,
+        departmentsCount: tenantClasses.length,
+        teachersCount: tenantTeachers.length,
+      }
+    : null;
+
+  // Strip unpublished pages from the projected config copy as well
+  const safeConfig: PublicWebsiteConfig = {
+    ...config,
+    theme_color: resolvedTheme.key,
+    theme: resolvedTheme.key,
+    pages: publishedPages,
+    gallery,
+  };
 
   return {
     madrasaId,
     madrasaName: String(madrasaName || "মাদরাসা").trim(),
-    config,
-    theme: resolveWebsiteTheme(config.theme_color),
+    config: safeConfig,
+    theme: resolvedTheme,
     departments,
     notices,
     teachers,
+    pages: publishedPages,
+    gallery,
+    stats,
   };
 }

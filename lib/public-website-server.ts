@@ -7,8 +7,13 @@ import {
   defaultPublicWebsiteConfig,
   projectPublicWebsiteData,
   resolveWebsiteTheme,
+  sanitizeGalleryItems,
+  validateAndNormalizeCustomPages,
+  validateCustomPageSlug,
+  validateGalleryImageUrl,
   validateWebsiteSlug,
   type PublicWebsiteConfig,
+  type PublicWebsitePageItem,
   type ResolvedPublicWebsite,
 } from "@/lib/public-website";
 
@@ -97,6 +102,9 @@ export async function getMadrasaWebsiteConfig(
   const base = defaultPublicWebsiteConfig(profile);
   const val = stored?.value && typeof stored.value === "object" ? stored.value : {};
 
+  const resolvedThemeKey = resolveWebsiteTheme(val.theme ?? val.theme_color).key;
+  const parsedPages = validateAndNormalizeCustomPages(val.pages);
+
   const config: PublicWebsiteConfig = {
     enabled: Boolean(val.enabled ?? base.enabled),
     slug: String(val.slug || base.slug).trim().toLowerCase(),
@@ -111,13 +119,18 @@ export async function getMadrasaWebsiteConfig(
       val.contact_email !== undefined ? val.contact_email : base.contact_email
     ).trim(),
     address: String(val.address !== undefined ? val.address : base.address).trim(),
-    theme_color: resolveWebsiteTheme(val.theme_color).key,
+    theme_color: resolvedThemeKey,
+    theme: resolvedThemeKey,
     show_departments:
       val.show_departments !== undefined ? Boolean(val.show_departments) : true,
     show_notices:
       val.show_notices !== undefined ? Boolean(val.show_notices) : false,
     show_teachers:
       val.show_teachers !== undefined ? Boolean(val.show_teachers) : false,
+    show_stats: val.show_stats !== undefined ? Boolean(val.show_stats) : false,
+    established_year: String(val.established_year || "").trim().slice(0, 20),
+    pages: parsedPages.ok ? parsedPages.pages : [],
+    gallery: sanitizeGalleryItems(val.gallery),
     updated_at: val.updated_at,
   };
 
@@ -177,6 +190,35 @@ export async function saveMadrasaWebsiteConfig(
     throw new Error(slugCheck.error || "অবৈধ বা ব্যবহৃত স্লাগ।");
   }
 
+  // Validate custom pages (slug uniqueness & URL-safe format)
+  let nextPages = current.pages || [];
+  if (input.pages !== undefined) {
+    const pagesCheck = validateAndNormalizeCustomPages(input.pages);
+    if (!pagesCheck.ok) {
+      throw new Error(pagesCheck.error);
+    }
+    nextPages = pagesCheck.pages;
+  }
+
+  // Validate gallery items (strict https://)
+  let nextGallery = current.gallery || [];
+  if (input.gallery !== undefined) {
+    if (!Array.isArray(input.gallery)) {
+      throw new Error("গ্যালারির তথ্য সঠিক নয়।");
+    }
+    for (const item of input.gallery) {
+      const check = validateGalleryImageUrl(String(item?.image_url || ""));
+      if (!check.ok) {
+        throw new Error(check.error);
+      }
+    }
+    nextGallery = sanitizeGalleryItems(input.gallery);
+  }
+
+  const nextThemeKey = resolveWebsiteTheme(
+    input.theme ?? input.theme_color ?? current.theme ?? current.theme_color
+  ).key;
+
   const next: PublicWebsiteConfig = {
     enabled: input.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
     slug: slugCheck.normalized,
@@ -206,7 +248,8 @@ export async function saveMadrasaWebsiteConfig(
       input.address !== undefined
         ? String(input.address || "").trim().slice(0, 400)
         : current.address,
-    theme_color: resolveWebsiteTheme(input.theme_color ?? current.theme_color).key,
+    theme_color: nextThemeKey,
+    theme: nextThemeKey,
     show_departments:
       input.show_departments !== undefined
         ? Boolean(input.show_departments)
@@ -219,6 +262,16 @@ export async function saveMadrasaWebsiteConfig(
       input.show_teachers !== undefined
         ? Boolean(input.show_teachers)
         : current.show_teachers,
+    show_stats:
+      input.show_stats !== undefined
+        ? Boolean(input.show_stats)
+        : Boolean(current.show_stats),
+    established_year:
+      input.established_year !== undefined
+        ? String(input.established_year || "").trim().slice(0, 20)
+        : String(current.established_year || ""),
+    pages: nextPages,
+    gallery: nextGallery,
     updated_at: new Date().toISOString(),
   };
 
@@ -238,7 +291,7 @@ export async function saveMadrasaWebsiteConfig(
  * Resolves a public madrasa website by its unique slug.
  * - Returns `null` if slug is invalid, unknown, OR if the madrasa's website is OFF.
  * - Strictly tenant-scoped: only queries classes, notices, and teachers with `.eq("madrasa_id", madrasaId)`.
- * - Projects through `projectPublicWebsiteData` so NO private/student/finance/staff-phone data can leak.
+ * - Projects through `projectPublicWebsiteData` so NO private/student/finance/staff-phone/unpublished-page data can leak.
  */
 export async function resolvePublicWebsiteBySlug(
   rawSlug: string,
@@ -276,8 +329,9 @@ export async function resolvePublicWebsiteBySlug(
   if (!config.enabled || config.slug !== check.normalized) return null;
 
   // Fetch ONLY whitelisted public-safe columns, strictly scoped to this madrasa_id
+  // Note: when show_stats is ON, we also fetch whitelisted classes & teachers to derive counts (NEVER student counts).
   const [classesRes, noticesRes, teachersRes] = await Promise.all([
-    config.show_departments
+    config.show_departments || config.show_stats
       ? db
           .from("classes")
           .select("id, madrasa_id, name, description")
@@ -293,7 +347,7 @@ export async function resolvePublicWebsiteBySlug(
           .order("created_at", { ascending: false })
           .limit(20)
       : Promise.resolve({ data: [] }),
-    config.show_teachers
+    config.show_teachers || config.show_stats
       ? db
           .from("teachers")
           .select("id, madrasa_id, first_name, last_name, designation")
@@ -310,4 +364,27 @@ export async function resolvePublicWebsiteBySlug(
     rawNotices: Array.isArray(noticesRes?.data) ? noticesRes.data : [],
     rawTeachers: Array.isArray(teachersRes?.data) ? teachersRes.data : [],
   });
+}
+
+/**
+ * Resolves a single PUBLISHED custom page at `/s/[slug]/p/[pageSlug]`.
+ * Returns `null` (neutral 404) if the site is unknown/disabled OR the page is unpublished/unknown.
+ */
+export async function resolvePublicWebsitePageBySlug(
+  rawSiteSlug: string,
+  rawPageSlug: string,
+  dbClient?: any
+): Promise<{ site: ResolvedPublicWebsite; page: PublicWebsitePageItem } | null> {
+  const pageCheck = validateCustomPageSlug(rawPageSlug);
+  if (!pageCheck.valid) return null;
+
+  const site = await resolvePublicWebsiteBySlug(rawSiteSlug, dbClient);
+  if (!site) return null;
+
+  const page = site.pages.find(
+    (p) => p.is_published && p.slug === pageCheck.normalized
+  );
+  if (!page) return null;
+
+  return { site, page };
 }

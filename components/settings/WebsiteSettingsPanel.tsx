@@ -10,12 +10,23 @@ import {
   Save,
   ExternalLink,
   Palette,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  FileText,
+  Image as ImageIcon,
+  Edit3,
 } from "lucide-react";
 import {
+  FEATURED_WEBSITE_THEME_KEYS,
+  deriveCustomPageSlug,
   normalizeWebsiteSlug,
-  WEBSITE_THEME_KEYS,
+  validateGalleryImageUrl,
   WEBSITE_THEME_PRESETS,
   type PublicWebsiteConfig,
+  type PublicWebsiteGalleryItem,
+  type PublicWebsitePageItem,
   type WebsiteThemeKey,
 } from "@/lib/public-website";
 import {
@@ -41,10 +52,37 @@ export default function WebsiteSettingsPanel({
   const [contactPhone, setContactPhone] = useState(initialConfig.contact_phone);
   const [contactEmail, setContactEmail] = useState(initialConfig.contact_email);
   const [address, setAddress] = useState(initialConfig.address);
-  const [themeColor, setThemeColor] = useState<WebsiteThemeKey>(initialConfig.theme_color);
+  const [themeColor, setThemeColor] = useState<WebsiteThemeKey>(
+    initialConfig.theme ?? initialConfig.theme_color ?? "emerald"
+  );
   const [showDepartments, setShowDepartments] = useState(initialConfig.show_departments);
   const [showNotices, setShowNotices] = useState(initialConfig.show_notices);
   const [showTeachers, setShowTeachers] = useState(initialConfig.show_teachers);
+  const [showStats, setShowStats] = useState(Boolean(initialConfig.show_stats));
+  const [establishedYear, setEstablishedYear] = useState(
+    initialConfig.established_year || ""
+  );
+
+  // Custom pages state
+  const [pages, setPages] = useState<PublicWebsitePageItem[]>(
+    initialConfig.pages || []
+  );
+  const [editingPageIdx, setEditingPageIdx] = useState<number | null>(null);
+  const [pageTitle, setPageTitle] = useState("");
+  const [pageSlug, setPageSlug] = useState("");
+  const [pageSlugManual, setPageSlugManual] = useState(false);
+  const [pageBody, setPageBody] = useState("");
+  const [pagePublished, setPagePublished] = useState(true);
+  const [pageFormOpen, setPageFormOpen] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+
+  // Gallery state (URL-only with strict https:// check)
+  const [gallery, setGallery] = useState<PublicWebsiteGalleryItem[]>(
+    initialConfig.gallery || []
+  );
+  const [newImgUrl, setNewImgUrl] = useState("");
+  const [newImgCaption, setNewImgCaption] = useState("");
+  const [galleryError, setGalleryError] = useState<string | null>(null);
 
   const [checkingSlug, setCheckingSlug] = useState(false);
   const [slugStatus, setSlugStatus] = useState<{
@@ -57,6 +95,112 @@ export default function WebsiteSettingsPanel({
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
     null
   );
+
+  const openNewPageForm = () => {
+    setEditingPageIdx(null);
+    setPageTitle("");
+    setPageSlug("");
+    setPageSlugManual(false);
+    setPageBody("");
+    setPagePublished(true);
+    setPageError(null);
+    setPageFormOpen(true);
+  };
+
+  const openEditPageForm = (idx: number) => {
+    const p = pages[idx];
+    if (!p) return;
+    setEditingPageIdx(idx);
+    setPageTitle(p.title);
+    setPageSlug(p.slug);
+    setPageSlugManual(true);
+    setPageBody(p.body);
+    setPagePublished(p.is_published);
+    setPageError(null);
+    setPageFormOpen(true);
+  };
+
+  const handleApplyPageForm = () => {
+    setPageError(null);
+    const cleanTitle = pageTitle.trim();
+    if (!cleanTitle) {
+      setPageError("পেজের শিরোনাম আবশ্যক।");
+      return;
+    }
+    const candidateSlug = normalizeWebsiteSlug(
+      pageSlug.trim() || deriveCustomPageSlug(cleanTitle, pages.length + 1)
+    );
+    if (!candidateSlug || candidateSlug.length < 2) {
+      setPageError("কমপক্ষে ২ অক্ষরের ইংরেজি স্লাগ (a-z, 0-9, -) দিন।");
+      return;
+    }
+    const duplicate = pages.some(
+      (p, i) => p.slug === candidateSlug && i !== editingPageIdx
+    );
+    if (duplicate) {
+      setPageError(`‘${candidateSlug}’ স্লাগটি ইতিমধ্যেই ব্যবহৃত হয়েছে।`);
+      return;
+    }
+
+    const nextList = [...pages];
+    if (editingPageIdx !== null) {
+      nextList[editingPageIdx] = {
+        ...nextList[editingPageIdx],
+        title: cleanTitle,
+        slug: candidateSlug,
+        body: pageBody.trim(),
+        is_published: pagePublished,
+      };
+    } else {
+      nextList.push({
+        title: cleanTitle,
+        slug: candidateSlug,
+        body: pageBody.trim(),
+        is_published: pagePublished,
+        sort_order: nextList.length,
+      });
+    }
+    setPages(nextList.map((p, i) => ({ ...p, sort_order: i })));
+    setPageFormOpen(false);
+  };
+
+  const handleMovePage = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= pages.length) return;
+    const next = [...pages];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    setPages(next.map((p, i) => ({ ...p, sort_order: i })));
+  };
+
+  const handleTogglePagePublish = (idx: number) => {
+    setPages((prev) =>
+      prev.map((p, i) => (i === idx ? { ...p, is_published: !p.is_published } : p))
+    );
+  };
+
+  const handleDeletePage = (idx: number) => {
+    setPages((prev) =>
+      prev.filter((_, i) => i !== idx).map((p, i) => ({ ...p, sort_order: i }))
+    );
+  };
+
+  const handleAddGalleryItem = () => {
+    setGalleryError(null);
+    const check = validateGalleryImageUrl(newImgUrl);
+    if (!check.ok) {
+      setGalleryError(check.error);
+      return;
+    }
+    setGallery((prev) => [
+      ...prev,
+      {
+        image_url: check.url,
+        caption: newImgCaption.trim() || undefined,
+      },
+    ]);
+    setNewImgUrl("");
+    setNewImgCaption("");
+  };
 
   const handleCheckSlug = async (candidate: string) => {
     const clean = normalizeWebsiteSlug(candidate);
@@ -100,9 +244,14 @@ export default function WebsiteSettingsPanel({
         contact_email: contactEmail,
         address,
         theme_color: themeColor,
+        theme: themeColor,
         show_departments: showDepartments,
         show_notices: showNotices,
         show_teachers: showTeachers,
+        show_stats: showStats,
+        established_year: establishedYear,
+        pages: pages.map((p, i) => ({ ...p, sort_order: i })),
+        gallery,
       });
 
       if (!res.success || !res.config) {
@@ -111,6 +260,8 @@ export default function WebsiteSettingsPanel({
       }
 
       setSlug(res.config.slug);
+      setPages(res.config.pages || []);
+      setGallery(res.config.gallery || []);
       setSlugStatus({
         checked: true,
         available: true,
@@ -255,14 +406,14 @@ export default function WebsiteSettingsPanel({
           </div>
         </div>
 
-        {/* Theme Colour Preset */}
+        {/* Theme Colour Preset (থিম ও প্রদর্শন) */}
         <div className="space-y-2">
           <label className="font-bold text-slate-700 flex items-center gap-1.5">
             <Palette className="w-4 h-4 text-emerald-600" />
             <span>থিমের রঙ নির্বাচন করুন (নির্ধারিত প্যালেট)</span>
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
-            {WEBSITE_THEME_KEYS.map((key) => {
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {FEATURED_WEBSITE_THEME_KEYS.map((key) => {
               const preset = WEBSITE_THEME_PRESETS[key];
               const active = themeColor === key;
               return (
@@ -270,14 +421,14 @@ export default function WebsiteSettingsPanel({
                   key={key}
                   type="button"
                   onClick={() => setThemeColor(key)}
-                  className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
                     active
                       ? "border-slate-900 bg-slate-900 text-white font-bold"
                       : "border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold"
                   }`}
                 >
                   <span className={`w-4 h-4 rounded-full shrink-0 ${preset.swatchClass}`} />
-                  <span className="truncate text-[11px]">{preset.labelBn.split(" ")[0]}</span>
+                  <span className="truncate text-xs">{preset.labelBn}</span>
                 </button>
               );
             })}
@@ -408,7 +559,272 @@ export default function WebsiteSettingsPanel({
                 <span className="text-[11px] text-slate-500">ডিফল্ট বন্ধ — শুধু নাম ও পদবি (ফোন নয়)</span>
               </span>
             </label>
+
+            <label className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-slate-200 cursor-pointer sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={showStats}
+                onChange={(e) => setShowStats(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 mt-0.5"
+              />
+              <span>
+                <strong className="block text-slate-900">পরিসংখ্যান স্ট্রিপ (Stats Strip)</strong>
+                <span className="text-[11px] text-slate-500">
+                  প্রতিষ্ঠার বছর, মোট জামাত ও মোট শিক্ষক সংখ্যা (শিক্ষার্থী সংখ্যা কখনোই দেখানো হয় না)
+                </span>
+              </span>
+            </label>
+
+            <div className="bg-white p-3 rounded-xl border border-slate-200">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                প্রতিষ্ঠার বছর (ঐচ্ছিক)
+              </label>
+              <input
+                type="text"
+                value={establishedYear}
+                onChange={(e) => setEstablishedYear(e.target.value)}
+                placeholder="যেমন: ১৯৯৫"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+              />
+            </div>
           </div>
+        </div>
+
+        {/* পেজসমূহ (Custom Pages) */}
+        <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-bold text-slate-800 flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-emerald-600" />
+              <span>পেজসমূহ (কাস্টম পেজ — /s/{slug || "slug"}/p/...)</span>
+            </div>
+            <button
+              type="button"
+              onClick={openNewPageForm}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>নতুন পেজ</span>
+            </button>
+          </div>
+
+          {pageFormOpen && (
+            <div className="bg-white rounded-xl border border-emerald-200 p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    পেজের শিরোনাম *
+                  </label>
+                  <input
+                    type="text"
+                    value={pageTitle}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPageTitle(val);
+                      if (!pageSlugManual) {
+                        setPageSlug(deriveCustomPageSlug(val, pages.length + 1));
+                      }
+                    }}
+                    placeholder="যেমন: আমাদের ইতিহাস / ভর্তি নিয়মাবলি"
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    পেজ স্লাগ (a-z, 0-9, -) *
+                  </label>
+                  <input
+                    type="text"
+                    value={pageSlug}
+                    onChange={(e) => {
+                      setPageSlugManual(true);
+                      setPageSlug(normalizeWebsiteSlug(e.target.value));
+                    }}
+                    placeholder="history"
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  বিবরণ (প্যারাগ্রাফ আলাদা করতে ফাঁকা লাইন দিন)
+                </label>
+                <textarea
+                  rows={4}
+                  value={pageBody}
+                  onChange={(e) => setPageBody(e.target.value)}
+                  placeholder="পেজের বিষয়বস্তু লিখুন..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pagePublished}
+                  onChange={(e) => setPagePublished(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-600"
+                />
+                <span>পাবলিক ওয়েবসাইটে প্রকাশ করুন</span>
+              </label>
+              {pageError && (
+                <p className="text-xs font-semibold text-red-600">{pageError}</p>
+              )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPageFormOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyPageForm}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  {editingPageIdx !== null ? "পেজ হালনাগাদ" : "তালিকায় যোগ করুন"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pages.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              কোনো কাস্টম পেজ যোগ করা হয়নি। সর্বাধিক ৬টি প্রকাশিত পেজ শীর্ষ নেভিগেশনে দেখাবে।
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {pages.map((p, idx) => (
+                <div
+                  key={`${p.slug}-${idx}`}
+                  className="bg-white rounded-xl border border-slate-200 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-900 text-xs">{p.title}</span>
+                      <span className="font-mono text-[11px] text-slate-500">/p/{p.slug}</span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          p.is_published
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {p.is_published ? "প্রকাশিত" : "খসড়া"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => handleMovePage(idx, -1)}
+                      className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                      title="উপরে তুলুন"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === pages.length - 1}
+                      onClick={() => handleMovePage(idx, 1)}
+                      className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                      title="নিচে নামান"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePagePublish(idx)}
+                      className="px-2 py-1 rounded border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      {p.is_published ? "খসড়া করুন" : "প্রকাশ করুন"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditPageForm(idx)}
+                      className="p-1 rounded border border-slate-200 text-slate-600 cursor-pointer"
+                      title="সম্পাদনা"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePage(idx)}
+                      className="p-1 rounded border border-red-200 text-red-600 cursor-pointer"
+                      title="মুছুন"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* গ্যালারি (Gallery — HTTPS URL-based) */}
+        <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
+          <div className="font-bold text-slate-800 flex items-center gap-1.5">
+            <ImageIcon className="w-4 h-4 text-emerald-600" />
+            <span>গ্যালারি (HTTPS ছবির লিংক)</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <input
+              type="url"
+              value={newImgUrl}
+              onChange={(e) => setNewImgUrl(e.target.value)}
+              placeholder="https://example.com/photo.jpg"
+              className="sm:col-span-6 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono"
+            />
+            <input
+              type="text"
+              value={newImgCaption}
+              onChange={(e) => setNewImgCaption(e.target.value)}
+              placeholder="ক্যাপশন (ঐচ্ছিক)"
+              className="sm:col-span-4 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs"
+            />
+            <button
+              type="button"
+              onClick={handleAddGalleryItem}
+              className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+            >
+              + যোগ করুন
+            </button>
+          </div>
+          {galleryError && (
+            <p className="text-xs font-semibold text-red-600">{galleryError}</p>
+          )}
+
+          {gallery.length > 0 && (
+            <div className="space-y-2">
+              {gallery.map((item, idx) => (
+                <div
+                  key={`${item.image_url}-${idx}`}
+                  className="bg-white rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-800 truncate">
+                      {item.caption || "ক্যাপশন নেই"}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">
+                      {item.image_url}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGallery((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
+                    title="সরান"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-3 pt-2">

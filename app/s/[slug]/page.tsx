@@ -11,8 +11,12 @@ import {
   HeartHandshake,
   GraduationCap,
   Calendar,
+  Image as ImageIcon,
 } from "lucide-react";
+import { MAX_NAV_CUSTOM_PAGES } from "@/lib/public-website";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
+import { SafePublicGalleryCard } from "@/components/public-website/SafePublicImage";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 
 export const dynamic = "force-dynamic";
 
@@ -65,7 +69,19 @@ export default async function PublicMadrasaWebsitePage({
     notFound();
   }
 
-  const { madrasaId, madrasaName, config, theme, departments, notices, teachers } = site;
+  const {
+    madrasaId,
+    madrasaName,
+    config,
+    theme,
+    departments,
+    notices,
+    teachers,
+    pages,
+    gallery,
+    stats,
+  } = site;
+  const navPages = pages.slice(0, MAX_NAV_CUSTOM_PAGES);
   const admissionHref = `/admission?madrasa=${encodeURIComponent(madrasaId)}`;
   const donateHref = `/donate?madrasa=${encodeURIComponent(madrasaId)}`;
 
@@ -93,7 +109,7 @@ export default async function PublicMadrasaWebsitePage({
             </span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-5 text-xs font-bold text-slate-600">
+          <nav className="hidden md:flex items-center gap-4 text-xs font-bold text-slate-600">
             <a href="#home" className="hover:text-slate-950 transition">
               হোম
             </a>
@@ -121,6 +137,20 @@ export default async function PublicMadrasaWebsitePage({
                 শিক্ষকবৃন্দ
               </a>
             )}
+            {gallery.length > 0 && (
+              <a href="#gallery" className="hover:text-slate-950 transition">
+                গ্যালারি
+              </a>
+            )}
+            {navPages.map((p) => (
+              <Link
+                key={p.slug}
+                href={`/s/${encodeURIComponent(slug)}/p/${encodeURIComponent(p.slug)}`}
+                className="hover:text-slate-950 transition"
+              >
+                {p.title}
+              </Link>
+            ))}
             <a href="#contact" className="hover:text-slate-950 transition">
               যোগাযোগ
             </a>
@@ -184,6 +214,35 @@ export default async function PublicMadrasaWebsitePage({
       </section>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-12 space-y-14">
+        {/* Optional Stats Strip (প্রতিষ্ঠার বছর, মোট জামাত, মোট শিক্ষক — NEVER student counts) */}
+        {stats && (
+          <section
+            aria-label="প্রতিষ্ঠানের পরিসংখ্যান"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+          >
+            {stats.establishedYear && (
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
+                <div className="text-xs font-bold text-slate-500">প্রতিষ্ঠার বছর</div>
+                <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
+                  {stats.establishedYear}
+                </div>
+              </div>
+            )}
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
+              <div className="text-xs font-bold text-slate-500">মোট জামাত / বিভাগ</div>
+              <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
+                {toBanglaNumber(stats.departmentsCount)} টি
+              </div>
+            </div>
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
+              <div className="text-xs font-bold text-slate-500">মোট শিক্ষক</div>
+              <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
+                {toBanglaNumber(stats.teachersCount)} জন
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* পরিচিতি (About) */}
         <section id="about" className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-3">
           <h2 className={`text-xl sm:text-2xl font-extrabold ${theme.accentTextClass}`}>
@@ -312,6 +371,27 @@ export default async function PublicMadrasaWebsitePage({
                 ))}
               </div>
             )}
+          </section>
+        )}
+
+        {/* গ্যালারি (Only when at least one https image exists; broken images hide gracefully) */}
+        {gallery.length > 0 && (
+          <section id="gallery" className="space-y-4">
+            <div className="flex items-center gap-2">
+              <ImageIcon className={`w-5 h-5 ${theme.accentTextClass}`} />
+              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                গ্যালারি
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {gallery.map((item, idx) => (
+                <SafePublicGalleryCard
+                  key={`${item.image_url}-${idx}`}
+                  imageUrl={item.image_url}
+                  caption={item.caption}
+                />
+              ))}
+            </div>
           </section>
         )}
 

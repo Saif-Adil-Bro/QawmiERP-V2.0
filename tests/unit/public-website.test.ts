@@ -3,13 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   defaultPublicWebsiteConfig,
+  deriveCustomPageSlug,
   projectPublicWebsiteData,
+  resolveWebsiteTheme,
   suggestWebsiteSlug,
+  validateAndNormalizeCustomPages,
+  validateGalleryImageUrl,
   validateWebsiteSlug,
 } from "@/lib/public-website";
 import {
   isWebsiteSlugAvailable,
   resolvePublicWebsiteBySlug,
+  resolvePublicWebsitePageBySlug,
 } from "@/lib/public-website-server";
 
 const MADRASA_MUSE = "11111111-1111-1111-1111-111111111111";
@@ -316,5 +321,174 @@ describe("Per-Madrasa Public Website /s/[slug] (FOLLOWUP22)", () => {
     const mw = fs.readFileSync(path.resolve(process.cwd(), "middleware.ts"), "utf8");
     expect(mw).toContain('"/s",');
     expect(mw).toContain("isSameOrChildPath(pathname, prefix)");
+  });
+});
+
+describe("Public Website Deepening — Custom Pages, Gallery, Themes & Stats (FOLLOWUP50)", () => {
+  beforeEach(() => {
+    mockedSettingsStore.clear();
+  });
+
+  it("1. page slug derivation & per-site uniqueness enforcement", () => {
+    expect(deriveCustomPageSlug("Our History 2026")).toBe("our-history-2026");
+    expect(deriveCustomPageSlug("আমাদের ইতিহাস", 2)).toBe("page-2");
+
+    const ok = validateAndNormalizeCustomPages([
+      { slug: "history", title: "ইতিহাস", body: "প্যারা ১", is_published: true, sort_order: 2 },
+      { slug: "rules", title: "নিয়মাবলি", body: "প্যারা ২", is_published: false, sort_order: 1 },
+    ]);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      // Sorted by sort_order ascending
+      expect(ok.pages.map((p) => p.slug)).toEqual(["rules", "history"]);
+    }
+
+    // Duplicate slug within same site -> rejected
+    const dup = validateAndNormalizeCustomPages([
+      { slug: "history", title: "ইতিহাস ১", body: "", is_published: true, sort_order: 0 },
+      { slug: "history", title: "ইতিহাস ২", body: "", is_published: true, sort_order: 1 },
+    ]);
+    expect(dup.ok).toBe(false);
+  });
+
+  it("2. published-only rendering at loader level: unpublished page body is completely ABSENT from public payload and returns null (404)", async () => {
+    const secretDraftBody = "SECRET_UNPUBLISHED_DRAFT_BODY_9911";
+    const museConfig = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse Madrasah" }),
+      enabled: true,
+      slug: "muse-test",
+      pages: [
+        {
+          slug: "history",
+          title: "আমাদের ইতিহাস",
+          body: "প্রকাশিত ইতিহাস",
+          is_published: true,
+          sort_order: 0,
+        },
+        {
+          slug: "secret-draft",
+          title: "গোপন খসড়া",
+          body: secretDraftBody,
+          is_published: false,
+          sort_order: 1,
+        },
+      ],
+    };
+    mockedSettingsStore.set(`${MADRASA_MUSE}:website:public_website_config`, museConfig);
+
+    const db = buildMockDb({
+      madrasas: [{ id: MADRASA_MUSE, name: "Muse Madrasah" }],
+      settings: [
+        {
+          madrasa_id: MADRASA_MUSE,
+          namespace: "website",
+          setting_key: "public_website_config",
+          setting_value: museConfig,
+        },
+      ],
+      classes: [],
+      notices: [],
+      teachers: [],
+    });
+
+    const site = await resolvePublicWebsiteBySlug("muse-test", db);
+    expect(site).not.toBeNull();
+    expect(site!.pages.map((p) => p.slug)).toEqual(["history"]);
+    // Unpublished body must not appear ANYWHERE in the resolved public payload
+    expect(JSON.stringify(site)).not.toContain(secretDraftBody);
+
+    // Published page resolves cleanly; unpublished & unknown pages return null (404)
+    const pubPage = await resolvePublicWebsitePageBySlug("muse-test", "history", db);
+    expect(pubPage?.page.title).toBe("আমাদের ইতিহাস");
+    expect(await resolvePublicWebsitePageBySlug("muse-test", "secret-draft", db)).toBeNull();
+    expect(await resolvePublicWebsitePageBySlug("muse-test", "nonexistent", db)).toBeNull();
+  });
+
+  it("3. tenant isolation: site A's custom pages and gallery never appear in site B's payload", async () => {
+    const museConfig = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse" }),
+      enabled: true,
+      slug: "muse-site",
+      pages: [
+        { slug: "muse-page", title: "Muse Page", body: "Muse Only", is_published: true, sort_order: 0 },
+      ],
+      gallery: [{ image_url: "https://cdn.example.com/muse-campus.jpg", caption: "Muse Campus" }],
+    };
+    const ahmConfig = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_AHM, name: "AHM" }),
+      enabled: true,
+      slug: "ahm-site",
+      pages: [
+        { slug: "ahm-page", title: "AHM Page", body: "AHM Only", is_published: true, sort_order: 0 },
+      ],
+      gallery: [{ image_url: "https://cdn.example.com/ahm-hall.jpg", caption: "AHM Hall" }],
+    };
+    mockedSettingsStore.set(`${MADRASA_MUSE}:website:public_website_config`, museConfig);
+    mockedSettingsStore.set(`${MADRASA_AHM}:website:public_website_config`, ahmConfig);
+
+    const db = buildMockDb({
+      madrasas: [
+        { id: MADRASA_MUSE, name: "Muse" },
+        { id: MADRASA_AHM, name: "AHM" },
+      ],
+      settings: [
+        { madrasa_id: MADRASA_MUSE, namespace: "website", setting_key: "public_website_config", setting_value: museConfig },
+        { madrasa_id: MADRASA_AHM, namespace: "website", setting_key: "public_website_config", setting_value: ahmConfig },
+      ],
+      classes: [],
+      notices: [],
+      teachers: [],
+    });
+
+    const ahmResolved = await resolvePublicWebsiteBySlug("ahm-site", db);
+    expect(ahmResolved).not.toBeNull();
+    expect(ahmResolved!.pages.map((p) => p.slug)).toEqual(["ahm-page"]);
+    expect(ahmResolved!.gallery.map((g) => g.image_url)).toEqual(["https://cdn.example.com/ahm-hall.jpg"]);
+    expect(JSON.stringify(ahmResolved)).not.toContain("muse-campus.jpg");
+    expect(JSON.stringify(ahmResolved)).not.toContain("Muse Only");
+  });
+
+  it("4. theme defaulting (missing/unknown -> emerald), maroon & navy presets, and stats strip without student counts", () => {
+    expect(resolveWebsiteTheme(undefined).key).toBe("emerald");
+    expect(resolveWebsiteTheme("unknown-color").key).toBe("emerald");
+    expect(resolveWebsiteTheme("maroon").key).toBe("maroon");
+    expect(resolveWebsiteTheme("navy").key).toBe("navy");
+
+    const cfg = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse" }),
+      enabled: true,
+      slug: "muse",
+      theme: "navy" as const,
+      show_stats: true,
+      established_year: "১৯৯৫",
+    };
+    const projected = projectPublicWebsiteData({
+      madrasaId: MADRASA_MUSE,
+      madrasaName: "Muse",
+      config: cfg,
+      rawClasses: [
+        { id: "c1", madrasa_id: MADRASA_MUSE, name: "মিশকাত" },
+        { id: "c2", madrasa_id: MADRASA_MUSE, name: "জালালাইন" },
+      ],
+      rawTeachers: [
+        { id: "t1", madrasa_id: MADRASA_MUSE, first_name: "মাওলানা", last_name: "আহমদ", phone: "01700000000" },
+      ],
+    });
+    expect(projected.theme.key).toBe("navy");
+    expect(projected.stats).toEqual({
+      establishedYear: "১৯৯৫",
+      departmentsCount: 2,
+      teachersCount: 1,
+    });
+    expect("studentCount" in (projected.stats || {})).toBe(false);
+    expect(JSON.stringify(projected)).not.toContain("01700000000");
+  });
+
+  it("5. gallery https validation: accepts valid https:// URLs and rejects http:, javascript:, data:", () => {
+    expect(validateGalleryImageUrl("https://cdn.example.com/photo.jpg").ok).toBe(true);
+    expect(validateGalleryImageUrl("http://cdn.example.com/photo.jpg").ok).toBe(false);
+    expect(validateGalleryImageUrl("javascript:alert(1)").ok).toBe(false);
+    expect(validateGalleryImageUrl("data:image/png;base64,AAA").ok).toBe(false);
+    expect(validateGalleryImageUrl("not-a-url").ok).toBe(false);
   });
 });
