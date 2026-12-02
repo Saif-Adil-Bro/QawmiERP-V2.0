@@ -15,6 +15,7 @@ type FakePrayerState = {
   audits: Array<Record<string, any>>;
   teacherContext: any;
   portalChildId: string | null;
+  upsertError?: { code?: string; message: string } | null;
 };
 
 const holder: { current: FakePrayerState } = {
@@ -25,6 +26,7 @@ const holder: { current: FakePrayerState } = {
     audits: [],
     teacherContext: null,
     portalChildId: null,
+    upsertError: null,
   },
 };
 
@@ -40,6 +42,9 @@ function createFakeDb() {
       const rows: Array<Record<string, any>> = (st as any)[table] || [];
 
       if (pendingUpsert && table === "prayer_attendance") {
+        if (st.upsertError) {
+          return { data: null, error: st.upsertError };
+        }
         const items = Array.isArray(pendingUpsert) ? pendingUpsert : [pendingUpsert];
         for (const item of items) {
           const existingIdx = rows.findIndex(
@@ -186,9 +191,13 @@ describe("FOLLOWUP35 — Congregational Prayer Attendance (জামাতে �
       teacherContext: {
         i: {
           tenant: "m-prayer",
-          user: "teacher-1",
+          user: {
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            email: "ustad@test.com",
+          },
           db: fakeDb,
           userRow: {
+            id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             role: "teacher",
             email: "ustad@test.com",
             full_name: "উস্তাদ করিম",
@@ -202,6 +211,7 @@ describe("FOLLOWUP35 — Congregational Prayer Attendance (জামাতে �
         },
       },
       portalChildId: "stu-1",
+      upsertError: null,
     };
   });
 
@@ -367,5 +377,56 @@ describe("FOLLOWUP35 — Congregational Prayer Attendance (জামাতে �
       maghrib: null,
       isha: null,
     });
+  });
+
+  it("5. writes marked_by as the string UUID from teacherCtx.i.user.id (never the user object)", async () => {
+    const expectedUuid = "11111111-2222-4333-8444-555555555555";
+    holder.current.teacherContext.i.user = {
+      id: expectedUuid,
+      email: "ustad@test.com",
+      app_metadata: { provider: "email" },
+    };
+
+    const { savePrayerAttendance } = await import("@/app/actions/prayer-attendance");
+    const res = await savePrayerAttendance({
+      date: "2026-12-02",
+      waqt: "fajr",
+      classId: "cls-1",
+      entries: [{ studentId: "stu-1", status: "Present" }],
+    });
+
+    expect(res).toMatchObject({ success: true, savedCount: 1 });
+    expect(holder.current.prayer_attendance).toHaveLength(1);
+    const row = holder.current.prayer_attendance[0];
+    expect(typeof row.marked_by).toBe("string");
+    expect(row.marked_by).toBe(expectedUuid);
+  });
+
+  it("6. returns plain Bengali error without leaking raw Postgres error text on DB failure", async () => {
+    holder.current.upsertError = {
+      code: "22P02",
+      message: 'invalid input syntax for type uuid: {"id":"leak","email":"secret@test.com"}',
+    };
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { savePrayerAttendance } = await import("@/app/actions/prayer-attendance");
+      const res = await savePrayerAttendance({
+        date: "2026-12-02",
+        waqt: "isha",
+        classId: "cls-1",
+        entries: [{ studentId: "stu-1", status: "Present" }],
+      });
+
+      expect("error" in res).toBe(true);
+      if ("error" in res) {
+        expect(res.error).toBe("নামাজের হাজিরা সংরক্ষণ ব্যর্থ হয়েছে। আবার চেষ্টা করুন।");
+        expect(res.error).not.toContain("invalid input syntax");
+        expect(res.error).not.toContain("secret@test.com");
+      }
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

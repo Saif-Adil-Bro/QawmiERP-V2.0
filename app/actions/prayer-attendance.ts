@@ -66,7 +66,11 @@ export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
     const teacherCtx = await webTeacher(true).catch(() => null);
     if (teacherCtx) {
       madrasaId = teacherCtx.i.tenant;
-      actorId = teacherCtx.i.user;
+      actorId = teacherCtx.i.user?.id
+        ? String(teacherCtx.i.user.id)
+        : teacherCtx.i.userRow?.id
+          ? String(teacherCtx.i.userRow.id)
+          : null;
       actorEmail = teacherCtx.i.userRow?.email || null;
       actorName = teacherCtx.i.userRow?.full_name || null;
       isAdmin = isAdminBranchRole([
@@ -108,7 +112,8 @@ export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
       .in("id", studentIds);
 
     if (stuErr) {
-      return { error: `শিক্ষার্থী যাচাই ব্যর্থ: ${stuErr.message}` };
+      console.error("[savePrayerAttendance] student lookup failed:", stuErr);
+      return { error: "নামাজের হাজিরা সংরক্ষণ ব্যর্থ হয়েছে। আবার চেষ্টা করুন।" };
     }
 
     const stuMap = new Map<string, any>(
@@ -155,7 +160,8 @@ export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
             "নামাজের হাজিরা টেবিল তৈরি হয়নি। প্রথমে Round 17 মাইগ্রেশন (supabase_round17_prayer_attendance_migration.sql) প্রয়োগ করুন।",
         };
       }
-      return { error: `পূর্বের হাজিরা যাচাই ব্যর্থ: ${existErr.message}` };
+      console.error("[savePrayerAttendance] existing attendance lookup failed:", existErr);
+      return { error: "নামাজের হাজিরা সংরক্ষণ ব্যর্থ হয়েছে। আবার চেষ্টা করুন।" };
     }
 
     const existingMap = new Map<string, { status: string; notes?: string | null }>(
@@ -193,7 +199,8 @@ export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
             "নামাজের হাজিরা টেবিল তৈরি হয়নি। প্রথমে Round 17 মাইগ্রেশন (supabase_round17_prayer_attendance_migration.sql) প্রয়োগ করুন।",
         };
       }
-      return { error: `নামাজের হাজিরা সংরক্ষণ ব্যর্থ: ${upsertErr.message}` };
+      console.error("[savePrayerAttendance] upsert failed:", upsertErr);
+      return { error: "নামাজের হাজিরা সংরক্ষণ ব্যর্থ হয়েছে। আবার চেষ্টা করুন।" };
     }
 
     // Detect corrections (previously marked rows whose status changed) and write audit log
@@ -267,7 +274,8 @@ export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
       correctedCount: corrections.length,
     };
   } catch (err: any) {
-    return { error: err?.message || "নামাজের হাজিরা সংরক্ষণ করা যায়নি।" };
+    console.error("[savePrayerAttendance] unexpected error:", err);
+    return { error: "নামাজের হাজিরা সংরক্ষণ ব্যর্থ হয়েছে। আবার চেষ্টা করুন।" };
   }
 }
 
