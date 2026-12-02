@@ -10,6 +10,7 @@ import {
 import {
   generateMonthlyPayroll,
   processSalaryPayment,
+  cancelPendingSalaryRecord,
 } from "@/app/actions/staff";
 import {
   DollarSign,
@@ -26,6 +27,8 @@ import {
   X,
   Receipt,
   UserCheck,
+  Ban,
+  Loader2,
 } from "lucide-react";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
@@ -76,6 +79,12 @@ export default function StaffPayrollView({
   const [remarks, setRemarks] = useState("");
   const [isPaying, setIsPaying] = useState(false);
 
+  // Cancel Draft Modal (in-app, no native confirm)
+  const [selectedRecordToCancel, setSelectedRecordToCancel] = useState<StaffSalaryPaymentRecord | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
+
   // Pay Slip Print Modal
   const [slipRecord, setSlipRecord] = useState<StaffSalaryPaymentRecord | null>(null);
 
@@ -94,18 +103,21 @@ export default function StaffPayrollView({
     return true;
   });
 
-  const totalPaid = filteredRecords
+  // Exclude CANCELLED drafts from all active totals & official printable sheet
+  const activeRecords = filteredRecords.filter((r) => r.status !== "CANCELLED");
+
+  const totalPaid = activeRecords
     .filter((r) => r.status === "PAID")
     .reduce((sum, r) => sum + r.net_salary, 0);
 
-  const totalPending = filteredRecords
+  const totalPending = activeRecords
     .filter((r) => r.status === "PENDING")
     .reduce((sum, r) => sum + r.net_salary, 0);
 
-  const totalBasic = filteredRecords.reduce((sum, r) => sum + (r.basic_salary || 0), 0);
-  const totalAllowances = filteredRecords.reduce((sum, r) => sum + (r.allowances || 0), 0);
-  const totalDeductions = filteredRecords.reduce((sum, r) => sum + (r.deductions || 0), 0);
-  const grandTotal = filteredRecords.reduce((sum, r) => sum + (r.net_salary || 0), 0);
+  const totalBasic = activeRecords.reduce((sum, r) => sum + (r.basic_salary || 0), 0);
+  const totalAllowances = activeRecords.reduce((sum, r) => sum + (r.allowances || 0), 0);
+  const totalDeductions = activeRecords.reduce((sum, r) => sum + (r.deductions || 0), 0);
+  const grandTotal = activeRecords.reduce((sum, r) => sum + (r.net_salary || 0), 0);
 
   const handleGeneratePayroll = async () => {
     setIsGenerating(true);
@@ -149,6 +161,30 @@ export default function StaffPayrollView({
       alert(err?.message || "বেতন পরিশোধ সম্পন্ন করা যায়নি।");
     } finally {
       setIsPaying(false);
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!selectedRecordToCancel) return;
+    setIsCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await cancelPendingSalaryRecord({
+        recordId: selectedRecordToCancel.id,
+        reason: cancelReason.trim() || undefined,
+      });
+      if (res?.success) {
+        setSelectedRecordToCancel(null);
+        setCancelReason("");
+        setCancelError(null);
+        onRefresh();
+      } else {
+        setCancelError(res?.error || "পেরোল ড্রাফট বাতিল সম্পন্ন করা যায়নি।");
+      }
+    } catch (err: any) {
+      setCancelError(err?.message || "পেরোল ড্রাফট বাতিল সম্পন্ন করা যায়নি।");
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -288,9 +324,15 @@ export default function StaffPayrollView({
               ) : (
                 filteredRecords.map((rec) => {
                   const isPaid = rec.status === "PAID";
+                  const isCancelled = rec.status === "CANCELLED";
 
                   return (
-                    <tr key={rec.id} className="hover:bg-slate-50/70 transition">
+                    <tr
+                      key={rec.id}
+                      className={`hover:bg-slate-50/70 transition ${
+                        isCancelled ? "opacity-60 bg-slate-50/60" : ""
+                      }`}
+                    >
                       <td className="py-3 px-4">
                         <span className="font-bold text-slate-900 block">{rec.staff_name}</span>
                         <span className="text-[11px] font-mono text-slate-400">{rec.staff_id_code}</span>
@@ -304,7 +346,7 @@ export default function StaffPayrollView({
                       <td className="py-3 px-4 font-medium">৳{toBanglaNumber(rec.basic_salary.toString())}</td>
                       <td className="py-3 px-4 text-emerald-700 font-semibold">+৳{toBanglaNumber(rec.allowances.toString())}</td>
                       <td className="py-3 px-4 text-rose-600 font-semibold">-৳{toBanglaNumber(rec.deductions.toString())}</td>
-                      <td className="py-3 px-4 font-bold text-slate-900 text-sm">
+                      <td className={`py-3 px-4 font-bold text-sm ${isCancelled ? "line-through text-slate-400" : "text-slate-900"}`}>
                         ৳{toBanglaNumber(rec.net_salary.toString())}
                       </td>
 
@@ -313,10 +355,12 @@ export default function StaffPayrollView({
                           className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
                             isPaid
                               ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                              : isCancelled
+                              ? "bg-rose-50 text-rose-700 border-rose-200"
                               : "bg-amber-50 text-amber-800 border-amber-200"
                           }`}
                         >
-                          {isPaid ? "পরিশোধিত" : "অপেক্ষমাণ"}
+                          {isPaid ? "পরিশোধিত" : isCancelled ? "বাতিল" : "অপেক্ষমাণ"}
                         </span>
                       </td>
 
@@ -330,16 +374,36 @@ export default function StaffPayrollView({
                             <FileText className="w-4 h-4" />
                           </button>
 
-                          {!isPaid ? (
-                            <button
-                              disabled={!salaryEditable} onClick={() => setSelectedRecordToPay(rec)}
-                              className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-semibold text-[11px] transition cursor-pointer"
-                            >
-                              পরিশোধ করুন
-                            </button>
-                          ) : (
+                          {!isPaid && !isCancelled ? (
+                            <>
+                              <button
+                                disabled={!salaryEditable}
+                                onClick={() => setSelectedRecordToPay(rec)}
+                                className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                              >
+                                পরিশোধ করুন
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!salaryEditable}
+                                onClick={() => {
+                                  setCancelError(null);
+                                  setCancelReason("");
+                                  setSelectedRecordToCancel(rec);
+                                }}
+                                className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                                title="অপেক্ষমাণ পেরোল ড্রাফট বাতিল করুন"
+                              >
+                                বাতিল
+                              </button>
+                            </>
+                          ) : isPaid ? (
                             <span className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 font-medium">
                               পরিশোধিত
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200 font-medium">
+                              বাতিলকৃত
                             </span>
                           )}
                         </div>
@@ -432,6 +496,103 @@ export default function StaffPayrollView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Cancel Pending Payroll Draft Modal (in-app, no native confirm) */}
+      {selectedRecordToCancel && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-rose-600 font-bold text-sm">
+                <AlertCircle className="w-5 h-5" />
+                <span>পেরোল ড্রাফট বাতিল নিশ্চিতকরণ</span>
+              </div>
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={() => {
+                  setCancelError(null);
+                  setSelectedRecordToCancel(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-rose-50/70 border border-rose-100 p-3.5 rounded-xl text-xs space-y-1 text-slate-800 font-medium">
+              <div>
+                কর্মী: <strong>{selectedRecordToCancel.staff_name}</strong> ({selectedRecordToCancel.designation})
+              </div>
+              <div>
+                মাস:{" "}
+                <strong>
+                  {MONTH_NAMES_BN[selectedRecordToCancel.month] || selectedRecordToCancel.month},{" "}
+                  {toBanglaNumber(selectedRecordToCancel.year)}
+                </strong>
+              </div>
+              <div>
+                পরিমাণ:{" "}
+                <strong className="text-rose-700 font-bold text-sm">
+                  ৳{toBanglaNumber(selectedRecordToCancel.net_salary.toString())}
+                </strong>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              আপনি কি নিশ্চিত যে এই অপেক্ষমাণ পেরোল ড্রাফটটি বাতিল করতে চান? বাতিল করলে সংশ্লিষ্ট{" "}
+              <strong className="text-slate-800">বকেয়া বেতন (Salary Payable)</strong> জেনারেল লেজার অ্যাক্রুয়াল স্বয়ংক্রিয়ভাবে রিভার্স হয়ে যাবে এবং এটি মোট বেতন হিসাব থেকে বাদ পড়বে।
+            </p>
+
+            <div className="text-xs">
+              <label className="font-semibold text-slate-700 block mb-1">
+                বাতিলের কারণ (ঐচ্ছিক)
+              </label>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                disabled={isCancelling}
+                placeholder="উদা: ভুল মাসের ড্রাফট তৈরি হয়েছে"
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500"
+              />
+            </div>
+
+            {cancelError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                <span>{cancelError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={() => {
+                  setCancelError(null);
+                  setSelectedRecordToCancel(null);
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition cursor-pointer disabled:opacity-50"
+              >
+                ফিরে যান
+              </button>
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={handleConfirmCancel}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                {isCancelling ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Ban className="w-4 h-4" />
+                )}
+                <span>{isCancelling ? "বাতিল হচ্ছে..." : "ড্রাফট বাতিল করুন"}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -669,7 +830,7 @@ export default function StaffPayrollView({
             </tr>
           </thead>
           <tbody>
-            {filteredRecords.map((rec, index) => (
+            {activeRecords.map((rec, index) => (
               <tr key={rec.id} className="text-center">
                 <td className="border border-black p-2">{toBanglaNumber((index + 1).toString())}</td>
                 <td className="border border-black p-2 text-left">

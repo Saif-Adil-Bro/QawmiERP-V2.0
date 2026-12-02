@@ -239,13 +239,16 @@ export interface StaffSalaryPaymentRecord {
   allowances: number;
   deductions: number;
   net_salary: number;
-  status: "PENDING" | "PAID";
+  status: "PENDING" | "PAID" | "CANCELLED";
   payment_date?: string;
   payment_method?: string;
   transaction_ref?: string;
   processed_by?: string;
   expense_id?: string; // Linked to madrasa accounting expenses
   remarks?: string;
+  cancelled_at?: string;
+  cancelled_by?: string;
+  cancel_reason?: string;
   created_at: string;
 }
 

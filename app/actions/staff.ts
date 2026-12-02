@@ -1090,6 +1090,173 @@ export async function processSalaryPayment(payload: {
 }
 
 /**
+ * Cancel an unpaid (PENDING) monthly payroll draft record.
+ * - Refuses PAID records (use expense-void flow instead).
+ * - Clean idempotent no-op if already CANCELLED.
+ * - Preserves record history with `status: "CANCELLED"` (excluded from all totals).
+ * - Auto-reverses the linked GL salary accrual (`SALARY_ACCRUAL`, `sourceId = recordId`)
+ *   idempotently and pre-migration safely.
+ */
+export async function cancelPendingSalaryRecord(payload: {
+  recordId: string;
+  reason?: string;
+}) {
+  const guard = await writeGuard("staff");
+  if (!guard.allowed) return guard.fallback;
+  if (!salaryAccess(guard, "write")) {
+    return { error: "বেতন ব্যবস্থাপনার অনুমতি নেই।" };
+  }
+  if (!guard.madrasaId || !guard.userId) {
+    return { error: "প্রতিষ্ঠান বা ব্যবহারকারী পাওয়া যায়নি।" };
+  }
+
+  const recordId = String(payload?.recordId || "").trim();
+  if (!recordId) {
+    return { error: "পেরোল রেকর্ড আইডি আবশ্যক।" };
+  }
+
+  try {
+    const madrasaId = guard.madrasaId;
+    const meta = (await getMadrasaMetadata(madrasaId, true)) as MadrasaStaffMetadata;
+    const records = meta.staff_salary_records || [];
+    const idx = records.findIndex(
+      (r) => r.id === recordId && (!r.madrasa_id || r.madrasa_id === madrasaId)
+    );
+    if (idx === -1) {
+      return { error: "পেরোল রেকর্ড পাওয়া যায়নি।" };
+    }
+
+    const target = records[idx];
+    if (target.status === "PAID" || Boolean(target.expense_id)) {
+      return {
+        error:
+          "পরিশোধিত বেতন রেকর্ড এখান থেকে বাতিল করা যাবে না। খরচ ভাউচার বাতিল প্রক্রিয়া ব্যবহার করুন।",
+      };
+    }
+
+    if (target.status === "CANCELLED") {
+      return {
+        success: true,
+        alreadyCancelled: true,
+        record: target,
+      };
+    }
+
+    if (target.status !== "PENDING") {
+      return { error: "শুধুমাত্র অপেক্ষমাণ (PENDING) পেরোল ড্রাফট বাতিল করা যাবে।" };
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorLabel = guard.actorEmail || guard.actorName || guard.userId;
+    const cancelReason = String(payload.reason || "").trim();
+
+    const cancelledRecord: StaffSalaryPaymentRecord = {
+      ...target,
+      status: "CANCELLED",
+      cancelled_at: nowIso,
+      cancelled_by: actorLabel,
+      ...(cancelReason ? { cancel_reason: cancelReason } : {}),
+    };
+
+    const updatedRecords = [...records];
+    updatedRecords[idx] = cancelledRecord;
+    const updatedMeta: MadrasaStaffMetadata = {
+      ...meta,
+      staff_salary_records: updatedRecords,
+    };
+
+    const db = await createAdminClient();
+    const { error: saveError } = await db
+      .from("madrasas")
+      .update({ registration_no: JSON.stringify(updatedMeta) })
+      .eq("id", madrasaId);
+
+    if (saveError) {
+      if (String(saveError.message || "").includes("সংরক্ষিত পেরোল বদলানো যাবে না")) {
+        return {
+          error:
+            "পেরোল ড্রাফট বাতিল চালু করতে Round 15 মাইগ্রেশন (supabase_round15_payroll_cancel_migration.sql) প্রয়োগ করুন।",
+        };
+      }
+      return {
+        error: saveError.message || "পেরোল ড্রাফট বাতিল সংরক্ষণ করা যায়নি।",
+      };
+    }
+
+    // Auto-reverse the GL salary accrual entry idempotently (pre-migration safe: no-op if GL tables absent).
+    const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+    const glRev = await reverseGlForSource(
+      {
+        madrasaId,
+        sourceType: "SALARY_ACCRUAL",
+        sourceId: target.id,
+        reason: cancelReason || `পেরোল ড্রাফট বাতিল (${target.month}/${target.year})`,
+        actorId: guard.userId,
+      },
+      db
+    );
+    if (!glRev.ok) {
+      return {
+        error:
+          glRev.error ||
+          "পেরোল ড্রাফট বাতিল হয়েছে, তবে জেনারেল লেজার অ্যাক্রুয়াল রিভার্সাল সম্পন্ন হয়নি।",
+      };
+    }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: guard.userId,
+      actorEmail: guard.actorEmail || null,
+      actorName: guard.actorName || null,
+      module: "finance",
+      action: "PAYROLL_RECORD_CANCELLED",
+      entityType: "payroll_record",
+      entityId: target.id,
+      entityLabel: `${target.staff_name} (${target.month}/${target.year})`,
+      summary: `${actorLabel} পেরোল ড্রাফট বাতিল করেছেন — ${target.staff_name} (${target.month}/${target.year}), ৳${target.net_salary}${cancelReason ? ` — কারণ: ${cancelReason}` : ""}`,
+      oldValue: {
+        status: target.status,
+        net_salary: target.net_salary,
+        month: target.month,
+        year: target.year,
+      },
+      newValue: {
+        status: "CANCELLED",
+        cancelled_at: nowIso,
+        cancelled_by: actorLabel,
+        cancel_reason: cancelReason || null,
+      },
+      metadata: {
+        staff_id: target.staff_id,
+        gl_reversed: Boolean(glRev.entryId && !glRev.alreadyReversed && !glRev.skippedPreMigration),
+      },
+      severity: "WARNING",
+    });
+
+    for (const path of [
+      "/dashboard/staff",
+      "/dashboard/teachers",
+      "/dashboard/accounting",
+      "/dashboard/accounting/general-ledger",
+      "/dashboard/accounting/trial-balance",
+    ]) {
+      try {
+        revalidatePath(path);
+      } catch {}
+    }
+
+    return {
+      success: true,
+      alreadyCancelled: false,
+      record: cancelledRecord,
+      glReversed: Boolean(glRev.entryId && !glRev.skippedPreMigration),
+    };
+  } catch (err: any) {
+    return { error: err?.message || "পেরোল ড্রাফট বাতিল করতে সমস্যা হয়েছে।" };
+  }
+}
+
+/**
  * Upload / Add Staff Document
  */
 export async function addStaffDocument(payload: {

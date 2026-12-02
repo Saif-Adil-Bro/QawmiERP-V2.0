@@ -41,6 +41,7 @@ export default async function TeacherProfilePage() {
   const allSalaryPayments: any[] =
     meta.salary_payments || meta.staff_salary_records || meta.payroll_records || [];
   const salaryRecords = allSalaryPayments.filter((rec: any) => {
+    if (rec?.status === "CANCELLED") return false;
     if (rec.staff_id && keys.has(rec.staff_id)) return true;
     if (rec.teacher_id && keys.has(rec.teacher_id)) return true;
     if (
