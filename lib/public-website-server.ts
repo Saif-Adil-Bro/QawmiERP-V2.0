@@ -245,6 +245,9 @@ export async function resolvePublicWebsiteBySlug(
   if (!match?.madrasa_id) return null;
 
   const madrasaId = String(match.madrasa_id);
+  const { isMadrasaSuspendedById } = await import("@/lib/platform-admin-server");
+  if (await isMadrasaSuspendedById(madrasaId, db)) return null;
+
   const { madrasaName, config } = await getMadrasaWebsiteConfig(madrasaId, db);
   if (!config.enabled || config.slug !== check.normalized) return null;
 

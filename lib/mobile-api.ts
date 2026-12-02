@@ -290,6 +290,21 @@ export async function authenticateMobileRequest(
       };
     }
 
+    if ((userRow as any)?.is_platform_admin !== true) {
+      const { isMadrasaSuspendedById } = await import("@/lib/platform-admin-server");
+      if (await isMadrasaSuspendedById(madrasaId, adminClient)) {
+        const { SUSPENDED_ACCOUNT_MESSAGE_BN } = await import("@/lib/platform-admin");
+        return {
+          ok: false,
+          response: mobileError(
+            SUSPENDED_ACCOUNT_MESSAGE_BN,
+            403,
+            "MADRASA_SUSPENDED"
+          ),
+        };
+      }
+    }
+
     const permCtx = activeCheck.context || null;
     const primaryRole = String(
       permCtx?.role || (userRow as any)?.role || "staff"
