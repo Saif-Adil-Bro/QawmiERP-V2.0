@@ -614,9 +614,53 @@ export async function addDonation(prevState: any, formData: FormData) {
       memberId=donor_id;
     }
 
+    const sponsorshipIdRaw = String(formData.get("sponsorship_id") || "").trim();
+    if (sponsorshipIdRaw) {
+      if (!isUuid(sponsorshipIdRaw)) {
+        return { error: "স্পনসরশিপ আইডি সঠিক নয়।" };
+      }
+      const { isMissingSponsorshipTableError, ROUND18_MISSING_TABLE_MSG } = await import(
+        "@/lib/sponsorships"
+      );
+      const { data: spRow, error: spErr } = await adminClient
+        .from("sponsorships")
+        .select("id, madrasa_id")
+        .eq("id", sponsorshipIdRaw)
+        .eq("madrasa_id", finalMadrasaId)
+        .maybeSingle();
+      if (spErr) {
+        if (isMissingSponsorshipTableError(spErr)) {
+          return { error: ROUND18_MISSING_TABLE_MSG };
+        }
+        return { error: "স্পনসরশিপ যাচাই করা যায়নি।" };
+      }
+      if (!spRow) {
+        return { error: "স্পনসরশিপ রেকর্ড পাওয়া যায়নি।" };
+      }
+    }
+
     const {data:posted,error}=await adminClient.rpc('finance_receive_donation',{t:finalMadrasaId,p_operator:user?.id,p_method:payment_method,p_donor:newDonor,p_receipt:{donor_id:finalDonorId,member_id:memberId,amount,fund_id:fund.id,fund_name:fund.name,donation_date,receipt_no,notes:formattedNotes}});
     if (error || !posted?.receipt?.id) return {error:error?.message || 'মূল রসিদ নিশ্চিত হয়নি।'};
     const data=posted.receipt;
+
+    if (sponsorshipIdRaw) {
+      const { isMissingSponsorshipTableError, ROUND18_MISSING_TABLE_MSG } = await import(
+        "@/lib/sponsorships"
+      );
+      const { error: linkErr } = await adminClient
+        .from("donations")
+        .update({ sponsorship_id: sponsorshipIdRaw })
+        .eq("id", data.id)
+        .eq("madrasa_id", finalMadrasaId);
+      if (linkErr) {
+        if (isMissingSponsorshipTableError(linkErr)) {
+          return { error: ROUND18_MISSING_TABLE_MSG };
+        }
+        return { error: "স্পনসরশিপের সাথে দান রসিদ যুক্ত করা যায়নি।" };
+      }
+      data.sponsorship_id = sponsorshipIdRaw;
+    }
+
     const createdDonorObj:DonorItem|null=posted.donor ? {...posted.donor,pledge_amount:new_donor_pledge,total_donated:amount,donation_count:1,last_donation_date:donation_date} : null;
 
     const { postGlForDonation } = await import("@/lib/finance/double-entry-server");
@@ -648,8 +692,8 @@ export async function addDonation(prevState: any, formData: FormData) {
         entityId: data.id,
         entityLabel: receipt_no,
         summary: `"${fund.name}" তহবিলে ৳${amount} দান-রসিদ তৈরি করা হয়েছে (রসিদ: ${receipt_no})`,
-        newValue: { id: data.id, receipt_no, amount, fund_id: fund.id, fund_name: fund.name, payment_method },
-        metadata: { receipt_no, source: "zakat_donation" },
+        newValue: { id: data.id, receipt_no, amount, fund_id: fund.id, fund_name: fund.name, payment_method, ...(sponsorshipIdRaw ? { sponsorship_id: sponsorshipIdRaw } : {}) },
+        metadata: { receipt_no, source: sponsorshipIdRaw ? "sponsorship_donation" : "zakat_donation", ...(sponsorshipIdRaw ? { sponsorship_id: sponsorshipIdRaw } : {}) },
       });
 
     revalidatePath("/dashboard/zakat");
@@ -657,6 +701,9 @@ export async function addDonation(prevState: any, formData: FormData) {
     revalidatePath("/dashboard/zakat/donors");
     revalidatePath("/dashboard/zakat/reports");
     revalidatePath("/dashboard/zakat/funds");
+    if (sponsorshipIdRaw) {
+      revalidatePath("/dashboard/fundraising/sponsors");
+    }
 
     return { 
       success: true,

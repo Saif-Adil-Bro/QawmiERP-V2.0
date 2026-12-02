@@ -465,6 +465,17 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["donor", "master donor", "shuvosongkhi", "monthly donor", "life member", "দাতা", "আজীবন সদস্য", "মাসিক চাঁদা", "শুভাকাঙ্ক্ষী", "দাতা তালিকা"],
       },
       {
+        id: "orphan_sponsors",
+        name: "এতিম স্পনসর (কাফিল)",
+        href: "/dashboard/fundraising/sponsors",
+        iconName: "HeartHandshake",
+        permission: "finance.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
+        badge: "কাফিল",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["orphan", "sponsor", "kafil", "sponsorship", "এতিম", "স্পনসর", "কাফিল", "লিল্লাহ"],
+      },
+      {
         id: "mahfil",
         name: "বার্ষিক মাহফিল ও মহাসম্মেলন",
         href: "/dashboard/fundraising/mahfil",

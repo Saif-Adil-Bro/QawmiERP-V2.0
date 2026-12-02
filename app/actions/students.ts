@@ -418,6 +418,8 @@ export async function createStudent(prevState: any, formData: FormData) {
   const isBoardingRaw = formData.get("is_boarding");
   const isBoarding = isBoardingRaw === "true" || isBoardingRaw === "on" || residentialStatus === "আবাসিক";
   const boardingType = (formData.get("boarding_type") as string) || (isBoarding ? "সাধারণ পেইং" : "অনাবাসিক");
+  const isOrphanRaw = formData.get("is_orphan");
+  const isOrphan = isOrphanRaw === "true" || isOrphanRaw === "on";
   const motherName = (formData.get("mother_name") as string)?.trim() || "";
   const fatherOccupation = (formData.get("father_occupation") as string)?.trim() || "";
   const guardianName = (formData.get("guardian_name") as string)?.trim() || "";
@@ -593,6 +595,8 @@ export async function createStudent(prevState: any, formData: FormData) {
         residential_status: residentialStatus as any,
         is_boarding: isBoarding,
         boarding_type: boardingType as any,
+        is_orphan: isOrphan,
+        student_category: isOrphan ? "ORPHAN" : undefined,
         mother_name: motherName,
         guardian_name: guardianName,
         guardian_relation: guardianRelation,
@@ -734,6 +738,9 @@ export async function updateStudent(prevState: any, formData: FormData) {
     ? (isBoardingRaw === "true" || isBoardingRaw === "on")
     : (residentialStatus === "আবাসিক");
   const boardingType = (formData.get("boarding_type") as string) || (isBoarding ? "সাধারণ পেইং" : "অনাবাসিক");
+  const isOrphanRaw = formData.get("is_orphan");
+  const isOrphanProvided = isOrphanRaw !== null && isOrphanRaw !== undefined;
+  const isOrphan = isOrphanRaw === "true" || isOrphanRaw === "on";
   const motherName = (formData.get("mother_name") as string)?.trim() || "";
   const fatherOccupation = (formData.get("father_occupation") as string)?.trim() || "";
   const guardianName = (formData.get("guardian_name") as string)?.trim() || "";
@@ -910,6 +917,14 @@ export async function updateStudent(prevState: any, formData: FormData) {
         residential_status: residentialStatus as any,
         is_boarding: isBoarding,
         boarding_type: boardingType as any,
+        is_orphan: isOrphanProvided ? isOrphan : Boolean(existingProfile.is_orphan),
+        student_category: isOrphanProvided
+          ? isOrphan
+            ? "ORPHAN"
+            : existingProfile.student_category === "ORPHAN"
+              ? undefined
+              : existingProfile.student_category
+          : existingProfile.student_category,
         father_name: fatherName,
         mother_name: motherName,
         parent_phone: parentPhone,

@@ -191,6 +191,11 @@ export default function StudentProfileClient({
                   <span>🍽️ বোর্ডিং: {student.boarding_type || "চালু"}</span>
                 </span>
               )}
+              {student.is_orphan && (
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                  এতিম (কাফিলযোগ্য)
+                </span>
+              )}
             </div>
 
             <p className="text-sm text-slate-500 font-medium">

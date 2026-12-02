@@ -2,6 +2,7 @@
 
 import { toDhakaDateString, toDhakaMonthString, getDhakaYear } from "@/lib/date-utils";
 import { useEffect,useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Users,
@@ -593,6 +594,13 @@ export default function DonorsClient({
                           <td className="py-3 px-4 text-slate-600">{donor.preferred_fund}</td>
                           <td className="py-3 px-4 text-right">
                             <div className="flex items-center justify-end gap-1.5">
+                              <Link
+                                href={`/dashboard/fundraising/sponsors?donor=${encodeURIComponent(donor.id)}`}
+                                className="px-2 py-1 text-teal-700 hover:text-teal-900 font-bold text-[11px]"
+                                title="এই দাতার এতিম স্পনসরশিপ দেখুন"
+                              >
+                                কাফিল
+                              </Link>
                               <button type="button" data-history-for={donor.id} onClick={()=>setHistoryId(donor.id)} className="px-2 py-1 text-emerald-800 font-bold">খতিয়ান</button>
                               <button
                                 onClick={() => handleOpenPaymentModal(donor)}

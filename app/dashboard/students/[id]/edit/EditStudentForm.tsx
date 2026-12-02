@@ -747,6 +747,22 @@ export default function EditStudentForm({
               </select>
             </div>
 
+            {/* এতিম শিক্ষার্থী (কাফিল/স্পনসরযোগ্য) */}
+            <div className="space-y-1.5">
+              <label htmlFor="is_orphan_select" className="text-xs font-semibold text-slate-800">
+                এতিম শিক্ষার্থী (Orphan / কাফিলযোগ্য)
+              </label>
+              <select
+                id="is_orphan_select"
+                name="is_orphan"
+                defaultValue={student.is_orphan ? "true" : "false"}
+                className="w-full px-3.5 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 transition bg-white font-semibold text-slate-700"
+              >
+                <option value="false">সাধারণ শিক্ষার্থী (নয়)</option>
+                <option value="true">হ্যাঁ — এতিম শিক্ষার্থী (কাফিলযোগ্য)</option>
+              </select>
+            </div>
+
             {/* বোর্ডিং ধরন / ক্যাটাগরি */}
             <div className="space-y-1.5">
               <label htmlFor="boarding_type_select" className="text-xs font-semibold text-slate-800">

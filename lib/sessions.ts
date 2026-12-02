@@ -132,6 +132,8 @@ export interface ExtendedStudentProfile {
   residential_status?: "আবাসিক" | "অনাবাসিক" | "ডে-কেয়ার";
   is_boarding?: boolean;
   boarding_type?: "লিল্লাহ" | "সাধারণ পেইং" | "হাফ-ফ্রি" | "অনাবাসিক" | string;
+  is_orphan?: boolean;
+  student_category?: string;
   mother_name?: string;
   guardian_name?: string;
   guardian_relation?: string;
@@ -378,6 +380,15 @@ export function hydrateStudentWithMetadata(student: any, meta: any) {
     residential_status: residentialStatus,
     is_boarding: isBoarding,
     boarding_type: boardingType,
+    is_orphan: Boolean(
+      profile.is_orphan ||
+        student.is_orphan ||
+        String(profile.student_category || student.student_category || "").toUpperCase() === "ORPHAN"
+    ),
+    student_category:
+      profile.student_category ||
+      student.student_category ||
+      (profile.is_orphan || student.is_orphan ? "ORPHAN" : undefined),
     mother_name: profile.mother_name || admission?.mother_name || student.mother_name || "",
     guardian_name: profile.guardian_name || admission?.guardian_name || student.guardian_name || "",
     guardian_relation: profile.guardian_relation || admission?.guardian_relation || student.guardian_relation || "",

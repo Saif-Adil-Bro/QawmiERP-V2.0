@@ -768,6 +768,25 @@ function NewStudentContent() {
                 </p>
               </div>
 
+              {/* এতিম শিক্ষার্থী (কাফিল/স্পনসরযোগ্য) */}
+              <div className="space-y-1.5">
+                <label htmlFor="is_orphan" className="text-xs font-semibold text-slate-800">
+                  এতিম শিক্ষার্থী (Orphan / কাফিলযোগ্য)
+                </label>
+                <select
+                  id="is_orphan"
+                  name="is_orphan"
+                  defaultValue="false"
+                  className="w-full px-3.5 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 transition bg-white font-semibold text-slate-700"
+                >
+                  <option value="false">সাধারণ শিক্ষার্থী (নয়)</option>
+                  <option value="true">হ্যাঁ — এতিম শিক্ষার্থী (কাফিলযোগ্য)</option>
+                </select>
+                <p className="text-[11px] text-slate-500">
+                  এতিম স্পনসর (কাফিল) ও এতিম ফি ক্যাটাগরিতে স্বয়ংক্রিয়ভাবে যুক্ত হবে
+                </p>
+              </div>
+
               {/* বোর্ডিং ধরন / ক্যাটাগরি */}
               <div className="space-y-1.5">
                 <label htmlFor="boarding_type" className="text-xs font-semibold text-slate-800">
