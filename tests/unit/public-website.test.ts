@@ -26,6 +26,13 @@ import {
   resolvePublicWebsiteBySlug,
   resolvePublicWebsitePageBySlug,
 } from "@/lib/public-website-server";
+import {
+  computeCountUpValue,
+  computeStaggerDelayMs,
+  createOnceRevealController,
+  formatBanglaCountStep,
+  parseNumericStatValue,
+} from "@/lib/public-website-motion";
 import { projectSinglePublicFatwa } from "@/lib/fatwa";
 
 const MADRASA_MUSE = "11111111-1111-1111-1111-111111111111";
@@ -891,5 +898,68 @@ describe("FOLLOWUP63 — Homepage Fixed-Count Section Previews & Archive Guards"
     expect(canAccessPublicArchiveSection(siteOn, "notices")).toBe(false);
     expect(canAccessPublicArchiveSection(siteOn, "teachers")).toBe(false);
     expect(canAccessPublicArchiveSection(null, "students")).toBe(false);
+  });
+});
+
+describe("FOLLOWUP64 — Icon-Only Mobile Menu & Landing Animations (Reveal + Count-Up)", () => {
+  it("1. count-up formatting: Bengali digits at every intermediate step, exact final value, and numeric year parsing", () => {
+    expect(formatBanglaCountStep(0)).toBe("০");
+    expect(formatBanglaCountStep(12)).toBe("১২");
+    expect(formatBanglaCountStep(2010)).toBe("২০১০");
+
+    // Ease-out count-up: starts at 0, increases monotonically, lands on exact target
+    const target = 2010;
+    const atStart = computeCountUpValue(target, 0);
+    const atMid = computeCountUpValue(target, 0.5);
+    const atEnd = computeCountUpValue(target, 1);
+
+    expect(atStart).toBe(0);
+    expect(formatBanglaCountStep(atStart)).toBe("০");
+    expect(atMid).toBeGreaterThan(target / 2); // ease-out is past linear midpoint at t=0.5
+    expect(atMid).toBeLessThan(target);
+    expect(formatBanglaCountStep(atMid)).toMatch(/^[০-৯]+$/);
+    expect(atEnd).toBe(target);
+    expect(formatBanglaCountStep(atEnd)).toBe("২০১০");
+
+    // Numeric stat parser handles Bengali and ASCII digits and ignores non-numeric strings
+    expect(parseNumericStatValue("২০১০")).toBe(2010);
+    expect(parseNumericStatValue("1995")).toBe(1995);
+    expect(parseNumericStatValue("১৪২০ হিজরি")).toBeNull();
+    expect(parseNumericStatValue("")).toBeNull();
+  });
+
+  it("2. once-only reveal controller & capped stagger delay", () => {
+    const onReveal = vi.fn();
+    const ctrl = createOnceRevealController(onReveal);
+
+    expect(ctrl.isRevealed()).toBe(false);
+    expect(ctrl.trigger(false)).toBe(false);
+    expect(onReveal).not.toHaveBeenCalled();
+
+    // First intersection fires reveal
+    expect(ctrl.trigger(true)).toBe(true);
+    expect(ctrl.isRevealed()).toBe(true);
+    expect(onReveal).toHaveBeenCalledTimes(1);
+
+    // Subsequent scroll intersections never re-fire or re-hide
+    expect(ctrl.trigger(false)).toBe(false);
+    expect(ctrl.trigger(true)).toBe(false);
+    expect(onReveal).toHaveBeenCalledTimes(1);
+
+    // Stagger delay increases gently and caps cleanly
+    expect(computeStaggerDelayMs(0)).toBe(0);
+    expect(computeStaggerDelayMs(1)).toBe(70);
+    expect(computeStaggerDelayMs(3)).toBe(210);
+    expect(computeStaggerDelayMs(20)).toBe(420);
+  });
+
+  it("3. mobile menu button is icon-only with accessible aria-label and aria-expanded", () => {
+    const headerSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/public-website/PublicSiteHeader.tsx"),
+      "utf8",
+    );
+    expect(headerSrc).toContain('aria-label="মেনু"');
+    expect(headerSrc).toContain("aria-expanded={menuOpen}");
+    expect(headerSrc).not.toContain("<span>মেনু</span>");
   });
 });

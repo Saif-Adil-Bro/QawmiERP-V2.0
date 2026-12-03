@@ -3561,3 +3561,10 @@ body {
     -webkit-overflow-scrolling: touch;
   }
 }
+
+/* Public madrasa website smooth anchor scrolling (disabled under prefers-reduced-motion) */
+@media (prefers-reduced-motion: no-preference) {
+  html:has([data-public-site="true"]) {
+    scroll-behavior: smooth;
+  }
+}

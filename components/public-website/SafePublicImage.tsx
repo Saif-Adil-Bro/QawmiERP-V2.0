@@ -19,7 +19,7 @@ export function SafePublicGalleryCard({
   if (failed || !imageUrl) return null;
 
   return (
-    <figure className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs flex flex-col">
+    <figure className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs hover:-translate-y-0.5 hover:shadow-md transition duration-200 flex flex-col">
       <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
         <img
           src={imageUrl}

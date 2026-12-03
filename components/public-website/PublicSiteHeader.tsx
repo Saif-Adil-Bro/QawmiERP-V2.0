@@ -235,14 +235,13 @@ export function PublicSiteHeader({
             aria-expanded={menuOpen}
             aria-controls="public-mobile-nav"
             aria-label="মেনু"
-            className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer shrink-0"
+            className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer shrink-0 transition"
           >
             {menuOpen ? (
-              <X className="w-4 h-4" aria-hidden="true" />
+              <X className="w-5 h-5" aria-hidden="true" />
             ) : (
-              <Menu className="w-4 h-4" aria-hidden="true" />
+              <Menu className="w-5 h-5" aria-hidden="true" />
             )}
-            <span>মেনু</span>
           </button>
         </div>
       </div>

@@ -3,8 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Image as ImageIcon } from "lucide-react";
 import { canAccessPublicArchiveSection } from "@/lib/public-website";
+import { computeStaggerDelayMs } from "@/lib/public-website-motion";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
+import { PublicReveal } from "@/components/public-website/PublicReveal";
 import { SafePublicGalleryCard } from "@/components/public-website/SafePublicImage";
 
 export const dynamic = "force-dynamic";
@@ -45,7 +47,10 @@ export default async function PublicGalleryArchivePage({
   const baseHref = `/s/${encodeURIComponent(slug)}`;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+    <div
+      data-public-site="true"
+      className="min-h-screen bg-slate-50 text-slate-900 flex flex-col"
+    >
       <PublicSiteHeader
         slug={slug}
         madrasaId={madrasaId}
@@ -81,11 +86,15 @@ export default async function PublicGalleryArchivePage({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {gallery.map((item, idx) => (
-              <SafePublicGalleryCard
+              <PublicReveal
                 key={`${item.image_url}-${idx}`}
-                imageUrl={item.image_url}
-                caption={item.caption}
-              />
+                delayMs={computeStaggerDelayMs(idx)}
+              >
+                <SafePublicGalleryCard
+                  imageUrl={item.image_url}
+                  caption={item.caption}
+                />
+              </PublicReveal>
             ))}
           </div>
         )}

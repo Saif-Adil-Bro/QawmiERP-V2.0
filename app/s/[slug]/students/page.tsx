@@ -3,8 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, GraduationCap } from "lucide-react";
 import { canAccessPublicArchiveSection } from "@/lib/public-website";
+import { computeStaggerDelayMs } from "@/lib/public-website-motion";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
+import { PublicReveal } from "@/components/public-website/PublicReveal";
 import { SafePublicStudentAvatar } from "@/components/public-website/SafePublicImage";
 
 export const dynamic = "force-dynamic";
@@ -46,7 +48,10 @@ export default async function PublicStudentsArchivePage({
   const baseHref = `/s/${encodeURIComponent(slug)}`;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+    <div
+      data-public-site="true"
+      className="min-h-screen bg-slate-50 text-slate-900 flex flex-col"
+    >
       <PublicSiteHeader
         slug={slug}
         madrasaId={madrasaId}
@@ -82,26 +87,28 @@ export default async function PublicStudentsArchivePage({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {students.map((student, idx) => (
-              <div
+              <PublicReveal
                 key={`${student.name}-${student.class_name || ""}-${idx}`}
-                className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
+                delayMs={computeStaggerDelayMs(idx)}
               >
-                <SafePublicStudentAvatar
-                  imageUrl={student.photo_url}
-                  name={student.name}
-                  swatchClass={theme.swatchClass}
-                />
-                <div className="min-w-0">
-                  <h2 className="font-extrabold text-slate-900 text-sm truncate">
-                    {student.name}
-                  </h2>
-                  {student.class_name && (
-                    <p className="text-xs text-slate-500 truncate">
-                      {student.class_name}
-                    </p>
-                  )}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition duration-200 flex items-center gap-3.5">
+                  <SafePublicStudentAvatar
+                    imageUrl={student.photo_url}
+                    name={student.name}
+                    swatchClass={theme.swatchClass}
+                  />
+                  <div className="min-w-0">
+                    <h2 className="font-extrabold text-slate-900 text-sm truncate">
+                      {student.name}
+                    </h2>
+                    {student.class_name && (
+                      <p className="text-xs text-slate-500 truncate">
+                        {student.class_name}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
+              </PublicReveal>
             ))}
           </div>
         )}

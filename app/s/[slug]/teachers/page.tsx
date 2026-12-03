@@ -3,8 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Users } from "lucide-react";
 import { canAccessPublicArchiveSection } from "@/lib/public-website";
+import { computeStaggerDelayMs } from "@/lib/public-website-motion";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
+import { PublicReveal } from "@/components/public-website/PublicReveal";
 
 export const dynamic = "force-dynamic";
 
@@ -44,7 +46,10 @@ export default async function PublicTeachersArchivePage({
   const baseHref = `/s/${encodeURIComponent(slug)}`;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+    <div
+      data-public-site="true"
+      className="min-h-screen bg-slate-50 text-slate-900 flex flex-col"
+    >
       <PublicSiteHeader
         slug={slug}
         madrasaId={madrasaId}
@@ -79,27 +84,29 @@ export default async function PublicTeachersArchivePage({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {teachers.map((teacher) => (
-              <div
+            {teachers.map((teacher, idx) => (
+              <PublicReveal
                 key={teacher.id}
-                className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
+                delayMs={computeStaggerDelayMs(idx)}
               >
-                <div
-                  className={`w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-white shrink-0 ${theme.swatchClass}`}
-                >
-                  {teacher.name.charAt(0)}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition duration-200 flex items-center gap-3.5">
+                  <div
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-white shrink-0 ${theme.swatchClass}`}
+                  >
+                    {teacher.name.charAt(0)}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-extrabold text-slate-900 text-sm truncate">
+                      {teacher.name}
+                    </h2>
+                    {teacher.designation && (
+                      <p className="text-xs text-slate-500 truncate">
+                        {teacher.designation}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h2 className="font-extrabold text-slate-900 text-sm truncate">
-                    {teacher.name}
-                  </h2>
-                  {teacher.designation && (
-                    <p className="text-xs text-slate-500 truncate">
-                      {teacher.designation}
-                    </p>
-                  )}
-                </div>
-              </div>
+              </PublicReveal>
             ))}
           </div>
         )}
