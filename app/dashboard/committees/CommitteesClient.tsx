@@ -44,6 +44,7 @@ import {
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import SafeLogo from "@/components/print/SafeLogo";
 import ImageUploader from "@/components/ImageUploader";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 function getMemberInitials(name: string): string {
   const parts = String(name || "")
@@ -181,6 +182,46 @@ export default function CommitteesClient({
   const [mtgDecisionsText, setMtgDecisionsText] = useState("");
   const [mtgAttendees, setMtgAttendees] = useState<string[]>([]);
   const [savingMeeting, setSavingMeeting] = useState(false);
+
+  const isAddMemberDirty =
+    showMemberModal &&
+    Boolean(
+      memberName.trim() ||
+        memberPhone.trim() ||
+        memberPhotoUrl.trim() ||
+        memberRole !== "সদস্য",
+    );
+  const isEditMemberDirty = Boolean(
+    editingMember &&
+      (editMemberName !== editingMember.name ||
+        editMemberRole !== (editingMember.role || "সদস্য") ||
+        editMemberPhone !== (editingMember.phone || "") ||
+        editMemberPhotoUrl !== (editingMember.photo_url || "")),
+  );
+  const isMeetingDirty =
+    showMeetingModal &&
+    (editingMeeting
+      ? mtgDate !== editingMeeting.date ||
+        mtgTime !== (editingMeeting.time || "") ||
+        mtgTitle !== editingMeeting.title ||
+        mtgAgenda !== (editingMeeting.agenda || "") ||
+        mtgMinutes !== (editingMeeting.minutes || "") ||
+        mtgDecisionsText !== (editingMeeting.decisions || []).join("\n") ||
+        JSON.stringify(mtgAttendees) !==
+          JSON.stringify(editingMeeting.attendee_member_ids || [])
+      : Boolean(
+          mtgTitle.trim() ||
+            mtgAgenda.trim() ||
+            mtgMinutes.trim() ||
+            mtgDecisionsText.trim() ||
+            mtgTime.trim() ||
+            mtgAttendees.length > 0,
+        ));
+
+  useUnsavedChangesGuard(
+    isAddMemberDirty || isEditMemberDirty || isMeetingDirty,
+    "committees-modal",
+  );
 
   const committeeById = useMemo(
     () => new Map(committees.map((c) => [c.id, c])),

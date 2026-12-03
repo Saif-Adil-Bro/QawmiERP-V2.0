@@ -32,6 +32,7 @@ import { DEFAULT_FUNDS } from "@/lib/fund-utils";
 import { apiUrl } from "@/lib/api-url";
 import PendingApprovalBanner from "@/components/permissions/PendingApprovalBanner";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 interface CollectPaymentClientProps {
   students: any[];
@@ -98,6 +99,20 @@ export default function CollectPaymentClient({
     approvalRequestId?: string;
   } | null>(null);
   const { runWithStepUp, stepUpModal } = useStepUpAction();
+
+  const isDirty =
+    !successReceipt &&
+    !pendingApproval &&
+    Boolean(
+      totalAmount !== "" ||
+        discountAmount !== "" ||
+        fineAmount !== "" ||
+        transactionRef.trim() ||
+        discountReason.trim() ||
+        fineReason.trim() ||
+        notes.trim(),
+    );
+  useUnsavedChangesGuard(isDirty, "fee-collection");
 
   // Helper to determine initial fund for a fee
   const resolveInitialFundId = (fee: any) => {

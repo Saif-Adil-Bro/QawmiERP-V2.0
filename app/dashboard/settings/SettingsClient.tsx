@@ -10,6 +10,7 @@ import {
 } from "@/app/actions/tenant";
 import { uploadImageAuto } from "@/lib/uploadHelper";
 import { resolveMadrasaPrefix } from "@/lib/madrasa-prefix";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { 
   Building2, MapPin, Phone, Mail, Upload, Loader2, CheckCircle, 
   AlertTriangle, Globe, FileImage, PenTool, Hash, Calendar, 
@@ -56,9 +57,12 @@ export default function SettingsClient({
 }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [showApiGuide, setShowApiGuide] = useState(false);
+
+  useUnsavedChangesGuard(isDirty, "madrasa-settings");
 
   // Form Fields
   const [name, setName] = useState(madrasa.name || "");
@@ -414,6 +418,7 @@ export default function SettingsClient({
       if (response?.error) {
         setError(response.error);
       } else if (response?.success) {
+        setIsDirty(false);
         setMessage(response.message || "মাদরাসার তথ্য ও স্বাক্ষর সফলভাবে আপডেট করা হয়েছে।");
         setSelectedLogoFile(null);
         setSelectedSigFile(null);
@@ -700,7 +705,12 @@ export default function SettingsClient({
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-7">
+            <form
+              onSubmit={handleSubmit}
+              onChange={() => setIsDirty(true)}
+              onInput={() => setIsDirty(true)}
+              className="space-y-7"
+            >
               
               {/* Section 1: Basic Information */}
               <div className="space-y-4">

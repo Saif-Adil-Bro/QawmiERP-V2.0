@@ -22,6 +22,7 @@ import { X, UserPlus, Save, CheckCircle2, AlertCircle, Building2, Briefcase, Pho
 import ImageUploader from "@/components/ImageUploader";
 import PendingApprovalBanner from "@/components/permissions/PendingApprovalBanner";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 interface StaffFormModalProps {
   salaryEditable?:boolean;
@@ -46,9 +47,12 @@ export default function StaffFormModal({
 
   const [activeTab, setActiveTab] = useState<"personal" | "contact" | "employment" | "academic" | "salary" | "account">("personal");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [pendingApproval, setPendingApproval] = useState<{ message?: string; requestId?: string } | null>(null);
   const { runWithStepUp, stepUpModal } = useStepUpAction();
+
+  useUnsavedChangesGuard(isDirty, "staff-form");
 
   // Personal Info Form State
   const [firstName, setFirstName] = useState(staff?.personal.first_name || "");
@@ -244,6 +248,7 @@ export default function StaffFormModal({
         } else if (updateRes.error) {
           setErrorMessage(updateRes.error);
         } else {
+          setIsDirty(false);
           onSuccess(staff.id);
         }
       } else {
@@ -338,6 +343,7 @@ export default function StaffFormModal({
         } else if (createRes.error) {
           setErrorMessage(createRes.error);
         } else {
+          setIsDirty(false);
           onSuccess(createRes.staffId);
         }
       }
@@ -435,7 +441,12 @@ export default function StaffFormModal({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+        <form
+          onSubmit={handleSubmit}
+          onChange={() => setIsDirty(true)}
+          onInput={() => setIsDirty(true)}
+          className="flex-1 overflow-y-auto p-6 space-y-6"
+        >
           {errorMessage && (
             <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />

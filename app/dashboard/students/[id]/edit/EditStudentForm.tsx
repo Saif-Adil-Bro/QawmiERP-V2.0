@@ -5,6 +5,7 @@ import { updateStudent, getNextClassRoll, checkRollAvailability } from "@/app/ac
 import { useRouter } from "next/navigation";
 import { getStudentIdNumber, convertToBanglaNumber } from "@/lib/student-utils";
 import ImageUploader from "@/components/ImageUploader";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { 
   User, 
   Home, 
@@ -45,6 +46,7 @@ export default function EditStudentForm({
     updateStudent,
     initialState
   );
+  const [isDirty, setIsDirty] = useState(false);
 
   const madrasaPrefix = (
     madrasaInfo?.prefix ||
@@ -113,8 +115,11 @@ export default function EditStudentForm({
   );
   const [feeDiscountReason, setFeeDiscountReason] = useState<string>(student.fee_discount_reason || "");
 
+  useUnsavedChangesGuard(isDirty && !state?.success, "student-edit");
+
   useEffect(() => {
     if (state?.success) {
+      setIsDirty(false);
       router.push("/dashboard/students");
       router.refresh();
     }
@@ -243,7 +248,12 @@ export default function EditStudentForm({
         </div>
       </div>
 
-      <form action={formAction} className="p-6 md:p-8 space-y-8">
+      <form
+        action={formAction}
+        onChange={() => setIsDirty(true)}
+        onInput={() => setIsDirty(true)}
+        className="p-6 md:p-8 space-y-8"
+      >
         <input type="hidden" name="id" value={student.id} />
 
         {state?.error && (

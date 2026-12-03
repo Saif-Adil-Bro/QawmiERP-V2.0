@@ -13,6 +13,7 @@ import Link from "next/link";
 import ExpenseVoucher, { ExpenseItem, MadrasaInfo } from "@/components/accounting/ExpenseVoucher";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
 import { apiUrl } from "@/lib/api-url";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 const initialState: ExpenseActionState = {};
 
@@ -47,6 +48,16 @@ export default function AddExpenseForm() {
   const [people,setPeople]=useState<{students:Choice[];staff:Choice[]}>({students:[],staff:[]});
   const [catalogError,setCatalogError]=useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>("");
+
+  const isDirty = Boolean(
+    selectedFundId ||
+      selectedCategory ||
+      simpleAmount.trim() ||
+      simpleDescription.trim() ||
+      itemRows.some((r) => r.name.trim() || r.amount.trim()) ||
+      negativeBalanceReason.trim(),
+  );
+  useUnsavedChangesGuard(isDirty, "accounting-expense-new");
 
   useEffect(()=>{Promise.all([getExpenseHeads(),getVoucherChoices()]).then(([h,p])=>{setHeads(h.filter(x=>x.active));setPeople(p);}).catch(()=>setCatalogError('ব্যয়ের খাত বা ব্যক্তি তালিকা পড়া যায়নি।'));},[]);
   const head=heads.find(h=>h.id===selectedCategory);

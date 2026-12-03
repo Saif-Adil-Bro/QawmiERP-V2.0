@@ -42,6 +42,7 @@ import DonationReceipt from "@/components/zakat/DonationReceipt";
 import FundManagerModal from "@/components/zakat/FundManagerModal";
 import DonorManagerModal from "@/components/zakat/DonorManagerModal";
 import Link from "next/link";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 interface CollectionClientProps {
   initialDonations: DonationItem[];
@@ -97,6 +98,17 @@ export default function CollectionClient({
   const [loading, setLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+
+  const isDirty = Boolean(
+    amount.trim() ||
+      notes.trim() ||
+      receiptNo.trim() ||
+      newDonorName.trim() ||
+      newDonorPhone.trim() ||
+      newDonorAddress.trim() ||
+      newDonorPledge.trim(),
+  );
+  useUnsavedChangesGuard(isDirty, "zakat-donation");
 
   // Search and Filter states for table
   const [search, setSearch] = useState("");

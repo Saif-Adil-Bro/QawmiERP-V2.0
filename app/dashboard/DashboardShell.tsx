@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Menu,
   X,
@@ -22,6 +22,7 @@ import {
   GraduationCap,
   LayoutGrid,
   ArrowLeft,
+  AlertTriangle,
 } from "lucide-react";
 import DashboardNav from "./DashboardNav";
 import { clearOfflineAuthSession } from "@/lib/offline-auth";
@@ -39,7 +40,11 @@ import { ThemeSwitcher } from "@/components/common/ThemeSwitcher";
 import { ModeProvider, useAppMode, AppMode } from "@/components/mode/ModeContext";
 import { ModeToggleSwitch } from "@/components/mode/ModeToggleSwitch";
 import { HeaderMoreMenuDropdown } from "@/components/common/HeaderMoreMenuDropdown";
-import { installGlobalSaveGuardListeners } from "@/lib/save-guard";
+import {
+  installGlobalSaveGuardListeners,
+  hasUnsavedChangeGuards,
+  releaseAllUnsavedChangeGuards,
+} from "@/lib/save-guard";
 
 const UniversalCommandPalette = dynamic(
   () => import("@/components/common/UniversalCommandPalette").then((m) => m.UniversalCommandPalette),
@@ -268,7 +273,10 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [mobileActionSheetOpen, setMobileActionSheetOpen] = useState(false);
   const [executiveSummaryOpen, setExecutiveSummaryOpen] = useState(false);
+  const [pendingNavHref, setPendingNavHref] = useState<string | null>(null);
+  const stayButtonRef = useRef<HTMLButtonElement | null>(null);
   const pathname = usePathname();
+  const router = useRouter();
 
   const handleLogout = async () => {
     try {
@@ -284,6 +292,71 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     return installGlobalSaveGuardListeners();
   }, []);
+
+  // Central in-app navigation guard for unsaved form changes (FOLLOWUP54).
+  // Attached on `document` in capture phase so window-level specialized handlers
+  // (e.g. subject assignment pages) run first and never double-prompt.
+  useEffect(() => {
+    const handleInternalLinkClick = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (!hasUnsavedChangeGuards()) return;
+
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+
+      const rawHref = (anchor.getAttribute("href") || "").trim();
+      if (
+        !rawHref ||
+        rawHref.startsWith("#") ||
+        rawHref.startsWith("javascript:") ||
+        rawHref.startsWith("mailto:") ||
+        rawHref.startsWith("tel:")
+      ) {
+        return;
+      }
+      if (anchor.hasAttribute("download")) return;
+      if (anchor.target && anchor.target !== "_self") return;
+
+      try {
+        const resolved = new URL(anchor.href, window.location.href);
+        if (resolved.origin !== window.location.origin) return;
+        if (
+          resolved.pathname === window.location.pathname &&
+          resolved.search === window.location.search
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setPendingNavHref(`${resolved.pathname}${resolved.search}${resolved.hash}`);
+      } catch {
+        // Ignore malformed URLs
+      }
+    };
+
+    document.addEventListener("click", handleInternalLinkClick, { capture: true });
+    return () => {
+      document.removeEventListener("click", handleInternalLinkClick, { capture: true });
+    };
+  }, []);
+
+  // Default focus on "থাকুন" (Stay) when the unsaved-changes modal opens
+  useEffect(() => {
+    if (pendingNavHref) {
+      stayButtonRef.current?.focus();
+    }
+  }, [pendingNavHref]);
+
+  const handleConfirmLeavePage = () => {
+    const targetHref = pendingNavHref;
+    setPendingNavHref(null);
+    releaseAllUnsavedChangeGuards();
+    if (targetHref) {
+      router.push(targetHref);
+    }
+  };
 
   // Global Keyboard listener for Ctrl+K / Cmd+K
   useEffect(() => {
@@ -324,10 +397,57 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
   // Automatically close mobile sidebar on route change
   useEffect(() => {
     setSidebarOpen(false);
+    setPendingNavHref(null);
   }, [pathname]);
 
   return (
     <>
+      {/* Unsaved-changes in-app navigation confirm modal */}
+      {pendingNavHref && (
+        <div
+          className="fixed inset-0 z-[100] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-nav-modal-title"
+        >
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 dark:border-slate-700">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="unsaved-nav-modal-title"
+                  className="text-base font-bold text-slate-900 dark:text-white"
+                >
+                  অসংরক্ষিত পরিবর্তন
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  অসংরক্ষিত পরিবর্তন রয়েছে — সেভ না করে পেজ ছাড়লে লেখা হারিয়ে যাবে।
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                ref={stayButtonRef}
+                type="button"
+                onClick={() => setPendingNavHref(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white text-sm font-bold cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                থাকুন
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmLeavePage}
+                className="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300 text-sm font-bold cursor-pointer"
+              >
+                পেজ ছাড়ুন
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Universal Modals */}
       <UniversalCommandPalette
         isOpen={commandPaletteOpen}

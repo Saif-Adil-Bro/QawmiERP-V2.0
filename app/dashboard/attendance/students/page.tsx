@@ -13,6 +13,7 @@ import {
   buildAttendanceSavePayload,
   computeSavedAttendanceSummary,
 } from "@/lib/student-attendance-view";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 export default function AttendancePage() {
   const [date, setDate] = useState<string>(toDhakaDateString());
@@ -24,6 +25,12 @@ export default function AttendancePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [message, setMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
   const [holidayInfo, setHolidayInfo] = useState<{ isHoliday: boolean; isWeekend: boolean; holiday: any; dayName?: string } | null>(null);
+
+  const isDirty = useMemo(
+    () => students.some((s) => (s.status ?? null) !== (s.savedStatus ?? null)),
+    [students],
+  );
+  useUnsavedChangesGuard(isDirty, "student-attendance");
 
   useEffect(() => {
     async function checkDateHoliday() {

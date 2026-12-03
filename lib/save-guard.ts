@@ -19,6 +19,30 @@ export function hasActiveSaveGuards(): boolean {
   return Boolean(set && set.size > 0);
 }
 
+export function hasUnsavedChangeGuards(): boolean {
+  const set = getTokenSet();
+  if (!set || set.size === 0) return false;
+  for (const token of set) {
+    if (token.startsWith("unsaved:")) return true;
+  }
+  return false;
+}
+
+export function releaseAllUnsavedChangeGuards(): void {
+  const set = getTokenSet();
+  if (!set || set.size === 0) return;
+  let changed = false;
+  for (const token of Array.from(set)) {
+    if (token.startsWith("unsaved:")) {
+      set.delete(token);
+      changed = true;
+    }
+  }
+  if (changed) {
+    syncWindowOnBeforeUnload();
+  }
+}
+
 let listenerAttached = false;
 
 function beforeUnloadHandler(event: BeforeUnloadEvent): string | undefined {

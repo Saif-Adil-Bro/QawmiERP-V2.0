@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import ImageUploader from "@/components/ImageUploader";
 import BulkStudentImportClient from "@/components/students/BulkStudentImportClient";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import {
   ArrowLeft,
   User,
@@ -42,6 +43,7 @@ function NewStudentContent() {
   const initialTab = searchParams?.get("tab") === "bulk" ? "bulk" : "single";
   const [activeTab, setActiveTab] = useState<"single" | "bulk">(initialTab);
   const [classes, setClasses] = useState<any[]>([]);
+  const [isDirty, setIsDirty] = useState(false);
 
   // Class & Roll Auto-increment & Duplicate check states
   const [selectedClassId, setSelectedClassId] = useState<string>("");
@@ -64,12 +66,15 @@ function NewStudentContent() {
   const [feeDiscount, setFeeDiscount] = useState<number | "">("");
   const [feeDiscountReason, setFeeDiscountReason] = useState<string>("");
 
+  useUnsavedChangesGuard(isDirty && !state?.success, "student-new");
+
   useEffect(() => {
     getClasses().then((data) => setClasses(data || []));
   }, []);
 
   useEffect(() => {
     if (state?.success) {
+      setIsDirty(false);
       router.push("/dashboard/students");
     }
   }, [state, router]);
@@ -246,7 +251,12 @@ function NewStudentContent() {
         <BulkStudentImportClient classes={classes} />
       ) : (
         <div className="bg-white rounded-3xl shadow-sm border border-slate-200/90 overflow-hidden">
-          <form action={formAction} className="p-6 sm:p-8 space-y-8">
+          <form
+            action={formAction}
+            onChange={() => setIsDirty(true)}
+            onInput={() => setIsDirty(true)}
+            className="p-6 sm:p-8 space-y-8"
+          >
           {state?.error && (
             <div className="p-4 bg-red-50 text-red-700 border border-red-200 rounded-2xl text-sm flex items-start gap-2.5">
               <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />

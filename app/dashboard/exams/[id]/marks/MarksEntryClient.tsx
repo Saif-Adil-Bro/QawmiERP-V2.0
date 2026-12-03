@@ -14,6 +14,7 @@ import {
   sanitizeSubParts,
   validateAndSumSubPartMarks,
 } from "@/lib/exam-subparts";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 interface MarksEntryClientProps {
   examId: string;
@@ -45,9 +46,12 @@ export default function MarksEntryClient({
   const [loadRequest, setLoadRequest] = useState(0);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
   const [subjects, setSubjects] = useState<{ id: string, name: string }[]>([]);
   const [examSubjectsDetails, setExamSubjectsDetails] = useState<any[]>([]);
+
+  useUnsavedChangesGuard(isDirty && !isLocked, "exam-marks");
 
   // Filtering & Sorting states
   const [searchQuery, setSearchQuery] = useState("");
@@ -63,6 +67,7 @@ export default function MarksEntryClient({
     let active = true;
     setLoadRequest(0);
     setSaved([]);
+    setIsDirty(false);
     if (classId) {
       // Fetch both standard class subjects and exam-specific setup
       Promise.all([
@@ -81,12 +86,14 @@ export default function MarksEntryClient({
         setSubjects(finalSubjects);
         setSubjectName("");
         setStudents([]);
+        setIsDirty(false);
       });
     } else {
       setSubjects([]);
       setExamSubjectsDetails([]);
       setSubjectName("");
       setStudents([]);
+      setIsDirty(false);
     }
     return () => { active = false; };
   }, [classId, examId]);
@@ -110,6 +117,7 @@ export default function MarksEntryClient({
       }));
       setSaved(rows);
       setStudents(configured != null ? rows.map(s => ({ ...s, total_marks: configured })) : rows);
+      setIsDirty(false);
     }).catch(() => { if (active) setMessage({type: "error", text: "নম্বর পড়া যায়নি। আবার চেষ্টা করুন।"}); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -117,11 +125,13 @@ export default function MarksEntryClient({
 
   const handleMarksChange = (studentId: string, field: 'marks_obtained' | 'total_marks', value: string) => {
     if (isLocked) return;
+    setIsDirty(true);
     setStudents(prev => prev.map(s => s.id === studentId ? { ...s, [field]: value } : s));
   };
 
   const handleSubPartChange = (studentId: string, partKey: string, value: string) => {
     if (isLocked) return;
+    setIsDirty(true);
     setStudents(prev => prev.map(s => {
       if (s.id !== studentId) return s;
       const nextSubMarks = { ...(s.sub_part_marks || {}), [partKey]: value };
@@ -200,6 +210,8 @@ export default function MarksEntryClient({
         if ("code" in result) observeFailure(result.code);
         setMessage({ type: 'error', text: result.error });
       } else {
+        setIsDirty(false);
+        setSaved(students);
         setMessage({ type: 'success', text: 'নম্বর সফলভাবে সেভ করা হয়েছে!' });
         setTimeout(() => setMessage(null), 3000);
       }

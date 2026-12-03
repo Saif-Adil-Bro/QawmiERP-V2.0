@@ -3,15 +3,20 @@
 import { useActionState, useEffect, useState } from "react";
 import { createHifzLog } from "@/app/actions/hifz";
 import { format } from "date-fns";
+import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 
 const initialState: { error?: string; success?: boolean } = {};
 
 export default function AddLogForm({ studentId }: { studentId: string }) {
   const [state, formAction, isPending] = useActionState(createHifzLog, initialState);
   const [isPaused, setIsPaused] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+
+  useUnsavedChangesGuard(isDirty && !state?.success, "hifz-log");
 
   useEffect(() => {
     if (state?.success) {
+      setIsDirty(false);
       const form = document.getElementById("add-log-form") as HTMLFormElement;
       if (form) form.reset();
       setIsPaused(false);
@@ -22,7 +27,13 @@ export default function AddLogForm({ studentId }: { studentId: string }) {
   }, [state]);
 
   return (
-    <form id="add-log-form" action={formAction} className="space-y-4 text-xs sm:text-sm">
+    <form
+      id="add-log-form"
+      action={formAction}
+      onChange={() => setIsDirty(true)}
+      onInput={() => setIsDirty(true)}
+      className="space-y-4 text-xs sm:text-sm"
+    >
       <input type="hidden" name="student_id" value={studentId} />
 
       {state?.error && (
