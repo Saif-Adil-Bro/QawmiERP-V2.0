@@ -14,8 +14,16 @@ import {
   Image as ImageIcon,
   ArrowRight,
 } from "lucide-react";
-import { MAX_NAV_CUSTOM_PAGES, makePublicExcerpt } from "@/lib/public-website";
+import {
+  PUBLIC_HOME_GALLERY_LIMIT,
+  PUBLIC_HOME_NOTICES_LIMIT,
+  PUBLIC_HOME_STUDENTS_LIMIT,
+  PUBLIC_HOME_TEACHERS_LIMIT,
+  makePublicExcerpt,
+  slicePublicSectionPreview,
+} from "@/lib/public-website";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
+import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 import {
   SafePublicGalleryCard,
   SafePublicStudentAvatar,
@@ -87,95 +95,29 @@ export default async function PublicMadrasaWebsitePage({
     studentCountLabel,
     students,
   } = site;
-  const navPages = pages.slice(0, MAX_NAV_CUSTOM_PAGES);
+  const baseHref = `/s/${encodeURIComponent(slug)}`;
   const admissionHref = `/admission?madrasa=${encodeURIComponent(madrasaId)}`;
   const donateHref = `/donate?madrasa=${encodeURIComponent(madrasaId)}`;
 
+  const noticesPreview = slicePublicSectionPreview(notices, PUBLIC_HOME_NOTICES_LIMIT);
+  const teachersPreview = slicePublicSectionPreview(teachers, PUBLIC_HOME_TEACHERS_LIMIT);
+  const studentsPreview = slicePublicSectionPreview(students, PUBLIC_HOME_STUDENTS_LIMIT);
+  const galleryPreview = slicePublicSectionPreview(gallery, PUBLIC_HOME_GALLERY_LIMIT);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Sticky Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200/80">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <a href="#home" className="flex items-center gap-3 min-w-0">
-            {config.logo_url ? (
-              <img
-                src={config.logo_url}
-                alt={madrasaName}
-                className="w-10 h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
-              />
-            ) : (
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-white shrink-0 ${theme.swatchClass}`}
-              >
-                {madrasaName.charAt(0)}
-              </div>
-            )}
-            <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate">
-              {madrasaName}
-            </span>
-          </a>
-
-          <nav className="hidden md:flex items-center gap-4 text-xs font-bold text-slate-600">
-            <a href="#home" className="hover:text-slate-950 transition">
-              হোম
-            </a>
-            <a href="#about" className="hover:text-slate-950 transition">
-              পরিচিতি
-            </a>
-            <Link
-              href={`/s/${encodeURIComponent(slug)}/ifta`}
-              className="hover:text-slate-950 transition"
-            >
-              দারুল ইফতা
-            </Link>
-            {config.show_departments && (
-              <a href="#departments" className="hover:text-slate-950 transition">
-                বিভাগসমূহ
-              </a>
-            )}
-            {config.show_notices && (
-              <a href="#notices" className="hover:text-slate-950 transition">
-                নোটিশ
-              </a>
-            )}
-            {config.show_teachers && (
-              <a href="#teachers" className="hover:text-slate-950 transition">
-                শিক্ষকবৃন্দ
-              </a>
-            )}
-            {config.show_student_list && (
-              <a href="#students" className="hover:text-slate-950 transition">
-                শিক্ষার্থী
-              </a>
-            )}
-            {gallery.length > 0 && (
-              <a href="#gallery" className="hover:text-slate-950 transition">
-                গ্যালারি
-              </a>
-            )}
-            {navPages.map((p) => (
-              <Link
-                key={p.slug}
-                href={`/s/${encodeURIComponent(slug)}/p/${encodeURIComponent(p.slug)}`}
-                className="hover:text-slate-950 transition"
-              >
-                {p.title}
-              </Link>
-            ))}
-            <a href="#contact" className="hover:text-slate-950 transition">
-              যোগাযোগ
-            </a>
-          </nav>
-
-          <Link
-            href={admissionHref}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition shrink-0 ${theme.primaryBtnClass}`}
-          >
-            <GraduationCap className="w-4 h-4" />
-            <span>অনলাইন ভর্তি</span>
-          </Link>
-        </div>
-      </header>
+      <PublicSiteHeader
+        slug={slug}
+        madrasaId={madrasaId}
+        madrasaName={madrasaName}
+        logoUrl={config.logo_url}
+        theme={theme}
+        config={config}
+        hasGallery={gallery.length > 0}
+        navPages={pages}
+        isHome
+        activeKey="home"
+      />
 
       {/* Hero Section */}
       <section
@@ -324,43 +266,56 @@ export default async function PublicMadrasaWebsitePage({
                 বর্তমানে কোনো প্রকাশিত নোটিশ নেই।
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {notices.map((notice) => {
-                  const excerpt = makePublicExcerpt(notice.content, 140);
-                  return (
-                    <Link
-                      key={notice.id}
-                      href={`/s/${encodeURIComponent(slug)}/notice/${encodeURIComponent(notice.id)}`}
-                      className="group block bg-white rounded-2xl border border-slate-200 hover:border-slate-300 hover:shadow-md transition p-5 shadow-xs space-y-2.5 focus:outline-none focus:ring-2 focus:ring-slate-400"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <h3 className="font-extrabold text-slate-900 text-base leading-snug group-hover:underline break-words">
-                          {notice.title}
-                        </h3>
-                        {notice.published_at && (
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${theme.accentBadgeClass}`}
-                          >
-                            <Calendar className="w-3 h-3" />
-                            {formatNoticeDate(notice.published_at)}
-                          </span>
-                        )}
-                      </div>
-                      {excerpt && (
-                        <p className="text-sm text-slate-600 leading-relaxed break-words">
-                          {excerpt}
-                        </p>
-                      )}
-                      <div
-                        className={`inline-flex items-center gap-1 text-xs font-bold pt-1 ${theme.accentTextClass}`}
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {noticesPreview.items.map((notice) => {
+                    const excerpt = makePublicExcerpt(notice.content, 140);
+                    return (
+                      <Link
+                        key={notice.id}
+                        href={`${baseHref}/notice/${encodeURIComponent(notice.id)}`}
+                        className="group block bg-white rounded-2xl border border-slate-200 hover:border-slate-300 hover:shadow-md transition p-5 shadow-xs space-y-2.5 focus:outline-none focus:ring-2 focus:ring-slate-400"
                       >
-                        <span>বিস্তারিত পড়ুন</span>
-                        <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-                      </div>
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <h3 className="font-extrabold text-slate-900 text-base leading-snug group-hover:underline break-words">
+                            {notice.title}
+                          </h3>
+                          {notice.published_at && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${theme.accentBadgeClass}`}
+                            >
+                              <Calendar className="w-3 h-3" />
+                              {formatNoticeDate(notice.published_at)}
+                            </span>
+                          )}
+                        </div>
+                        {excerpt && (
+                          <p className="text-sm text-slate-600 leading-relaxed break-words">
+                            {excerpt}
+                          </p>
+                        )}
+                        <div
+                          className={`inline-flex items-center gap-1 text-xs font-bold pt-1 ${theme.accentTextClass}`}
+                        >
+                          <span>বিস্তারিত পড়ুন</span>
+                          <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+                {noticesPreview.hasMore && (
+                  <div className="pt-2 flex justify-center">
+                    <Link
+                      href={`${baseHref}/notices`}
+                      className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-bold shadow-xs transition ${theme.accentTextClass}`}
+                    >
+                      <span>সব নোটিশ দেখুন</span>
+                      <ArrowRight className="w-4 h-4" />
                     </Link>
-                  );
-                })}
-              </div>
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -379,30 +334,43 @@ export default async function PublicMadrasaWebsitePage({
                 শিক্ষকবৃন্দের তালিকা শীঘ্রই হালনাগাদ করা হবে।
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {teachers.map((teacher) => (
-                  <div
-                    key={teacher.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
-                  >
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {teachersPreview.items.map((teacher) => (
                     <div
-                      className={`w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-white shrink-0 ${theme.swatchClass}`}
+                      key={teacher.id}
+                      className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
                     >
-                      {teacher.name.charAt(0)}
+                      <div
+                        className={`w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-white shrink-0 ${theme.swatchClass}`}
+                      >
+                        {teacher.name.charAt(0)}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-extrabold text-slate-900 text-sm truncate">
+                          {teacher.name}
+                        </h3>
+                        {teacher.designation && (
+                          <p className="text-xs text-slate-500 truncate">
+                            {teacher.designation}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <h3 className="font-extrabold text-slate-900 text-sm truncate">
-                        {teacher.name}
-                      </h3>
-                      {teacher.designation && (
-                        <p className="text-xs text-slate-500 truncate">
-                          {teacher.designation}
-                        </p>
-                      )}
-                    </div>
+                  ))}
+                </div>
+                {teachersPreview.hasMore && (
+                  <div className="pt-2 flex justify-center">
+                    <Link
+                      href={`${baseHref}/teachers`}
+                      className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-bold shadow-xs transition ${theme.accentTextClass}`}
+                    >
+                      <span>সব শিক্ষক দেখুন</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </Link>
                   </div>
-                ))}
-              </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -421,30 +389,43 @@ export default async function PublicMadrasaWebsitePage({
                 শিক্ষার্থীদের তালিকা শীঘ্রই হালনাগাদ করা হবে।
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {students.map((student, idx) => (
-                  <div
-                    key={`${student.name}-${student.class_name || ""}-${idx}`}
-                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
-                  >
-                    <SafePublicStudentAvatar
-                      imageUrl={student.photo_url}
-                      name={student.name}
-                      swatchClass={theme.swatchClass}
-                    />
-                    <div className="min-w-0">
-                      <h3 className="font-extrabold text-slate-900 text-sm truncate">
-                        {student.name}
-                      </h3>
-                      {student.class_name && (
-                        <p className="text-xs text-slate-500 truncate">
-                          {student.class_name}
-                        </p>
-                      )}
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {studentsPreview.items.map((student, idx) => (
+                    <div
+                      key={`${student.name}-${student.class_name || ""}-${idx}`}
+                      className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
+                    >
+                      <SafePublicStudentAvatar
+                        imageUrl={student.photo_url}
+                        name={student.name}
+                        swatchClass={theme.swatchClass}
+                      />
+                      <div className="min-w-0">
+                        <h3 className="font-extrabold text-slate-900 text-sm truncate">
+                          {student.name}
+                        </h3>
+                        {student.class_name && (
+                          <p className="text-xs text-slate-500 truncate">
+                            {student.class_name}
+                          </p>
+                        )}
+                      </div>
                     </div>
+                  ))}
+                </div>
+                {studentsPreview.hasMore && (
+                  <div className="pt-2 flex justify-center">
+                    <Link
+                      href={`${baseHref}/students`}
+                      className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-bold shadow-xs transition ${theme.accentTextClass}`}
+                    >
+                      <span>সব শিক্ষার্থী দেখুন</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </Link>
                   </div>
-                ))}
-              </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -459,7 +440,7 @@ export default async function PublicMadrasaWebsitePage({
               </h2>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {gallery.map((item, idx) => (
+              {galleryPreview.items.map((item, idx) => (
                 <SafePublicGalleryCard
                   key={`${item.image_url}-${idx}`}
                   imageUrl={item.image_url}
@@ -467,6 +448,17 @@ export default async function PublicMadrasaWebsitePage({
                 />
               ))}
             </div>
+            {galleryPreview.hasMore && (
+              <div className="pt-2 flex justify-center">
+                <Link
+                  href={`${baseHref}/gallery`}
+                  className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-bold shadow-xs transition ${theme.accentTextClass}`}
+                >
+                  <span>সব ছবি দেখুন</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
+            )}
           </section>
         )}
 

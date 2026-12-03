@@ -513,3 +513,40 @@ export async function resolvePublicNoticeById(
 
   return { site, notice: projected };
 }
+
+/**
+ * Resolves the full published notices archive at `/s/[slug]/notices`.
+ * Enforces the exact same publication & tenant rules as the home-page list:
+ * - Site must be enabled and slug valid
+ * - `show_notices` toggle must be ON
+ * - Strict tenant match + `target_audience === "All"`
+ * Returns `null` when hidden or unknown (caller renders neutral 404).
+ */
+export async function resolvePublicNoticesArchiveBySlug(
+  rawSiteSlug: string,
+  dbClient?: any
+): Promise<{ site: ResolvedPublicWebsite; notices: PublicNoticeItem[] } | null> {
+  const db = dbClient || (await createAdminClient());
+  const site = await resolvePublicWebsiteBySlug(rawSiteSlug, db);
+  if (!site || !site.config.show_notices) return null;
+
+  const { data, error } = await db
+    .from("notices")
+    .select("id, madrasa_id, title, content, target_audience, created_at")
+    .eq("madrasa_id", site.madrasaId)
+    .eq("target_audience", "All")
+    .order("created_at", { ascending: false })
+    .limit(200);
+
+  if (error || !Array.isArray(data)) {
+    return { site, notices: site.notices };
+  }
+
+  const notices = data
+    .map((row: any) =>
+      projectSinglePublicNotice(row, site.madrasaId, site.config.show_notices)
+    )
+    .filter((n): n is PublicNoticeItem => n !== null);
+
+  return { site, notices };
+}

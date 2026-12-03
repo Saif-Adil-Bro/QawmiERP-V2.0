@@ -759,3 +759,61 @@ export function projectSinglePublicNotice(
     published_at: String(rawNotice.created_at || rawNotice.published_at || ""),
   };
 }
+
+/**
+ * Homepage section preview limits (FOLLOWUP63).
+ * Sections with more items than their limit show a "More" archive button.
+ */
+export const PUBLIC_HOME_NOTICES_LIMIT = 4;
+export const PUBLIC_HOME_GALLERY_LIMIT = 8;
+export const PUBLIC_HOME_TEACHERS_LIMIT = 8;
+export const PUBLIC_HOME_STUDENTS_LIMIT = 12;
+
+export interface PublicSectionPreview<T> {
+  items: T[];
+  total: number;
+  hasMore: boolean;
+}
+
+/**
+ * Pure helper that slices a public section list to its homepage preview limit
+ * and reports whether an archive "More" link should be rendered.
+ */
+export function slicePublicSectionPreview<T>(
+  list: readonly T[] | null | undefined,
+  limit: number
+): PublicSectionPreview<T> {
+  const arr = Array.isArray(list) ? list : [];
+  const safeLimit = Math.max(0, Math.floor(limit));
+  return {
+    items: arr.slice(0, safeLimit),
+    total: arr.length,
+    hasMore: arr.length > safeLimit,
+  };
+}
+
+export type PublicArchiveSectionKey = "notices" | "gallery" | "teachers" | "students";
+
+/**
+ * Pure guard for public archive routes (`/notices`, `/gallery`, `/teachers`, `/students`).
+ * Ensures hidden/disabled sections (especially `students` when `show_student_list` is OFF)
+ * return false so the route renders a neutral 404.
+ */
+export function canAccessPublicArchiveSection(
+  site: ResolvedPublicWebsite | null | undefined,
+  section: PublicArchiveSectionKey
+): boolean {
+  if (!site) return false;
+  switch (section) {
+    case "notices":
+      return Boolean(site.config.show_notices);
+    case "teachers":
+      return Boolean(site.config.show_teachers);
+    case "students":
+      return Boolean(site.config.show_student_list);
+    case "gallery":
+      return true;
+    default:
+      return false;
+  }
+}

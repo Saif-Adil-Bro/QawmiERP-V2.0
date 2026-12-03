@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  PUBLIC_HOME_GALLERY_LIMIT,
+  PUBLIC_HOME_NOTICES_LIMIT,
+  PUBLIC_HOME_STUDENTS_LIMIT,
+  PUBLIC_HOME_TEACHERS_LIMIT,
+  canAccessPublicArchiveSection,
   defaultPublicWebsiteConfig,
   deriveCustomPageSlug,
   formatPublicStudentCount,
@@ -9,6 +14,7 @@ import {
   projectPublicWebsiteData,
   projectSinglePublicNotice,
   resolveWebsiteTheme,
+  slicePublicSectionPreview,
   suggestWebsiteSlug,
   validateAndNormalizeCustomPages,
   validateGalleryImageUrl,
@@ -809,5 +815,81 @@ describe("FOLLOWUP62 — Public Website Opt-In Student Count & Student List", ()
     expect(serialized).not.toContain("2500");
     expect(serialized).not.toContain("roll_number");
     expect(serialized).not.toContain("অন্য মাদ্রাসার ছাত্র");
+  });
+});
+
+describe("FOLLOWUP63 — Homepage Fixed-Count Section Previews & Archive Guards", () => {
+  it("1. slicePublicSectionPreview: enforces 4/8/8/12 limits with accurate hasMore flag", () => {
+    expect(PUBLIC_HOME_NOTICES_LIMIT).toBe(4);
+    expect(PUBLIC_HOME_GALLERY_LIMIT).toBe(8);
+    expect(PUBLIC_HOME_TEACHERS_LIMIT).toBe(8);
+    expect(PUBLIC_HOME_STUDENTS_LIMIT).toBe(12);
+
+    const makeItems = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i + 1 }));
+
+    // Notices (limit 4)
+    const noticesUnder = slicePublicSectionPreview(makeItems(1), PUBLIC_HOME_NOTICES_LIMIT);
+    expect(noticesUnder.items).toHaveLength(1);
+    expect(noticesUnder.hasMore).toBe(false);
+
+    const noticesExact = slicePublicSectionPreview(makeItems(4), PUBLIC_HOME_NOTICES_LIMIT);
+    expect(noticesExact.items).toHaveLength(4);
+    expect(noticesExact.hasMore).toBe(false);
+
+    const noticesOver = slicePublicSectionPreview(makeItems(6), PUBLIC_HOME_NOTICES_LIMIT);
+    expect(noticesOver.items).toHaveLength(4);
+    expect(noticesOver.total).toBe(6);
+    expect(noticesOver.hasMore).toBe(true);
+
+    // Gallery (limit 8)
+    const galleryOver = slicePublicSectionPreview(makeItems(10), PUBLIC_HOME_GALLERY_LIMIT);
+    expect(galleryOver.items).toHaveLength(8);
+    expect(galleryOver.hasMore).toBe(true);
+    expect(slicePublicSectionPreview(makeItems(8), PUBLIC_HOME_GALLERY_LIMIT).hasMore).toBe(false);
+
+    // Teachers (limit 8)
+    const teachersOver = slicePublicSectionPreview(makeItems(9), PUBLIC_HOME_TEACHERS_LIMIT);
+    expect(teachersOver.items).toHaveLength(8);
+    expect(teachersOver.hasMore).toBe(true);
+    expect(slicePublicSectionPreview(makeItems(3), PUBLIC_HOME_TEACHERS_LIMIT).hasMore).toBe(false);
+
+    // Students (limit 12)
+    const studentsOver = slicePublicSectionPreview(makeItems(15), PUBLIC_HOME_STUDENTS_LIMIT);
+    expect(studentsOver.items).toHaveLength(12);
+    expect(studentsOver.hasMore).toBe(true);
+    expect(slicePublicSectionPreview(makeItems(12), PUBLIC_HOME_STUDENTS_LIMIT).hasMore).toBe(false);
+  });
+
+  it("2. canAccessPublicArchiveSection: students archive returns false (404) when show_student_list is OFF, true when ON", () => {
+    const baseCfg = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse Madrasah" }),
+      enabled: true,
+      slug: "muse-test",
+      show_notices: true,
+      show_teachers: true,
+      show_student_list: false,
+    };
+
+    const siteOff = projectPublicWebsiteData({
+      madrasaId: MADRASA_MUSE,
+      madrasaName: "Muse Madrasah",
+      config: baseCfg,
+    });
+
+    expect(canAccessPublicArchiveSection(siteOff, "students")).toBe(false);
+    expect(canAccessPublicArchiveSection(siteOff, "notices")).toBe(true);
+    expect(canAccessPublicArchiveSection(siteOff, "teachers")).toBe(true);
+    expect(canAccessPublicArchiveSection(siteOff, "gallery")).toBe(true);
+
+    const siteOn = projectPublicWebsiteData({
+      madrasaId: MADRASA_MUSE,
+      madrasaName: "Muse Madrasah",
+      config: { ...baseCfg, show_student_list: true, show_notices: false, show_teachers: false },
+    });
+
+    expect(canAccessPublicArchiveSection(siteOn, "students")).toBe(true);
+    expect(canAccessPublicArchiveSection(siteOn, "notices")).toBe(false);
+    expect(canAccessPublicArchiveSection(siteOn, "teachers")).toBe(false);
+    expect(canAccessPublicArchiveSection(null, "students")).toBe(false);
   });
 });

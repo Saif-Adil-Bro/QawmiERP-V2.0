@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, GraduationCap } from "lucide-react";
-import { MAX_NAV_CUSTOM_PAGES } from "@/lib/public-website";
+import { ArrowLeft } from "lucide-react";
 import { resolvePublicWebsitePageBySlug } from "@/lib/public-website-server";
+import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 
 export const dynamic = "force-dynamic";
 
@@ -42,10 +42,8 @@ export default async function PublicCustomPage({
   }
 
   const { site, page } = resolved;
-  const { madrasaId, madrasaName, config, theme, pages } = site;
+  const { madrasaId, madrasaName, config, theme, pages, gallery } = site;
   const baseHref = `/s/${encodeURIComponent(slug)}`;
-  const admissionHref = `/admission?madrasa=${encodeURIComponent(madrasaId)}`;
-  const navPages = pages.slice(0, MAX_NAV_CUSTOM_PAGES);
 
   // Plain-text paragraphs split safely (no raw HTML injection — React escapes by construction)
   const paragraphs = page.body
@@ -55,59 +53,17 @@ export default async function PublicCustomPage({
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Sticky Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200/80">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link href={baseHref} className="flex items-center gap-3 min-w-0">
-            {config.logo_url ? (
-              <img
-                src={config.logo_url}
-                alt={madrasaName}
-                className="w-10 h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
-              />
-            ) : (
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-white shrink-0 ${theme.swatchClass}`}
-              >
-                {madrasaName.charAt(0)}
-              </div>
-            )}
-            <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate">
-              {madrasaName}
-            </span>
-          </Link>
-
-          <nav className="hidden md:flex items-center gap-4 text-xs font-bold text-slate-600">
-            <Link href={baseHref} className="hover:text-slate-950 transition">
-              হোম
-            </Link>
-            <Link href={`${baseHref}/ifta`} className="hover:text-slate-950 transition">
-              দারুল ইফতা
-            </Link>
-            {navPages.map((p) => (
-              <Link
-                key={p.slug}
-                href={`${baseHref}/p/${encodeURIComponent(p.slug)}`}
-                className={`transition ${
-                  p.slug === page.slug
-                    ? theme.accentTextClass
-                    : "hover:text-slate-950"
-                }`}
-              >
-                {p.title}
-              </Link>
-            ))}
-          </nav>
-
-          <Link
-            href={admissionHref}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition shrink-0 ${theme.primaryBtnClass}`}
-          >
-            <GraduationCap className="w-4 h-4" />
-            <span>অনলাইন ভর্তি</span>
-          </Link>
-        </div>
-      </header>
+      <PublicSiteHeader
+        slug={slug}
+        madrasaId={madrasaId}
+        madrasaName={madrasaName}
+        logoUrl={config.logo_url}
+        theme={theme}
+        config={config}
+        hasGallery={gallery.length > 0}
+        navPages={pages}
+        activeKey={page.slug}
+      />
 
       {/* Page Content */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-10 space-y-6">
