@@ -4,7 +4,7 @@ import { Loader2 } from "lucide-react";
 
 export default function DashboardLoading() {
   return (
-    <div className="space-y-6 animate-pulse p-2">
+    <div data-route-loading="true" className="space-y-6 animate-pulse p-2">
       {/* Top Header Skeleton */}
       <div className="flex items-center justify-between">
         <div className="space-y-2">

@@ -4,7 +4,10 @@ import { Loader2 } from "lucide-react";
 
 export default function RootLoading() {
   return (
-    <div className="min-h-[50vh] flex flex-col items-center justify-center space-y-4 p-8 text-center">
+    <div
+      data-route-loading="true"
+      className="min-h-[50vh] flex flex-col items-center justify-center space-y-4 p-8 text-center"
+    >
       <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center shadow-xs">
         <Loader2 className="w-6 h-6 animate-spin" />
       </div>

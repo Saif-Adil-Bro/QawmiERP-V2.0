@@ -2,6 +2,16 @@
 
 import { useEffect, useRef, useCallback, Suspense } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
+import {
+  ROUTE_LOADING_SELECTOR,
+  TOP_PROGRESS_CAP_PCT,
+  TOP_PROGRESS_CREEP_INTERVAL_MS,
+  TOP_PROGRESS_FAST_PAGE_SETTLE_MS,
+  TOP_PROGRESS_INITIAL_PCT,
+  TOP_PROGRESS_SAFETY_TIMEOUT_MS,
+  computeNextCreepWidth,
+  shouldFinishTopProgress,
+} from "@/lib/top-progress";
 
 function TopProgressBarContent() {
   const pathname = usePathname();
@@ -10,53 +20,140 @@ function TopProgressBarContent() {
   // DOM refs
   const containerRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
-  const timeoutRefs = useRef<NodeJS.Timeout[]>([]);
 
+  // Timers & observer refs
+  const fadeTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const creepIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const fastSettleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const safetyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const observerRef = useRef<MutationObserver | null>(null);
+
+  // State machine refs
   const isActiveRef = useRef(false);
+  const widthRef = useRef(0);
+  const startedAtRef = useRef(0);
+  const urlChangedRef = useRef(false);
+  const urlChangedAtRef = useRef(0);
+  const sawSkeletonAfterUrlChangeRef = useRef(false);
+
+  // Route tracking refs (kept outside listener effect deps so URL changes never tear down timers)
   const prevPathnameRef = useRef(pathname);
   const prevSearchRef = useRef(searchParams?.toString() ?? "");
 
   /* ─── helpers ─── */
-  const clearAllTimeouts = useCallback(() => {
-    timeoutRefs.current.forEach(clearTimeout);
-    timeoutRefs.current = [];
+  const hasRouteLoadingElement = useCallback((): boolean => {
+    if (typeof document === "undefined") return false;
+    return document.querySelector(ROUTE_LOADING_SELECTOR) !== null;
+  }, []);
+
+  const clearFadeTimeouts = useCallback(() => {
+    fadeTimeoutsRef.current.forEach(clearTimeout);
+    fadeTimeoutsRef.current = [];
+  }, []);
+
+  const stopActiveTracking = useCallback(() => {
+    if (creepIntervalRef.current !== null) {
+      clearInterval(creepIntervalRef.current);
+      creepIntervalRef.current = null;
+    }
+    if (fastSettleTimeoutRef.current !== null) {
+      clearTimeout(fastSettleTimeoutRef.current);
+      fastSettleTimeoutRef.current = null;
+    }
+    if (safetyTimeoutRef.current !== null) {
+      clearTimeout(safetyTimeoutRef.current);
+      safetyTimeoutRef.current = null;
+    }
+    if (observerRef.current) {
+      observerRef.current.disconnect();
+      observerRef.current = null;
+    }
   }, []);
 
   const setBarWidth = useCallback((pct: number) => {
+    widthRef.current = pct;
     if (barRef.current) barRef.current.style.width = `${pct}%`;
   }, []);
 
   /* ─── loader functions ─── */
-  const finishLoader = useCallback(() => {
-    clearAllTimeouts();
+  const finishLoader = useCallback(
+    (reason?: string) => {
+      if (!isActiveRef.current) return;
+      if (reason === "safety_timeout") {
+        console.warn(
+          "[TopProgressBar] Safety timeout (60s) reached — forcing progress bar completion."
+        );
+      }
 
-    if (barRef.current) {
-      barRef.current.style.transition = "width 200ms ease-out";
-    }
-    setBarWidth(100);
+      isActiveRef.current = false;
+      urlChangedRef.current = false;
+      sawSkeletonAfterUrlChangeRef.current = false;
+      stopActiveTracking();
+      clearFadeTimeouts();
 
-    // 200ms পরে fade-out শুরু
-    const tFade = setTimeout(() => {
-      if (containerRef.current) containerRef.current.style.opacity = "0";
+      if (barRef.current) {
+        barRef.current.style.transition = "width 200ms ease-out";
+      }
+      setBarWidth(100);
 
-      // 350ms fade শেষে hide করুন
-      const tHide = setTimeout(() => {
-        if (containerRef.current) {
-          containerRef.current.style.display = "none";
-          containerRef.current.style.opacity = "1";
-        }
-        setBarWidth(0);
-        isActiveRef.current = false;
-      }, 350);
-      timeoutRefs.current.push(tHide);
-    }, 200);
+      // 200ms পরে fade-out শুরু
+      const tFade = setTimeout(() => {
+        if (containerRef.current) containerRef.current.style.opacity = "0";
 
-    timeoutRefs.current.push(tFade);
-  }, [clearAllTimeouts, setBarWidth]);
+        // 350ms fade শেষে hide করুন
+        const tHide = setTimeout(() => {
+          if (containerRef.current) {
+            containerRef.current.style.display = "none";
+            containerRef.current.style.opacity = "1";
+          }
+          setBarWidth(0);
+        }, 350);
+        fadeTimeoutsRef.current.push(tHide);
+      }, 200);
+
+      fadeTimeoutsRef.current.push(tFade);
+    },
+    [stopActiveTracking, clearFadeTimeouts, setBarWidth]
+  );
+
+  const evaluateFinish = useCallback(
+    (opts?: { manualFinish?: boolean }) => {
+      if (!isActiveRef.current) return;
+
+      const skeletonPresent = hasRouteLoadingElement();
+      if (urlChangedRef.current && skeletonPresent) {
+        sawSkeletonAfterUrlChangeRef.current = true;
+      }
+
+      const now = Date.now();
+      const decision = shouldFinishTopProgress({
+        active: isActiveRef.current,
+        urlChanged: urlChangedRef.current,
+        skeletonPresent,
+        sawSkeletonAfterUrlChange: sawSkeletonAfterUrlChangeRef.current,
+        elapsedSinceStartMs: now - startedAtRef.current,
+        elapsedSinceUrlChangeMs: urlChangedRef.current
+          ? now - urlChangedAtRef.current
+          : 0,
+        manualFinish: opts?.manualFinish,
+      });
+
+      if (decision.finish) {
+        finishLoader(decision.reason);
+      }
+    },
+    [hasRouteLoadingElement, finishLoader]
+  );
 
   const startLoader = useCallback(() => {
-    clearAllTimeouts();
+    stopActiveTracking();
+    clearFadeTimeouts();
+
     isActiveRef.current = true;
+    startedAtRef.current = Date.now();
+    urlChangedRef.current = false;
+    urlChangedAtRef.current = 0;
+    sawSkeletonAfterUrlChangeRef.current = false;
 
     // Bar দেখান
     if (containerRef.current) {
@@ -64,38 +161,69 @@ function TopProgressBarContent() {
       containerRef.current.style.opacity = "1";
     }
     if (barRef.current) {
-      barRef.current.style.transition = "width 250ms cubic-bezier(0.4, 0, 0.2, 1)";
+      barRef.current.style.transition = "width 300ms cubic-bezier(0.4, 0, 0.2, 1)";
     }
 
-    setBarWidth(25);
+    // Quick advance to ~30%, then slow asymptotic creep toward 90% cap
+    setBarWidth(TOP_PROGRESS_INITIAL_PCT);
 
-    const t1 = setTimeout(() => setBarWidth(60), 100);
-    const t2 = setTimeout(() => setBarWidth(85), 300);
-    // Auto-finish safety fallback after 2.5s so it never gets stuck
-    const tSafety = setTimeout(() => {
-      if (isActiveRef.current) {
-        finishLoader();
-      }
-    }, 2500);
-    timeoutRefs.current = [t1, t2, tSafety];
-  }, [clearAllTimeouts, setBarWidth, finishLoader]);
+    creepIntervalRef.current = setInterval(() => {
+      if (!isActiveRef.current) return;
+      const next = computeNextCreepWidth(widthRef.current, TOP_PROGRESS_CAP_PCT);
+      setBarWidth(next);
+    }, TOP_PROGRESS_CREEP_INTERVAL_MS);
 
-  /* ─── URL change → finish loader ─── */
+    // Observe document.body for [data-route-loading] mounting/unmounting
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      const observer = new MutationObserver(() => {
+        evaluateFinish();
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-route-loading"],
+      });
+      observerRef.current = observer;
+    }
+
+    // Last-resort 60s safety timeout so a bug can never trap the bar forever
+    safetyTimeoutRef.current = setTimeout(() => {
+      evaluateFinish();
+    }, TOP_PROGRESS_SAFETY_TIMEOUT_MS);
+  }, [stopActiveTracking, clearFadeTimeouts, setBarWidth, evaluateFinish]);
+
+  /* ─── URL change → mark urlChanged and check real loading state ─── */
   useEffect(() => {
     const currentSearch = searchParams?.toString() ?? "";
     const urlChanged =
       pathname !== prevPathnameRef.current ||
       currentSearch !== prevSearchRef.current;
 
-    if (isActiveRef.current && urlChanged) {
-      finishLoader();
-    }
-
     prevPathnameRef.current = pathname;
     prevSearchRef.current = currentSearch;
-  }, [pathname, searchParams, finishLoader]);
 
-  /* ─── click & popstate listeners ─── */
+    if (isActiveRef.current && urlChanged) {
+      urlChangedRef.current = true;
+      urlChangedAtRef.current = Date.now();
+
+      if (hasRouteLoadingElement()) {
+        sawSkeletonAfterUrlChangeRef.current = true;
+      }
+
+      evaluateFinish();
+
+      // If no skeleton appears within ~400ms (fast page that never streams a skeleton), finish then
+      if (fastSettleTimeoutRef.current !== null) {
+        clearTimeout(fastSettleTimeoutRef.current);
+      }
+      fastSettleTimeoutRef.current = setTimeout(() => {
+        evaluateFinish();
+      }, TOP_PROGRESS_FAST_PAGE_SETTLE_MS);
+    }
+  }, [pathname, searchParams, hasRouteLoadingElement, evaluateFinish]);
+
+  /* ─── click, popstate & custom event listeners ─── */
   useEffect(() => {
     const handleClick = (event: MouseEvent) => {
       // Ignore right clicks or clicks with modifier keys
@@ -120,12 +248,11 @@ function TopProgressBarContent() {
         targetAttr !== "_blank" &&
         !anchor.hasAttribute("download")
       ) {
-        // Only start if target is different from current path or has different search params
-        const [targetPath, targetSearch] = href.split("?");
-        const currentSearchStr = searchParams?.toString() ? `?${searchParams.toString()}` : "";
-        const currentFull = `${pathname}${currentSearchStr}`;
-        
-        if (href !== currentFull && href !== pathname) {
+        const currentPath = prevPathnameRef.current;
+        const currentSearchStr = prevSearchRef.current ? `?${prevSearchRef.current}` : "";
+        const currentFull = `${currentPath}${currentSearchStr}`;
+
+        if (href !== currentFull && href !== currentPath) {
           startLoader();
         }
       }
@@ -133,9 +260,9 @@ function TopProgressBarContent() {
 
     const handlePopState = () => startLoader();
 
-    // Listen to custom navigation events if any code dispatches them
+    // Supported manual start/finish signals
     const handleCustomStart = () => startLoader();
-    const handleCustomFinish = () => finishLoader();
+    const handleCustomFinish = () => evaluateFinish({ manualFinish: true });
 
     document.addEventListener("click", handleClick);
     window.addEventListener("popstate", handlePopState);
@@ -147,9 +274,10 @@ function TopProgressBarContent() {
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("toploader:start", handleCustomStart);
       window.removeEventListener("toploader:finish", handleCustomFinish);
-      clearAllTimeouts();
+      stopActiveTracking();
+      clearFadeTimeouts();
     };
-  }, [startLoader, finishLoader, pathname, searchParams, clearAllTimeouts]);
+  }, [startLoader, evaluateFinish, stopActiveTracking, clearFadeTimeouts]);
 
   return (
     <div
