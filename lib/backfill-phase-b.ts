@@ -1,6 +1,6 @@
 import { toDhakaDateString } from "@/lib/date-utils";
 import { createAdminClient } from "@/lib/supabase/server";
-import { DEFAULT_FEE_TYPES } from "@/lib/fee-management";
+import { DEFAULT_FEE_TYPES, buildFeeTypeMirrorRows } from "@/lib/fee-management";
 import { DEFAULT_FUNDS } from "@/lib/fund-utils";
 
 /**
@@ -183,25 +183,33 @@ export async function runPhaseBBackfill(options: { dryRun?: boolean; targetMadra
         ? meta.fee_types
         : DEFAULT_FEE_TYPES;
 
-      for (const ft of feeTypesList) {
-        const ftPayload = {
-          id: ft.id,
-          madrasa_id: madrasaId,
-          name: ft.name,
-          code: ft.code || ft.name,
-          category: ft.category || "ACADEMIC",
-          frequency: ft.frequency || "MONTHLY",
-          default_amount: Number(ft.default_amount || 0),
-          is_active: ft.is_active !== false,
-          is_system: Boolean(ft.is_system),
-        };
+      const ftIds = Array.from(
+        new Set(feeTypesList.map((ft: any) => String(ft?.id || "").trim()).filter(Boolean))
+      );
+      const existingOwnersById = new Map<string, string | null>();
+      if (ftIds.length > 0) {
+        const { data: existingRows } = await adminClient
+          .from("fee_types")
+          .select("id, madrasa_id")
+          .in("id", ftIds);
+        for (const r of (existingRows || []) as Array<{ id?: string; madrasa_id?: string | null }>) {
+          if (r?.id) existingOwnersById.set(String(r.id), r.madrasa_id ? String(r.madrasa_id) : null);
+        }
+      }
 
+      const { rowsToUpsert } = buildFeeTypeMirrorRows({
+        madrasaId,
+        feeTypes: feeTypesList,
+        existingOwnersById,
+      });
+
+      for (const ftPayload of rowsToUpsert) {
         if (!dryRun) {
           const { error } = await adminClient
             .from("fee_types")
             .upsert(ftPayload, { onConflict: "id" });
           if (error) {
-            report.errors.push(`FeeType ${ft.id} upsert: ${error.message}`);
+            report.errors.push(`FeeType ${ftPayload.id} upsert: ${error.message}`);
           } else {
             report.feeTypesMigrated++;
           }

@@ -205,3 +205,123 @@ export interface MadrasaFeeData {
   receipt_counter?: number;
   student_profiles?: Record<string, any>;
 }
+
+/**
+ * The 11 built-in system fee-type IDs (FOLLOWUP66).
+ */
+export const SYSTEM_FEE_TYPE_IDS: ReadonlySet<string> = new Set(
+  DEFAULT_FEE_TYPES.map((ft) => ft.id),
+);
+
+export interface FeeTypeMirrorRow {
+  id: string;
+  madrasa_id: string;
+  name: string;
+  code: string;
+  category: string;
+  frequency: string;
+  default_amount: number;
+  is_active: boolean;
+  is_system: boolean;
+  fund_id: string | null;
+  fund_name: string | null;
+}
+
+/**
+ * Shapes tenant fee types for safe mirroring into `public.fee_types`:
+ * - Maps the 11 built-in `DEFAULT_FEE_TYPES` IDs to `is_system = true`;
+ *   tenant custom types keep `is_system = false` and the tenant's own `madrasa_id`.
+ * - Because `public.fee_types` has PK `(id)` alone, NEVER overwrites or claims a
+ *   row whose `madrasa_id` already belongs to another tenant — skips it instead.
+ */
+export function buildFeeTypeMirrorRows(params: {
+  madrasaId: string;
+  feeTypes: FeeType[];
+  existingOwnersById:
+    | ReadonlyMap<string, string | null | undefined>
+    | Record<string, string | null | undefined>;
+}): { rowsToUpsert: FeeTypeMirrorRow[]; skippedForeignIds: string[] } {
+  const tenantId = String(params.madrasaId || "").trim();
+  if (!tenantId || !Array.isArray(params.feeTypes) || params.feeTypes.length === 0) {
+    return { rowsToUpsert: [], skippedForeignIds: [] };
+  }
+
+  const getOwner = (id: string): string | null => {
+    const raw =
+      params.existingOwnersById instanceof Map
+        ? params.existingOwnersById.get(id)
+        : (params.existingOwnersById as Record<string, string | null | undefined>)?.[id];
+    const trimmed = String(raw || "").trim();
+    return trimmed || null;
+  };
+
+  const rowsToUpsert: FeeTypeMirrorRow[] = [];
+  const skippedForeignIds: string[] = [];
+  const seen = new Set<string>();
+
+  for (const ft of params.feeTypes) {
+    const id = String(ft?.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const existingOwner = getOwner(id);
+    if (existingOwner && existingOwner !== tenantId) {
+      skippedForeignIds.push(id);
+      continue;
+    }
+
+    const isSystem = SYSTEM_FEE_TYPE_IDS.has(id);
+    rowsToUpsert.push({
+      id,
+      madrasa_id: tenantId,
+      name: String(ft.name || "").trim() || id,
+      code: String(ft.code || ft.name || id).trim(),
+      category: String(ft.category || "OTHER"),
+      frequency: String(ft.frequency || "MONTHLY"),
+      default_amount: Number(ft.default_amount) || 0,
+      is_active: ft.is_active !== false,
+      is_system: isSystem,
+      fund_id: ft.fund_id ? String(ft.fund_id) : null,
+      fund_name: ft.fund_name ? String(ft.fund_name) : null,
+    });
+  }
+
+  return { rowsToUpsert, skippedForeignIds };
+}
+
+export type DeleteFeeTypeDecision =
+  | { allowed: true }
+  | { allowed: false; reason: "system" | "referenced"; error: string };
+
+/**
+ * Pure reference & system guard for `deleteFeeType` (FOLLOWUP66):
+ * - Built-in system fee types (the 11 defaults or `is_system === true`) can never
+ *   be deleted — instruct the user to deactivate (`is_active = false`) instead.
+ * - Any fee type referenced by the tenant's bills (relational or metadata
+ *   `student_fees`) cannot be deleted — deactivate instead.
+ * - Unreferenced custom fee types may be deleted.
+ */
+export function evaluateDeleteFeeTypeGuard(params: {
+  feeTypeId: string;
+  feeType?: Pick<FeeType, "id" | "is_system"> | null;
+  referencedBillCount: number;
+}): DeleteFeeTypeDecision {
+  const id = String(params.feeTypeId || "").trim();
+  if (SYSTEM_FEE_TYPE_IDS.has(id) || Boolean(params.feeType?.is_system)) {
+    return {
+      allowed: false,
+      reason: "system",
+      error:
+        "সিস্টেমের নির্ধারিত ফি খাত মুছে ফেলা যাবে না। প্রয়োজন না হলে এটি নিষ্ক্রিয় (is_active বন্ধ) করে রাখুন।",
+    };
+  }
+  if (Number(params.referencedBillCount) > 0) {
+    return {
+      allowed: false,
+      reason: "referenced",
+      error:
+        "এই ফি খাতে ইতিমধ্যে শিক্ষার্থীর বিল তৈরি করা আছে, তাই এটি মুছে ফেলা যাবে না। এর পরিবর্তে খাতটি নিষ্ক্রিয় (is_active বন্ধ) করে রাখুন।",
+    };
+  }
+  return { allowed: true };
+}

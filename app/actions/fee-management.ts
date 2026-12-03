@@ -32,6 +32,7 @@ import {
   DEFAULT_FEE_TYPES,
   MadrasaFeeData,
   PaymentAllocation,
+  evaluateDeleteFeeTypeGuard,
 } from "@/lib/fee-management";
 
 function canReadFinance(i:NonNullable<Awaited<ReturnType<typeof webIdentity>>>) {
@@ -182,7 +183,45 @@ export async function deleteFeeType(feeTypeId: string) {
     if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
 
     const meta = await getFeeMetadata(madrasaId);
-    const feeTypes = (meta.fee_types || DEFAULT_FEE_TYPES).filter((f) => f.id !== feeTypeId);
+    const existingFeeTypes = meta.fee_types || DEFAULT_FEE_TYPES;
+    const targetFeeType = existingFeeTypes.find((f) => f.id === feeTypeId) || null;
+
+    // Count references in both relational student_fees and metadata student_fees
+    let referencedBillCount = (meta.student_fees || []).filter(
+      (sf) => sf?.fee_type_id === feeTypeId
+    ).length;
+
+    if (referencedBillCount === 0) {
+      try {
+        const adminClient = await createAdminClient();
+        const [sqlRefRes, legacyMeta] = await Promise.all([
+          adminClient
+            .from("student_fees")
+            .select("id", { count: "exact", head: true })
+            .eq("madrasa_id", madrasaId)
+            .eq("fee_type_id", feeTypeId),
+          getMadrasaMetadata(madrasaId),
+        ]);
+        const sqlCount = typeof sqlRefRes?.count === "number" ? sqlRefRes.count : 0;
+        const legacyCount = Array.isArray(legacyMeta?.student_fees)
+          ? legacyMeta.student_fees.filter((sf: any) => sf?.fee_type_id === feeTypeId).length
+          : 0;
+        referencedBillCount = Math.max(referencedBillCount, sqlCount, legacyCount);
+      } catch {
+        // Fallback to already-computed count if secondary check unavailable
+      }
+    }
+
+    const deleteGuard = evaluateDeleteFeeTypeGuard({
+      feeTypeId,
+      feeType: targetFeeType,
+      referencedBillCount,
+    });
+    if (!deleteGuard.allowed) {
+      return { error: deleteGuard.error };
+    }
+
+    const feeTypes = existingFeeTypes.filter((f) => f.id !== feeTypeId);
 
     const saved = await saveFeeMetadata(madrasaId,"fee_types",meta.fee_types || [],feeTypes);
     if (!saved) {

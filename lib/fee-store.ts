@@ -5,6 +5,7 @@ import { getMadrasaMetadata, saveMadrasaMetadata } from "./sessions";
 import { getDhakaYear, toDhakaDateString } from "./date-utils";
 import {
   DEFAULT_FEE_TYPES,
+  buildFeeTypeMirrorRows,
   type FeeStructure,
   type FeePayment,
   type FeeType,
@@ -208,13 +209,75 @@ function changes<T extends {id:string}>(before:T[],after:T[]) {
   if (old.size!==before.length || next.size!==after.length) throw new Error('খাতার আইডি একাধিকবার আছে।');
   return [...new Set([...old.keys(),...next.keys()])].filter(id=>JSON.stringify(old.get(id))!==JSON.stringify(next.get(id))).map(id=>({id,before:old.get(id)??null,after:next.get(id)??null}));
 }
+/**
+ * Safely mirrors a tenant's fee types into `public.fee_types` without ever
+ * overwriting or claiming a row owned by another tenant (PK is `id` alone).
+ */
+export async function mirrorFeeTypesToSql(
+  db: any,
+  madrasaId: string,
+  feeTypes: FeeType[],
+): Promise<void> {
+  if (!madrasaId || !Array.isArray(feeTypes) || feeTypes.length === 0) return;
+  try {
+    const ids = Array.from(
+      new Set(feeTypes.map((ft) => String(ft?.id || "").trim()).filter(Boolean)),
+    );
+    if (ids.length === 0) return;
+
+    const { data: existing, error: selErr } = await db
+      .from("fee_types")
+      .select("id, madrasa_id")
+      .in("id", ids);
+
+    if (selErr) return;
+
+    const existingOwnersById = new Map<string, string | null>();
+    for (const row of (existing || []) as Array<{ id?: string; madrasa_id?: string | null }>) {
+      if (row?.id) {
+        existingOwnersById.set(String(row.id), row.madrasa_id ? String(row.madrasa_id) : null);
+      }
+    }
+
+    const { rowsToUpsert } = buildFeeTypeMirrorRows({
+      madrasaId,
+      feeTypes,
+      existingOwnersById,
+    });
+
+    if (rowsToUpsert.length > 0) {
+      await db.from("fee_types").upsert(rowsToUpsert, { onConflict: "id" });
+    }
+  } catch {
+    // Best-effort mirror so callers/tests without public.fee_types are unaffected
+  }
+}
+
 export async function saveBillChanges(tenant:string,before:StudentFee[],after:StudentFee[],audit?:FeeAuditLog) {
-  const db=await createAdminClient();const {error}=await db.rpc('finance_edit_bills',{p_tenant:tenant,p_changes:changes(before,after),p_audit:audit??null});
+  const db=await createAdminClient();
+  // Ensure fee types are mirrored into public.fee_types when relational bills are first written
+  if (before.length === 0 && after.length > 0) {
+    try {
+      const meta = await getMadrasaMetadata(tenant);
+      const list =
+        Array.isArray(meta?.fee_types) && meta.fee_types.length > 0
+          ? meta.fee_types
+          : DEFAULT_FEE_TYPES;
+      await mirrorFeeTypesToSql(db, tenant, list);
+    } catch {
+      // Best-effort pre-sync
+    }
+  }
+  const {error}=await db.rpc('finance_edit_bills',{p_tenant:tenant,p_changes:changes(before,after),p_audit:audit??null});
   if (error) throw new Error(error.message);return true;
 }
 export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:string,key:'fee_types'|'fee_structures',before:T[],after:T[]) {
   const db=await createAdminClient();const {error}=await db.rpc('finance_fee_config',{p_tenant:tenant,p_key:key,p_changes:changes(before,after),p_base:before});
-  if (error) throw new Error(error.message);return true;
+  if (error) throw new Error(error.message);
+  if (key === 'fee_types') {
+    await mirrorFeeTypesToSql(db, tenant, after as FeeType[]);
+  }
+  return true;
 }
 
 /**

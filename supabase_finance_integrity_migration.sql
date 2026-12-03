@@ -556,7 +556,7 @@ CREATE OR REPLACE FUNCTION public.finance_active_fee_type(t uuid,m jsonb,rel boo
 LANGUAGE sql STABLE SET search_path='' AS $$
   SELECT CASE WHEN NOT rel AND jsonb_array_length(coalesce(m->'fee_types','[]'))>0 THEN
     EXISTS(SELECT FROM jsonb_array_elements(m->'fee_types') f WHERE f->>'id'=k AND coalesce((f->>'is_active')::boolean,true))
-    WHEN rel OR EXISTS(SELECT FROM public.fee_types WHERE madrasa_id=t) THEN EXISTS(SELECT FROM public.fee_types WHERE madrasa_id=t AND id=k AND is_active)
+    WHEN rel OR EXISTS(SELECT FROM public.fee_types WHERE madrasa_id=t) THEN EXISTS(SELECT FROM public.fee_types WHERE id=k AND is_active AND (madrasa_id=t OR is_system))
     ELSE k=ANY(ARRAY['ft_admission','ft_monthly','ft_exam','ft_hostel','ft_books','ft_library','ft_idcard','ft_transport','ft_uniform','ft_certificate','ft_other']) END
 $$;
 REVOKE ALL ON FUNCTION public.finance_relational_book(uuid,jsonb,boolean),public.finance_active_fee_type(uuid,jsonb,boolean,text) FROM PUBLIC,authenticated,anon;
@@ -633,7 +633,7 @@ BEGIN
       ELSE meta:=jsonb_set(meta,ARRAY['student_fees',bp::text],bill||jsonb_build_object('paid_amount',paid,'discount_amount',disc,'payable_amount',payable,'due_amount',due,'status',st,'updated_at',now())); END IF;
     ELSIF discount<>0 THEN RAISE EXCEPTION 'ছাড়ের জন্য মূল বিল আবশ্যক।'; END IF;
     IF rel THEN
-      IF type_id IS NOT NULL AND NOT EXISTS(SELECT FROM public.fee_types WHERE madrasa_id=p_tenant AND id=type_id) THEN RAISE EXCEPTION 'অপরিচিত ফি খাত।'; END IF;
+      IF type_id IS NOT NULL AND NOT EXISTS(SELECT FROM public.fee_types WHERE id=type_id AND (madrasa_id=p_tenant OR is_system)) THEN RAISE EXCEPTION 'অপরিচিত ফি খাত।'; END IF;
       INSERT INTO public.fee_payment_allocations(payment_id,student_fee_id,fee_type_id,fee_type_name,billing_period,allocated_amount,discount_applied,fund_id,fund_name)
         VALUES(pid,nullif(a->>'student_fee_id',''),type_id,coalesce(a->>'fee_type_name','Fee'),a->>'billing_period',cash,discount,fund->>'id',fund->>'name');
     END IF;
@@ -774,7 +774,7 @@ BEGIN
         IF NOT FOUND THEN RAISE EXCEPTION 'অন্য প্রতিষ্ঠানের কাঠামো।'; END IF;
         DELETE FROM public.fee_structure_items WHERE structure_id=rid;
         FOR item IN SELECT value FROM jsonb_array_elements(n->'items') LOOP
-          IF NOT EXISTS(SELECT FROM public.fee_types WHERE madrasa_id=p_tenant AND id=item->>'fee_type_id' AND is_active) THEN RAISE EXCEPTION 'ফি খাত যাচাই করুন।'; END IF;
+          IF NOT EXISTS(SELECT FROM public.fee_types WHERE id=item->>'fee_type_id' AND is_active AND (madrasa_id=p_tenant OR is_system)) THEN RAISE EXCEPTION 'ফি খাত যাচাই করুন।'; END IF;
           INSERT INTO public.fee_structure_items(structure_id,fee_type_id,fee_type_name,amount,frequency) VALUES(rid,item->>'fee_type_id',item->>'fee_type_name',(item->>'amount')::numeric,item->>'frequency');
         END LOOP;
       END IF;
@@ -954,7 +954,7 @@ BEGIN
           (v.student_id::text,v.fee_type_id,public.finance_bill_period(v.billing_period))))
       THEN RAISE EXCEPTION 'একই বিল ইতিমধ্যে আছে।' USING ERRCODE='QB001'; END IF;
       IF rel THEN
-        IF NOT EXISTS(SELECT FROM public.fee_types WHERE id=v.fee_type_id AND madrasa_id=p_tenant) THEN RAISE EXCEPTION 'আগে এই প্রতিষ্ঠানের ফি খাত তৈরি করুন।'; END IF;
+        IF NOT EXISTS(SELECT FROM public.fee_types WHERE id=v.fee_type_id AND (madrasa_id=p_tenant OR is_system)) THEN RAISE EXCEPTION 'আগে এই প্রতিষ্ঠানের ফি খাত তৈরি করুন।'; END IF;
         IF actual IS NULL THEN
           INSERT INTO public.student_fees(id,madrasa_id,session_id,student_id,student_name,student_roll,class_id,class_name,fee_type_id,fee_type_name,billing_period,month_name,year,due_date,base_amount,discount_amount,discount_reason,fine_amount,fine_reason,payable_amount,paid_amount,due_amount,status,fund_id,fund_name)
             VALUES(v.id,p_tenant,v.session_id,v.student_id,v.student_name,v.student_roll,v.class_id,v.class_name,v.fee_type_id,v.fee_type_name,v.billing_period,v.month_name,v.year,v.due_date,v.base_amount,coalesce(v.discount_amount,0),v.discount_reason,coalesce(v.fine_amount,0),v.fine_reason,v.payable_amount,0,v.due_amount,v.status,v.fund_id,v.fund_name);
