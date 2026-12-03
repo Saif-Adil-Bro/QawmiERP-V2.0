@@ -90,6 +90,7 @@ export default async function PublicIftaPage({
           madrasaName={madrasaName}
           archive={archive}
           migrationMissing={migrationMissing}
+          theme={theme}
         />
       </main>
     </div>

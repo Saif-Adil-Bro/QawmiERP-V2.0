@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import {
   AlertCircle,
+  ArrowRight,
   BookOpen,
   CheckCircle2,
   Loader2,
@@ -14,6 +16,11 @@ import {
   FATWA_SUGGESTED_CATEGORIES,
   type PublicFatwaArchiveItem,
 } from "@/lib/fatwa";
+import {
+  makePublicExcerpt,
+  resolveWebsiteTheme,
+  type WebsiteThemePreset,
+} from "@/lib/public-website";
 
 function formatDateBn(iso: string | null): string {
   if (!iso) return "";
@@ -32,12 +39,15 @@ export default function PublicIftaClient({
   madrasaName,
   archive,
   migrationMissing,
+  theme,
 }: {
   slug: string;
   madrasaName: string;
   archive: PublicFatwaArchiveItem[];
   migrationMissing: boolean;
+  theme?: WebsiteThemePreset;
 }) {
+  const activeTheme = theme || resolveWebsiteTheme("emerald");
   const [askerName, setAskerName] = useState("");
   const [askerContact, setAskerContact] = useState("");
   const [category, setCategory] = useState<string>(FATWA_SUGGESTED_CATEGORIES[0]);
@@ -222,7 +232,7 @@ export default function PublicIftaClient({
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <BookOpen className="w-5 h-5 text-emerald-700" />
+            <BookOpen className={`w-5 h-5 ${activeTheme.accentTextClass}`} />
             <h2 className="text-lg font-extrabold text-slate-900">প্রকাশিত ফতোয়া আর্কাইভ</h2>
           </div>
 
@@ -259,48 +269,54 @@ export default function PublicIftaClient({
             এখনো কোনো প্রকাশিত ফতোয়া নেই।
           </div>
         ) : (
-          <div className="space-y-4">
-            {filteredArchive.map((item) => (
-              <article
-                key={item.id}
-                className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-6 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  {item.category ? (
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
-                      {item.category}
-                    </span>
-                  ) : (
-                    <span />
-                  )}
-                  {item.answered_at && (
-                    <span className="text-slate-500">
-                      প্রকাশিত: {formatDateBn(item.answered_at)}
-                    </span>
-                  )}
-                </div>
-
-                <div>
-                  <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wide">প্রশ্ন</h3>
-                  <p className="text-sm font-semibold text-slate-900 whitespace-pre-line mt-1 leading-relaxed">
-                    {item.question}
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-100 space-y-2">
-                  <h4 className="text-xs font-bold text-emerald-800">উত্তর</h4>
-                  <p className="text-sm text-slate-800 whitespace-pre-line leading-relaxed">
-                    {item.answer}
-                  </p>
-                  {item.references_text && (
-                    <div className="pt-2 border-t border-emerald-200/60 text-xs text-slate-600">
-                      <strong className="text-emerald-800">দলিল / উৎস:</strong>{" "}
-                      <span className="whitespace-pre-line">{item.references_text}</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredArchive.map((item) => {
+              const questionTitle = makePublicExcerpt(item.question, 140);
+              const answerExcerpt = makePublicExcerpt(item.answer, 140);
+              return (
+                <Link
+                  key={item.id}
+                  href={`/s/${encodeURIComponent(slug)}/ifta/${encodeURIComponent(item.id)}`}
+                  className="group flex flex-col justify-between bg-white rounded-2xl border border-slate-200/80 hover:border-slate-300 hover:shadow-md transition shadow-xs p-5 space-y-3 focus:outline-none focus:ring-2 focus:ring-slate-400"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      {item.category ? (
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full border font-bold ${activeTheme.accentBadgeClass}`}
+                        >
+                          {item.category}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      {item.answered_at && (
+                        <span className="text-[11px] text-slate-500">
+                          {formatDateBn(item.answered_at)}
+                        </span>
+                      )}
                     </div>
-                  )}
-                </div>
-              </article>
-            ))}
+
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:underline break-words">
+                      {questionTitle}
+                    </h3>
+
+                    {answerExcerpt && (
+                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed break-words">
+                        {answerExcerpt}
+                      </p>
+                    )}
+                  </div>
+
+                  <div
+                    className={`inline-flex items-center gap-1 text-xs font-bold pt-2 border-t border-slate-100 ${activeTheme.accentTextClass}`}
+                  >
+                    <span>বিস্তারিত ফতোয়া পড়ুন</span>
+                    <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                  </div>
+                </Link>
+              );
+            })}
           </div>
         )}
       </section>

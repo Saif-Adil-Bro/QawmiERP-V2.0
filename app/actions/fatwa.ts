@@ -13,6 +13,7 @@ import {
   computeFatwaSummary,
   isMissingFatwaTableError,
   projectPublicFatwaArchive,
+  projectSinglePublicFatwa,
   ROUND19_MISSING_TABLE_MSG,
   validateFatwaSubmission,
   type FatwaQuestionRow,
@@ -535,6 +536,47 @@ export async function getPublicFatwaArchiveBySlug(slug: string): Promise<{
     migrationMissing: false,
     archive: projectPublicFatwaArchive((data || []) as any[]),
   };
+}
+
+/**
+ * Public read-only single fatwa detail resolver for `/s/[slug]/ifta/[questionId]`.
+ * Enforces the exact same publication & privacy rules as the archive list:
+ * - Site must be enabled and slug valid
+ * - Row must belong to `site.madrasaId`, `status === "answered"`, `is_public === true`
+ * - Never selects or emits `asker_name` or `asker_contact`.
+ * Returns `null` for unpublished, foreign, or invalid IDs (caller renders neutral 404).
+ */
+export async function getPublicFatwaById(
+  slug: string,
+  questionId: string,
+): Promise<{
+  site: ResolvedPublicWebsite;
+  fatwa: PublicFatwaArchiveItem;
+} | null> {
+  const qid = String(questionId || "").trim();
+  if (!qid || !UUID_RE.test(qid)) return null;
+
+  const adminClient = await createAdminClient();
+  const site = await resolvePublicWebsiteBySlug(slug, adminClient);
+  if (!site) return null;
+
+  const { data, error } = await adminClient
+    .from("fatwa_questions")
+    .select(
+      "id, madrasa_id, question, category, answer, references_text, answered_at, status, is_public",
+    )
+    .eq("id", qid)
+    .eq("madrasa_id", site.madrasaId)
+    .eq("status", "answered")
+    .eq("is_public", true)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  const fatwa = projectSinglePublicFatwa(data, site.madrasaId);
+  if (!fatwa) return null;
+
+  return { site, fatwa };
 }
 
 /**

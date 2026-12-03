@@ -12,8 +12,9 @@ import {
   GraduationCap,
   Calendar,
   Image as ImageIcon,
+  ArrowRight,
 } from "lucide-react";
-import { MAX_NAV_CUSTOM_PAGES } from "@/lib/public-website";
+import { MAX_NAV_CUSTOM_PAGES, makePublicExcerpt } from "@/lib/public-website";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
 import { SafePublicGalleryCard } from "@/components/public-website/SafePublicImage";
 import { toBanglaNumber } from "@/lib/numberToBangla";
@@ -301,32 +302,42 @@ export default async function PublicMadrasaWebsitePage({
                 বর্তমানে কোনো প্রকাশিত নোটিশ নেই।
               </div>
             ) : (
-              <div className="space-y-3">
-                {notices.map((notice) => (
-                  <article
-                    key={notice.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="font-extrabold text-slate-900 text-base">
-                        {notice.title}
-                      </h3>
-                      {notice.published_at && (
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${theme.accentBadgeClass}`}
-                        >
-                          <Calendar className="w-3 h-3" />
-                          {formatNoticeDate(notice.published_at)}
-                        </span>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {notices.map((notice) => {
+                  const excerpt = makePublicExcerpt(notice.content, 140);
+                  return (
+                    <Link
+                      key={notice.id}
+                      href={`/s/${encodeURIComponent(slug)}/notice/${encodeURIComponent(notice.id)}`}
+                      className="group block bg-white rounded-2xl border border-slate-200 hover:border-slate-300 hover:shadow-md transition p-5 shadow-xs space-y-2.5 focus:outline-none focus:ring-2 focus:ring-slate-400"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h3 className="font-extrabold text-slate-900 text-base leading-snug group-hover:underline break-words">
+                          {notice.title}
+                        </h3>
+                        {notice.published_at && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${theme.accentBadgeClass}`}
+                          >
+                            <Calendar className="w-3 h-3" />
+                            {formatNoticeDate(notice.published_at)}
+                          </span>
+                        )}
+                      </div>
+                      {excerpt && (
+                        <p className="text-sm text-slate-600 leading-relaxed break-words">
+                          {excerpt}
+                        </p>
                       )}
-                    </div>
-                    {notice.content && (
-                      <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                        {notice.content}
-                      </p>
-                    )}
-                  </article>
-                ))}
+                      <div
+                        className={`inline-flex items-center gap-1 text-xs font-bold pt-1 ${theme.accentTextClass}`}
+                      >
+                        <span>বিস্তারিত পড়ুন</span>
+                        <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </section>

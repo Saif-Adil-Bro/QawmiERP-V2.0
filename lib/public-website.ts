@@ -550,3 +550,67 @@ export function projectPublicWebsiteData(params: {
     stats,
   };
 }
+
+/**
+ * Produces a plain-text excerpt trimmed by Unicode code points (safe for Bengali
+ * and multi-byte text) at a word boundary when longer than `maxChars`.
+ */
+export function makePublicExcerpt(
+  raw: string | null | undefined,
+  maxChars = 140
+): string {
+  const cleaned = String(raw || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+
+  const limit = Math.max(10, Math.floor(maxChars));
+  const codePoints = Array.from(cleaned);
+  if (codePoints.length <= limit) {
+    return cleaned;
+  }
+
+  const sliced = codePoints.slice(0, limit).join("");
+  const lastSpace = sliced.lastIndexOf(" ");
+  const minBoundary = Math.floor(sliced.length * 0.5);
+  const trimmed =
+    lastSpace >= minBoundary ? sliced.slice(0, lastSpace) : sliced;
+
+  return `${trimmed.replace(/[\s,;:।\-–—]+$/u, "").trim()}…`;
+}
+
+/**
+ * Publication guard for a single public notice detail route (`/s/[slug]/notice/[noticeId]`).
+ * Enforces:
+ * - `showNotices` toggle is ON
+ * - Strict tenant match (`madrasa_id === expectedMadrasaId`)
+ * - Public audience (`target_audience === "All"`)
+ * - Published state (`is_published !== false`)
+ * - Whitelisted projection only (`id`, `title`, `content`, `published_at`)
+ */
+export function projectSinglePublicNotice(
+  rawNotice: any,
+  expectedMadrasaId: string,
+  showNotices: boolean
+): PublicNoticeItem | null {
+  if (!showNotices || !rawNotice || typeof rawNotice !== "object") return null;
+  const tenantId = String(expectedMadrasaId || "").trim();
+  if (!tenantId) return null;
+
+  const rowMadrasaId = String(rawNotice.madrasa_id || "").trim();
+  if (!rowMadrasaId || rowMadrasaId !== tenantId) return null;
+
+  if (String(rawNotice.target_audience || "") !== "All") return null;
+  if (rawNotice.is_published === false) return null;
+
+  const id = String(rawNotice.id || "").trim();
+  const title = String(rawNotice.title || "").trim();
+  if (!id || !title) return null;
+
+  return {
+    id,
+    title,
+    content: String(rawNotice.content || rawNotice.body || "").trim(),
+    published_at: String(rawNotice.created_at || rawNotice.published_at || ""),
+  };
+}

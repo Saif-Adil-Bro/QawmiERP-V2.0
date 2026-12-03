@@ -4,7 +4,9 @@ import path from "node:path";
 import {
   defaultPublicWebsiteConfig,
   deriveCustomPageSlug,
+  makePublicExcerpt,
   projectPublicWebsiteData,
+  projectSinglePublicNotice,
   resolveWebsiteTheme,
   suggestWebsiteSlug,
   validateAndNormalizeCustomPages,
@@ -13,9 +15,11 @@ import {
 } from "@/lib/public-website";
 import {
   isWebsiteSlugAvailable,
+  resolvePublicNoticeById,
   resolvePublicWebsiteBySlug,
   resolvePublicWebsitePageBySlug,
 } from "@/lib/public-website-server";
+import { projectSinglePublicFatwa } from "@/lib/fatwa";
 
 const MADRASA_MUSE = "11111111-1111-1111-1111-111111111111";
 const MADRASA_AHM = "22222222-2222-2222-2222-222222222222";
@@ -490,5 +494,162 @@ describe("Public Website Deepening — Custom Pages, Gallery, Themes & Stats (FO
     expect(validateGalleryImageUrl("javascript:alert(1)").ok).toBe(false);
     expect(validateGalleryImageUrl("data:image/png;base64,AAA").ok).toBe(false);
     expect(validateGalleryImageUrl("not-a-url").ok).toBe(false);
+  });
+});
+
+describe("FOLLOWUP61 — Public Website Notice & Fatwa Cards + Detail Publication Guards", () => {
+  it("1. makePublicExcerpt: short text unchanged, long text trimmed at word boundary with ellipsis, Bengali handled by code points", () => {
+    // Short text -> unchanged (no ellipsis)
+    expect(makePublicExcerpt("বার্ষিক পরীক্ষা আগামী শনিবার থেকে শুরু হবে।", 140)).toBe(
+      "বার্ষিক পরীক্ষা আগামী শনিবার থেকে শুরু হবে।",
+    );
+
+    // Collapses newlines/extra whitespace
+    expect(makePublicExcerpt("প্রথম লাইন\n\nদ্বিতীয়   লাইন", 140)).toBe(
+      "প্রথম লাইন দ্বিতীয় লাইন",
+    );
+
+    // Long Bengali text -> trimmed by code points at word boundary + ellipsis
+    const longBn =
+      "আসসালামু আলাইকুম। আগামী পহেলা শাওয়াল থেকে আমাদের মাদরাসার নতুন শিক্ষাবর্ষের ভর্তি কার্যক্রম শুরু হবে। সকল আগ্রহী শিক্ষার্থী ও অভিভাবকদের সকাল নয়টার মধ্যে উপস্থিত থাকতে অনুরোধ করা হলো।";
+    const excerpt = makePublicExcerpt(longBn, 60);
+    expect(excerpt.endsWith("…")).toBe(true);
+    expect(Array.from(excerpt).length).toBeLessThanOrEqual(61);
+    // Must not cut in the middle of a word: every word before "…" must match a full word in source
+    const withoutEllipsis = excerpt.slice(0, -1);
+    expect(longBn.startsWith(withoutEllipsis)).toBe(true);
+    const nextChar = longBn[withoutEllipsis.length];
+    expect(!nextChar || /[\s,;:।\-–—]/u.test(nextChar)).toBe(true);
+  });
+
+  it("2. notice detail guard (projectSinglePublicNotice & resolvePublicNoticeById): published+All resolves; internal/unpublished/foreign/unknown -> null", async () => {
+    const publicNotice = {
+      id: "notice-pub-1",
+      madrasa_id: MADRASA_MUSE,
+      title: "ভর্তি বিজ্ঞপ্তি",
+      content: "বিস্তারিত নোটিশ",
+      target_audience: "All",
+      created_at: "2026-12-01T10:00:00Z",
+    };
+
+    // Published + All + same tenant -> resolves
+    expect(projectSinglePublicNotice(publicNotice, MADRASA_MUSE, true)).toEqual({
+      id: "notice-pub-1",
+      title: "ভর্তি বিজ্ঞপ্তি",
+      content: "বিস্তারিত নোটিশ",
+      published_at: "2026-12-01T10:00:00Z",
+    });
+
+    // show_notices OFF -> null
+    expect(projectSinglePublicNotice(publicNotice, MADRASA_MUSE, false)).toBeNull();
+
+    // Internal audience -> null
+    expect(
+      projectSinglePublicNotice(
+        { ...publicNotice, target_audience: "Teachers" },
+        MADRASA_MUSE,
+        true,
+      ),
+    ).toBeNull();
+
+    // Unpublished -> null
+    expect(
+      projectSinglePublicNotice(
+        { ...publicNotice, is_published: false },
+        MADRASA_MUSE,
+        true,
+      ),
+    ).toBeNull();
+
+    // Foreign tenant -> null
+    expect(projectSinglePublicNotice(publicNotice, MADRASA_AHM, true)).toBeNull();
+
+    // Server resolver end-to-end against mock DB
+    const museConfig = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse Madrasah" }),
+      enabled: true,
+      slug: "muse-test",
+      show_notices: true,
+    };
+    mockedSettingsStore.set(`${MADRASA_MUSE}:website:public_website_config`, museConfig);
+
+    const db = buildMockDb({
+      madrasas: [{ id: MADRASA_MUSE, name: "Muse Madrasah" }],
+      settings: [
+        {
+          madrasa_id: MADRASA_MUSE,
+          namespace: "website",
+          setting_key: "public_website_config",
+          setting_value: museConfig,
+        },
+      ],
+      classes: [],
+      teachers: [],
+      notices: [
+        publicNotice,
+        {
+          id: "notice-internal-1",
+          madrasa_id: MADRASA_MUSE,
+          title: "শিক্ষক মিটিং",
+          content: "গোপন",
+          target_audience: "Teachers",
+          created_at: "2026-12-01T10:00:00Z",
+        },
+        {
+          id: "notice-foreign-1",
+          madrasa_id: MADRASA_AHM,
+          title: "অন্য মাদ্রাসার নোটিশ",
+          content: "অন্য টেন্যান্ট",
+          target_audience: "All",
+          created_at: "2026-12-01T10:00:00Z",
+        },
+      ],
+    });
+
+    const ok = await resolvePublicNoticeById("muse-test", "notice-pub-1", db);
+    expect(ok?.notice.id).toBe("notice-pub-1");
+    expect(await resolvePublicNoticeById("muse-test", "notice-internal-1", db)).toBeNull();
+    expect(await resolvePublicNoticeById("muse-test", "notice-foreign-1", db)).toBeNull();
+    expect(await resolvePublicNoticeById("muse-test", "does-not-exist", db)).toBeNull();
+  });
+
+  it("3. fatwa detail guard (projectSinglePublicFatwa): answered+public resolves without asker PII; unpublished/pending/foreign -> null", () => {
+    const publishedFatwa = {
+      id: "fatwa-1",
+      madrasa_id: MADRASA_MUSE,
+      question: "রোজা অবস্থায় ইনজেকশন নিলে কি রোজা ভেঙে যাবে?",
+      category: "ইবাদত",
+      answer: "সাধারণ ইনজেকশন নিলে রোজা ভাঙে না, তবে শক্তিবর্ধক গ্লুকোজ স্যালাইন নেওয়া মাকরূহ।",
+      references_text: "ফাতাওয়া শামী ২/৩৯৫",
+      answered_at: "2026-12-01T12:00:00Z",
+      status: "answered",
+      is_public: true,
+      asker_name: "গোপন প্রশ্নকারী",
+      asker_contact: "01799999999",
+    };
+
+    const projected = projectSinglePublicFatwa(publishedFatwa, MADRASA_MUSE);
+    expect(projected).not.toBeNull();
+    expect(projected?.id).toBe("fatwa-1");
+    expect(projected?.question).toBe(publishedFatwa.question);
+    expect(projected?.answer).toBe(publishedFatwa.answer);
+    // Privacy hard rule: asker_name & asker_contact must NEVER appear
+    expect("asker_name" in (projected || {})).toBe(false);
+    expect("asker_contact" in (projected || {})).toBe(false);
+    expect(JSON.stringify(projected)).not.toContain("গোপন প্রশ্নকারী");
+    expect(JSON.stringify(projected)).not.toContain("01799999999");
+
+    // Answered-but-unpublished -> null (404)
+    expect(
+      projectSinglePublicFatwa({ ...publishedFatwa, is_public: false }, MADRASA_MUSE),
+    ).toBeNull();
+
+    // Pending -> null (404)
+    expect(
+      projectSinglePublicFatwa({ ...publishedFatwa, status: "pending" }, MADRASA_MUSE),
+    ).toBeNull();
+
+    // Foreign tenant -> null (404)
+    expect(projectSinglePublicFatwa(publishedFatwa, MADRASA_AHM)).toBeNull();
   });
 });

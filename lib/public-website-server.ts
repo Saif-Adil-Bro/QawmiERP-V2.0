@@ -6,12 +6,14 @@ import {
 import {
   defaultPublicWebsiteConfig,
   projectPublicWebsiteData,
+  projectSinglePublicNotice,
   resolveWebsiteTheme,
   sanitizeGalleryItems,
   validateAndNormalizeCustomPages,
   validateCustomPageSlug,
   validateGalleryImageUrl,
   validateWebsiteSlug,
+  type PublicNoticeItem,
   type PublicWebsiteConfig,
   type PublicWebsitePageItem,
   type ResolvedPublicWebsite,
@@ -387,4 +389,51 @@ export async function resolvePublicWebsitePageBySlug(
   if (!page) return null;
 
   return { site, page };
+}
+
+/**
+ * Resolves a single PUBLISHED public notice at `/s/[slug]/notice/[noticeId]`.
+ * Enforces the exact same publication & tenant rules as the home-page list:
+ * - Site must be enabled and slug valid
+ * - `show_notices` toggle must be ON
+ * - Notice must belong to `site.madrasaId` AND have `target_audience === "All"`
+ * Returns `null` on any mismatch or invalid ID (caller renders neutral 404).
+ */
+export async function resolvePublicNoticeById(
+  rawSiteSlug: string,
+  rawNoticeId: string,
+  dbClient?: any
+): Promise<{ site: ResolvedPublicWebsite; notice: PublicNoticeItem } | null> {
+  const noticeId = String(rawNoticeId || "").trim();
+  if (!noticeId || noticeId.length > 120) return null;
+
+  const db = dbClient || (await createAdminClient());
+  const site = await resolvePublicWebsiteBySlug(rawSiteSlug, db);
+  if (!site || !site.config.show_notices) return null;
+
+  // Fast path: if it's already in the projected recent notices list, use it directly
+  const fromList = site.notices.find((n) => n.id === noticeId);
+  if (fromList) {
+    return { site, notice: fromList };
+  }
+
+  // Fallback for older published notices beyond the home-page limit(20)
+  const { data, error } = await db
+    .from("notices")
+    .select("id, madrasa_id, title, content, target_audience, created_at")
+    .eq("id", noticeId)
+    .eq("madrasa_id", site.madrasaId)
+    .eq("target_audience", "All")
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  const projected = projectSinglePublicNotice(
+    data,
+    site.madrasaId,
+    site.config.show_notices
+  );
+  if (!projected) return null;
+
+  return { site, notice: projected };
 }

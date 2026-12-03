@@ -101,6 +101,42 @@ export function projectPublicFatwaArchive(
   return out;
 }
 
+/**
+ * Publication & privacy guard for a single public fatwa detail route
+ * (`/s/[slug]/ifta/[questionId]`).
+ * Enforces tenant match, `status === "answered"`, `is_public === true`,
+ * and NEVER emits `asker_name` or `asker_contact`.
+ */
+export function projectSinglePublicFatwa(
+  rawRow: any,
+  expectedMadrasaId: string,
+): PublicFatwaArchiveItem | null {
+  if (!rawRow || typeof rawRow !== "object") return null;
+  const tenantId = String(expectedMadrasaId || "").trim();
+  if (!tenantId) return null;
+
+  const rowMadrasaId = String(rawRow.madrasa_id || "").trim();
+  if (!rowMadrasaId || rowMadrasaId !== tenantId) return null;
+
+  if (rawRow.status !== "answered" || !rawRow.is_public) return null;
+
+  const id = String(rawRow.id || "").trim();
+  const question = String(rawRow.question || "").trim();
+  const answer = String(rawRow.answer || "").trim();
+  if (!id || !question || !answer) return null;
+
+  return {
+    id,
+    question,
+    category: rawRow.category ? String(rawRow.category).trim() : null,
+    answer,
+    references_text: rawRow.references_text
+      ? String(rawRow.references_text).trim()
+      : null,
+    answered_at: rawRow.answered_at ? String(rawRow.answered_at) : null,
+  };
+}
+
 export function computeFatwaSummary(
   rows: Array<Pick<FatwaQuestionRow, "status" | "is_public">>,
 ): FatwaSummary {
