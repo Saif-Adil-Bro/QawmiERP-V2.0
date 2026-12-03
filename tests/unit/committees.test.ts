@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   MAX_COMMITTEE_MEETINGS,
+  MAX_MEMBER_PHOTO_URL_LENGTH,
   enforceMeetingRetentionCap,
   filterMeetingsByKeyword,
   getUpcomingMeetings,
+  normalizeCommitteeStore,
   type CommitteeMeetingRecord,
 } from "@/lib/committees";
 
@@ -11,7 +13,9 @@ type FakeCommitteeState = {
   activeMadrasaId: string;
   activeUserId: string;
   metadataByTenant: Record<string, Record<string, any>>;
+  profileByTenant: Record<string, Record<string, any>>;
   requestedTenantReads: string[];
+  requestedProfileReads: string[];
   audits: Array<Record<string, any>>;
 };
 
@@ -20,7 +24,9 @@ const stHolder: { current: FakeCommitteeState } = {
     activeMadrasaId: "m-cmt-a",
     activeUserId: "user-admin-1",
     metadataByTenant: {},
+    profileByTenant: {},
     requestedTenantReads: [],
+    requestedProfileReads: [],
     audits: [],
   },
 };
@@ -51,6 +57,25 @@ vi.mock("@/lib/sessions", () => ({
   }),
 }));
 
+vi.mock("@/lib/getMadrasaInfo", () => ({
+  getMadrasaInfo: vi.fn(async (madrasaId?: string) => {
+    const id = madrasaId || stHolder.current.activeMadrasaId;
+    stHolder.current.requestedProfileReads.push(id);
+    const profile = stHolder.current.profileByTenant[id];
+    if (profile) return structuredClone(profile);
+    return {
+      id: "",
+      name: "মাদরাসা",
+      address: "",
+      phone: "",
+      logo_url: "",
+      registration_no: "",
+      reg_no: "",
+      metadata: {},
+    };
+  }),
+}));
+
 vi.mock("@/lib/audit-log", () => ({
   logAuditEvent: vi.fn(async (evt: Record<string, any>) => {
     stHolder.current.audits.push(evt);
@@ -69,7 +94,9 @@ describe("FOLLOWUP48 — Committee & Meeting Management (কমিটি ও স
       activeMadrasaId: "m-cmt-a",
       activeUserId: "user-admin-1",
       metadataByTenant: {},
+      profileByTenant: {},
       requestedTenantReads: [],
+      requestedProfileReads: [],
       audits: [],
     };
   });
@@ -317,5 +344,147 @@ describe("FOLLOWUP48 — Committee & Meeting Management (কমিটি ও স
       title: "ক্রস-টেন্যান্ট চেষ্টা",
     });
     expect(crossMtg.error).toBeDefined();
+  });
+
+  it("6. FOLLOWUP53 member photo_url: normalizer preserves valid https URL and drops invalid/over-length ones; server actions validate and update", async () => {
+    const validUrl = "https://cdn.example.com/uploads/member-1.jpg";
+    const overLengthUrl = `https://cdn.example.com/${"a".repeat(MAX_MEMBER_PHOTO_URL_LENGTH)}.jpg`;
+
+    const normalized = normalizeCommitteeStore({
+      committees: [
+        {
+          id: "c-photo",
+          name: "শুরা",
+          type: "shura",
+          formed_date: "2026-01-01",
+          is_active: true,
+          created_by: "u1",
+          members: [
+            { id: "m-ok", name: "বৈধ ছবি", role: "সভাপতি", photo_url: `  ${validUrl}  ` },
+            { id: "m-http", name: "http ছবি", role: "সদস্য", photo_url: "http://insecure.example.com/a.jpg" },
+            { id: "m-js", name: "xss ছবি", role: "সদস্য", photo_url: "javascript:alert(1)" },
+            { id: "m-data", name: "data ছবি", role: "সদস্য", photo_url: "data:image/png;base64,AAAA" },
+            { id: "m-long", name: "দীর্ঘ ছবি", role: "সদস্য", photo_url: overLengthUrl },
+          ],
+        },
+      ],
+      meetings: [],
+    });
+
+    const members = normalized.committees[0].members;
+    expect(members.find((m) => m.id === "m-ok")?.photo_url).toBe(validUrl);
+    expect(members.find((m) => m.id === "m-http")?.photo_url).toBeUndefined();
+    expect(members.find((m) => m.id === "m-js")?.photo_url).toBeUndefined();
+    expect(members.find((m) => m.id === "m-data")?.photo_url).toBeUndefined();
+    expect(members.find((m) => m.id === "m-long")?.photo_url).toBeUndefined();
+
+    // Server actions: addCommitteeMember & updateCommitteeMember
+    const {
+      createCommittee,
+      addCommitteeMember,
+      updateCommitteeMember,
+    } = await import("@/app/actions/committees");
+
+    const cRes = await createCommittee({ name: "ছবি পরীক্ষা কমিটি", type: "shura" });
+    const cId = cRes.committee!.id;
+
+    // Reject non-https on add
+    const badAdd = await addCommitteeMember(cId, {
+      name: "অবৈধ সদস্য",
+      role: "সদস্য",
+      photo_url: "http://example.com/photo.jpg",
+    });
+    expect(badAdd.error).toContain("https://");
+
+    // Reject over-length on add
+    const longAdd = await addCommitteeMember(cId, {
+      name: "দীর্ঘ লিংক সদস্য",
+      role: "সদস্য",
+      photo_url: overLengthUrl,
+    });
+    expect(longAdd.error).toContain("দীর্ঘ");
+
+    // Valid add with staff_id + photo_url
+    const okAdd = await addCommitteeMember(cId, {
+      name: "মাওলানা আহমদ",
+      role: "সভাপতি",
+      staff_id: "st-1",
+      photo_url: validUrl,
+    });
+    expect(okAdd.success).toBe(true);
+    expect(okAdd.member?.photo_url).toBe(validUrl);
+    expect(okAdd.member?.staff_id).toBe("st-1");
+
+    // Reject invalid URL on update
+    const badUpd = await updateCommitteeMember(cId, okAdd.member!.id, {
+      photo_url: "javascript:void(0)",
+    });
+    expect(badUpd.error).toContain("https://");
+
+    // Update photo_url to a new valid https URL
+    const nextUrl = "https://cdn.example.com/uploads/member-1-new.webp";
+    const okUpd = await updateCommitteeMember(cId, okAdd.member!.id, {
+      photo_url: nextUrl,
+    });
+    expect(okUpd.success).toBe(true);
+    expect(okUpd.member?.photo_url).toBe(nextUrl);
+    expect(okUpd.member?.staff_id).toBe("st-1");
+
+    // Clear photo_url with null
+    const cleared = await updateCommitteeMember(cId, okAdd.member!.id, {
+      photo_url: null,
+    });
+    expect(cleared.success).toBe(true);
+    expect(cleared.member?.photo_url).toBeUndefined();
+  });
+
+  it("7. FOLLOWUP53 letterpad madrasaInfo: workspace data loads tenant-scoped profile with whitelisted keys only and falls back to metadata name", async () => {
+    const { getCommitteesWorkspaceData } = await import("@/app/actions/committees");
+
+    stHolder.current.activeMadrasaId = "m-profile-1";
+    stHolder.current.profileByTenant["m-profile-1"] = {
+      id: "m-profile-1",
+      name: "জামিয়া ইসলামিয়া দারুল উলূম",
+      address: "মিরপুর-১০, ঢাকা-১২১৬",
+      phone: "01711223344",
+      logo_url: "https://cdn.example.com/logo.png",
+      registration_no: "REG-2026-99",
+      metadata: { store_passwd: "TOP_SECRET", secret_token: "LEAK_ME_NOT" },
+      email: "internal@madrasa.test",
+    };
+
+    const data = await getCommitteesWorkspaceData();
+    expect(stHolder.current.requestedProfileReads).toEqual(["m-profile-1"]);
+    expect(data.madrasaName).toBe("জামিয়া ইসলামিয়া দারুল উলূম");
+    expect(data.madrasaInfo).toEqual({
+      name: "জামিয়া ইসলামিয়া দারুল উলূম",
+      address: "মিরপুর-১০, ঢাকা-১২১৬",
+      phone: "01711223344",
+      logo_url: "https://cdn.example.com/logo.png",
+      registration_no: "REG-2026-99",
+    });
+    // Strictly whitelisted — no metadata or extra fields
+    expect(Object.keys(data.madrasaInfo).sort()).toEqual([
+      "address",
+      "logo_url",
+      "name",
+      "phone",
+      "registration_no",
+    ]);
+
+    // When institution profile has no id/name, falls back to metadata madrasa_name
+    stHolder.current.activeMadrasaId = "m-meta-fallback";
+    stHolder.current.metadataByTenant["m-meta-fallback"] = {
+      madrasa_name: "মেটাডাটা মাদ্রাসা নাম",
+    };
+    const fallbackData = await getCommitteesWorkspaceData();
+    expect(fallbackData.madrasaName).toBe("মেটাডাটা মাদ্রাসা নাম");
+    expect(fallbackData.madrasaInfo).toEqual({
+      name: "মেটাডাটা মাদ্রাসা নাম",
+      address: "",
+      phone: "",
+      logo_url: "",
+      registration_no: "",
+    });
   });
 });

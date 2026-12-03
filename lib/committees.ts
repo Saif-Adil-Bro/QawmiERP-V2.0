@@ -4,6 +4,7 @@
  */
 
 export const MAX_COMMITTEE_MEETINGS = 500;
+export const MAX_MEMBER_PHOTO_URL_LENGTH = 2048;
 
 export type CommitteeType = "shura" | "executive" | "other";
 
@@ -21,6 +22,7 @@ export interface CommitteeMember {
   role: string;
   staff_id?: string | null;
   phone?: string;
+  photo_url?: string;
 }
 
 export interface CommitteeRecord {
@@ -162,6 +164,51 @@ export function filterMeetingsByKeyword(
 }
 
 /**
+ * Validates an optional committee member photo URL.
+ * Accepts empty/null/undefined (meaning no photo), or an `https://` URL within
+ * `MAX_MEMBER_PHOTO_URL_LENGTH`. Rejects http, javascript, data, malformed, or over-length URLs.
+ */
+export function validateMemberPhotoUrl(
+  raw: unknown
+): { ok: true; url?: string } | { ok: false; error: string } {
+  if (raw === null || raw === undefined) return { ok: true, url: undefined };
+  if (typeof raw !== "string") {
+    return { ok: false, error: "ছবির লিংকটি সঠিক নয়।" };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, url: undefined };
+  if (trimmed.length > MAX_MEMBER_PHOTO_URL_LENGTH) {
+    return {
+      ok: false,
+      error: "ছবির লিংকটি অতিরিক্ত দীর্ঘ (সর্বোচ্চ ২০৪৮ অক্ষর অনুমোদিত)।",
+    };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") {
+      return {
+        ok: false,
+        error: "ছবির লিংকটি অবশ্যই নিরাপদ https:// URL হতে হবে।",
+      };
+    }
+    return { ok: true, url: trimmed };
+  } catch {
+    return {
+      ok: false,
+      error: "ছবির লিংকটি অবশ্যই নিরাপদ https:// URL হতে হবে।",
+    };
+  }
+}
+
+/**
+ * Normalizes a stored member photo URL, returning the trimmed https URL or undefined if invalid.
+ */
+export function normalizeMemberPhotoUrl(raw: unknown): string | undefined {
+  const res = validateMemberPhotoUrl(raw);
+  return res.ok ? res.url : undefined;
+}
+
+/**
  * Safe normalizer for `meta.committees`.
  */
 export function normalizeCommitteeStore(raw: unknown): CommitteeStoreMetadata {
@@ -183,13 +230,20 @@ export function normalizeCommitteeStore(raw: unknown): CommitteeStoreMetadata {
     const rawMembers = Array.isArray(r.members) ? r.members : [];
     const members: CommitteeMember[] = rawMembers
       .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
-      .map((m) => ({
-        id: String(m.id || "").trim(),
-        name: String(m.name || "").trim(),
-        role: String(m.role || "সদস্য").trim() || "সদস্য",
-        staff_id: typeof m.staff_id === "string" && m.staff_id.trim() ? m.staff_id.trim() : null,
-        phone: typeof m.phone === "string" ? m.phone.trim() : "",
-      }))
+      .map((m) => {
+        const photoUrl = normalizeMemberPhotoUrl(m.photo_url);
+        const member: CommitteeMember = {
+          id: String(m.id || "").trim(),
+          name: String(m.name || "").trim(),
+          role: String(m.role || "সদস্য").trim() || "সদস্য",
+          staff_id: typeof m.staff_id === "string" && m.staff_id.trim() ? m.staff_id.trim() : null,
+          phone: typeof m.phone === "string" ? m.phone.trim() : "",
+        };
+        if (photoUrl) {
+          member.photo_url = photoUrl;
+        }
+        return member;
+      })
       .filter((m) => Boolean(m.id && m.name));
 
     committees.push({

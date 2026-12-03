@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { writeGuard } from "@/lib/action-authorization";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { getMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { logAuditEvent } from "@/lib/audit-log";
 import {
   COMMITTEE_TYPE_LABELS,
@@ -14,6 +15,7 @@ import {
   normalizeCommitteeType,
   normalizeDecisions,
   validateAttendeeMemberIds,
+  validateMemberPhotoUrl,
   type CommitteeMeetingRecord,
   type CommitteeMember,
   type CommitteeRecord,
@@ -27,15 +29,32 @@ export interface CommitteeStaffOption {
   phone?: string;
 }
 
+export interface CommitteeMadrasaInfo {
+  name: string;
+  address: string;
+  phone: string;
+  logo_url: string;
+  registration_no: string;
+}
+
 export interface CommitteesWorkspaceData {
   committees: CommitteeRecord[];
   meetings: CommitteeMeetingRecord[];
   staff: CommitteeStaffOption[];
   todayDate: string;
   madrasaName: string;
+  madrasaInfo: CommitteeMadrasaInfo;
 }
 
 const COMMITTEES_PATH = "/dashboard/committees";
+
+const EMPTY_MADRASA_INFO: CommitteeMadrasaInfo = {
+  name: "মাদ্রাসা",
+  address: "",
+  phone: "",
+  logo_url: "",
+  registration_no: "",
+};
 
 /**
  * Loads committees, meetings, staff options, and Dhaka today date
@@ -50,15 +69,33 @@ export async function getCommitteesWorkspaceData(): Promise<CommitteesWorkspaceD
       meetings: [],
       staff: [],
       todayDate,
-      madrasaName: "মাদ্রাসা",
+      madrasaName: EMPTY_MADRASA_INFO.name,
+      madrasaInfo: { ...EMPTY_MADRASA_INFO },
     };
   }
 
   try {
-    const meta = await getMadrasaMetadata(guard.madrasaId);
+    const [meta, profile] = await Promise.all([
+      getMadrasaMetadata(guard.madrasaId),
+      getMadrasaInfo(guard.madrasaId).catch(() => null),
+    ]);
     const store = normalizeCommitteeStore(meta.committees);
-    const madrasaName =
-      String(meta?.madrasa_name || meta?.name || "").trim() || "মাদ্রাসা";
+
+    const profileName =
+      profile && (profile.id || (profile.name && profile.name !== "মাদরাসা"))
+        ? String(profile.name || "").trim()
+        : "";
+    const metaName = String(meta?.madrasa_name || meta?.name || "").trim();
+    const resolvedName = profileName || metaName || "মাদ্রাসা";
+
+    const madrasaInfo: CommitteeMadrasaInfo = {
+      name: resolvedName,
+      address: String(profile?.address || "").trim(),
+      phone: String(profile?.phone || "").trim(),
+      logo_url: String(profile?.logo_url || "").trim(),
+      registration_no: String(profile?.registration_no || profile?.reg_no || "").trim(),
+    };
+    const madrasaName = madrasaInfo.name;
 
     let staff: CommitteeStaffOption[] = [];
     try {
@@ -82,6 +119,7 @@ export async function getCommitteesWorkspaceData(): Promise<CommitteesWorkspaceD
       staff,
       todayDate,
       madrasaName,
+      madrasaInfo,
     };
   } catch (error) {
     console.error("Error fetching committees workspace data:", error);
@@ -90,7 +128,8 @@ export async function getCommitteesWorkspaceData(): Promise<CommitteesWorkspaceD
       meetings: [],
       staff: [],
       todayDate,
-      madrasaName: "মাদ্রাসা",
+      madrasaName: EMPTY_MADRASA_INFO.name,
+      madrasaInfo: { ...EMPTY_MADRASA_INFO },
     };
   }
 }
@@ -240,6 +279,7 @@ export async function addCommitteeMember(
     role: string;
     staff_id?: string | null;
     phone?: string;
+    photo_url?: string | null;
   }
 ): Promise<{ success?: boolean; member?: CommitteeMember; error?: string }> {
   const guard = await writeGuard("approvals");
@@ -255,6 +295,9 @@ export async function addCommitteeMember(
   if (!id) return { error: "কমিটি আইডি আবশ্যক।" };
   if (!name) return { error: "সদস্যের নাম আবশ্যক।" };
 
+  const photoCheck = validateMemberPhotoUrl(input?.photo_url);
+  if (!photoCheck.ok) return { error: photoCheck.error };
+
   try {
     const meta = await getMadrasaMetadata(guard.madrasaId);
     const store = normalizeCommitteeStore(meta.committees);
@@ -268,6 +311,7 @@ export async function addCommitteeMember(
       role,
       staff_id: staffId,
       phone,
+      ...(photoCheck.url ? { photo_url: photoCheck.url } : {}),
     };
 
     committee.members = [...committee.members, member];
@@ -293,6 +337,94 @@ export async function addCommitteeMember(
     return { success: true, member };
   } catch (error: any) {
     return { error: error?.message || "সদস্য যোগ ব্যর্থ হয়েছে।" };
+  }
+}
+
+/**
+ * Updates an existing committee member's details (including setting, changing, or clearing photo_url).
+ */
+export async function updateCommitteeMember(
+  committeeId: string,
+  memberId: string,
+  input: {
+    name?: string;
+    role?: string;
+    phone?: string;
+    photo_url?: string | null;
+  }
+): Promise<{ success?: boolean; member?: CommitteeMember; error?: string }> {
+  const guard = await writeGuard("approvals");
+  if (!guard.allowed) return guard.fallback as { error: string };
+  if (!guard.madrasaId || !guard.userId) return { error: "অননুমোদিত অ্যাক্সেস।" };
+
+  const cId = String(committeeId || "").trim();
+  const mId = String(memberId || "").trim();
+  if (!cId || !mId) return { error: "কমিটি ও সদস্য আইডি আবশ্যক।" };
+
+  let nextPhotoUrl: string | undefined;
+  const hasPhotoUpdate = input?.photo_url !== undefined;
+  if (hasPhotoUpdate) {
+    const photoCheck = validateMemberPhotoUrl(input.photo_url);
+    if (!photoCheck.ok) return { error: photoCheck.error };
+    nextPhotoUrl = photoCheck.url;
+  }
+
+  try {
+    const meta = await getMadrasaMetadata(guard.madrasaId);
+    const store = normalizeCommitteeStore(meta.committees);
+    const idx = store.committees.findIndex((c) => c.id === cId);
+    if (idx === -1) return { error: "কমিটি খুঁজে পাওয়া যায়নি।" };
+
+    const committee = store.committees[idx];
+    const mIdx = committee.members.findIndex((m) => m.id === mId);
+    if (mIdx === -1) return { error: "সদস্য খুঁজে পাওয়া যায়নি।" };
+
+    const prev = committee.members[mIdx];
+    const nextName =
+      input?.name !== undefined ? String(input.name).trim() : prev.name;
+    if (!nextName) return { error: "সদস্যের নাম খালি রাখা যাবে না।" };
+
+    const nextRole =
+      input?.role !== undefined
+        ? String(input.role).trim() || "সদস্য"
+        : prev.role;
+    const nextPhone =
+      input?.phone !== undefined ? String(input.phone).trim() : prev.phone || "";
+    const resolvedPhoto = hasPhotoUpdate ? nextPhotoUrl : prev.photo_url;
+
+    const updated: CommitteeMember = {
+      id: prev.id,
+      name: nextName,
+      role: nextRole,
+      staff_id: prev.staff_id ?? null,
+      phone: nextPhone,
+      ...(resolvedPhoto ? { photo_url: resolvedPhoto } : {}),
+    };
+
+    committee.members = committee.members.map((m, i) => (i === mIdx ? updated : m));
+    committee.updated_at = new Date().toISOString();
+    store.committees[idx] = committee;
+    meta.committees = store;
+    await saveMadrasaMetadata(guard.madrasaId, meta);
+
+    await logAuditEvent({
+      madrasaId: guard.madrasaId,
+      actorId: String(guard.userId),
+      actorEmail: guard.actorEmail || null,
+      module: "approvals",
+      action: "COMMITTEE_UPDATED",
+      entityType: "committee",
+      entityId: committee.id,
+      entityLabel: committee.name,
+      summary: `${committee.name} কমিটির সদস্য আপডেট: ${updated.name} (${updated.role})`,
+      oldValue: { member: prev },
+      newValue: { member: updated },
+    });
+
+    revalidatePath(COMMITTEES_PATH);
+    return { success: true, member: updated };
+  } catch (error: any) {
+    return { error: error?.message || "সদস্য আপডেট ব্যর্থ হয়েছে।" };
   }
 }
 
