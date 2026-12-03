@@ -1,4 +1,4 @@
-import { getStudentById, getStudents } from "@/app/actions/students";
+import { getClasses, getStudentClassTransferHistory, getStudents } from "@/app/actions/students";
 import { getStudentAcademicHistory } from "@/app/actions/sessions";
 import { getStudentSafetyAndHealth } from "@/app/actions/child-safety";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
@@ -16,12 +16,15 @@ export default async function StudentDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [historyData, allStudents, madrasaInfo, safetyAndHealth] = await Promise.all([
-    getStudentAcademicHistory(id),
-    getStudents(),
-    getMadrasaInfo(),
-    getStudentSafetyAndHealth(id),
-  ]);
+  const [historyData, allStudents, madrasaInfo, safetyAndHealth, classes, classTransfers] =
+    await Promise.all([
+      getStudentAcademicHistory(id),
+      getStudents(),
+      getMadrasaInfo(),
+      getStudentSafetyAndHealth(id),
+      getClasses(),
+      getStudentClassTransferHistory(id),
+    ]);
 
   if (!historyData.student) {
     return (
@@ -45,6 +48,8 @@ export default async function StudentDetailPage({
       allStudents={allStudents}
       madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
       safetyAndHealth={safetyAndHealth}
+      classes={classes || []}
+      initialClassTransfers={classTransfers || []}
     />
   );
 }

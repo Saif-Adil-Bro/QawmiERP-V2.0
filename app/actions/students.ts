@@ -21,6 +21,14 @@ import {
   shouldStageAdmissionPlacement,
 } from "@/lib/admission-session";
 import { schedulePlacement } from "@/lib/portal/promotion";
+import {
+  appendClassTransferWithCap,
+  buildClassTransferRecord,
+  getStudentClassTransfers,
+  MAX_CLASS_TRANSFERS,
+  validateSameSessionTransfer,
+  type ClassTransferRecord,
+} from "@/lib/class-transfer";
 
 export async function getStudents() {
   try {
@@ -1029,7 +1037,7 @@ export async function updateStudent(prevState: any, formData: FormData) {
         updated_at: new Date().toISOString(),
       };
 
-      // 4b. Synchronize academic session enrollment (class, roll, status)
+      // 4b. Synchronize academic session enrollment (class, roll, status) via shared helper
       const sessions = meta.sessions || [];
       const currentSession = sessions.find((s: any) => s.is_current) || sessions[0];
       const enrollmentStatus = (
@@ -1041,48 +1049,19 @@ export async function updateStudent(prevState: any, formData: FormData) {
       ) as "ACTIVE" | "PROMOTED" | "REPEAT" | "TRANSFERRED" | "GRADUATED" | "WITHDRAWN";
 
       if (currentSession) {
-        if (!meta.enrollments) meta.enrollments = [];
-        const enrIdx = meta.enrollments.findIndex(
-          (e: any) => e.student_id === id && (e.session_id === currentSession.id || e.status === "ACTIVE")
-        );
-        if (enrIdx >= 0) {
-          meta.enrollments[enrIdx] = {
-            ...meta.enrollments[enrIdx],
-            class_id: classId,
-            class_name: className,
-            roll_number: rollNumber,
-            status: enrollmentStatus,
-          };
-        } else {
-          meta.enrollments.push({
-            id: `enr_${id}_${currentSession.id}`,
-            madrasa_id: madrasaId,
-            student_id: id,
-            session_id: currentSession.id,
-            class_id: classId,
-            class_name: className,
-            roll_number: rollNumber,
-            status: enrollmentStatus,
-            enrollment_date: toDhakaDateString(),
-            created_at: new Date().toISOString(),
-          });
-        }
-
-        // Also update postgres student_enrollments table if present
-        try {
-          await adminClient
-            .from("student_enrollments")
-            .update({
-              class_id: classId,
-              roll_number: rollNumber,
-              status: studentStatus,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("student_id", id)
-            .eq("session_id", currentSession.id);
-        } catch {
-          // Table might not exist or migration not run, safe to ignore
-        }
+        await syncCurrentSessionEnrollment({
+          adminClient,
+          meta,
+          madrasaId,
+          studentId: id,
+          sessionId: currentSession.id,
+          classId,
+          className,
+          rollNumber,
+          enrollmentStatus,
+          sqlStatus: studentStatus,
+          createIfMissing: true,
+        });
       }
 
       // 4c. Sync with admission record if present
@@ -1576,4 +1555,371 @@ export async function bulkCreateStudents(
     return { success: false, count: 0, error: err?.message || "বাল্ক আমদানিতে অপ্রত্যাশিত ত্রুটি ঘটেছে।" };
   }
 }
+
+/**
+ * Shared synchronization helper used by both `updateStudent` and `transferStudentClass`
+ * to update the current session's enrollment in metadata AND `student_enrollments` SQL table.
+ */
+async function syncCurrentSessionEnrollment(params: {
+  adminClient: any;
+  meta: any;
+  madrasaId: string;
+  studentId: string;
+  sessionId: string;
+  classId: string;
+  className: string;
+  rollNumber: string;
+  enrollmentStatus: "ACTIVE" | "PROMOTED" | "REPEAT" | "TRANSFERRED" | "GRADUATED" | "WITHDRAWN";
+  sqlStatus?: string;
+  createIfMissing?: boolean;
+}) {
+  const {
+    adminClient,
+    meta,
+    madrasaId,
+    studentId,
+    sessionId,
+    classId,
+    className,
+    rollNumber,
+    enrollmentStatus,
+    sqlStatus,
+    createIfMissing = false,
+  } = params;
+
+  if (!meta.enrollments) meta.enrollments = [];
+  const exactIdx = meta.enrollments.findIndex(
+    (e: any) => e.student_id === studentId && e.session_id === sessionId,
+  );
+  const enrIdx =
+    exactIdx >= 0
+      ? exactIdx
+      : createIfMissing
+      ? meta.enrollments.findIndex(
+          (e: any) => e.student_id === studentId && e.status === "ACTIVE",
+        )
+      : -1;
+
+  if (enrIdx >= 0) {
+    meta.enrollments[enrIdx] = {
+      ...meta.enrollments[enrIdx],
+      class_id: classId,
+      class_name: className,
+      roll_number: rollNumber,
+      status: enrollmentStatus,
+    };
+  } else if (createIfMissing) {
+    meta.enrollments.push({
+      id: `enr_${studentId}_${sessionId}`,
+      madrasa_id: madrasaId,
+      student_id: studentId,
+      session_id: sessionId,
+      class_id: classId,
+      class_name: className,
+      roll_number: rollNumber,
+      status: enrollmentStatus,
+      enrollment_date: toDhakaDateString(),
+      created_at: new Date().toISOString(),
+    });
+  }
+
+  // Also update postgres student_enrollments table if present
+  try {
+    await adminClient
+      .from("student_enrollments")
+      .update({
+        class_id: classId,
+        roll_number: rollNumber,
+        status: sqlStatus || enrollmentStatus,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("student_id", studentId)
+      .eq("session_id", sessionId);
+  } catch {
+    // Table might not exist or migration not run, safe to ignore
+  }
+}
+
+/**
+ * Loads the same-session class transfer history for a single student, scoped strictly to the caller's madrasa.
+ */
+export async function getStudentClassTransferHistory(
+  studentId: string,
+): Promise<ClassTransferRecord[]> {
+  try {
+    const i = await webIdentity();
+    if (!i || !i.tenant) return [];
+    const meta = await getMadrasaMetadata(i.tenant, true);
+    return getStudentClassTransfers((meta as any)?.class_transfers, studentId);
+  } catch (err) {
+    console.error("getStudentClassTransferHistory error:", err);
+    return [];
+  }
+}
+
+/**
+ * Same-session mid-year class transfer (জামাত পরিবর্তন) with transfer history & audit logging.
+ * Does NOT close or duplicate the current session's enrollment and never rewrites historical
+ * attendance, marks, or already-generated invoices.
+ */
+export async function transferStudentClass(input: {
+  studentId: string;
+  targetClassId: string;
+  targetRoll?: string;
+  effectiveDate?: string;
+  reason?: string;
+}): Promise<{
+  success?: boolean;
+  transfer?: ClassTransferRecord;
+  error?: string;
+}> {
+  const guard = await writeGuard("students");
+  if (!guard.allowed) return guard.fallback as { error: string };
+
+  const madrasaId = guard.madrasaId;
+  const userId = guard.userId;
+  if (!madrasaId || !userId) {
+    return { error: "অননুমোদিত অ্যাক্সেস।" };
+  }
+
+  const studentId = String(input?.studentId || "").trim();
+  const targetClassId = String(input?.targetClassId || "").trim();
+  const effectiveDate =
+    String(input?.effectiveDate || "").trim() || toDhakaDateString();
+  const reason = String(input?.reason || "").trim();
+
+  if (!studentId || !targetClassId) {
+    return { error: "শিক্ষার্থী এবং গন্তব্য জামাত নির্বাচন আবশ্যক।" };
+  }
+
+  try {
+    const adminClient = await createAdminClient();
+    const [{ data: studentRow, error: stuErr }, { data: targetClass }, meta] =
+      await Promise.all([
+        adminClient
+          .from("students")
+          .select("id, first_name, last_name, class_id, roll_number, classes(id, name)")
+          .eq("id", studentId)
+          .eq("madrasa_id", madrasaId)
+          .maybeSingle(),
+        adminClient
+          .from("classes")
+          .select("id, name")
+          .eq("id", targetClassId)
+          .eq("madrasa_id", madrasaId)
+          .maybeSingle(),
+        getMadrasaMetadata(madrasaId),
+      ]);
+
+    if (stuErr || !studentRow) {
+      return { error: "শিক্ষার্থী খুঁজে পাওয়া যায়নি।" };
+    }
+
+    const sessions = meta.sessions || [];
+    const currentSession = sessions.find((s: any) => s.is_current) || null;
+
+    // Locate ACTIVE enrollment in current session (metadata or SQL table)
+    let activeEnrollment: any = currentSession
+      ? (meta.enrollments || []).find(
+          (e: any) =>
+            e.student_id === studentId &&
+            e.session_id === currentSession.id &&
+            String(e.status || "").toUpperCase() === "ACTIVE",
+        ) || null
+      : null;
+
+    if (!activeEnrollment && currentSession) {
+      try {
+        const { data: sqlEnr } = await adminClient
+          .from("student_enrollments")
+          .select("*")
+          .eq("madrasa_id", madrasaId)
+          .eq("student_id", studentId)
+          .eq("session_id", currentSession.id)
+          .eq("status", "ACTIVE")
+          .maybeSingle();
+        if (sqlEnr) {
+          activeEnrollment = sqlEnr;
+        }
+      } catch {
+        // Ignore if student_enrollments table does not exist
+      }
+    }
+
+    // Resolve target roll (auto next free roll when empty)
+    let effectiveRoll = String(input?.targetRoll || "").trim();
+    if (!effectiveRoll && targetClass?.id) {
+      const { nextRoll } = await getNextClassRoll(targetClass.id);
+      effectiveRoll = nextRoll;
+    }
+
+    const rollAvailability =
+      targetClass?.id && effectiveRoll
+        ? await checkRollAvailability(targetClass.id, effectiveRoll, studentId)
+        : { available: true };
+
+    const validation = validateSameSessionTransfer({
+      currentSession,
+      activeEnrollment,
+      currentClassId: studentRow.class_id,
+      targetClass: targetClass ? { id: targetClass.id, name: targetClass.name } : null,
+      targetRoll: effectiveRoll,
+      rollAvailability,
+    });
+
+    if (!validation.ok) {
+      return { error: validation.error };
+    }
+
+    const fromClassId = activeEnrollment.class_id || studentRow.class_id || null;
+    const fromRoll = activeEnrollment.roll_number || studentRow.roll_number || null;
+    const joinedCls: any = Array.isArray(studentRow.classes)
+      ? studentRow.classes[0]
+      : studentRow.classes;
+    let fromClassName =
+      activeEnrollment.class_name ||
+      joinedCls?.name ||
+      meta.student_profiles?.[studentId]?.class_name ||
+      "";
+    if (!fromClassName && fromClassId) {
+      const { data: prevCls } = await adminClient
+        .from("classes")
+        .select("name")
+        .eq("id", fromClassId)
+        .eq("madrasa_id", madrasaId)
+        .maybeSingle();
+      fromClassName = prevCls?.name || "";
+    }
+    if (!fromClassName) fromClassName = "অনির্ধারিত";
+
+    // 1. Update live student row in `students` table
+    const { error: updErr } = await adminClient
+      .from("students")
+      .update({
+        class_id: targetClass!.id,
+        roll_number: effectiveRoll,
+      })
+      .eq("id", studentId)
+      .eq("madrasa_id", madrasaId);
+
+    if (updErr) {
+      return { error: updErr.message || "শিক্ষার্থীর জামাত আপডেট করা যায়নি।" };
+    }
+
+    // 2. Update extended student profile in metadata
+    if (!meta.student_profiles) meta.student_profiles = {};
+    const existingProfile = meta.student_profiles[studentId] || {};
+    meta.student_profiles[studentId] = {
+      ...existingProfile,
+      class_id: targetClass!.id,
+      class_name: targetClass!.name,
+      roll_number: effectiveRoll,
+      updated_at: new Date().toISOString(),
+    };
+
+    // 3. Synchronize current-session enrollment in place (same code path as updateStudent;
+    //    never closes or creates a second enrollment)
+    await syncCurrentSessionEnrollment({
+      adminClient,
+      meta,
+      madrasaId,
+      studentId,
+      sessionId: currentSession!.id,
+      classId: targetClass!.id,
+      className: targetClass!.name,
+      rollNumber: effectiveRoll,
+      enrollmentStatus: "ACTIVE",
+      sqlStatus: "ACTIVE",
+      createIfMissing: false,
+    });
+
+    // 4. Append transfer history record (newest first, capped at 500)
+    const transfer = buildClassTransferRecord({
+      id: `trf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      studentId,
+      sessionId: currentSession!.id,
+      sessionName: currentSession!.name,
+      fromClassId,
+      fromClassName,
+      toClassId: targetClass!.id,
+      toClassName: targetClass!.name,
+      fromRoll,
+      toRoll: effectiveRoll,
+      effectiveDate,
+      reason,
+      actorId: String(userId),
+      actorName: guard.actorName || guard.actorEmail || undefined,
+    });
+
+    (meta as any).class_transfers = appendClassTransferWithCap(
+      (meta as any).class_transfers,
+      transfer,
+      MAX_CLASS_TRANSFERS,
+    );
+
+    await saveMadrasaMetadata(madrasaId, meta);
+
+    // 5. Audit & activity logs
+    const studentFullName =
+      `${studentRow.first_name || ""} ${studentRow.last_name || ""}`.trim() ||
+      "শিক্ষার্থী";
+    try {
+      const { logAuditEvent } = await import("@/lib/audit-log");
+      await logAuditEvent({
+        madrasaId,
+        actorId: String(userId),
+        actorEmail: guard.actorEmail || null,
+        module: "students",
+        action: "STUDENT_CLASS_TRANSFERRED",
+        entityType: "student",
+        entityId: studentId,
+        entityLabel: studentFullName,
+        summary: `শিক্ষার্থীর জামাত পরিবর্তন: ${studentFullName} (${fromClassName} → ${targetClass!.name}, রোল: ${fromRoll || "-"} → ${effectiveRoll})${reason ? ` — কারণ: ${reason}` : ""}`,
+        oldValue: {
+          class_id: fromClassId,
+          class_name: fromClassName,
+          roll_number: fromRoll,
+        },
+        newValue: {
+          class_id: targetClass!.id,
+          class_name: targetClass!.name,
+          roll_number: effectiveRoll,
+          session_id: currentSession!.id,
+          effective_date: effectiveDate,
+          reason: reason || null,
+        },
+        severity: "INFO",
+      });
+
+      const { recordActivityLog } = await import("@/app/actions/activity-logs");
+      await recordActivityLog({
+        action_type: "UPDATE",
+        module: "STUDENTS",
+        title: "শিক্ষার্থীর জামাত পরিবর্তন সম্পন্ন",
+        description: `${studentFullName}-কে ${fromClassName} থেকে ${targetClass!.name}-এ স্থানান্তর করা হয়েছে (নতুন রোল: ${effectiveRoll})${reason ? `। কারণ: ${reason}` : ""}`,
+        entity_id: studentId,
+        entity_type: "student",
+        link: `/dashboard/students/${studentId}`,
+        severity: "INFO",
+      });
+    } catch (logErr) {
+      console.warn("Class transfer audit log warning:", logErr);
+    }
+
+    revalidatePath("/dashboard/students");
+    revalidatePath(`/dashboard/students/${studentId}`);
+    revalidatePath("/dashboard/classes");
+    revalidatePath("/dashboard/attendance/students");
+    revalidatePath("/portal", "layout");
+    revalidatePath("/teacher-portal", "layout");
+
+    return { success: true, transfer };
+  } catch (err: any) {
+    console.error("transferStudentClass error:", err);
+    return {
+      error: err?.message || "জামাত পরিবর্তন সম্পন্ন করা যায়নি।",
+    };
+  }
+}
+
 
