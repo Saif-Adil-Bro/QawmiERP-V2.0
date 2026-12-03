@@ -392,3 +392,115 @@ export function sortStudentsByRoll<T extends Record<string, any>>(list: T[]): T[
     return strA.localeCompare(strB, "bn");
   });
 }
+
+/**
+ * Normalises a roll number for equality comparison:
+ * converts Bengali digits (০-৯) to ASCII digits (0-9), trims, and lowercases.
+ */
+export function normalizeRollForComparison(
+  roll: string | number | null | undefined,
+): string {
+  if (roll === null || roll === undefined) return "";
+  return String(roll)
+    .trim()
+    .replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d).toString())
+    .toLowerCase();
+}
+
+export interface SqlRollStudentRow {
+  id: string;
+  class_id?: string | null;
+  roll_number?: string | number | null;
+  first_name?: string | null;
+  last_name?: string | null;
+}
+
+export interface MetaRollProfileRow {
+  class_id?: string | null;
+  roll_number?: string | number | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  full_name?: string | null;
+  name?: string | null;
+}
+
+export interface RollConflictResult {
+  available: boolean;
+  conflictStudentId?: string;
+  conflictStudentName?: string;
+  conflictSource?: "sql" | "metadata";
+}
+
+/**
+ * Merged roll-availability check across BOTH SQL `students` rows and
+ * madrasa metadata `student_profiles`.
+ *
+ * A roll counts as TAKEN if ANY student (other than `excludeStudentId`)
+ * occupies `classId` + `rollNumber` in EITHER source, with Bengali/ASCII
+ * digit normalisation.
+ */
+export function findRollConflict(params: {
+  classId: string;
+  rollNumber: string | number;
+  sqlStudents: SqlRollStudentRow[] | null | undefined;
+  metaProfiles?: Record<string, MetaRollProfileRow | null | undefined> | null;
+  excludeStudentId?: string | null;
+}): RollConflictResult {
+  const targetClassId = String(params.classId || "").trim();
+  const normalizedTarget = normalizeRollForComparison(params.rollNumber);
+  const excludeId = String(params.excludeStudentId || "").trim();
+
+  if (!targetClassId || !normalizedTarget) {
+    return { available: true };
+  }
+
+  // 1. Check SQL students rows
+  for (const s of params.sqlStudents || []) {
+    if (!s) continue;
+    const sid = String(s.id || "").trim();
+    if (excludeId && sid === excludeId) continue;
+    if (
+      s.class_id !== undefined &&
+      String(s.class_id || "").trim() !== targetClassId
+    ) {
+      continue;
+    }
+    const sRoll = normalizeRollForComparison(s.roll_number);
+    if (sRoll && sRoll === normalizedTarget) {
+      const name =
+        `${s.first_name || ""} ${s.last_name || ""}`.trim() || undefined;
+      return {
+        available: false,
+        conflictStudentId: sid || undefined,
+        conflictStudentName: name,
+        conflictSource: "sql",
+      };
+    }
+  }
+
+  // 2. Check madrasa metadata student_profiles (no session-exclusion carve-out)
+  if (params.metaProfiles && typeof params.metaProfiles === "object") {
+    for (const [studentId, profile] of Object.entries(params.metaProfiles)) {
+      if (!profile) continue;
+      const sid = String(studentId || "").trim();
+      if (!sid) continue;
+      if (excludeId && sid === excludeId) continue;
+      if (String(profile.class_id || "").trim() !== targetClassId) continue;
+      const pRoll = normalizeRollForComparison(profile.roll_number);
+      if (pRoll && pRoll === normalizedTarget) {
+        const name =
+          `${profile.first_name || ""} ${profile.last_name || ""}`.trim() ||
+          String(profile.full_name || profile.name || "").trim() ||
+          undefined;
+        return {
+          available: false,
+          conflictStudentId: sid,
+          conflictStudentName: name,
+          conflictSource: "metadata",
+        };
+      }
+    }
+  }
+
+  return { available: true };
+}

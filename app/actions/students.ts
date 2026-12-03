@@ -13,7 +13,13 @@ import {
   ExtendedStudentProfile,
   hydrateStudentWithMetadata,
 } from "@/lib/sessions";
-import { getStudentIdNumber, generateNextUniqueStudentId, isUuid } from "@/lib/student-utils";
+import {
+  getStudentIdNumber,
+  generateNextUniqueStudentId,
+  isUuid,
+  findRollConflict,
+  normalizeRollForComparison,
+} from "@/lib/student-utils";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
 import {
   getStudentNonCurrentSessionBadge,
@@ -336,30 +342,45 @@ export async function getNextClassRoll(classId: string): Promise<{ nextRoll: str
   try {
     if (!classId) return { nextRoll: "1", existingRolls: [] };
     const adminClient = await createAdminClient();
-    const { data: students } = await adminClient
-      .from("students")
-      .select("id, roll_number, class_id, first_name, last_name")
-      .eq("class_id", classId);
+    const [studentsRes, classRes] = await Promise.all([
+      adminClient
+        .from("students")
+        .select("id, roll_number, class_id, first_name, last_name")
+        .eq("class_id", classId),
+      adminClient
+        .from("classes")
+        .select("madrasa_id")
+        .eq("id", classId)
+        .maybeSingle(),
+    ]);
 
     const rolls: string[] = [];
     let maxRollNum = 0;
 
-    (students || []).forEach((s) => {
-      if (s.roll_number !== undefined && s.roll_number !== null) {
-        const rollStr = String(s.roll_number).trim();
-        if (rollStr) {
-          rolls.push(rollStr);
-          // Convert any Bengali digits to standard integer
-          const numeric = parseInt(
-            rollStr.replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d).toString()),
-            10
-          );
-          if (!isNaN(numeric) && numeric > maxRollNum) {
-            maxRollNum = numeric;
-          }
-        }
+    const recordRoll = (rawRoll: string | number | null | undefined) => {
+      if (rawRoll === undefined || rawRoll === null) return;
+      const rollStr = String(rawRoll).trim();
+      if (!rollStr) return;
+      rolls.push(rollStr);
+      const numeric = parseInt(normalizeRollForComparison(rollStr), 10);
+      if (!isNaN(numeric) && numeric > maxRollNum) {
+        maxRollNum = numeric;
       }
-    });
+    };
+
+    (studentsRes.data || []).forEach((s) => recordRoll(s.roll_number));
+
+    const resolvedMadrasaId =
+      (classRes.data as { madrasa_id?: string | null } | null)?.madrasa_id ||
+      (await getAuthMadrasaId(await createClient()));
+    if (resolvedMadrasaId) {
+      const meta = await getMadrasaMetadata(resolvedMadrasaId);
+      const profiles = meta?.student_profiles || {};
+      for (const profile of Object.values(profiles)) {
+        if (!profile || String(profile.class_id || "").trim() !== classId) continue;
+        recordRoll(profile.roll_number);
+      }
+    }
 
     const nextRoll = (maxRollNum + 1).toString();
     return { nextRoll, existingRolls: rolls };
@@ -372,30 +393,60 @@ export async function getNextClassRoll(classId: string): Promise<{ nextRoll: str
 export async function checkRollAvailability(
   classId: string,
   rollNumber: string,
-  excludeStudentId?: string
+  excludeStudentId?: string,
+  madrasaId?: string,
 ): Promise<{ available: boolean; conflictStudentName?: string; nextRoll?: string }> {
   try {
     if (!classId || !rollNumber) {
       return { available: true };
     }
     const adminClient = await createAdminClient();
-    const { data: students } = await adminClient
-      .from("students")
-      .select("id, roll_number, class_id, first_name, last_name")
-      .eq("class_id", classId);
+    const [studentsRes, classRes] = await Promise.all([
+      adminClient
+        .from("students")
+        .select("id, roll_number, class_id, first_name, last_name")
+        .eq("class_id", classId),
+      madrasaId
+        ? Promise.resolve({ data: { madrasa_id: madrasaId } })
+        : adminClient
+            .from("classes")
+            .select("madrasa_id")
+            .eq("id", classId)
+            .maybeSingle(),
+    ]);
 
-    const normalizedTarget = rollNumber.trim().toLowerCase();
-    const conflict = (students || []).find((s) => {
-      if (excludeStudentId && s.id === excludeStudentId) return false;
-      const sRoll = String(s.roll_number || "").trim().toLowerCase();
-      return sRoll && sRoll === normalizedTarget;
+    const resolvedMadrasaId =
+      madrasaId ||
+      (classRes.data as { madrasa_id?: string | null } | null)?.madrasa_id ||
+      (await getAuthMadrasaId(await createClient()));
+
+    const meta = resolvedMadrasaId
+      ? await getMadrasaMetadata(resolvedMadrasaId)
+      : null;
+
+    const result = findRollConflict({
+      classId,
+      rollNumber,
+      sqlStudents: studentsRes.data || [],
+      metaProfiles: meta?.student_profiles || null,
+      excludeStudentId,
     });
 
-    if (conflict) {
-      const conflictName = `${conflict.first_name || ""} ${conflict.last_name || ""}`.trim() || "অন্য শিক্ষার্থী";
+    if (!result.available) {
+      let conflictName = result.conflictStudentName;
+      if (!conflictName && result.conflictStudentId) {
+        const { data: conflictRow } = await adminClient
+          .from("students")
+          .select("first_name, last_name")
+          .eq("id", result.conflictStudentId)
+          .maybeSingle();
+        if (conflictRow) {
+          conflictName = `${conflictRow.first_name || ""} ${conflictRow.last_name || ""}`.trim();
+        }
+      }
       return {
         available: false,
-        conflictStudentName: conflictName,
+        conflictStudentName: conflictName || "অন্য শিক্ষার্থী",
       };
     }
 
