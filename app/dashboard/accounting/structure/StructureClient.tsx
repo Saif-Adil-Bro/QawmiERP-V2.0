@@ -9,7 +9,16 @@ import {
   FeeStructureItem,
 } from "@/lib/fee-management";
 import { AcademicSession } from "@/lib/sessions";
-import { saveFeeStructure, deleteFeeStructure, saveFeeType } from "@/app/actions/fee-management";
+import { saveFeeStructure, deleteFeeStructure, saveFeeType, deleteFeeType } from "@/app/actions/fee-management";
+import {
+  isFeeTypeActive,
+  countFeeTypesByStatus,
+  buildToggleFeeTypeActivePayload,
+  applyFeeTypeUpsert,
+  applyFeeTypeRemoval,
+  resolveDeleteFeeTypeOutcome,
+  resolveToggleFeeTypeOutcome,
+} from "@/lib/fee-type-ui";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
 import {
@@ -24,6 +33,8 @@ import {
   Sparkles,
   X,
   AlertTriangle,
+  Power,
+  Loader2,
 } from "lucide-react";
 
 import { DEFAULT_FUNDS } from "@/lib/fund-utils";
@@ -97,7 +108,12 @@ export default function StructureClient({
   });
 
   const [loading, setLoading] = useState(false);
+  const [togglingTypeId, setTogglingTypeId] = useState<string | null>(null);
+  const [deletingTypeId, setDeletingTypeId] = useState<string | null>(null);
+  const [pendingDeleteType, setPendingDeleteType] = useState<FeeType | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const feeTypeStatusCounts = countFeeTypesByStatus(feeTypes);
 
   const filteredStructures =
     selectedSessionId === "ALL"
@@ -114,7 +130,7 @@ export default function StructureClient({
       student_category: "ALL",
       name: "",
       items: feeTypes
-        .filter((ft) => ft.is_active)
+        .filter((ft) => isFeeTypeActive(ft))
         .map((ft) => ({
           fee_type_id: ft.id,
           fee_type_name: ft.name,
@@ -250,9 +266,11 @@ export default function StructureClient({
     try {
       const res = await saveFeeType(typeForm);
       if (res?.success) {
+        if (res.feeType) {
+          setFeeTypes((prev) => applyFeeTypeUpsert(prev, res.feeType));
+        }
         setFeedback({ type: "success", text: res.message || "ফি টাইপ ও ফান্ড ম্যাপিং সংরক্ষিত হয়েছে।" });
         setIsTypeModalOpen(false);
-        window.location.reload();
       } else {
         setFeedback({ type: "error", text: res?.error || "ফি টাইপ সংরক্ষণ ব্যর্থ হয়েছে।" });
       }
@@ -267,11 +285,63 @@ export default function StructureClient({
     }
   };
 
+  // Toggle Fee Type Active / Inactive using existing saveFeeType path
+  const handleToggleTypeActive = async (ft: FeeType) => {
+    const nextIsActive = !isFeeTypeActive(ft);
+    setTogglingTypeId(ft.id);
+    setFeedback(null);
+    try {
+      const payload = buildToggleFeeTypeActivePayload(ft, allFunds, nextIsActive);
+      const res = await saveFeeType(payload);
+      const outcome = resolveToggleFeeTypeOutcome(res, ft, nextIsActive);
+      if (outcome.ok && outcome.updatedFeeType) {
+        setFeeTypes((prev) => applyFeeTypeUpsert(prev, outcome.updatedFeeType!));
+      }
+      setFeedback({ type: outcome.feedbackType, text: outcome.feedbackText });
+    } catch (err) {
+      console.error("toggleFeeTypeActive failed:", err);
+      setFeedback({
+        type: "error",
+        text: "ফি খাতের অবস্থা পরিবর্তন করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।",
+      });
+    } finally {
+      setTogglingTypeId(null);
+    }
+  };
+
+  // Confirm Delete Fee Type (wired to existing deleteFeeType server action; shows returned Bengali error verbatim)
+  const handleConfirmDeleteType = async () => {
+    if (!pendingDeleteType) return;
+    const target = pendingDeleteType;
+    setDeletingTypeId(target.id);
+    setFeedback(null);
+    try {
+      const res = await deleteFeeType(target.id);
+      const outcome = resolveDeleteFeeTypeOutcome(res, target);
+      if (outcome.ok) {
+        setFeeTypes((prev) => applyFeeTypeRemoval(prev, target.id));
+      }
+      setFeedback({ type: outcome.feedbackType, text: outcome.feedbackText });
+      setPendingDeleteType(null);
+    } catch (err) {
+      console.error("deleteFeeType failed:", err);
+      setFeedback({
+        type: "error",
+        text: "ফি টাইপ মুছে ফেলতে অপ্রত্যাশিত সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।",
+      });
+      setPendingDeleteType(null);
+    } finally {
+      setDeletingTypeId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {feedback && (
         <div
-          className={`p-4 rounded-xl text-sm font-semibold flex items-center justify-between shadow-2xs ${
+          role={feedback.type === "error" ? "alert" : "status"}
+          data-testid="fee-structure-feedback"
+          className={`p-4 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 shadow-2xs ${
             feedback.type === "success"
               ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
               : "bg-red-50 text-red-800 border border-red-200"
@@ -279,8 +349,10 @@ export default function StructureClient({
         >
           <span>{feedback.text}</span>
           <button
+            type="button"
             onClick={() => setFeedback(null)}
-            className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+            aria-label="বার্তা বন্ধ করুন"
+            className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -497,10 +569,15 @@ export default function StructureClient({
           <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-slate-900 text-sm sm:text-base">
-                ফি টাইপ ও ফান্ড ম্যাপিং তালিকা ({feeTypes.length} টি)
+                ফি টাইপ ও ফান্ড ম্যাপিং তালিকা ({toBanglaNumber(feeTypeStatusCounts.total)} টি — সক্রিয়{" "}
+                {toBanglaNumber(feeTypeStatusCounts.active)} টি
+                {feeTypeStatusCounts.inactive > 0
+                  ? `, নিষ্ক্রিয় ${toBanglaNumber(feeTypeStatusCounts.inactive)} টি`
+                  : ""}
+                )
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                কোন ফি'র টাকা কোন ফান্ডে জমা হবে তা এখান থেকে কাস্টমাইজ করুন।
+                কোন ফি'র টাকা কোন ফান্ডে জমা হবে তা কাস্টমাইজ করুন, খাত সক্রিয়/নিষ্ক্রিয় করুন বা অব্যবহৃত কাস্টম খাত মুছে ফেলুন।
               </p>
             </div>
             <button
@@ -521,6 +598,7 @@ export default function StructureClient({
                   <th className="py-3 px-4">জমা হওয়ার ফান্ড</th>
                   <th className="py-3 px-4">ক্যাটাগরি</th>
                   <th className="py-3 px-4">চার্জের ধরন</th>
+                  <th className="py-3 px-4">অবস্থা</th>
                   <th className="py-3 px-4 text-right">ডিফল্ট পরিমাণ (৳)</th>
                   <th className="py-3 px-4 text-center">অ্যাকশন</th>
                 </tr>
@@ -530,17 +608,41 @@ export default function StructureClient({
                   const assignedFund = getFundDisplay(ft);
                   const isLillah = assignedFund.includes("লিল্লাহ");
                   const isGeneral = assignedFund.includes("সাধারণ");
+                  const active = isFeeTypeActive(ft);
+                  const isRowBusy = togglingTypeId === ft.id || deletingTypeId === ft.id;
 
                   return (
-                    <tr key={ft.id} className="hover:bg-slate-50/60 transition">
+                    <tr
+                      key={ft.id}
+                      data-fee-type-id={ft.id}
+                      data-fee-type-status={active ? "active" : "inactive"}
+                      className={`transition ${
+                        active ? "hover:bg-slate-50/60" : "bg-slate-50/80 text-slate-500"
+                      }`}
+                    >
                       <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{ft.name}</div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`font-bold ${
+                              active ? "text-slate-900" : "text-slate-500 line-through"
+                            }`}
+                          >
+                            {ft.name}
+                          </span>
+                          {!active && (
+                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                              নিষ্ক্রিয়
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] font-mono text-slate-400">{ft.code}</div>
                       </td>
                       <td className="py-3 px-4">
                         <span
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border ${
-                            isLillah
+                            !active
+                              ? "bg-slate-100 text-slate-500 border-slate-200"
+                              : isLillah
                               ? "bg-amber-50 text-amber-800 border-amber-200"
                               : isGeneral
                               ? "bg-emerald-50 text-emerald-800 border-emerald-200"
@@ -557,7 +659,9 @@ export default function StructureClient({
                             ? "একাডেমিক"
                             : ft.category === "BOARDING"
                             ? "বোর্ডিং/আবাসিক"
-                            : "প্রশাসনিক"}
+                            : ft.category === "ADMINISTRATIVE"
+                            ? "প্রশাসনিক"
+                            : "অন্যান্য"}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-slate-600">
@@ -565,21 +669,71 @@ export default function StructureClient({
                           ? "মাসিক"
                           : ft.frequency === "ONETIME"
                           ? "এককালীন"
+                          : ft.frequency === "YEARLY"
+                          ? "বাৎসরিক"
                           : "মেয়াদী"}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
+                      <td className="py-3 px-4">
+                        {active ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>সক্রিয়</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200/80 text-slate-600 border border-slate-300">
+                            <Power className="w-3 h-3" />
+                            <span>নিষ্ক্রিয়</span>
+                          </span>
+                        )}
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-mono font-bold ${
+                          active ? "text-slate-900" : "text-slate-500"
+                        }`}
+                      >
                         ৳ {formatBanglaCurrency(ft.default_amount)}
                       </td>
-                      <td className="py-3 px-4 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditType(ft)}
-                          className="px-2.5 py-1 text-slate-700 hover:text-emerald-700 hover:bg-emerald-50 border border-slate-200 rounded-lg text-xs font-bold transition flex items-center gap-1 mx-auto cursor-pointer"
-                          title="ফান্ড বা ফি তথ্য পরিবর্তন করুন"
-                        >
-                          <Edit2 className="w-3 h-3" />
-                          <span>ফান্ড পরিবর্তন</span>
-                        </button>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={isRowBusy}
+                            onClick={() => handleOpenEditType(ft)}
+                            className="px-2.5 py-1 text-slate-700 hover:text-emerald-700 hover:bg-emerald-50 border border-slate-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            title="ফান্ড বা ফি তথ্য পরিবর্তন করুন"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>ফান্ড পরিবর্তন</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRowBusy}
+                            onClick={() => handleToggleTypeActive(ft)}
+                            className={`px-2.5 py-1 border rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                              active
+                                ? "text-amber-700 hover:bg-amber-50 border-amber-200"
+                                : "text-emerald-700 hover:bg-emerald-50 border-emerald-200"
+                            }`}
+                            title={active ? "খাতটি নিষ্ক্রিয় করুন" : "খাতটি পুনরায় সক্রিয় করুন"}
+                          >
+                            {togglingTypeId === ft.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Power className="w-3 h-3" />
+                            )}
+                            <span>{active ? "নিষ্ক্রিয় করুন" : "সক্রিয় করুন"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRowBusy}
+                            onClick={() => setPendingDeleteType(ft)}
+                            className="px-2.5 py-1 text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            title="ফি খাতটি মুছে ফেলুন"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>মুছে ফেলুন</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -832,6 +986,75 @@ export default function StructureClient({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* In-App Bengali Delete Fee Type Confirmation Modal (no native confirm) */}
+      {pendingDeleteType && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-fee-type-title"
+          data-testid="delete-fee-type-modal"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 id="delete-fee-type-title" className="text-base font-bold text-slate-900">
+                  ফি খাত মুছে ফেলার নিশ্চিতকরণ
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+                  আপনি কি নিশ্চিতভাবে <strong className="text-slate-900">&ldquo;{pendingDeleteType.name}&rdquo;</strong>{" "}
+                  ({pendingDeleteType.code}) ফি খাতটি মুছে ফেলতে চান?
+                </p>
+                <p className="text-xs text-slate-500 mt-2">
+                  সিস্টেম নির্ধারিত বা বিলে ব্যবহৃত খাত মুছে ফেলা যাবে না; প্রয়োজনে তালিকা থেকে খাতটি নিষ্ক্রিয় করে রাখতে পারেন।
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingTypeId !== null}
+                onClick={() => setPendingDeleteType(null)}
+                aria-label="বন্ধ করুন"
+                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deletingTypeId !== null}
+                onClick={() => setPendingDeleteType(null)}
+                className="px-4 py-2 text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={deletingTypeId !== null}
+                onClick={handleConfirmDeleteType}
+                data-testid="confirm-delete-fee-type-btn"
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {deletingTypeId !== null ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>মুছে ফেলা হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    <span>হ্যাঁ, মুছে ফেলুন</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

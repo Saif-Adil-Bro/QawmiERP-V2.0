@@ -227,6 +227,17 @@ export async function deleteFeeType(feeTypeId: string) {
     if (!saved) {
       return { error: "ফি টাইপ ডেটাবেজ থেকে মুছে ফেলা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
     }
+    try {
+      const adminClient = await createAdminClient();
+      await adminClient
+        .from("fee_types")
+        .delete()
+        .eq("madrasa_id", madrasaId)
+        .eq("id", feeTypeId)
+        .eq("is_system", false);
+    } catch {
+      // Relational cleanup is best-effort; student_fees FK restricts deletion if referenced
+    }
     await logAuditEvent({
       madrasaId,
       actorId: user.id,
