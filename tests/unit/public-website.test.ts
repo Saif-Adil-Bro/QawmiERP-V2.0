@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   defaultPublicWebsiteConfig,
   deriveCustomPageSlug,
+  formatPublicStudentCount,
   makePublicExcerpt,
   projectPublicWebsiteData,
   projectSinglePublicNotice,
@@ -651,5 +652,162 @@ describe("FOLLOWUP61 — Public Website Notice & Fatwa Cards + Detail Publicatio
 
     // Foreign tenant -> null (404)
     expect(projectSinglePublicFatwa(publishedFatwa, MADRASA_AHM)).toBeNull();
+  });
+});
+
+describe("FOLLOWUP62 — Public Website Opt-In Student Count & Student List", () => {
+  const sampleClasses = [
+    { id: "cls-hifz", madrasa_id: MADRASA_MUSE, name: "হিফজ বিভাগ" },
+    { id: "cls-nurani", madrasa_id: MADRASA_MUSE, name: "নূরানী ১ম" },
+  ];
+
+  const sampleStudents = [
+    {
+      id: "student-secret-uuid-999",
+      madrasa_id: MADRASA_MUSE,
+      first_name: "আবদুল্লাহ",
+      last_name: "আল আমিন",
+      class_id: "cls-nurani",
+      roll_number: "2",
+      photo_url: "https://cdn.example.com/photo-1.jpg",
+      parent_phone: "01711111111",
+      father_name: "মোঃ করিম",
+      address: "গোপন ঠিকানা ঢাকা",
+      date_of_birth: "2014-05-01",
+      monthly_fee: 2500,
+    },
+    {
+      id: "stu-2",
+      madrasa_id: MADRASA_MUSE,
+      first_name: "ইউসুফ",
+      last_name: "হাসান",
+      class_id: "cls-nurani",
+      roll_number: "১",
+      photo_url: "javascript:alert(1)",
+      parent_phone: "01722222222",
+      guardian_name: "মোঃ রহিম",
+    },
+    {
+      id: "stu-3",
+      madrasa_id: MADRASA_MUSE,
+      first_name: "সাঈদ",
+      last_name: "আহমদ",
+      class_id: "cls-hifz",
+      roll_number: "1",
+      photo_url: null,
+    },
+    {
+      id: "stu-foreign",
+      madrasa_id: MADRASA_AHM,
+      first_name: "অন্য মাদ্রাসার ছাত্র",
+      class_id: "cls-hifz",
+      roll_number: "1",
+    },
+  ];
+
+  it("1. default OFF: both toggles default false and public payload emits NO student count and NO student entries", () => {
+    const baseCfg = defaultPublicWebsiteConfig({
+      madrasaId: MADRASA_MUSE,
+      name: "Muse Madrasah",
+    });
+    expect(baseCfg.show_student_count).toBe(false);
+    expect(baseCfg.show_student_list).toBe(false);
+
+    const projected = projectPublicWebsiteData({
+      madrasaId: MADRASA_MUSE,
+      madrasaName: "Muse Madrasah",
+      config: baseCfg,
+      rawClasses: sampleClasses,
+      rawStudents: sampleStudents,
+      rawStudentCount: 12,
+    });
+
+    expect(projected.studentCount).toBeNull();
+    expect(projected.studentCountLabel).toBeNull();
+    expect(projected.students).toEqual([]);
+    expect(JSON.stringify(projected)).not.toContain("আবদুল্লাহ");
+    expect(JSON.stringify(projected)).not.toContain("১২+");
+  });
+
+  it("2. count ON only: formats exact count in Bengali numerals with '+', while keeping student list empty", () => {
+    expect(formatPublicStudentCount(10)).toBe("১০+");
+    expect(formatPublicStudentCount(12)).toBe("১২+");
+    expect(formatPublicStudentCount(0)).toBe("০+");
+
+    const cfg = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse Madrasah" }),
+      show_student_count: true,
+      show_student_list: false,
+    };
+
+    const projected = projectPublicWebsiteData({
+      madrasaId: MADRASA_MUSE,
+      madrasaName: "Muse Madrasah",
+      config: cfg,
+      rawClasses: sampleClasses,
+      rawStudents: sampleStudents,
+      rawStudentCount: 12,
+    });
+
+    expect(projected.studentCount).toBe(12);
+    expect(projected.studentCountLabel).toBe("১২+");
+    expect(projected.students).toEqual([]);
+    expect(JSON.stringify(projected)).not.toContain("আবদুল্লাহ");
+  });
+
+  it("3. list ON: emits ONLY name, photo_url, class_name sorted by class -> roll -> name and strips all forbidden fields & foreign tenants", () => {
+    const cfg = {
+      ...defaultPublicWebsiteConfig({ madrasaId: MADRASA_MUSE, name: "Muse Madrasah" }),
+      show_student_count: false,
+      show_student_list: true,
+    };
+
+    const projected = projectPublicWebsiteData({
+      madrasaId: MADRASA_MUSE,
+      madrasaName: "Muse Madrasah",
+      config: cfg,
+      rawClasses: sampleClasses,
+      rawStudents: sampleStudents,
+    });
+
+    // Count toggle is OFF -> count stays null
+    expect(projected.studentCount).toBeNull();
+    expect(projected.studentCountLabel).toBeNull();
+
+    // Foreign tenant excluded; ordered by class (নূরানী ১ম before হিফজ বিভাগ), then roll (১ before 2)
+    expect(projected.students).toEqual([
+      {
+        name: "ইউসুফ হাসান",
+        photo_url: null, // javascript: URL sanitized away
+        class_name: "নূরানী ১ম",
+      },
+      {
+        name: "আবদুল্লাহ আল আমিন",
+        photo_url: "https://cdn.example.com/photo-1.jpg",
+        class_name: "নূরানী ১ম",
+      },
+      {
+        name: "সাঈদ আহমদ",
+        photo_url: null,
+        class_name: "হিফজ বিভাগ",
+      },
+    ]);
+
+    // Every entry must carry ONLY the 3 whitelisted keys
+    for (const s of projected.students) {
+      expect(Object.keys(s).sort()).toEqual(["class_name", "name", "photo_url"]);
+    }
+
+    // Forbidden fields & values must be completely absent from the serialized payload
+    const serialized = JSON.stringify(projected.students);
+    expect(serialized).not.toContain("student-secret-uuid-999");
+    expect(serialized).not.toContain("01711111111");
+    expect(serialized).not.toContain("মোঃ করিম");
+    expect(serialized).not.toContain("মোঃ রহিম");
+    expect(serialized).not.toContain("গোপন ঠিকানা");
+    expect(serialized).not.toContain("2014-05-01");
+    expect(serialized).not.toContain("2500");
+    expect(serialized).not.toContain("roll_number");
+    expect(serialized).not.toContain("অন্য মাদ্রাসার ছাত্র");
   });
 });

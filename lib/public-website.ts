@@ -1,8 +1,10 @@
 /**
  * Pure domain types, slug validation, preset colour palettes, custom pages,
  * gallery validation, and public-safe projection helpers for per-madrasa
- * public websites (/s/[slug]) — FOLLOWUP22 + FOLLOWUP50.
+ * public websites (/s/[slug]) — FOLLOWUP22 + FOLLOWUP50 + FOLLOWUP62.
  */
+
+import { sortStudentsByRoll } from "@/lib/student-utils";
 
 export type WebsiteThemeKey =
   | "emerald"
@@ -169,7 +171,9 @@ export interface PublicWebsiteConfig {
   show_departments: boolean; // Default ON
   show_notices: boolean; // Default OFF
   show_teachers: boolean; // Default OFF
-  show_stats?: boolean; // Default OFF (never shows student counts)
+  show_stats?: boolean; // Default OFF
+  show_student_count?: boolean; // Default OFF (opt-in exact count formatted as e.g. "১২+")
+  show_student_list?: boolean; // Default OFF (opt-in whitelisted name + photo + class only)
   established_year?: string; // Optional year string (e.g. "১৯৯৫")
   pages?: PublicWebsitePageItem[];
   gallery?: PublicWebsiteGalleryItem[];
@@ -195,6 +199,16 @@ export interface PublicTeacherItem {
   designation: string | null;
 }
 
+/**
+ * Strictly whitelisted public student card item.
+ * NEVER includes id, roll_number, phone, guardian, address, dob, fees, or admission data.
+ */
+export interface PublicStudentItem {
+  name: string;
+  photo_url: string | null;
+  class_name: string | null;
+}
+
 export interface ResolvedPublicWebsite {
   madrasaId: string;
   madrasaName: string;
@@ -207,8 +221,14 @@ export interface ResolvedPublicWebsite {
   pages: PublicWebsitePageItem[];
   /** Validated https:// gallery items. */
   gallery: PublicWebsiteGalleryItem[];
-  /** Optional public stats strip (NO student counts). */
+  /** Optional public stats strip. */
   stats: PublicWebsiteStats | null;
+  /** Opt-in total registered student count (null when show_student_count is OFF). */
+  studentCount: number | null;
+  /** Opt-in Bengali-numeral count with "+" e.g. "১২+" (null when show_student_count is OFF). */
+  studentCountLabel: string | null;
+  /** Opt-in whitelisted student list: name + photo + class only (empty when show_student_list is OFF). */
+  students: PublicStudentItem[];
 }
 
 export function normalizeWebsiteSlug(raw: string): string {
@@ -434,6 +454,8 @@ export function defaultPublicWebsiteConfig(profile?: {
     show_notices: false,
     show_teachers: false,
     show_stats: false,
+    show_student_count: false,
+    show_student_list: false,
     established_year: "",
     pages: [],
     gallery: [],
@@ -441,9 +463,36 @@ export function defaultPublicWebsiteConfig(profile?: {
 }
 
 /**
- * Pure whitelist projector: guarantees NO sensitive fields (student counts,
- * student names, fees/dues, teacher phones/emails/salaries, branch internals,
- * or UNPUBLISHED custom page bodies) can ever leak into the public site payload.
+ * Formats an exact student count in Bengali numerals with a trailing "+"
+ * (e.g., 10 -> "১০+", 12 -> "১২+"). No rounding.
+ */
+export function formatPublicStudentCount(count: number): string {
+  const safe = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  const banglaDigits = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+  const bn = String(safe).replace(/[0-9]/g, (d) => banglaDigits[Number(d)]);
+  return `${bn}+`;
+}
+
+function sanitizePublicStudentPhotoUrl(raw: unknown): string | null {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (s.startsWith("/")) return s;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Pure whitelist projector: guarantees NO sensitive fields (fees/dues, teacher
+ * phones/emails/salaries, student phones/rolls/guardians/addresses/ids, branch
+ * internals, or UNPUBLISHED custom page bodies) can ever leak into the public
+ * site payload. Student count & student list are strictly opt-in (default OFF).
  */
 export function projectPublicWebsiteData(params: {
   madrasaId: string;
@@ -452,9 +501,19 @@ export function projectPublicWebsiteData(params: {
   rawClasses?: Array<Record<string, any>>;
   rawNotices?: Array<Record<string, any>>;
   rawTeachers?: Array<Record<string, any>>;
+  rawStudents?: Array<Record<string, any>>;
+  rawStudentCount?: number | null;
 }): ResolvedPublicWebsite {
-  const { madrasaId, madrasaName, config, rawClasses = [], rawNotices = [], rawTeachers = [] } =
-    params;
+  const {
+    madrasaId,
+    madrasaName,
+    config,
+    rawClasses = [],
+    rawNotices = [],
+    rawTeachers = [],
+    rawStudents = [],
+    rawStudentCount = null,
+  } = params;
 
   // Enforce tenant scoping defensively on every array
   const belongsToTenant = (row: Record<string, any>) =>
@@ -463,6 +522,13 @@ export function projectPublicWebsiteData(params: {
   const tenantClasses = rawClasses
     .filter(belongsToTenant)
     .filter((c) => Boolean(String(c?.name || "").trim()));
+
+  const classNameById = new Map<string, string>();
+  for (const c of tenantClasses) {
+    if (c?.id && c?.name) {
+      classNameById.set(String(c.id), String(c.name).trim());
+    }
+  }
 
   const tenantTeachers = rawTeachers
     .filter(belongsToTenant)
@@ -510,6 +576,75 @@ export function projectPublicWebsiteData(params: {
 
   const teachers: PublicTeacherItem[] = config.show_teachers ? tenantTeachers : [];
 
+  // Opt-in student count & whitelisted student list (default OFF)
+  const tenantStudents = rawStudents.filter(belongsToTenant);
+  const showStudentCount = Boolean(config.show_student_count);
+  const showStudentList = Boolean(config.show_student_list);
+
+  const studentCount: number | null = showStudentCount
+    ? typeof rawStudentCount === "number" && Number.isFinite(rawStudentCount)
+      ? Math.max(0, Math.floor(rawStudentCount))
+      : tenantStudents.length
+    : null;
+  const studentCountLabel: string | null =
+    studentCount !== null ? formatPublicStudentCount(studentCount) : null;
+
+  let students: PublicStudentItem[] = [];
+  if (showStudentList) {
+    const normalized = tenantStudents
+      .map((s) => {
+        const fullName =
+          `${s.first_name || ""} ${s.last_name || ""}`.trim() ||
+          String(s.name || "").trim();
+        const resolvedClassName =
+          String(
+            s.class_name ||
+              s.classes?.name ||
+              (s.class_id ? classNameById.get(String(s.class_id)) : "") ||
+              ""
+          ).trim() || null;
+        return {
+          name: fullName,
+          photo_url: sanitizePublicStudentPhotoUrl(s.photo_url),
+          class_name: resolvedClassName,
+          roll_number: s.roll_number ?? "",
+        };
+      })
+      .filter((s) => Boolean(s.name));
+
+    // Order by class (bn), then roll (reusing sortStudentsByRoll), then name (bn)
+    const buckets = new Map<string, typeof normalized>();
+    for (const item of normalized) {
+      const key = item.class_name || "\uffff";
+      const list = buckets.get(key) || [];
+      list.push(item);
+      buckets.set(key, list);
+    }
+
+    const sortedClassKeys = Array.from(buckets.keys()).sort((a, b) => {
+      if (a === "\uffff" && b !== "\uffff") return 1;
+      if (b === "\uffff" && a !== "\uffff") return -1;
+      return a.localeCompare(b, "bn");
+    });
+
+    const ordered: PublicStudentItem[] = [];
+    for (const key of sortedClassKeys) {
+      const group = (buckets.get(key) || []).sort((a, b) =>
+        a.name.localeCompare(b.name, "bn")
+      );
+      const byRoll = sortStudentsByRoll(group);
+      for (const item of byRoll) {
+        // Strictly emit ONLY name, photo_url, class_name — never roll_number or any id
+        ordered.push({
+          name: item.name,
+          photo_url: item.photo_url,
+          class_name: item.class_name,
+        });
+      }
+    }
+    students = ordered;
+  }
+
   // Project ONLY published custom pages — unpublished page bodies must NEVER enter public payload
   const validatedPages = validateAndNormalizeCustomPages(config.pages);
   const publishedPages: PublicWebsitePageItem[] = validatedPages.ok
@@ -528,11 +663,18 @@ export function projectPublicWebsiteData(params: {
       }
     : null;
 
-  // Strip unpublished pages from the projected config copy as well
+  // Strip unpublished pages (and default-OFF opt-in student flags) from the projected config copy
+  const {
+    show_student_count: _ignoredStudentCountFlag,
+    show_student_list: _ignoredStudentListFlag,
+    ...restConfig
+  } = config;
   const safeConfig: PublicWebsiteConfig = {
-    ...config,
+    ...restConfig,
     theme_color: resolvedTheme.key,
     theme: resolvedTheme.key,
+    ...(showStudentCount ? { show_student_count: true } : {}),
+    ...(showStudentList ? { show_student_list: true } : {}),
     pages: publishedPages,
     gallery,
   };
@@ -548,6 +690,9 @@ export function projectPublicWebsiteData(params: {
     pages: publishedPages,
     gallery,
     stats,
+    studentCount,
+    studentCountLabel,
+    students,
   };
 }
 

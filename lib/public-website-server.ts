@@ -130,6 +130,10 @@ export async function getMadrasaWebsiteConfig(
     show_teachers:
       val.show_teachers !== undefined ? Boolean(val.show_teachers) : false,
     show_stats: val.show_stats !== undefined ? Boolean(val.show_stats) : false,
+    show_student_count:
+      val.show_student_count !== undefined ? Boolean(val.show_student_count) : false,
+    show_student_list:
+      val.show_student_list !== undefined ? Boolean(val.show_student_list) : false,
     established_year: String(val.established_year || "").trim().slice(0, 20),
     pages: parsedPages.ok ? parsedPages.pages : [],
     gallery: sanitizeGalleryItems(val.gallery),
@@ -268,6 +272,14 @@ export async function saveMadrasaWebsiteConfig(
       input.show_stats !== undefined
         ? Boolean(input.show_stats)
         : Boolean(current.show_stats),
+    show_student_count:
+      input.show_student_count !== undefined
+        ? Boolean(input.show_student_count)
+        : Boolean(current.show_student_count),
+    show_student_list:
+      input.show_student_list !== undefined
+        ? Boolean(input.show_student_list)
+        : Boolean(current.show_student_list),
     established_year:
       input.established_year !== undefined
         ? String(input.established_year || "").trim().slice(0, 20)
@@ -330,10 +342,71 @@ export async function resolvePublicWebsiteBySlug(
   const { madrasaName, config } = await getMadrasaWebsiteConfig(madrasaId, db);
   if (!config.enabled || config.slug !== check.normalized) return null;
 
+  const needStudentList = Boolean(config.show_student_list);
+  const needStudentCount = Boolean(config.show_student_count);
+
+  const fetchPublicStudents = async (): Promise<{
+    rows: Array<Record<string, any>>;
+    count: number | null;
+  }> => {
+    if (!needStudentList && !needStudentCount) {
+      return { rows: [], count: null };
+    }
+    if (!needStudentList && needStudentCount) {
+      const { data } = await db
+        .from("students")
+        .select("id, madrasa_id")
+        .eq("madrasa_id", madrasaId);
+      const list = Array.isArray(data) ? data : [];
+      return { rows: [], count: list.length };
+    }
+
+    // List is ON: fetch whitelisted columns only (NEVER phone/guardian/address/dob/fees)
+    let studentRows: Array<Record<string, any>> = [];
+    const primary = await db
+      .from("students")
+      .select("id, madrasa_id, first_name, last_name, class_id, roll_number, photo_url")
+      .eq("madrasa_id", madrasaId);
+    if (!primary.error && Array.isArray(primary.data)) {
+      studentRows = primary.data;
+    } else {
+      const fallback = await db
+        .from("students")
+        .select("id, madrasa_id, first_name, last_name, class_id, roll_number")
+        .eq("madrasa_id", madrasaId);
+      studentRows = Array.isArray(fallback.data) ? fallback.data : [];
+    }
+
+    // Merge photo_url / class_id / class_name / roll_number from madrasa metadata profiles
+    // (whitelisted fields ONLY — never guardian/phone/address/dob)
+    try {
+      const { getMadrasaMetadata } = await import("@/lib/sessions");
+      const meta = await getMadrasaMetadata(madrasaId);
+      const profiles = meta?.student_profiles || {};
+      studentRows = studentRows.map((s) => {
+        const profile = s?.id ? profiles[String(s.id)] : undefined;
+        if (!profile) return s;
+        return {
+          id: s.id,
+          madrasa_id: s.madrasa_id,
+          first_name: s.first_name || profile.first_name || "",
+          last_name: s.last_name || profile.last_name || "",
+          class_id: profile.class_id || s.class_id || null,
+          class_name: profile.class_name || s.class_name || null,
+          roll_number: profile.roll_number ?? s.roll_number ?? "",
+          photo_url: profile.photo_url || s.photo_url || null,
+        };
+      });
+    } catch {
+      // Metadata hydration is best-effort (e.g., when running with mock DB in unit tests)
+    }
+
+    return { rows: studentRows, count: studentRows.length };
+  };
+
   // Fetch ONLY whitelisted public-safe columns, strictly scoped to this madrasa_id
-  // Note: when show_stats is ON, we also fetch whitelisted classes & teachers to derive counts (NEVER student counts).
-  const [classesRes, noticesRes, teachersRes] = await Promise.all([
-    config.show_departments || config.show_stats
+  const [classesRes, noticesRes, teachersRes, studentsRes] = await Promise.all([
+    config.show_departments || config.show_stats || needStudentList
       ? db
           .from("classes")
           .select("id, madrasa_id, name, description")
@@ -356,6 +429,7 @@ export async function resolvePublicWebsiteBySlug(
           .eq("madrasa_id", madrasaId)
           .order("first_name", { ascending: true })
       : Promise.resolve({ data: [] }),
+    fetchPublicStudents(),
   ]);
 
   return projectPublicWebsiteData({
@@ -365,6 +439,8 @@ export async function resolvePublicWebsiteBySlug(
     rawClasses: Array.isArray(classesRes?.data) ? classesRes.data : [],
     rawNotices: Array.isArray(noticesRes?.data) ? noticesRes.data : [],
     rawTeachers: Array.isArray(teachersRes?.data) ? teachersRes.data : [],
+    rawStudents: studentsRes.rows,
+    rawStudentCount: studentsRes.count,
   });
 }
 

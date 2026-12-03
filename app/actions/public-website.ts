@@ -76,6 +76,8 @@ export async function saveWebsiteSettingsAction(
         show_departments: saved.show_departments,
         show_notices: saved.show_notices,
         show_teachers: saved.show_teachers,
+        show_student_count: Boolean(saved.show_student_count),
+        show_student_list: Boolean(saved.show_student_list),
       },
     });
 

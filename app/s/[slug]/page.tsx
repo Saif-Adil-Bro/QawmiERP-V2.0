@@ -16,7 +16,10 @@ import {
 } from "lucide-react";
 import { MAX_NAV_CUSTOM_PAGES, makePublicExcerpt } from "@/lib/public-website";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
-import { SafePublicGalleryCard } from "@/components/public-website/SafePublicImage";
+import {
+  SafePublicGalleryCard,
+  SafePublicStudentAvatar,
+} from "@/components/public-website/SafePublicImage";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
 export const dynamic = "force-dynamic";
@@ -81,6 +84,8 @@ export default async function PublicMadrasaWebsitePage({
     pages,
     gallery,
     stats,
+    studentCountLabel,
+    students,
   } = site;
   const navPages = pages.slice(0, MAX_NAV_CUSTOM_PAGES);
   const admissionHref = `/admission?madrasa=${encodeURIComponent(madrasaId)}`;
@@ -136,6 +141,11 @@ export default async function PublicMadrasaWebsitePage({
             {config.show_teachers && (
               <a href="#teachers" className="hover:text-slate-950 transition">
                 শিক্ষকবৃন্দ
+              </a>
+            )}
+            {config.show_student_list && (
+              <a href="#students" className="hover:text-slate-950 transition">
+                শিক্ষার্থী
               </a>
             )}
             {gallery.length > 0 && (
@@ -215,13 +225,13 @@ export default async function PublicMadrasaWebsitePage({
       </section>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-12 space-y-14">
-        {/* Optional Stats Strip (প্রতিষ্ঠার বছর, মোট জামাত, মোট শিক্ষক — NEVER student counts) */}
-        {stats && (
+        {/* Optional Stats Strip (stats and/or opt-in student count) */}
+        {(stats || studentCountLabel) && (
           <section
             aria-label="প্রতিষ্ঠানের পরিসংখ্যান"
-            className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
           >
-            {stats.establishedYear && (
+            {stats?.establishedYear && (
               <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
                 <div className="text-xs font-bold text-slate-500">প্রতিষ্ঠার বছর</div>
                 <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
@@ -229,18 +239,30 @@ export default async function PublicMadrasaWebsitePage({
                 </div>
               </div>
             )}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
-              <div className="text-xs font-bold text-slate-500">মোট জামাত / বিভাগ</div>
-              <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
-                {toBanglaNumber(stats.departmentsCount)} টি
+            {stats && (
+              <>
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
+                  <div className="text-xs font-bold text-slate-500">মোট জামাত / বিভাগ</div>
+                  <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
+                    {toBanglaNumber(stats.departmentsCount)} টি
+                  </div>
+                </div>
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
+                  <div className="text-xs font-bold text-slate-500">মোট শিক্ষক</div>
+                  <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
+                    {toBanglaNumber(stats.teachersCount)} জন
+                  </div>
+                </div>
+              </>
+            )}
+            {studentCountLabel && (
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
+                <div className="text-xs font-bold text-slate-500">শিক্ষার্থী</div>
+                <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
+                  {studentCountLabel}
+                </div>
               </div>
-            </div>
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs text-center">
-              <div className="text-xs font-bold text-slate-500">মোট শিক্ষক</div>
-              <div className={`text-2xl sm:text-3xl font-black mt-1 ${theme.accentTextClass}`}>
-                {toBanglaNumber(stats.teachersCount)} জন
-              </div>
-            </div>
+            )}
           </section>
         )}
 
@@ -375,6 +397,48 @@ export default async function PublicMadrasaWebsitePage({
                       {teacher.designation && (
                         <p className="text-xs text-slate-500 truncate">
                           {teacher.designation}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* আমাদের শিক্ষার্থীরা (Opt-in ONLY — name + photo + class only, NO roll/phone/guardian/id) */}
+        {config.show_student_list && (
+          <section id="students" className="space-y-4">
+            <div className="flex items-center gap-2">
+              <GraduationCap className={`w-5 h-5 ${theme.accentTextClass}`} />
+              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                আমাদের শিক্ষার্থীরা
+              </h2>
+            </div>
+            {students.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-sm text-slate-500">
+                শিক্ষার্থীদের তালিকা শীঘ্রই হালনাগাদ করা হবে।
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {students.map((student, idx) => (
+                  <div
+                    key={`${student.name}-${student.class_name || ""}-${idx}`}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex items-center gap-3.5"
+                  >
+                    <SafePublicStudentAvatar
+                      imageUrl={student.photo_url}
+                      name={student.name}
+                      swatchClass={theme.swatchClass}
+                    />
+                    <div className="min-w-0">
+                      <h3 className="font-extrabold text-slate-900 text-sm truncate">
+                        {student.name}
+                      </h3>
+                      {student.class_name && (
+                        <p className="text-xs text-slate-500 truncate">
+                          {student.class_name}
                         </p>
                       )}
                     </div>

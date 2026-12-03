@@ -59,6 +59,12 @@ export default function WebsiteSettingsPanel({
   const [showNotices, setShowNotices] = useState(initialConfig.show_notices);
   const [showTeachers, setShowTeachers] = useState(initialConfig.show_teachers);
   const [showStats, setShowStats] = useState(Boolean(initialConfig.show_stats));
+  const [showStudentCount, setShowStudentCount] = useState(
+    Boolean(initialConfig.show_student_count)
+  );
+  const [showStudentList, setShowStudentList] = useState(
+    Boolean(initialConfig.show_student_list)
+  );
   const [establishedYear, setEstablishedYear] = useState(
     initialConfig.established_year || ""
   );
@@ -249,6 +255,8 @@ export default function WebsiteSettingsPanel({
         show_notices: showNotices,
         show_teachers: showTeachers,
         show_stats: showStats,
+        show_student_count: showStudentCount,
+        show_student_list: showStudentList,
         established_year: establishedYear,
         pages: pages.map((p, i) => ({ ...p, sort_order: i })),
         gallery,
@@ -570,7 +578,39 @@ export default function WebsiteSettingsPanel({
               <span>
                 <strong className="block text-slate-900">পরিসংখ্যান স্ট্রিপ (Stats Strip)</strong>
                 <span className="text-[11px] text-slate-500">
-                  প্রতিষ্ঠার বছর, মোট জামাত ও মোট শিক্ষক সংখ্যা (শিক্ষার্থী সংখ্যা কখনোই দেখানো হয় না)
+                  প্রতিষ্ঠার বছর, মোট জামাত ও মোট শিক্ষক সংখ্যা
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showStudentCount}
+                onChange={(e) => setShowStudentCount(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 mt-0.5"
+              />
+              <span>
+                <strong className="block text-slate-900">ছাত্র সংখ্যা প্রকাশ করুন</strong>
+                <span className="text-[11px] text-slate-500">
+                  ডিফল্ট বন্ধ — পরিসংখ্যান অংশে বাংলা সংখ্যায় দেখাবে (যেমন: ১২+ শিক্ষার্থী)
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showStudentList}
+                onChange={(e) => setShowStudentList(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 mt-0.5"
+              />
+              <span>
+                <strong className="block text-slate-900">
+                  ছাত্র তালিকা প্রকাশ করুন (নাম, ছবি ও জামাত)
+                </strong>
+                <span className="text-[11px] text-slate-500">
+                  ডিফল্ট বন্ধ — শুধু নাম, ছবি (থাকলে) ও জামাত (রোল/ফোন/অভিভাবক নয়)
                 </span>
               </span>
             </label>
