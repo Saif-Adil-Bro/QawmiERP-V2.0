@@ -1546,13 +1546,33 @@ export default function StudentsListClient({
 
                         {/* Class Badge (Clickable to filter!) */}
                         <td className="px-5 py-3.5 whitespace-nowrap">
-                          <button
-                            onClick={() => setSelectedClass(className)}
-                            className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition cursor-pointer"
-                            title={`শুধুমাত্র "${className}" জামাতের তালিকা দেখুন`}
-                          >
-                            {className}
-                          </button>
+                          {student.staged_session_name ? (
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-300"
+                                title={
+                                  student.staged_class_name
+                                    ? `নির্ধারিত জামাত: ${student.staged_class_name}`
+                                    : undefined
+                                }
+                              >
+                                ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — {student.staged_session_name}
+                              </span>
+                              {student.staged_class_name && (
+                                <span className="text-[10px] text-slate-500 pl-1">
+                                  জামাত: {student.staged_class_name}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setSelectedClass(className)}
+                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition cursor-pointer"
+                              title={`শুধুমাত্র "${className}" জামাতের তালিকা দেখুন`}
+                            >
+                              {className}
+                            </button>
+                          )}
                         </td>
 
                         {/* Residential Status */}
@@ -1728,12 +1748,18 @@ export default function StudentsListClient({
                         </div>
                       </div>
 
-                      <button
-                        onClick={() => setSelectedClass(className)}
-                        className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0"
-                      >
-                        {className}
-                      </button>
+                      {student.staged_session_name ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-300 shrink-0">
+                          ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — {student.staged_session_name}
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => setSelectedClass(className)}
+                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0"
+                        >
+                          {className}
+                        </button>
+                      )}
                     </div>
 
                     <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">

@@ -20,6 +20,7 @@ import { logAuditEvent } from "@/lib/audit-log";
 import {cashierPayment} from "@/lib/finance/cashier";
 import type {CashierInput} from "@/lib/finance/fee-plan";
 import { getMadrasaMetadata, saveMadrasaMetadata, AcademicSession, StudentEnrollment } from "@/lib/sessions";
+import { isStudentStagedOnlyForOtherSession } from "@/lib/admission-session";
 import {
   FeeType,
   FeeStructure,
@@ -416,9 +417,14 @@ export async function generateMonthlyFees(params: {
     if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
 
     params={...params,billingPeriod:billPeriodKey(params.billingPeriod),sessionId:await billingSession(adminClient,madrasaId,params.sessionId)};
+    const [meta,legacy]=await Promise.all([getFeeMetadata(madrasaId),getMadrasaMetadata(madrasaId,true)]);
     // Fetch students strictly belonging to this madrasa (with classes join so class_name is accurate - B23)
     let students=await rows(()=>adminClient.from("students").select("*, classes(id, name)").eq('madrasa_id',madrasaId));
-    students=students.filter(s=>!s.status || String(s.status).toUpperCase()==='ACTIVE');
+    students=students.filter(
+      (s) =>
+        (!s.status || String(s.status).toUpperCase() === "ACTIVE") &&
+        !isStudentStagedOnlyForOtherSession(s, legacy, params.sessionId),
+    );
 
     if (params.classId && params.classId !== "ALL") {
       students = students.filter(
@@ -433,7 +439,6 @@ export async function generateMonthlyFees(params: {
       };
     }
 
-    const [meta,legacy]=await Promise.all([getFeeMetadata(madrasaId),getMadrasaMetadata(madrasaId,true)]);
     const key=(student:string,type:string,period:string)=>JSON.stringify([student,type,billPeriodKey(period)]);
     const historical=new Set((legacy.student_fees || []).filter((f:any)=>f?.billing_period).map((f:any)=>key(f.student_id,f.fee_type_id,f.billing_period)));
     const feeTypes = meta.fee_types && meta.fee_types.length > 0 ? meta.fee_types : DEFAULT_FEE_TYPES;

@@ -26,6 +26,7 @@ import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
+import { isStudentStagedOnlyForOtherSession } from "@/lib/admission-session";
 
 export async function getStudentsForAttendance(date: string, classId?: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
@@ -58,6 +59,9 @@ export async function getStudentsForAttendance(date: string, classId?: string) {
       date,
     ),
   ]);
+  const activeStudents = students.filter(
+    (s) => !isStudentStagedOnlyForOtherSession(s, meta),
+  );
   const marked = new Map(logs.map((r) => [r.student_id, r.status]));
   const day = [
     "Sunday",
@@ -69,7 +73,7 @@ export async function getStudentsForAttendance(date: string, classId?: string) {
     "Saturday",
   ][new Date(date + "T00:00:00Z").getUTCDay()];
   const weekend = (meta.weekend_days || ["Friday"]).includes(day);
-  return students
+  return activeStudents
     .map((s) => {
       const holiday = meta.academic_holidays?.some(
         (h) =>

@@ -15,6 +15,12 @@ import {
 } from "@/lib/sessions";
 import { getStudentIdNumber, generateNextUniqueStudentId, isUuid } from "@/lib/student-utils";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
+import {
+  getStagedAdmissionSessionInfo,
+  resolveAdmissionSession,
+  shouldStageAdmissionPlacement,
+} from "@/lib/admission-session";
+import { schedulePlacement } from "@/lib/portal/promotion";
 
 export async function getStudents() {
   try {
@@ -77,6 +83,9 @@ export async function getStudents() {
         const hydrated = rawStudents.map((std: any) => hydrateStudentWithMetadata(std, meta));
         return hydrated.map((st: any) => {
           const formattedId = getStudentIdNumber(st, hydrated, prefix);
+          const stagedInfo = !st.class_id
+            ? getStagedAdmissionSessionInfo(st.id, meta)
+            : null;
           return maskStudentSensitiveFields(
             {
               ...st,
@@ -84,6 +93,13 @@ export async function getStudents() {
               prefix,
               student_id: formattedId,
               student_id_formatted: formattedId,
+              ...(stagedInfo
+                ? {
+                    staged_session_id: stagedInfo.sessionId,
+                    staged_session_name: stagedInfo.sessionName,
+                    staged_class_name: stagedInfo.className,
+                  }
+                : {}),
             },
             maskingCtx.allowUnmasked
           );
@@ -448,12 +464,31 @@ export async function createStudent(prevState: any, formData: FormData) {
     return { error: "শিক্ষার্থীর নাম এবং জামাত/শ্রেণি নির্বাচন আবশ্যকপরিষ্কার" };
   }
 
+  // Resolve target academic session (default: current session; invalid/archived/other-tenant falls back to current)
+  const requestedSessionId = (formData.get("session_id") as string | null)?.trim() || "";
+  let targetSession: any = null;
+  let currentSession: any = null;
+  let isStagedAdmission = false;
+  try {
+    const preMeta = await getMadrasaMetadata(finalMadrasaId);
+    const resolved = resolveAdmissionSession(
+      preMeta.sessions || [],
+      requestedSessionId,
+      finalMadrasaId,
+    );
+    targetSession = resolved.targetSession;
+    currentSession = resolved.currentSession;
+    isStagedAdmission = shouldStageAdmissionPlacement(targetSession, currentSession);
+  } catch (sessionResolveErr) {
+    console.warn("Admission session resolution warning:", sessionResolveErr);
+  }
+
   // Auto-calculate next sequential roll if roll is not explicitly provided
   if (!rollNumber) {
     const { nextRoll } = await getNextClassRoll(classId);
     rollNumber = nextRoll;
-  } else {
-    // Check for duplicate roll in this class
+  } else if (!isStagedAdmission) {
+    // Check for duplicate roll in this class (current-session directory only)
     const rollCheck = await checkRollAvailability(classId, rollNumber);
     if (!rollCheck.available) {
       return {
@@ -499,8 +534,8 @@ export async function createStudent(prevState: any, formData: FormData) {
     madrasa_id: finalMadrasaId,
     first_name: firstName,
     last_name: lastName,
-    roll_number: rollNumber,
-    class_id: classId,
+    roll_number: isStagedAdmission ? null : rollNumber,
+    class_id: isStagedAdmission ? null : classId,
     blood_group: bloodGroup,
     date_of_birth: dateOfBirth,
     gender: gender,
@@ -583,8 +618,8 @@ export async function createStudent(prevState: any, formData: FormData) {
         student_id_formatted: officialStudentId,
         first_name: firstName,
         last_name: lastName,
-        roll_number: rollNumber,
-        class_id: classId,
+        roll_number: isStagedAdmission ? undefined : rollNumber,
+        class_id: isStagedAdmission ? undefined : classId,
         father_name: fatherName,
         parent_phone: parentPhone,
         address: address,
@@ -621,16 +656,20 @@ export async function createStudent(prevState: any, formData: FormData) {
         updated_at: new Date().toISOString(),
       };
 
-      // 2. Auto enroll into current session
-      const sessions = meta.sessions || [];
-      const currentSession = sessions.find((s) => s.is_current) || sessions[0];
-      if (currentSession) {
+      // 2. Enroll into the resolved session (current by default, or selected active session)
+      const resolvedForEnroll = resolveAdmissionSession(
+        meta.sessions || [],
+        requestedSessionId,
+        finalMadrasaId,
+      );
+      const enrollSession = targetSession || resolvedForEnroll.targetSession;
+      if (enrollSession) {
         const enrollments = meta.enrollments || [];
         enrollments.push({
-          id: `enr_${insertedStudent.id}_${currentSession.id}`,
+          id: `enr_${insertedStudent.id}_${enrollSession.id}`,
           madrasa_id: finalMadrasaId,
           student_id: insertedStudent.id,
-          session_id: currentSession.id,
+          session_id: enrollSession.id,
           class_id: classId,
           roll_number: rollNumber,
           status: "ACTIVE",
@@ -638,6 +677,30 @@ export async function createStudent(prevState: any, formData: FormData) {
           created_at: new Date().toISOString(),
         });
         meta.enrollments = enrollments;
+
+        // If admitted into a non-current session, stage directory placement so it activates
+        // automatically when that session becomes current via activatePlacements / apply_portal_promotion.
+        if (isStagedAdmission) {
+          let targetClassName: string | null = null;
+          if (classId) {
+            const { data: clsRow } = await adminForIds
+              .from("classes")
+              .select("name")
+              .eq("id", classId)
+              .eq("madrasa_id", finalMadrasaId)
+              .maybeSingle();
+            targetClassName = clsRow?.name ? String(clsRow.name) : null;
+          }
+          schedulePlacement(meta, enrollSession.id, {
+            id: insertedStudent.id,
+            previous_class: null,
+            previous_roll: null,
+            class_id: classId || null,
+            roll_number: rollNumber || null,
+            class_name: targetClassName,
+            student_status: (studentStatus as any) || "ACTIVE",
+          });
+        }
       }
       await saveMadrasaMetadata(finalMadrasaId, meta);
     } catch (sessionEnrollErr) {
@@ -647,11 +710,15 @@ export async function createStudent(prevState: any, formData: FormData) {
 
   try {
     const { recordActivityLog } = await import("@/app/actions/activity-logs");
+    const sessionSuffix =
+      isStagedAdmission && targetSession?.name
+        ? ` (শিক্ষাবর্ষ: ${targetSession.name})`
+        : "";
     await recordActivityLog({
       action_type: "CREATE",
       module: "STUDENTS",
       title: "নতুন শিক্ষার্থী নিবন্ধন সম্পন্ন",
-      description: `${firstName} ${lastName || ""} কে শ্রেণি রোল ${rollNumber || "অনির্ধারিত"} সহ নতুন শিক্ষার্থী হিসেবে ভর্তি ও নিবন্ধন করা হয়েছে`,
+      description: `${firstName} ${lastName || ""} কে শ্রেণি রোল ${rollNumber || "অনির্ধারিত"} সহ নতুন শিক্ষার্থী হিসেবে ভর্তি ও নিবন্ধন করা হয়েছে${sessionSuffix}`,
       entity_id: insertedStudent?.id || undefined,
       entity_type: "student",
       link: insertedStudent?.id ? `/dashboard/students/${insertedStudent.id}` : "/dashboard/students",
@@ -667,13 +734,20 @@ export async function createStudent(prevState: any, formData: FormData) {
       entityType: "student",
       entityId: insertedStudent?.id || null,
       entityLabel: `${firstName} ${lastName || ""}`.trim(),
-      summary: `নতুন শিক্ষার্থী ভর্তি/নিবন্ধন করা হয়েছে: ${firstName} ${lastName || ""} (রোল: ${rollNumber || "অনির্ধারিত"})।`,
+      summary: `নতুন শিক্ষার্থী ভর্তি/নিবন্ধন করা হয়েছে: ${firstName} ${lastName || ""} (রোল: ${rollNumber || "অনির্ধারিত"})${sessionSuffix}।`,
       newValue: {
         id: insertedStudent?.id || null,
         first_name: firstName,
         last_name: lastName || "",
         roll_number: rollNumber || null,
         class_id: classId || null,
+        ...(targetSession
+          ? {
+              session_id: targetSession.id,
+              session_name: targetSession.name,
+              staged: isStagedAdmission,
+            }
+          : {}),
       },
       severity: "INFO",
     });

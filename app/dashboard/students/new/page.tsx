@@ -2,6 +2,9 @@
 
 import { useActionState, useState, useEffect, useMemo, Suspense } from "react";
 import { createStudent, getClasses, getNextClassRoll, checkRollAvailability } from "@/app/actions/students";
+import { getAcademicSessions } from "@/app/actions/sessions";
+import { isActiveAdmissionSession } from "@/lib/admission-session";
+import type { AcademicSession } from "@/lib/sessions";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import ImageUploader from "@/components/ImageUploader";
@@ -43,6 +46,8 @@ function NewStudentContent() {
   const initialTab = searchParams?.get("tab") === "bulk" ? "bulk" : "single";
   const [activeTab, setActiveTab] = useState<"single" | "bulk">(initialTab);
   const [classes, setClasses] = useState<any[]>([]);
+  const [activeSessions, setActiveSessions] = useState<AcademicSession[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>("");
   const [isDirty, setIsDirty] = useState(false);
 
   // Class & Roll Auto-increment & Duplicate check states
@@ -70,6 +75,18 @@ function NewStudentContent() {
 
   useEffect(() => {
     getClasses().then((data) => setClasses(data || []));
+    getAcademicSessions()
+      .then((sessionsList) => {
+        const list = (Array.isArray(sessionsList) ? sessionsList : []).filter(
+          isActiveAdmissionSession,
+        );
+        setActiveSessions(list);
+        const current = list.find((s) => s.is_current) || list[0];
+        if (current) {
+          setSelectedSessionId(current.id);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -339,6 +356,43 @@ function NewStudentContent() {
                   ))}
                 </select>
               </div>
+
+              {activeSessions.length > 0 && (
+                <div className="space-y-1.5">
+                  <label htmlFor="session_id" className="text-xs font-semibold text-slate-700">
+                    শিক্ষাবর্ষ (Session)
+                  </label>
+                  <select
+                    id="session_id"
+                    name="session_id"
+                    value={selectedSessionId}
+                    onChange={(e) => setSelectedSessionId(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 transition bg-white font-medium"
+                  >
+                    {activeSessions.map((session) => (
+                      <option key={session.id} value={session.id}>
+                        {session.name}
+                        {session.is_current ? " (চলমান)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  {(() => {
+                    const chosen = activeSessions.find((s) => s.id === selectedSessionId);
+                    if (chosen && !chosen.is_current) {
+                      return (
+                        <p className="text-[11px] text-amber-700 font-medium">
+                          ভবিষ্যৎ/অন্য শিক্ষাবর্ষে ভর্তি — এই শিক্ষার্থীটি &ldquo;{chosen.name}&rdquo; চালু (Current) হলে স্বয়ংক্রিয়ভাবে শ্রেণি ও দৈনিক কার্যক্রমে যুক্ত হবে।
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className="text-[11px] text-slate-400">
+                        ডিফল্টভাবে চলমান শিক্ষাবর্ষ নির্বাচিত আছে
+                      </p>
+                    );
+                  })()}
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
