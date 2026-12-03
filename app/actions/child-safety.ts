@@ -2,15 +2,20 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { logAuditEvent } from "@/lib/audit-log";
+import { dispatchNotification } from "@/lib/notifications/orchestrator";
+import { webTeacher } from "@/lib/portal/identity";
 import {
   appendVisitorWithRetention,
   AuthorizedPickupPerson,
+  buildGatePassPickedUpNotificationPayload,
   filterVisitorEntries,
   findActiveGatePass,
+  GATEPASS_PICKED_UP_EVENT,
   KidsHealthProfile,
   markVisitorCheckedOut,
   StudentGatePassRecord,
@@ -193,17 +198,13 @@ export async function generateDailyGatePass(data: {
   }
 }
 
-export async function verifyAndCheckoutGatePass(
-  passCode: string,
-  teacherName: string = "গেটে কর্তব্যরত উস্তাদ"
-): Promise<{ success: boolean; pass?: StudentGatePassRecord; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
-
+async function executeGatePassCheckout(params: {
+  madrasaId: string;
+  passCode: string;
+  teacherName: string;
+  actorId?: string | null;
+}): Promise<{ success: boolean; pass?: StudentGatePassRecord; error?: string }> {
+  const { madrasaId, passCode, teacherName, actorId } = params;
   try {
     const meta = await getMadrasaMetadata(madrasaId);
     const passes: StudentGatePassRecord[] = (meta as any).gate_passes || [];
@@ -238,10 +239,106 @@ export async function verifyAndCheckoutGatePass(
     (meta as any).gate_passes = passes;
 
     await saveMadrasaMetadata(madrasaId, meta);
+    revalidatePath("/dashboard/attendance/gate");
+    revalidatePath("/teacher-portal/gate");
+    revalidatePath("/portal");
+
+    // Best-effort guardian notification via orchestrator (never fails or rolls back checkout)
+    try {
+      let guardianPhone: string | null = null;
+      if (pass.studentId) {
+        const admin = await createAdminClient();
+        const { data: studentRow } = await admin
+          .from("students")
+          .select("parent_phone")
+          .eq("id", pass.studentId)
+          .eq("madrasa_id", madrasaId)
+          .maybeSingle();
+        guardianPhone = studentRow?.parent_phone ? String(studentRow.parent_phone).trim() : null;
+      }
+
+      const payload = buildGatePassPickedUpNotificationPayload({
+        madrasaId,
+        pass,
+        guardianPhone,
+        pickedUpAtDhaka: nowTime,
+      });
+
+      await dispatchNotification(GATEPASS_PICKED_UP_EVENT, {
+        madrasaId: payload.madrasaId,
+        recipientStudentId: payload.recipientStudentId,
+        recipientPhone: payload.recipientPhone,
+        subject: payload.subject,
+        body: payload.body,
+        variables: payload.variables,
+        actorId: actorId || null,
+      });
+    } catch (notifyErr) {
+      console.error("Gate pass guardian pickup notification failed (checkout preserved):", notifyErr);
+    }
+
     return { success: true, pass };
   } catch (err: any) {
-    console.error("verifyAndCheckoutGatePass error:", err);
+    console.error("executeGatePassCheckout error:", err);
     return { success: false, error: err?.message || "যাচাই সম্পন্ন করা যায়নি" };
+  }
+}
+
+export async function verifyAndCheckoutGatePass(
+  passCode: string,
+  teacherName: string = "গেটে কর্তব্যরত উস্তাদ"
+): Promise<{ success: boolean; pass?: StudentGatePassRecord; error?: string }> {
+  const supabase = await createClient();
+  const user = await getAuthUser(supabase);
+  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
+
+  const madrasaId = await getAuthMadrasaId(supabase, user);
+  if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
+
+  return executeGatePassCheckout({
+    madrasaId,
+    passCode,
+    teacherName,
+    actorId: user.id,
+  });
+}
+
+export async function verifyAndCheckoutGatePassAsTeacher(
+  passCode: string,
+): Promise<{ success: boolean; pass?: StudentGatePassRecord; error?: string }> {
+  const t = await webTeacher(true);
+  if (!t || !t.i?.tenant) {
+    return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
+  }
+
+  const teacherFullName =
+    (t.scope.teacher
+      ? `${t.scope.teacher.first_name || ""} ${t.scope.teacher.last_name || ""}`.trim()
+      : "") ||
+    String(t.i.userRow?.full_name || "").trim() ||
+    String(t.i.perms?.profile?.fullName || "").trim() ||
+    "গেটে কর্তব্যরত উস্তাদ";
+
+  return executeGatePassCheckout({
+    madrasaId: t.i.tenant,
+    passCode,
+    teacherName: teacherFullName,
+    actorId: t.i.user?.id || null,
+  });
+}
+
+export async function getTeacherTodayGatePasses(): Promise<StudentGatePassRecord[]> {
+  const t = await webTeacher(true);
+  if (!t || !t.i?.tenant) return [];
+
+  try {
+    const meta = await getMadrasaMetadata(t.i.tenant);
+    const passes: StudentGatePassRecord[] = (meta as any).gate_passes || [];
+    const today = toDhakaDateString();
+    return passes.filter((p) => p.date === today);
+  } catch (err) {
+    console.error("getTeacherTodayGatePasses error:", err);
+    return [];
   }
 }
 

@@ -227,3 +227,119 @@ export function normalizeGatePassCodeInput(raw: string): string {
   return ascii;
 }
 
+/**
+ * Strictly whitelisted gate-pass view for the guardian/student portal.
+ * Contains NO internal IDs, NO pickup phone, NO verifier info, and NO other student's data.
+ */
+export interface PortalGatePassView {
+  passCode: string;
+  pickupPersonName: string;
+  pickupPersonRelation: string;
+  status: "WAITING" | "PICKED_UP" | "CANCELLED";
+  pickedUpAt?: string;
+  date: string;
+  studentName: string;
+  className: string;
+}
+
+/**
+ * Projects today's gate pass for a single portal student (strictly isolated by studentId + date).
+ * Prefers an active WAITING pass; falls back to the latest PICKED_UP pass for that day.
+ * Returns null when no non-cancelled pass exists for this student on `date`.
+ */
+export function projectPortalGatePassForStudent(
+  passes: StudentGatePassRecord[],
+  studentId: string,
+  date: string,
+): PortalGatePassView | null {
+  const sid = String(studentId || "").trim();
+  const targetDate = String(date || "").trim();
+  if (!sid || !targetDate) return null;
+
+  const matching = (Array.isArray(passes) ? passes : []).filter(
+    (p) =>
+      String(p.studentId || "").trim() === sid &&
+      String(p.date || "").trim() === targetDate &&
+      p.status !== "CANCELLED",
+  );
+  if (matching.length === 0) return null;
+
+  const chosen =
+    matching.find((p) => p.status === "WAITING") || matching[0];
+
+  const projected: PortalGatePassView = {
+    passCode: String(chosen.passCode || ""),
+    pickupPersonName: String(chosen.pickupPersonName || ""),
+    pickupPersonRelation: String(chosen.pickupPersonRelation || ""),
+    status: chosen.status,
+    date: String(chosen.date || targetDate),
+    studentName: String(chosen.studentName || ""),
+    className: String(chosen.className || ""),
+  };
+  if (chosen.pickedUpAt) {
+    projected.pickedUpAt = String(chosen.pickedUpAt);
+  }
+  return projected;
+}
+
+export const GATEPASS_PICKED_UP_EVENT = "gatepass.picked_up" as const;
+
+export interface GatePassPickupNotificationPayload {
+  event: typeof GATEPASS_PICKED_UP_EVENT;
+  madrasaId: string;
+  recipientStudentId: string;
+  recipientPhone: string | null;
+  subject: string;
+  body: string;
+  variables: {
+    StudentName: string;
+    ClassName: string;
+    Time: string;
+    PickupName: string;
+    Relation: string;
+    PassCode: string;
+    Date: string;
+  };
+}
+
+/**
+ * Builds the guardian notification payload dispatched via the orchestrator when
+ * a gate pass flips to PICKED_UP. Always addresses the student's guardian phone
+ * (never the pickup person's phone).
+ */
+export function buildGatePassPickedUpNotificationPayload(input: {
+  madrasaId: string;
+  pass: StudentGatePassRecord;
+  guardianPhone?: string | null;
+  pickedUpAtDhaka: string;
+}): GatePassPickupNotificationPayload {
+  const studentName = String(input.pass.studentName || "শিক্ষার্থী").trim() || "শিক্ষার্থী";
+  const className = String(input.pass.className || "সাধারণ জামাত").trim() || "সাধারণ জামাত";
+  const pickupName = String(input.pass.pickupPersonName || "অভিভাবক").trim() || "অভিভাবক";
+  const relation = String(input.pass.pickupPersonRelation || "অনুমোদিত ব্যক্তি").trim() || "অনুমোদিত ব্যক্তি";
+  const time = String(input.pickedUpAtDhaka || "").trim();
+  const cleanGuardianPhone =
+    typeof input.guardianPhone === "string" && input.guardianPhone.trim()
+      ? input.guardianPhone.trim()
+      : null;
+
+  return {
+    event: GATEPASS_PICKED_UP_EVENT,
+    madrasaId: String(input.madrasaId || ""),
+    recipientStudentId: String(input.pass.studentId || ""),
+    recipientPhone: cleanGuardianPhone,
+    subject: "শিক্ষার্থী প্রস্থান বিজ্ঞপ্তি (গেট পাস)",
+    body: `আসসালামু আলাইকুম, আপনার সন্তান ${studentName} (${className})-কে আজ ${time}-এ ${pickupName} (${relation}) মাদ্রাসা থেকে নিয়ে গেছেন।`,
+    variables: {
+      StudentName: studentName,
+      ClassName: className,
+      Time: time,
+      PickupName: pickupName,
+      Relation: relation,
+      PassCode: String(input.pass.passCode || ""),
+      Date: String(input.pass.date || ""),
+    },
+  };
+}
+
+

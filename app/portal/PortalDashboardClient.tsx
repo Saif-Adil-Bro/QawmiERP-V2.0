@@ -21,6 +21,7 @@ import {
   Trophy,
   Video,
   ExternalLink,
+  ShieldCheck,
 } from "lucide-react";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
 import { useOfflinePortalSnapshot } from "@/hooks/useOfflinePortalData";
@@ -31,6 +32,7 @@ import {
   getLiveSessionWindow,
   type LiveSessionRecord,
 } from "@/lib/live-sessions";
+import type { PortalGatePassView } from "@/lib/child-safety-utils";
 import { toBanglaOrdinal } from "@/lib/exam-grading";
 
 export interface DashboardLatestExamInfo {
@@ -66,6 +68,7 @@ interface PortalDashboardClientProps {
   routines: any[];
   holidays: HolidayRangeLike[];
   liveSessions?: LiveSessionRecord[];
+  todayGatePass?: PortalGatePassView | null;
   todayDateStr: string;
 }
 
@@ -111,6 +114,7 @@ export default function PortalDashboardClient({
   routines,
   holidays,
   liveSessions = [],
+  todayGatePass = null,
   todayDateStr,
 }: PortalDashboardClientProps) {
   const offlineSnapshot = useOfflinePortalSnapshot();
@@ -273,6 +277,50 @@ export default function PortalDashboardClient({
           </Link>
         </div>
       </div>
+
+      {/* Read-only Today's Gate Pass Card (FOLLOWUP56 — shown only when a pass exists for today) */}
+      {todayGatePass && (
+        <div className="bg-white rounded-2xl border border-amber-200/90 shadow-xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl bg-amber-50 text-amber-700 border border-amber-200/70 shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900">আজকের গেট পাস</h3>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                    todayGatePass.status === "PICKED_UP"
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-amber-50 text-amber-800 border-amber-200"
+                  }`}
+                >
+                  {todayGatePass.status === "PICKED_UP"
+                    ? `গৃহীত${todayGatePass.pickedUpAt ? ` (${todayGatePass.pickedUpAt})` : ""}`
+                    : "অপেক্ষমাণ"}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                শিক্ষার্থী: <span className="font-semibold text-slate-800">{todayGatePass.studentName}</span>
+                {todayGatePass.className ? ` (${todayGatePass.className})` : ""}
+              </p>
+              <p className="text-xs text-slate-600">
+                গ্রহণকারী:{" "}
+                <span className="font-semibold text-slate-800">
+                  {todayGatePass.pickupPersonName} ({todayGatePass.pickupPersonRelation})
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="sm:text-right shrink-0">
+            <p className="text-[11px] font-semibold text-slate-500">গেট পাস কোড</p>
+            <div className="inline-block mt-0.5 px-3.5 py-1.5 rounded-xl bg-slate-900 text-white font-mono text-base font-black tracking-wider">
+              {todayGatePass.passCode}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* External Live Class Links for this student's jamaat (FOLLOWUP49) */}
       {mounted && liveSessions.length > 0 && (() => {

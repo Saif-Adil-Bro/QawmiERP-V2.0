@@ -8,6 +8,7 @@ import {
   filterLiveSessionsForJamaat,
   normalizeLiveSessions,
 } from '@/lib/live-sessions';
+import { projectPortalGatePassForStudent } from '@/lib/child-safety-utils';
 import {AlertCircle} from 'lucide-react';
 import PortalDashboardClient, {
   type DashboardLatestExamInfo,
@@ -52,6 +53,12 @@ export default async function PortalOverview(props: {
     normalizeLiveSessions(meta.live_sessions),
     child.class_id || (Array.isArray(child.classes) ? child.classes[0]?.id : child.classes?.id)
   );
+  const todayDateStr = toDhakaDateString();
+  const todayGatePass = projectPortalGatePassForStudent(
+    Array.isArray(meta?.gate_passes) ? meta.gate_passes : [],
+    child.id,
+    todayDateStr,
+  );
   const exam = exams.find(e=>e.is_published);
   let latestExam:DashboardLatestExamInfo|null = null;
   if (exam) {
@@ -75,7 +82,8 @@ export default async function PortalOverview(props: {
       routines={parsedRoutines}
       holidays={activeHolidays}
       liveSessions={liveSessions}
-      todayDateStr={toDhakaDateString()}
+      todayGatePass={todayGatePass}
+      todayDateStr={todayDateStr}
     />
   );
 }

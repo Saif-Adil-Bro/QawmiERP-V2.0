@@ -14,6 +14,7 @@ import {
   Bell,
   Sparkles,
   User,
+  ShieldCheck,
 } from "lucide-react";
 
 interface TeacherNavProps {
@@ -28,6 +29,7 @@ export default function TeacherNav({ onItemClick, canUseHealth }: TeacherNavProp
     { href: "/teacher-portal", label: "শিক্ষক ড্যাশবোর্ড", icon: LayoutDashboard, exact: true },
     { href: "/teacher-portal/syllabus", label: "সিলেবাস ও পড়া ট্র্যাকার", icon: BookOpen },
     { href: "/teacher-portal/attendance", label: "দৈনিক হাজিরা গ্রহণ", icon: Calendar },
+    { href: "/teacher-portal/gate", label: "গেট ডিউটি ও পাস যাচাই", icon: ShieldCheck },
     { href: "/teacher-portal/assignments", label: "দৈনিক পড়া ও অ্যাসাইনমেন্ট", icon: BookOpen },
     { href: "/teacher-portal/hifz", label: "হিফজ সবক ও আমুখতা", icon: BookOpen },
     { href: "/teacher-portal/kitab", label: "কিতাবাত ও পাঠ ডায়েরি", icon: FileText },

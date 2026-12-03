@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   appendVisitorWithRetention,
+  buildGatePassPickedUpNotificationPayload,
   computeGateSummary,
   filterVisitorEntries,
   findActiveGatePass,
+  GATEPASS_PICKED_UP_EVENT,
   markVisitorCheckedOut,
   normalizeGatePassCodeInput,
+  projectPortalGatePassForStudent,
   VISITOR_RETENTION_LIMIT,
   type StudentGatePassRecord,
   type VisitorEntry,
@@ -19,10 +22,28 @@ const holder: {
   madrasaId: string;
   metaByMadrasa: Record<string, Record<string, any>>;
   audits: Array<Record<string, any>>;
+  parentPhoneByStudent: Record<string, string | null>;
+  dispatchedNotifications: Array<{ event: string; payload: Record<string, any> }>;
+  failNextDispatch: boolean;
+  teacherSession: {
+    madrasaId: string;
+    userId: string;
+    firstName: string;
+    lastName: string;
+  };
 } = {
   madrasaId: MADRASA_A,
   metaByMadrasa: {},
   audits: [],
+  parentPhoneByStudent: {},
+  dispatchedNotifications: [],
+  failNextDispatch: false,
+  teacherSession: {
+    madrasaId: MADRASA_A,
+    userId: "teacher-user-1",
+    firstName: "মাওলানা",
+    lastName: "নূরুল ইসলাম",
+  },
 };
 
 vi.mock("next/cache", () => ({
@@ -32,6 +53,54 @@ vi.mock("next/cache", () => ({
 vi.mock("@/lib/supabase/server", () => ({
   createClient: vi.fn(async () => ({})),
   getAuthUser: vi.fn(async () => ({ id: USER_ID, email: "gatekeeper@test.com" })),
+}));
+
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: vi.fn(async () => ({
+    from: () => ({
+      select: () => ({
+        eq: (_col1: string, val1: string) => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { parent_phone: holder.parentPhoneByStudent[val1] ?? null },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    }),
+  })),
+}));
+
+vi.mock("@/lib/notifications/orchestrator", () => ({
+  dispatchNotification: vi.fn(async (event: string, payload: Record<string, any>) => {
+    if (holder.failNextDispatch) {
+      holder.failNextDispatch = false;
+      throw new Error("Simulated provider outage");
+    }
+    holder.dispatchedNotifications.push({ event, payload });
+    return { ok: true, status: "SENT", attemptedChannels: [], renderedBody: payload.body || "" };
+  }),
+}));
+
+vi.mock("@/lib/portal/identity", () => ({
+  webTeacher: vi.fn(async () => ({
+    i: {
+      tenant: holder.teacherSession.madrasaId,
+      user: { id: holder.teacherSession.userId },
+      userRow: {
+        full_name: `${holder.teacherSession.firstName} ${holder.teacherSession.lastName}`.trim(),
+      },
+      perms: { profile: { fullName: "" } },
+    },
+    scope: {
+      teacher: {
+        id: "t-1",
+        first_name: holder.teacherSession.firstName,
+        last_name: holder.teacherSession.lastName,
+      },
+    },
+  })),
 }));
 
 vi.mock("@/app/actions/students", () => ({
@@ -63,6 +132,15 @@ describe("FOLLOWUP42 — Visitor Register (ভিজিটর রেজিস্
       [MADRASA_B]: {},
     };
     holder.audits = [];
+    holder.parentPhoneByStudent = {};
+    holder.dispatchedNotifications = [];
+    holder.failNextDispatch = false;
+    holder.teacherSession = {
+      madrasaId: MADRASA_A,
+      userId: "teacher-user-1",
+      firstName: "মাওলানা",
+      lastName: "নূরুল ইসলাম",
+    };
   });
 
   it("1. check-in records IN with entryTime, string recordedBy, and VISITOR_CHECKED_IN audit; checkout sets OUT idempotently with VISITOR_CHECKED_OUT audit", async () => {
@@ -389,5 +467,168 @@ describe("FOLLOWUP42 — Visitor Register (ভিজিটর রেজিস্
     expect(afterPickup.success).toBe(true);
     expect(afterPickup.data?.id).not.toBe(first.data?.id);
     expect(afterPickup.data?.status).toBe("WAITING");
+  });
+
+  it("7. FOLLOWUP56 projectPortalGatePassForStudent: enforces student isolation and strict whitelist projection", () => {
+    const passes: StudentGatePassRecord[] = [
+      {
+        id: "pass-other-stu",
+        studentId: "stu-other",
+        studentName: "অন্য ছাত্র",
+        className: "নূরানী ২য়",
+        date: "2026-12-03",
+        passCode: "GP-8888",
+        pickupPersonName: "অন্য অভিভাবক",
+        pickupPersonRelation: "পিতা",
+        pickupPersonPhone: "01800000000",
+        status: "WAITING",
+        verifiedByTeacher: "উস্তাদ",
+        notes: "internal-secret-note",
+      },
+      {
+        id: "pass-abdullah-yesterday",
+        studentId: "stu-480004",
+        studentName: "আবদুল্লাহ আল আমিন",
+        className: "নূরানী ১ম",
+        date: "2026-12-02",
+        passCode: "GP-1234",
+        pickupPersonName: "মোঃ করিম",
+        pickupPersonRelation: "পিতা",
+        pickupPersonPhone: "01799999999",
+        status: "PICKED_UP",
+        pickedUpAt: "০১:১০ PM",
+      },
+      {
+        id: "pass-abdullah-today",
+        studentId: "stu-480004",
+        studentName: "আবদুল্লাহ আল আমিন",
+        className: "নূরানী ১ম",
+        date: "2026-12-03",
+        passCode: "GP-9288",
+        pickupPersonName: "হাজী সাহেব",
+        pickupPersonRelation: "মামা",
+        pickupPersonPhone: "01711223344",
+        pickupPersonPhoto: "https://example.com/p.jpg",
+        status: "WAITING",
+        verifiedByTeacher: "উস্তাদ",
+        notes: "internal note",
+      },
+    ];
+
+    // Abdullah sees ONLY his own today pass, with strictly whitelisted keys
+    const view = projectPortalGatePassForStudent(passes, "stu-480004", "2026-12-03");
+    expect(view).toEqual({
+      passCode: "GP-9288",
+      pickupPersonName: "হাজী সাহেব",
+      pickupPersonRelation: "মামা",
+      status: "WAITING",
+      date: "2026-12-03",
+      studentName: "আবদুল্লাহ আল আমিন",
+      className: "নূরানী ১ম",
+    });
+    expect(Object.keys(view!).sort()).toEqual([
+      "className",
+      "date",
+      "passCode",
+      "pickupPersonName",
+      "pickupPersonRelation",
+      "status",
+      "studentName",
+    ]);
+
+    // A student with no pass today receives null (never another student's pass)
+    expect(projectPortalGatePassForStudent(passes, "stu-no-pass", "2026-12-03")).toBeNull();
+    // Yesterday-only pass returns null for today
+    expect(projectPortalGatePassForStudent([passes[1]], "stu-480004", "2026-12-03")).toBeNull();
+  });
+
+  it("8. FOLLOWUP56 buildGatePassPickedUpNotificationPayload: addresses guardian phone (not pickup phone) with Dhaka time and event name", () => {
+    const pass: StudentGatePassRecord = {
+      id: "pass-1",
+      studentId: "stu-480004",
+      studentName: "আবদুল্লাহ আল আমিন",
+      className: "নূরানী ১ম",
+      date: "2026-12-03",
+      passCode: "GP-9288",
+      pickupPersonName: "মোঃ জাকির",
+      pickupPersonRelation: "মামা",
+      pickupPersonPhone: "01811111111", // pickup person's phone (must NOT be used)
+      status: "PICKED_UP",
+      pickedUpAt: "০২:১৫ PM",
+    };
+
+    const payload = buildGatePassPickedUpNotificationPayload({
+      madrasaId: MADRASA_A,
+      pass,
+      guardianPhone: "01799887766", // student's guardian phone
+      pickedUpAtDhaka: "০২:১৫ PM",
+    });
+
+    expect(payload.event).toBe(GATEPASS_PICKED_UP_EVENT);
+    expect(payload.event).toBe("gatepass.picked_up");
+    expect(payload.madrasaId).toBe(MADRASA_A);
+    expect(payload.recipientStudentId).toBe("stu-480004");
+    expect(payload.recipientPhone).toBe("01799887766");
+    expect(payload.recipientPhone).not.toBe(pass.pickupPersonPhone);
+    expect(payload.body).toContain("আবদুল্লাহ আল আমিন");
+    expect(payload.body).toContain("নূরানী ১ম");
+    expect(payload.body).toContain("০২:১৫ PM");
+    expect(payload.body).toContain("মোঃ জাকির (মামা)");
+    expect((payload as any).channels).toBeUndefined();
+  });
+
+  it("9. FOLLOWUP56 teacher-portal checkout records actual teacher name, dispatches guardian notification, and preserves checkout if dispatch fails", async () => {
+    const {
+      generateDailyGatePass,
+      verifyAndCheckoutGatePassAsTeacher,
+      getTeacherTodayGatePasses,
+    } = await import("@/app/actions/child-safety");
+
+    holder.parentPhoneByStudent["stu-480004"] = "01755667788";
+
+    const passRes = await generateDailyGatePass({
+      studentId: "stu-480004",
+      studentName: "আবদুল্লাহ আল আমিন",
+      className: "নূরানী ১ম",
+      pickupPerson: {
+        name: "চাচা রফিক",
+        relation: "চাচা",
+        phone: "01900000000",
+      },
+    });
+    expect(passRes.success).toBe(true);
+
+    // Teacher portal lists today's pass for teacher's madrasa
+    const teacherList = await getTeacherTodayGatePasses();
+    expect(teacherList).toHaveLength(1);
+    expect(teacherList[0].passCode).toBe(passRes.data!.passCode);
+
+    // Checkout as teacher -> stamps actual teacher name & dispatches gatepass.picked_up to guardian phone
+    const checkoutRes = await verifyAndCheckoutGatePassAsTeacher(passRes.data!.passCode);
+    expect(checkoutRes.success).toBe(true);
+    expect(checkoutRes.pass?.status).toBe("PICKED_UP");
+    expect(checkoutRes.pass?.verifiedByTeacher).toBe("মাওলানা নূরুল ইসলাম");
+
+    expect(holder.dispatchedNotifications).toHaveLength(1);
+    expect(holder.dispatchedNotifications[0].event).toBe("gatepass.picked_up");
+    expect(holder.dispatchedNotifications[0].payload.recipientPhone).toBe("01755667788");
+    expect(holder.dispatchedNotifications[0].payload.recipientStudentId).toBe("stu-480004");
+    expect(holder.dispatchedNotifications[0].payload.channels).toBeUndefined();
+
+    // Best-effort guarantee: if notification orchestrator throws, checkout still succeeds
+    const pass2 = await generateDailyGatePass({
+      studentId: "stu-480004",
+      studentName: "আবদুল্লাহ আল আমিন",
+      className: "নূরানী ১ম",
+      pickupPerson: {
+        name: "চাচা রফিক",
+        relation: "চাচা",
+        phone: "01900000000",
+      },
+    });
+    holder.failNextDispatch = true;
+    const resilientCheckout = await verifyAndCheckoutGatePassAsTeacher(pass2.data!.passCode);
+    expect(resilientCheckout.success).toBe(true);
+    expect(resilientCheckout.pass?.status).toBe("PICKED_UP");
   });
 });
