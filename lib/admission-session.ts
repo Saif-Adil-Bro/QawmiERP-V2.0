@@ -1,4 +1,8 @@
-import type { AcademicSession, MadrasaMetaWithSessions } from "@/lib/sessions";
+import type {
+  AcademicSession,
+  MadrasaMetaWithSessions,
+  StudentEnrollment,
+} from "@/lib/sessions";
 
 export interface AdmissionSessionResolution {
   targetSession: AcademicSession | null;
@@ -89,6 +93,12 @@ export interface StagedAdmissionInfo {
   rollNumber: string | null;
 }
 
+export interface NonCurrentSessionBadgeInfo extends StagedAdmissionInfo {
+  kind: "FUTURE_STAGED" | "FUTURE_ENROLLED" | "OTHER_SESSION";
+  badgeLabel: string;
+  isArchived: boolean;
+}
+
 /**
  * Looks up whether `studentId` has a staged placement in `meta.pending_portal_promotions`
  * (typically a future-session admission or promotion waiting for that session to become current).
@@ -120,10 +130,47 @@ export function getStagedAdmissionSessionInfo(
 }
 
 /**
+ * Returns true when `studentId` has at least one enrollment record in `enrollments`,
+ * AND none of their enrollments is an ACTIVE enrollment in `targetSessionId`.
+ *
+ * Legacy safety:
+ * - If `targetSessionId` is missing/empty, returns `false`.
+ * - If the student has ZERO enrollment records, returns `false` (legacy students
+ *   without enrollment rows are NOT excluded from daily operations).
+ * - If the student has an ACTIVE enrollment in `targetSessionId`, returns `false`.
+ * - Otherwise (enrolled only in other session(s), or enrollment in `targetSessionId`
+ *   has a non-ACTIVE status such as PROMOTED / GRADUATED / WITHDRAWN), returns `true`.
+ */
+export function isEnrolledOnlyOutsideSession(
+  studentId: string,
+  enrollments: StudentEnrollment[] | null | undefined,
+  targetSessionId: string | null | undefined,
+): boolean {
+  const sid = String(studentId || "").trim();
+  const target = String(targetSessionId || "").trim();
+  if (!sid || !target || !Array.isArray(enrollments) || enrollments.length === 0) {
+    return false;
+  }
+
+  const studentEnrollments = enrollments.filter(
+    (e) => e && String(e.student_id || "").trim() === sid,
+  );
+  if (studentEnrollments.length === 0) {
+    return false;
+  }
+
+  const hasActiveInTarget = studentEnrollments.some(
+    (e) =>
+      String(e.session_id || "").trim() === target &&
+      String(e.status || "").toUpperCase() === "ACTIVE",
+  );
+  return !hasActiveInTarget;
+}
+
+/**
  * Returns true when a student has no live `class_id` in the current directory AND
  * has a staged placement in `meta.pending_portal_promotions` for a session other than
- * `forSessionId` (used to exclude future-session staged admissions from today's
- * attendance roster and current-session monthly fee generation).
+ * `forSessionId`.
  */
 export function isStudentStagedOnlyForOtherSession(
   student: { id: string; class_id?: string | null },
@@ -135,4 +182,132 @@ export function isStudentStagedOnlyForOtherSession(
   if (!staged) return false;
   if (forSessionId && staged.sessionId === forSessionId) return false;
   return true;
+}
+
+/**
+ * Combined session-scoping guard for daily operations (attendance roster & monthly
+ * fee generation). Excludes a student when EITHER:
+ * 1. They are staged-only for a different session (`isStudentStagedOnlyForOtherSession`), OR
+ * 2. They have enrollment record(s) and NONE of them is ACTIVE in the target/current
+ *    session (`isEnrolledOnlyOutsideSession`).
+ *
+ * Legacy students with no enrollment records and no staged placement remain included.
+ */
+export function isStudentExcludedFromSessionOps(
+  student: { id: string; class_id?: string | null },
+  meta: MadrasaMetaWithSessions | null | undefined,
+  forSessionId?: string | null,
+): boolean {
+  if (isStudentStagedOnlyForOtherSession(student, meta, forSessionId)) {
+    return true;
+  }
+  const sessions = Array.isArray(meta?.sessions) ? meta.sessions : [];
+  const targetSessionId =
+    String(forSessionId || "").trim() ||
+    sessions.find((s) => s.is_current)?.id ||
+    null;
+  return isEnrolledOnlyOutsideSession(
+    student.id,
+    meta?.enrollments,
+    targetSessionId,
+  );
+}
+
+/**
+ * Resolves a non-current session badge for the student directory (extending the
+ * FOLLOWUP57 staged-admission badge to also cover students who were activated in
+ * another session and are enrolled ONLY outside the current session).
+ */
+export function getStudentNonCurrentSessionBadge(
+  studentId: string,
+  meta: MadrasaMetaWithSessions | null | undefined,
+): NonCurrentSessionBadgeInfo | null {
+  const sid = String(studentId || "").trim();
+  if (!sid || !meta) return null;
+
+  const sessions = Array.isArray(meta.sessions) ? meta.sessions : [];
+  const currentSession = sessions.find((s) => s.is_current) || null;
+  const enrollments = Array.isArray(meta.enrollments) ? meta.enrollments : [];
+  const hasActiveInCurrent = currentSession
+    ? enrollments.some(
+        (e) =>
+          e &&
+          String(e.student_id || "").trim() === sid &&
+          String(e.session_id || "").trim() === currentSession.id &&
+          String(e.status || "").toUpperCase() === "ACTIVE",
+      )
+    : false;
+
+  const staged = getStagedAdmissionSessionInfo(sid, meta);
+  if (staged && !hasActiveInCurrent) {
+    return {
+      ...staged,
+      kind: "FUTURE_STAGED",
+      badgeLabel: `ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — ${staged.sessionName}`,
+      isArchived: false,
+    };
+  }
+
+  if (!currentSession) return null;
+  if (!isEnrolledOnlyOutsideSession(sid, enrollments, currentSession.id)) {
+    return null;
+  }
+
+  const studentEnrollments = enrollments.filter(
+    (e) => e && String(e.student_id || "").trim() === sid,
+  );
+  if (studentEnrollments.length === 0) return null;
+
+  const scored = studentEnrollments
+    .map((e) => {
+      const sess = sessions.find((s) => s.id === e.session_id) || null;
+      const isCurrent = sess?.id === currentSession.id;
+      const isActiveSession = sess ? isActiveAdmissionSession(sess) : false;
+      const isActiveEnrollment =
+        String(e.status || "").toUpperCase() === "ACTIVE";
+      const rank =
+        !isCurrent && isActiveSession && isActiveEnrollment
+          ? 3
+          : !isCurrent && isActiveSession
+            ? 2
+            : !isCurrent
+              ? 1
+              : 0;
+      const dateKey = String(sess?.start_date || e.enrollment_date || "");
+      return {
+        enrollment: e,
+        session: sess,
+        rank,
+        dateKey,
+        isActiveSession,
+        isCurrent,
+      };
+    })
+    .sort((a, b) => {
+      if (b.rank !== a.rank) return b.rank - a.rank;
+      return b.dateKey.localeCompare(a.dateKey);
+    });
+
+  const best = scored[0];
+  if (!best) return null;
+
+  const sessionId = best.enrollment.session_id;
+  const sessionName = best.session?.name || sessionId;
+  const isFutureActive =
+    !best.isCurrent &&
+    best.isActiveSession &&
+    String(best.enrollment.status || "").toUpperCase() === "ACTIVE";
+
+  return {
+    sessionId,
+    sessionName,
+    classId: best.enrollment.class_id ?? null,
+    className: best.enrollment.class_name ?? null,
+    rollNumber: best.enrollment.roll_number ?? null,
+    kind: isFutureActive ? "FUTURE_ENROLLED" : "OTHER_SESSION",
+    badgeLabel: isFutureActive
+      ? `ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — ${sessionName}`
+      : `অন্য শিক্ষাবর্ষের শিক্ষার্থী — ${sessionName}`,
+    isArchived: !isFutureActive,
+  };
 }

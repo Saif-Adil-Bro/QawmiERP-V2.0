@@ -26,7 +26,7 @@ import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
-import { isStudentStagedOnlyForOtherSession } from "@/lib/admission-session";
+import { isStudentExcludedFromSessionOps } from "@/lib/admission-session";
 
 export async function getStudentsForAttendance(date: string, classId?: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
@@ -60,7 +60,7 @@ export async function getStudentsForAttendance(date: string, classId?: string) {
     ),
   ]);
   const activeStudents = students.filter(
-    (s) => !isStudentStagedOnlyForOtherSession(s, meta),
+    (s) => !isStudentExcludedFromSessionOps(s, meta),
   );
   const marked = new Map(logs.map((r) => [r.student_id, r.status]));
   const day = [

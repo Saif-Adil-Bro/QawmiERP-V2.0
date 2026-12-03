@@ -1549,14 +1549,19 @@ export default function StudentsListClient({
                           {student.staged_session_name ? (
                             <div className="flex flex-col items-start gap-1">
                               <span
-                                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-300"
+                                className={
+                                  student.staged_session_is_archived
+                                    ? "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-300"
+                                    : "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-300"
+                                }
                                 title={
                                   student.staged_class_name
                                     ? `নির্ধারিত জামাত: ${student.staged_class_name}`
                                     : undefined
                                 }
                               >
-                                ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — {student.staged_session_name}
+                                {student.staged_session_badge_label ||
+                                  `ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — ${student.staged_session_name}`}
                               </span>
                               {student.staged_class_name && (
                                 <span className="text-[10px] text-slate-500 pl-1">
@@ -1749,8 +1754,15 @@ export default function StudentsListClient({
                       </div>
 
                       {student.staged_session_name ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-300 shrink-0">
-                          ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — {student.staged_session_name}
+                        <span
+                          className={
+                            student.staged_session_is_archived
+                              ? "px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300 shrink-0"
+                              : "px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-300 shrink-0"
+                          }
+                        >
+                          {student.staged_session_badge_label ||
+                            `ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — ${student.staged_session_name}`}
                         </span>
                       ) : (
                         <button

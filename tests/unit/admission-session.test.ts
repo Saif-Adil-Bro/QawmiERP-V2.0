@@ -1,7 +1,14 @@
 import { describe, it, expect } from "vitest";
-import type { AcademicSession, MadrasaMetaWithSessions } from "@/lib/sessions";
+import type {
+  AcademicSession,
+  MadrasaMetaWithSessions,
+  StudentEnrollment,
+} from "@/lib/sessions";
 import {
   getStagedAdmissionSessionInfo,
+  getStudentNonCurrentSessionBadge,
+  isEnrolledOnlyOutsideSession,
+  isStudentExcludedFromSessionOps,
   isStudentStagedOnlyForOtherSession,
   resolveAdmissionSession,
   shouldStageAdmissionPlacement,
@@ -186,5 +193,198 @@ describe("FOLLOWUP57 — Session Selection at Admission", () => {
         meta,
       ),
     ).toBe(false);
+  });
+});
+
+describe("FOLLOWUP59 — Scope Attendance & Fee Generation by Current-Session Enrollment", () => {
+  it("4. isEnrolledOnlyOutsideSession handles other-session, active-in-current, legacy no-enrollments, and closed-in-current", () => {
+    const enrollments: StudentEnrollment[] = [
+      {
+        id: "enr-1",
+        madrasa_id: MADRASA_A,
+        student_id: "stu-other-only",
+        session_id: "sess-1448-next",
+        class_id: "cls-hifz",
+        class_name: "হিফজ বিভাগ",
+        roll_number: "1",
+        status: "ACTIVE",
+        enrollment_date: "2026-07-01",
+        created_at: "2026-07-01T00:00:00Z",
+      },
+      {
+        id: "enr-2",
+        madrasa_id: MADRASA_A,
+        student_id: "stu-active-current",
+        session_id: "sess-1447-current",
+        class_id: "cls-hifz",
+        class_name: "হিফজ বিভাগ",
+        roll_number: "2",
+        status: "ACTIVE",
+        enrollment_date: "2025-07-01",
+        created_at: "2025-07-01T00:00:00Z",
+      },
+      {
+        id: "enr-3",
+        madrasa_id: MADRASA_A,
+        student_id: "stu-promoted-out",
+        session_id: "sess-1447-current",
+        class_id: "cls-hifz",
+        class_name: "হিফজ বিভাগ",
+        roll_number: "3",
+        status: "PROMOTED",
+        enrollment_date: "2025-07-01",
+        created_at: "2025-07-01T00:00:00Z",
+      },
+      {
+        id: "enr-4",
+        madrasa_id: MADRASA_A,
+        student_id: "stu-promoted-out",
+        session_id: "sess-1448-next",
+        class_id: "cls-kitab",
+        class_name: "কিতাব বিভাগ",
+        roll_number: "4",
+        status: "ACTIVE",
+        enrollment_date: "2026-07-01",
+        created_at: "2026-07-01T00:00:00Z",
+      },
+    ];
+
+    // Enrolled only in another session -> excluded (true)
+    expect(
+      isEnrolledOnlyOutsideSession(
+        "stu-other-only",
+        enrollments,
+        "sess-1447-current",
+      ),
+    ).toBe(true);
+
+    // Active enrollment in current session -> included (false)
+    expect(
+      isEnrolledOnlyOutsideSession(
+        "stu-active-current",
+        enrollments,
+        "sess-1447-current",
+      ),
+    ).toBe(false);
+
+    // Legacy student with NO enrollments at all -> included (false)
+    expect(
+      isEnrolledOnlyOutsideSession(
+        "stu-legacy-no-enrollment",
+        enrollments,
+        "sess-1447-current",
+      ),
+    ).toBe(false);
+
+    // Enrollment in current session is PROMOTED (not ACTIVE) -> excluded (true)
+    expect(
+      isEnrolledOnlyOutsideSession(
+        "stu-promoted-out",
+        enrollments,
+        "sess-1447-current",
+      ),
+    ).toBe(true);
+
+    // Missing targetSessionId -> safe false
+    expect(isEnrolledOnlyOutsideSession("stu-other-only", enrollments, null)).toBe(
+      false,
+    );
+  });
+
+  it("5. live regression: future-session student activated once, then current session restored & future archived, stays excluded from attendance & fee gen and gets archived badge", () => {
+    const meta: MadrasaMetaWithSessions = {
+      sessions: structuredClone(
+        sampleSessions.filter((s) => s.madrasa_id === MADRASA_A),
+      ),
+      student_profiles: {
+        "stu-future-1": {
+          first_name: "রাশেদ",
+          student_status: "ACTIVE",
+        },
+        "stu-legacy-1": {
+          first_name: "করিম",
+          class_id: "cls-hifz",
+          roll_number: "1",
+          student_status: "ACTIVE",
+        },
+      },
+      enrollments: [
+        {
+          id: "enr-future-1",
+          madrasa_id: MADRASA_A,
+          student_id: "stu-future-1",
+          session_id: "sess-1448-next",
+          class_id: "cls-hifz",
+          class_name: "হিফজ বিভাগ",
+          roll_number: "12",
+          status: "ACTIVE",
+          enrollment_date: "2026-07-01",
+          created_at: "2026-07-01T00:00:00Z",
+        },
+      ],
+    };
+
+    // Step 1: Admitted to future session 1448-49 (staged)
+    schedulePlacement(meta, "sess-1448-next", {
+      id: "stu-future-1",
+      previous_class: null,
+      previous_roll: null,
+      class_id: "cls-hifz",
+      roll_number: "12",
+      class_name: "হিফজ বিভাগ",
+      student_status: "ACTIVE",
+    });
+
+    expect(
+      isStudentExcludedFromSessionOps({ id: "stu-future-1", class_id: null }, meta),
+    ).toBe(true);
+    expect(
+      getStudentNonCurrentSessionBadge("stu-future-1", meta)?.badgeLabel,
+    ).toBe("ভবিষ্যৎ শিক্ষাবর্ষে ভর্তি — ১৪৪৮-৪৯ হিজরি");
+
+    // Step 2: 1448-49 made current -> placement activates on profile
+    meta.sessions!.forEach((s) => {
+      s.is_current = s.id === "sess-1448-next";
+    });
+    activatePlacements(meta, "sess-1448-next");
+
+    const activatedRow = { id: "stu-future-1", class_id: "cls-hifz" };
+    expect(isStudentExcludedFromSessionOps(activatedRow, meta)).toBe(false);
+    expect(getStudentNonCurrentSessionBadge("stu-future-1", meta)).toBeNull();
+
+    // Step 3: 1447-48 restored as current and 1448-49 archived
+    meta.sessions!.forEach((s) => {
+      if (s.id === "sess-1447-current") {
+        s.is_current = true;
+        s.status = "ACTIVE";
+      } else if (s.id === "sess-1448-next") {
+        s.is_current = false;
+        s.status = "ARCHIVED";
+      }
+    });
+
+    // Even though profile still has class_id: "cls-hifz" and pending_portal_promotions is empty:
+    // - Excluded from current (1447-48) attendance roster
+    expect(isStudentExcludedFromSessionOps(activatedRow, meta)).toBe(true);
+    // - Excluded from current (1447-48) monthly fee generation
+    expect(
+      isStudentExcludedFromSessionOps(activatedRow, meta, "sess-1447-current"),
+    ).toBe(true);
+    // - Still allowed if explicitly billing for 1448-49
+    expect(
+      isStudentExcludedFromSessionOps(activatedRow, meta, "sess-1448-next"),
+    ).toBe(false);
+
+    // - Directory badge clearly identifies them as another session's student
+    const badge = getStudentNonCurrentSessionBadge("stu-future-1", meta);
+    expect(badge).not.toBeNull();
+    expect(badge?.sessionName).toBe("১৪৪৮-৪৯ হিজরি");
+    expect(badge?.isArchived).toBe(true);
+    expect(badge?.badgeLabel).toBe("অন্য শিক্ষাবর্ষের শিক্ষার্থী — ১৪৪৮-৪৯ হিজরি");
+
+    // - Legacy student with NO enrollment records stays included & has no non-current badge
+    const legacyRow = { id: "stu-legacy-1", class_id: "cls-hifz" };
+    expect(isStudentExcludedFromSessionOps(legacyRow, meta)).toBe(false);
+    expect(getStudentNonCurrentSessionBadge("stu-legacy-1", meta)).toBeNull();
   });
 });

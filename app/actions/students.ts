@@ -16,7 +16,7 @@ import {
 import { getStudentIdNumber, generateNextUniqueStudentId, isUuid } from "@/lib/student-utils";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
 import {
-  getStagedAdmissionSessionInfo,
+  getStudentNonCurrentSessionBadge,
   resolveAdmissionSession,
   shouldStageAdmissionPlacement,
 } from "@/lib/admission-session";
@@ -91,9 +91,7 @@ export async function getStudents() {
         const hydrated = rawStudents.map((std: any) => hydrateStudentWithMetadata(std, meta));
         return hydrated.map((st: any) => {
           const formattedId = getStudentIdNumber(st, hydrated, prefix);
-          const stagedInfo = !st.class_id
-            ? getStagedAdmissionSessionInfo(st.id, meta)
-            : null;
+          const stagedInfo = getStudentNonCurrentSessionBadge(st.id, meta);
           return maskStudentSensitiveFields(
             {
               ...st,
@@ -106,6 +104,8 @@ export async function getStudents() {
                     staged_session_id: stagedInfo.sessionId,
                     staged_session_name: stagedInfo.sessionName,
                     staged_class_name: stagedInfo.className,
+                    staged_session_badge_label: stagedInfo.badgeLabel,
+                    staged_session_is_archived: stagedInfo.isArchived,
                   }
                 : {}),
             },
