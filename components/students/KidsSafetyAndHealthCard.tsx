@@ -25,6 +25,7 @@ import {
   CheckCircle2,
   Edit2,
   X,
+  Loader2,
 } from "lucide-react";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
@@ -71,6 +72,7 @@ export default function KidsSafetyAndHealthCard({
   const [pNid, setPNid] = useState("");
 
   const [isPending, startTransition] = useTransition();
+  const [generatingPassForId, setGeneratingPassForId] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState("");
 
   // Primary Emergency Phone
@@ -140,22 +142,28 @@ export default function KidsSafetyAndHealthCard({
   };
 
   const handleGenerateGatePass = (person: AuthorizedPickupPerson) => {
+    if (generatingPassForId) return;
+    setGeneratingPassForId(person.id);
     startTransition(async () => {
-      const res = await generateDailyGatePass({
-        studentId,
-        studentName,
-        studentRoll,
-        className,
-        pickupPerson: {
-          name: person.name,
-          relation: person.relation,
-          phone: person.phone,
-        },
-      });
+      try {
+        const res = await generateDailyGatePass({
+          studentId,
+          studentName,
+          studentRoll,
+          className,
+          pickupPerson: {
+            name: person.name,
+            relation: person.relation,
+            phone: person.phone,
+          },
+        });
 
-      if (res.success && res.data) {
-        setActivePass(res.data);
-        setIsGatePassModalOpen(true);
+        if (res.success && res.data) {
+          setActivePass(res.data);
+          setIsGatePassModalOpen(true);
+        }
+      } finally {
+        setGeneratingPassForId(null);
       }
     });
   };
@@ -300,12 +308,23 @@ export default function KidsSafetyAndHealthCard({
 
                 <div className="flex items-center space-x-1 shrink-0">
                   <button
+                    type="button"
+                    disabled={isPending || generatingPassForId !== null}
                     onClick={() => handleGenerateGatePass(person)}
-                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                     title="আজকের জন্য ডিজিটাল গেট পাস তৈরি করুন"
                   >
-                    <QrCode className="w-3 h-3" />
-                    <span>গেট পাস</span>
+                    {generatingPassForId === person.id ? (
+                      <>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>তৈরি হচ্ছে…</span>
+                      </>
+                    ) : (
+                      <>
+                        <QrCode className="w-3 h-3" />
+                        <span>গেট পাস</span>
+                      </>
+                    )}
                   </button>
                   <button
                     onClick={() => handleRemovePickup(person.id)}

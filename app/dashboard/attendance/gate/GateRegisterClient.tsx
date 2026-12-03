@@ -24,6 +24,7 @@ import {
 } from "@/app/actions/child-safety";
 import {
   computeGateSummary,
+  normalizeGatePassCodeInput,
   VISITOR_SUGGESTED_PURPOSES,
   type StudentGatePassRecord,
   type VisitorEntry,
@@ -73,6 +74,8 @@ export default function GateRegisterClient({
   // Busy row states
   const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
   const [verifyingPassCode, setVerifyingPassCode] = useState<string | null>(null);
+  const [codeInput, setCodeInput] = useState("");
+  const [isVerifyingCodeInput, setIsVerifyingCodeInput] = useState(false);
 
   const summary = useMemo(
     () => computeGateSummary(todayVisitors, gatePasses),
@@ -192,6 +195,47 @@ export default function GateRegisterClient({
       });
     } finally {
       setVerifyingPassCode(null);
+    }
+  };
+
+  const handleVerifyByCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeGatePassCodeInput(codeInput);
+    if (!normalized) {
+      setFeedback({
+        type: "error",
+        text: "অনুগ্রহ করে গেট পাস কোড লিখুন (যেমন: GP-9288 বা 9288)।",
+      });
+      return;
+    }
+
+    setIsVerifyingCodeInput(true);
+    setFeedback(null);
+    try {
+      const res = await verifyAndCheckoutGatePass(normalized);
+      if (res.success) {
+        setCodeInput("");
+        const freshPasses = await getTodayGatePasses();
+        setGatePasses(freshPasses);
+        const verifiedCode = res.pass?.passCode || normalized;
+        const studentLabel = res.pass?.studentName ? ` — ${res.pass.studentName}` : "";
+        setFeedback({
+          type: "success",
+          text: `গেট পাস (${verifiedCode}${studentLabel}) যাচাই ও ছাত্র প্রস্থান সম্পন্ন হয়েছে।`,
+        });
+      } else {
+        setFeedback({
+          type: "error",
+          text: res.error || "গেট পাস যাচাই করা যায়নি।",
+        });
+      }
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        text: err?.message || "গেট পাস যাচাই করা যায়নি।",
+      });
+    } finally {
+      setIsVerifyingCodeInput(false);
     }
   };
 
@@ -527,11 +571,39 @@ export default function GateRegisterClient({
       {/* TAB 2: TODAY'S GATE PASSES (existing getTodayGatePasses + verifyAndCheckoutGatePass) */}
       {activeTab === "gate_passes" && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-100">
-            <h2 className="text-sm font-bold text-slate-900">আজকের শিক্ষার্থী গেট পাস তালিকা</h2>
-            <p className="text-xs text-slate-500">
-              শিক্ষার্থী প্রোফাইল থেকে ইস্যুকৃত আজকের গেট পাসসমূহ — অপেক্ষমাণ পাস এখান থেকে যাচাই করে প্রস্থান সম্পন্ন করুন
-            </p>
+          <div className="p-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">আজকের শিক্ষার্থী গেট পাস তালিকা</h2>
+              <p className="text-xs text-slate-500">
+                শিক্ষার্থী প্রোফাইল থেকে ইস্যুকৃত আজকের গেট পাসসমূহ — কোড লিখে অথবা তালিকা থেকে যাচাই করে প্রস্থান সম্পন্ন করুন
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleVerifyByCode}
+              className="flex items-center gap-2 shrink-0"
+            >
+              <input
+                type="text"
+                value={codeInput}
+                onChange={(e) => setCodeInput(e.target.value)}
+                placeholder="পাস কোড (GP-9288 বা 9288)"
+                aria-label="গেট পাস কোড"
+                className="w-48 sm:w-56 px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+              <button
+                type="submit"
+                disabled={isVerifyingCodeInput || !codeInput.trim()}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {isVerifyingCodeInput ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <UserCheck className="w-3.5 h-3.5" />
+                )}
+                <span>যাচাই ও প্রস্থান</span>
+              </button>
+            </form>
           </div>
 
           <div className="overflow-x-auto">

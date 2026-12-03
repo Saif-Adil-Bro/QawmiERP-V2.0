@@ -10,6 +10,7 @@ import {
   appendVisitorWithRetention,
   AuthorizedPickupPerson,
   filterVisitorEntries,
+  findActiveGatePass,
   KidsHealthProfile,
   markVisitorCheckedOut,
   StudentGatePassRecord,
@@ -149,11 +150,23 @@ export async function generateDailyGatePass(data: {
     }
 
     const today = toDhakaDateString();
+    const existingPasses: StudentGatePassRecord[] = Array.isArray((meta as any).gate_passes)
+      ? (meta as any).gate_passes
+      : [];
+    const existingWaiting = findActiveGatePass(existingPasses, {
+      studentId: data.studentId,
+      date: today,
+      pickupPhone: data.pickupPerson.phone,
+    });
+    if (existingWaiting) {
+      return { success: true, data: existingWaiting };
+    }
+
     const randomCode = Math.floor(1000 + Math.random() * 9000);
     const passCode = `GP-${randomCode}`;
 
     const newPass: StudentGatePassRecord = {
-      id: `pass-${Date.now()}`,
+      id: `pass-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       studentId: data.studentId,
       studentName: data.studentName,
       studentRoll: data.studentRoll,
@@ -214,6 +227,7 @@ export async function verifyAndCheckoutGatePass(
     const nowTime = new Date().toLocaleTimeString("bn-BD", {
       hour: "2-digit",
       minute: "2-digit",
+      timeZone: "Asia/Dhaka",
     });
 
     pass.status = "PICKED_UP";

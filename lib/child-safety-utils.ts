@@ -175,3 +175,55 @@ export function computeGateSummary(
     todayGatePasses: gList.length,
   };
 }
+
+/**
+ * Finds an active (WAITING) gate pass matching the same student, Dhaka date,
+ * and pickup person phone. Ignores PICKED_UP / CANCELLED passes and other
+ * students, dates, or phones.
+ */
+export function findActiveGatePass(
+  passes: StudentGatePassRecord[],
+  criteria: { studentId: string; date: string; pickupPhone: string },
+): StudentGatePassRecord | undefined {
+  const targetStudentId = String(criteria.studentId || "").trim();
+  const targetDate = String(criteria.date || "").trim();
+  const targetPhone = String(criteria.pickupPhone || "").trim();
+  if (!targetStudentId || !targetDate) return undefined;
+
+  return (Array.isArray(passes) ? passes : []).find(
+    (p) =>
+      p.status === "WAITING" &&
+      String(p.studentId || "").trim() === targetStudentId &&
+      String(p.date || "").trim() === targetDate &&
+      String(p.pickupPersonPhone || "").trim() === targetPhone,
+  );
+}
+
+const BANGLA_DIGITS_MAP: Record<string, string> = {
+  "০": "0",
+  "১": "1",
+  "২": "2",
+  "৩": "3",
+  "৪": "4",
+  "৫": "5",
+  "৬": "6",
+  "৭": "7",
+  "৮": "8",
+  "৯": "9",
+};
+
+/**
+ * Normalizes a gate pass code entered at the gate (e.g. "GP-9288", "gp-9288",
+ * "9288", "৯২৮৮", "GP9288") to the canonical stored format "GP-9288".
+ */
+export function normalizeGatePassCodeInput(raw: string): string {
+  const ascii = String(raw || "")
+    .replace(/[০-৯]/g, (d) => BANGLA_DIGITS_MAP[d] ?? d)
+    .trim()
+    .toUpperCase();
+  if (!ascii) return "";
+  if (/^\d+$/.test(ascii)) return `GP-${ascii}`;
+  if (/^GP\d+$/.test(ascii)) return `GP-${ascii.slice(2)}`;
+  return ascii;
+}
+

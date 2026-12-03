@@ -3,8 +3,11 @@ import {
   appendVisitorWithRetention,
   computeGateSummary,
   filterVisitorEntries,
+  findActiveGatePass,
   markVisitorCheckedOut,
+  normalizeGatePassCodeInput,
   VISITOR_RETENTION_LIMIT,
+  type StudentGatePassRecord,
   type VisitorEntry,
 } from "@/lib/child-safety-utils";
 
@@ -235,5 +238,156 @@ describe("FOLLOWUP42 — Visitor Register (ভিজিটর রেজিস্
     holder.madrasaId = MADRASA_B;
     const listB = await getVisitors({ date: recA.data!.date });
     expect(listB).toEqual([]);
+  });
+
+  it("5. FOLLOWUP55 findActiveGatePass: returns WAITING match and ignores other student, date, phone, or PICKED_UP/CANCELLED passes", () => {
+    const passes: StudentGatePassRecord[] = [
+      {
+        id: "p-picked",
+        studentId: "stu-1",
+        studentName: "আবদুল্লাহ",
+        className: "হিফজ",
+        date: "2026-12-03",
+        passCode: "GP-1111",
+        pickupPersonName: "পিতা",
+        pickupPersonRelation: "পিতা",
+        pickupPersonPhone: "01711111111",
+        status: "PICKED_UP",
+        pickedUpAt: "০৮:৩০ AM",
+      },
+      {
+        id: "p-other-date",
+        studentId: "stu-1",
+        studentName: "আবদুল্লাহ",
+        className: "হিফজ",
+        date: "2026-12-02",
+        passCode: "GP-2222",
+        pickupPersonName: "পিতা",
+        pickupPersonRelation: "পিতা",
+        pickupPersonPhone: "01711111111",
+        status: "WAITING",
+      },
+      {
+        id: "p-other-student",
+        studentId: "stu-2",
+        studentName: "ওমর",
+        className: "হিফজ",
+        date: "2026-12-03",
+        passCode: "GP-3333",
+        pickupPersonName: "পিতা",
+        pickupPersonRelation: "পিতা",
+        pickupPersonPhone: "01711111111",
+        status: "WAITING",
+      },
+      {
+        id: "p-other-phone",
+        studentId: "stu-1",
+        studentName: "আবদুল্লাহ",
+        className: "হিফজ",
+        date: "2026-12-03",
+        passCode: "GP-4444",
+        pickupPersonName: "মামা",
+        pickupPersonRelation: "মামা",
+        pickupPersonPhone: "01822222222",
+        status: "WAITING",
+      },
+      {
+        id: "p-match",
+        studentId: "stu-1",
+        studentName: "আবদুল্লাহ",
+        className: "হিফজ",
+        date: "2026-12-03",
+        passCode: "GP-9288",
+        pickupPersonName: "পিতা",
+        pickupPersonRelation: "পিতা",
+        pickupPersonPhone: "01711111111",
+        status: "WAITING",
+      },
+    ];
+
+    const match = findActiveGatePass(passes, {
+      studentId: "stu-1",
+      date: "2026-12-03",
+      pickupPhone: "01711111111",
+    });
+    expect(match?.id).toBe("p-match");
+    expect(match?.passCode).toBe("GP-9288");
+
+    // No match when phone differs and no WAITING pass for that phone
+    expect(
+      findActiveGatePass(passes, {
+        studentId: "stu-1",
+        date: "2026-12-03",
+        pickupPhone: "01999999999",
+      }),
+    ).toBeUndefined();
+
+    // Only PICKED_UP pass present -> returns undefined
+    expect(
+      findActiveGatePass([passes[0]], {
+        studentId: "stu-1",
+        date: "2026-12-03",
+        pickupPhone: "01711111111",
+      }),
+    ).toBeUndefined();
+
+    // Code-entry normalizer handles full code, lowercase, digits-only, and Bangla digits
+    expect(normalizeGatePassCodeInput("GP-9288")).toBe("GP-9288");
+    expect(normalizeGatePassCodeInput(" gp-9288 ")).toBe("GP-9288");
+    expect(normalizeGatePassCodeInput("9288")).toBe("GP-9288");
+    expect(normalizeGatePassCodeInput("৯২৮৮")).toBe("GP-9288");
+    expect(normalizeGatePassCodeInput("GP9288")).toBe("GP-9288");
+    expect(normalizeGatePassCodeInput("   ")).toBe("");
+  });
+
+  it("6. FOLLOWUP55 generateDailyGatePass is idempotent for WAITING passes and creates a new pass after PICKED_UP", async () => {
+    const {
+      generateDailyGatePass,
+      verifyAndCheckoutGatePass,
+      getTodayGatePasses,
+    } = await import("@/app/actions/child-safety");
+
+    const req = {
+      studentId: "stu-abdullah",
+      studentName: "আবদুল্লাহ আল আমিন",
+      studentRoll: "1",
+      className: "নূরানী ১ম",
+      pickupPerson: {
+        name: "মোঃ করিম",
+        relation: "পিতা",
+        phone: "01711223344",
+      },
+    };
+
+    const first = await generateDailyGatePass(req);
+    const second = await generateDailyGatePass(req);
+    expect(first.success && second.success).toBe(true);
+    expect(second.data?.id).toBe(first.data?.id);
+    expect(second.data?.passCode).toBe(first.data?.passCode);
+
+    const todayList = await getTodayGatePasses();
+    expect(todayList).toHaveLength(1);
+
+    // Verify unknown code -> error
+    const missing = await verifyAndCheckoutGatePass("GP-0000");
+    expect(missing.success).toBe(false);
+    expect(missing.error).toContain("পাওয়া যায়নি");
+
+    // Verify valid code -> PICKED_UP
+    const checkedOut = await verifyAndCheckoutGatePass(first.data!.passCode);
+    expect(checkedOut.success).toBe(true);
+    expect(checkedOut.pass?.status).toBe("PICKED_UP");
+    expect(checkedOut.pass?.pickedUpAt).toBeTruthy();
+
+    // Verify same code again -> already-used error
+    const reused = await verifyAndCheckoutGatePass(first.data!.passCode);
+    expect(reused.success).toBe(false);
+    expect(reused.error).toContain("ইতোমধ্যে ব্যবহার করা");
+
+    // Generating again AFTER pickup creates a fresh WAITING pass
+    const afterPickup = await generateDailyGatePass(req);
+    expect(afterPickup.success).toBe(true);
+    expect(afterPickup.data?.id).not.toBe(first.data?.id);
+    expect(afterPickup.data?.status).toBe("WAITING");
   });
 });
