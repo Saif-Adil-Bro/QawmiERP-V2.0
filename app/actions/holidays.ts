@@ -9,6 +9,7 @@ import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/ser
 import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata, saveMadrasaMetadata, AcademicHoliday, HOLIDAY_CATEGORIES } from "@/lib/sessions";
+import { ensureAutoHolidayAttendanceForRange } from "@/lib/automation/attendance-cron-service";
 
 /**
  * Safely resolves the current authenticated user and their madrasaId,
@@ -171,40 +172,20 @@ export async function syncHolidayAttendanceRecords({
     const eligibleDates = dates.filter((d) => d <= today);
     if (eligibleDates.length === 0) return { success: true, count: 0 };
 
-    // 1. Fetch students for this madrasa
-    const classes = await rows(()=>admin.from('classes').select('*').eq('madrasa_id',madrasaId));
-    const applicable = classes.filter(c=>holidayApplies({applicable_to:applicableTo,applicable_classes:applicableClasses},[c])).map(c=>c.id);
-    const students = applicable.length ? await rows(()=>admin.from('students').select('id,class_id').eq('madrasa_id',madrasaId).in('class_id',applicable)) : [];
+    // 1. Auto-mark student attendance via the unified idempotent, session-scoped routine
+    //    (preserves existing human marks, adds holiday notes, and writes audit logs).
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    await ensureAutoHolidayAttendanceForRange({
+      madrasaId,
+      startDate,
+      endDate,
+      today,
+      meta,
+      trigger: "holiday_sync",
+    });
+
     // A class/department closure is not staff-wide leave.
     const teachers = applicableTo==='all' ? await rows(()=>admin.from('teachers').select('id').eq('madrasa_id',madrasaId)) : [];
-    // 3. Upsert student attendance as Leave
-    if (students && students.length > 0) {
-      const studentRecords: {
-        madrasa_id: string;
-        student_id: string;
-        date: string;
-        status: string;
-      }[] = [];
-
-      for (const d of eligibleDates) {
-        for (const s of students) {
-          studentRecords.push({
-            madrasa_id: madrasaId,
-            student_id: s.id,
-            date: d,
-            status: "Leave",
-          });
-        }
-      }
-
-      for (let i = 0; i < studentRecords.length; i += 250) {
-        const chunk = studentRecords.slice(i, i + 250);
-        const {error} = await admin
-          .from("attendance")
-          .upsert(chunk, { onConflict: "student_id, date", ignoreDuplicates:true });
-        if (error) throw error;
-      }
-    }
 
     // 4. Upsert teacher attendance as Leave
     if (teachers && teachers.length > 0) {
@@ -568,17 +549,20 @@ export async function updateAcademicHoliday(id: string, payload: Partial<Academi
       console.warn("syncHolidayNotice in update warning:", nErr);
     }
 
-    // Auto-sync attendance as Leave for the updated holiday safely
-    try {
-      await syncHolidayAttendanceRecords({
-        madrasaId,
-        startDate: meta.academic_holidays[index].start_date,
-        endDate: meta.academic_holidays[index].end_date,
-        applicableTo: meta.academic_holidays[index].applicable_to,
-        applicableClasses: meta.academic_holidays[index].applicable_classes,
-      });
-    } catch (aErr) {
-      console.warn("syncHolidayAttendanceRecords in update warning:", aErr);
+    // Auto-sync attendance as Leave only for active (non-archived) holidays.
+    // Archiving a holiday never writes or deletes already-recorded attendance history.
+    if (!meta.academic_holidays[index].is_archived) {
+      try {
+        await syncHolidayAttendanceRecords({
+          madrasaId,
+          startDate: meta.academic_holidays[index].start_date,
+          endDate: meta.academic_holidays[index].end_date,
+          applicableTo: meta.academic_holidays[index].applicable_to,
+          applicableClasses: meta.academic_holidays[index].applicable_classes,
+        });
+      } catch (aErr) {
+        console.warn("syncHolidayAttendanceRecords in update warning:", aErr);
+      }
     }
 
     try {
@@ -636,18 +620,9 @@ export async function deleteAcademicHoliday(id: string) {
       console.warn("deleteHolidayNotice warning:", nErr);
     }
 
-    // Clean up auto-leave attendance records safely
-    if (targetHoliday) {
-      try {
-        await cleanupHolidayAttendanceRecords({
-          madrasaId,
-          startDate: targetHoliday.start_date,
-          endDate: targetHoliday.end_date,
-        });
-      } catch (cErr) {
-        console.warn("cleanupHolidayAttendanceRecords warning:", cErr);
-      }
-    }
+    // FOLLOWUP73: Deleting a holiday must NOT delete already-written attendance rows
+    // so attendance history is never silently erased.
+    void targetHoliday;
 
     try {
       revalidatePath("/dashboard/attendance");

@@ -5,6 +5,10 @@ import {toDhakaDateString} from '@/lib/date-utils';
 import AttendanceForm from "./AttendanceForm";
 import PrayerMarkingForm from "@/components/attendance/PrayerMarkingForm";
 import {checkHolidayForDate} from "@/app/actions/holidays";
+import {
+  autoMarkHolidayAttendanceForDate,
+  ensureAutoHolidayAttendanceForRange,
+} from "@/lib/automation/attendance-cron-service";
 export const dynamic = 'force-dynamic';
 
 function buildRecentDates(anchorDateStr: string, days = 7): string[] {
@@ -39,6 +43,22 @@ export default async function Page({searchParams}:{searchParams:Promise<{class_i
   const recentDates = buildRecentDates(dateStr, 7);
   const rangeStart = recentDates[0];
   const rangeEnd = recentDates[recentDates.length - 1];
+
+  await ensureAutoHolidayAttendanceForRange({
+    madrasaId,
+    startDate: rangeStart,
+    endDate: rangeEnd,
+    trigger: "lazy",
+    actorId: i.user?.id ?? null,
+  }).catch(() => null);
+  if (dateStr < rangeStart || dateStr > rangeEnd) {
+    await autoMarkHolidayAttendanceForDate({
+      madrasaId,
+      date: dateStr,
+      trigger: "lazy",
+      actorId: i.user?.id ?? null,
+    }).catch(() => null);
+  }
 
   const [logs, holidayInfo, recentRowsRes] = await Promise.all([
     childLogs(i.db, madrasaId, 'attendance', studentIds, dateStr),

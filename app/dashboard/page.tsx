@@ -37,6 +37,7 @@ import {
   calculatePrayerTimesForDate,
   DEFAULT_PRAYER_TIMES_CONFIG,
 } from "@/lib/prayer-times";
+import { autoMarkHolidayAttendanceForDate } from "@/lib/automation/attendance-cron-service";
 
 
 
@@ -105,6 +106,13 @@ export default async function DashboardPage() {
       : Promise.resolve([]);
 
     if (profile?.madrasa_id) {
+      await autoMarkHolidayAttendanceForDate({
+        madrasaId: profile.madrasa_id,
+        date: today,
+        trigger: "lazy",
+        actorId: user.id,
+      }).catch(() => null);
+
       const selectStudentsWithBranch = async () => {
         const res = await supabase.from("students").select("id, branch_id").eq("madrasa_id", profile.madrasa_id);
         if (res.error && isMissingBranchSchemaError(res.error)) {

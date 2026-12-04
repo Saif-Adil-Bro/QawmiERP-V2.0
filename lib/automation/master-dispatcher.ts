@@ -1,5 +1,5 @@
 import {changeAutomationList} from "./setting-cas";
-import {toDhakaMonthString} from "@/lib/date-utils";
+import {toDhakaDateString, toDhakaMonthString} from "@/lib/date-utils";
 import {rows} from "@/lib/portal/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isMissingTableError } from "@/lib/audit-log";
@@ -9,7 +9,10 @@ import {
   runMonthlyFeeGenerationCron,
   runOverdueRemindersCron,
 } from "@/lib/automation/fee-cron-service";
-import { runAbsenceAlertsCron } from "@/lib/automation/attendance-cron-service";
+import {
+  runAbsenceAlertsCron,
+  runAutoHolidayAttendanceCron,
+} from "@/lib/automation/attendance-cron-service";
 import { processNotificationQueue } from "@/lib/notifications/orchestrator";
 import { retryPendingWebhookDeliveries } from "@/lib/webhooks/dispatcher";
 import { recalculateStudentRiskScores } from "@/lib/early-warning-service";
@@ -30,6 +33,7 @@ import { runScheduledBackupForMadrasa } from "@/lib/backup/scheduled-backup-serv
 export type AutomationJobKey =
   | "monthly_fee_generation"
   | "overdue_reminders"
+  | "auto_holiday_attendance"
   | "absence_alerts"
   | "process_queues"
   | "digest_reports"
@@ -74,6 +78,17 @@ export const DEFAULT_AUTOMATION_RULES: DefaultAutomationRule[] = [
     description: "প্রকৃত বকেয়া থাকা শিক্ষার্থীদের অভিভাবকদের মাল্টি-চ্যানেল রিমাইন্ডার পাঠায়।",
     cron_expression: "0 10 * * *", // প্রতিদিন সকাল ১০:০০ BDT
     is_enabled: true,
+  },
+  {
+    rule_key: "auto_holiday_attendance",
+    name: "Auto-Holiday Student Attendance",
+    name_bn: "ছুটির দিনে স্বয়ংক্রিয় শিক্ষার্থী হাজিরা",
+    description: "সাপ্তাহিক ছুটি ও একাডেমিক ছুটির দিনে প্রযোজ্য শিক্ষার্থীদের হাজিরা স্বয়ংক্রিয়ভাবে 'ছুটি (Leave)' হিসেবে সংরক্ষণ করে।",
+    cron_expression: "5 0 * * *", // প্রতিদিন রাত ১২:০৫ BDT
+    is_enabled: true,
+    config: {
+      timezone: "Asia/Dhaka",
+    },
   },
   {
     rule_key: "absence_alerts",
@@ -250,6 +265,13 @@ export async function executeAutomationJob(
 
     case "overdue_reminders":
       return runOverdueRemindersCron({ madrasaId, triggerSource });
+
+    case "auto_holiday_attendance":
+      return runAutoHolidayAttendanceCron({
+        madrasaId,
+        triggerSource,
+        date: toDhakaDateString(now),
+      });
 
     case "absence_alerts":
       return runAbsenceAlertsCron({ madrasaId, triggerSource });

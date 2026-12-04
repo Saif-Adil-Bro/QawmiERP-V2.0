@@ -17,6 +17,7 @@ import {
   computeRosterAttendanceTruth,
   normalizeAttendanceStatus,
 } from "@/lib/attendance-truth";
+import { autoMarkHolidayAttendanceForDate } from "@/lib/automation/attendance-cron-service";
 
 const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
 
@@ -412,6 +413,12 @@ export function createErpTools(ctx: ServerPermissionContext) {
 
         const adminClient = await createAdminClient();
         const today = toDhakaDateString();
+        await autoMarkHolidayAttendanceForDate({
+          madrasaId,
+          date: today,
+          trigger: "lazy",
+          actorId: ctx.userId ?? null,
+        }).catch(() => null);
         const [studentsRes, teachersRes, attendanceRes] = await Promise.all([
           adminClient
             .from("students")
@@ -702,6 +709,13 @@ export function createErpTools(ctx: ServerPermissionContext) {
         }
         const adminClient = await createAdminClient();
         const targetDate = (date || toDhakaDateString()).trim();
+
+        await autoMarkHolidayAttendanceForDate({
+          madrasaId,
+          date: targetDate,
+          trigger: "lazy",
+          actorId: ctx.userId ?? null,
+        }).catch(() => null);
 
         const [{ data: attRows, error: attErr }, { data: students }] =
           await Promise.all([

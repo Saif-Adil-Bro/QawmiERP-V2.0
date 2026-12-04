@@ -27,6 +27,10 @@ import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
 import { isStudentExcludedFromSessionOps } from "@/lib/admission-session";
+import {
+  autoMarkHolidayAttendanceForDate,
+  ensureAutoHolidayAttendanceForRange,
+} from "@/lib/automation/attendance-cron-service";
 
 export async function getStudentsForAttendance(date: string, classId?: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
@@ -49,16 +53,23 @@ export async function getStudentsForAttendance(date: string, classId?: string) {
           .eq("madrasa_id", i.tenant);
         return target ? q.eq("class_id", target) : q;
       });
-  const [meta, logs] = await Promise.all([
-    getMadrasaMetadata(i.tenant, true),
-    childLogs(
-      i.db,
-      i.tenant,
-      "attendance",
-      students.map((s) => s.id),
+  const meta = await getMadrasaMetadata(i.tenant, true);
+  if (date <= toDhakaDateString()) {
+    await autoMarkHolidayAttendanceForDate({
+      madrasaId: i.tenant,
       date,
-    ),
-  ]);
+      meta,
+      trigger: "lazy",
+      actorId: i.user?.id ?? null,
+    }).catch(() => null);
+  }
+  const logs = await childLogs(
+    i.db,
+    i.tenant,
+    "attendance",
+    students.map((s) => s.id),
+    date,
+  );
   const activeStudents = students.filter(
     (s) => !isStudentExcludedFromSessionOps(s, meta),
   );
@@ -354,6 +365,16 @@ export async function getAttendanceReport(
   const table = type === "student" ? "attendance" : "teacher_attendance";
   const personTable = type === "student" ? "students" : "teachers";
   const personIdColumn = type === "student" ? "student_id" : "teacher_id";
+
+  if (type === "student") {
+    await ensureAutoHolidayAttendanceForRange({
+      madrasaId: finalMadrasaId,
+      startDate,
+      endDate,
+      trigger: "lazy",
+      actorId: user.id,
+    }).catch(() => null);
+  }
 
   const [persons, records] = await Promise.all([
     rows(() =>
