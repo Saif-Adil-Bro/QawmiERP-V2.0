@@ -4,6 +4,7 @@ import { getAuthUser, createAdminClient } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { loadServerPermissions } from "@/lib/permissions-server";
 import { buildSystemPrompt } from "@/lib/ai/erp-knowledge-base";
+import { normalizeRoutePath } from "@/lib/ai/page-help";
 import { createErpTools } from "@/lib/ai/erp-tools";
 
 export const maxDuration = 60;
@@ -54,6 +55,10 @@ export async function POST(req: Request) {
 
     const body = await req.json();
     const messages: UIMessage[] = Array.isArray(body?.messages) ? body.messages : [];
+    const currentPath =
+      typeof body?.currentPath === "string"
+        ? normalizeRoutePath(body.currentPath)
+        : "";
 
     const baseURL = process.env.AI_BASE_URL?.trim() || "https://openrouter.ai/api/v1";
     const modelName =
@@ -72,6 +77,7 @@ export async function POST(req: Request) {
       userName: permCtx.profile.fullName || user.email || "ব্যবহারকারী",
       role: permCtx.role,
       madrasaName: (madrasaRow as any)?.name || undefined,
+      currentPath: currentPath || undefined,
     });
 
     const tools = createErpTools(permCtx);

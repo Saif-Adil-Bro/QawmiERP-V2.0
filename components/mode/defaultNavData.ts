@@ -886,6 +886,15 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
         keywords: ["early warning", "dropout", "risk", "আর্লি ওয়ার্নিং", "ড্রপআউট", "ঝুঁকি"],
       },
+      {
+        id: "ai_assistant",
+        name: "এআই সহায়ক ও চ্যাট ইতিহাস",
+        href: "/dashboard/ai-assistant",
+        iconName: "Sparkles",
+        badge: "AI",
+        badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+        keywords: ["ai", "assistant", "chat", "history", "এআই", "সহায়ক", "চ্যাট", "ইতিহাস"],
+      },
     ],
   },
 ];
