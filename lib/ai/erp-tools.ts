@@ -13,6 +13,105 @@ import { getStudentRiskScores } from "@/lib/early-warning-service";
 import { getFinancialAnomalies as fetchFinancialAnomalies } from "@/lib/anomaly-detection-service";
 import { listApprovalRequestsForMadrasa } from "@/lib/approval-workflow";
 import { getExecutiveBiSnapshot } from "@/lib/bi/executive-bi-service";
+import {
+  computeRosterAttendanceTruth,
+  normalizeAttendanceStatus,
+} from "@/lib/attendance-truth";
+
+const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+
+function toBanglaNumber(n: number): string {
+  return String(n).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
+}
+
+export const ATTENDANCE_NOT_TAKEN_NOTE_BN = "আজকের হাজিরা এখনো নেওয়া হয়নি।";
+
+export interface TodayAttendanceSummary {
+  totalStudents: number;
+  presentCount: number;
+  absentCount: number;
+  lateCount: number;
+  leaveCount: number;
+  markedCount: number;
+  unmarkedCount: number;
+  otherStatusCounts?: Record<string, number>;
+  note?: string;
+}
+
+/**
+ * Pure roster-scoped daily attendance summary for AI tools.
+ * Never treats unmarked students as present or absent; surfaces explicit
+ * Bengali notes whenever any student in scope lacks an attendance row.
+ */
+export function buildTodayAttendanceSummary(
+  students: Array<{ id: string; class_id?: string | null; [key: string]: any }>,
+  attRows: Array<{ student_id: string; status?: string | null; [key: string]: any }>,
+  classId?: string | null
+): TodayAttendanceSummary {
+  const targetClassId =
+    typeof classId === "string" && classId.trim() ? classId.trim() : null;
+
+  const scopedStudents = (Array.isArray(students) ? students : []).filter(
+    (s) =>
+      Boolean(s && s.id) &&
+      (!targetClassId || String(s.class_id || "") === targetClassId)
+  );
+
+  const scopedIds = new Set(scopedStudents.map((s) => String(s.id)));
+  const scopedRows = (Array.isArray(attRows) ? attRows : []).filter(
+    (r) => r && r.student_id && scopedIds.has(String(r.student_id))
+  );
+
+  const truth = computeRosterAttendanceTruth(scopedStudents, scopedRows);
+
+  // Track any non-standard non-empty status values (beyond present/absent/late/leave)
+  const customStatusByStudent = new Map<string, string>();
+  for (const row of scopedRows) {
+    const sid = String(row.student_id);
+    if (truth.statusByStudentId.get(sid) !== "Unmarked") {
+      customStatusByStudent.delete(sid);
+      continue;
+    }
+    const raw = String(row.status || "").trim();
+    if (raw && normalizeAttendanceStatus(raw) === "Unmarked") {
+      customStatusByStudent.set(sid, raw.toLowerCase());
+    }
+  }
+
+  let otherStatusCounts: Record<string, number> | undefined;
+  let otherMarkedCount = 0;
+  if (customStatusByStudent.size > 0) {
+    otherStatusCounts = {};
+    for (const statusKey of customStatusByStudent.values()) {
+      otherStatusCounts[statusKey] = (otherStatusCounts[statusKey] || 0) + 1;
+      otherMarkedCount++;
+    }
+  }
+
+  const totalStudents = truth.totalStudents;
+  const markedCount = truth.markedCount + otherMarkedCount;
+  const unmarkedCount = Math.max(0, totalStudents - markedCount);
+
+  let note: string | undefined;
+  if (unmarkedCount > 0) {
+    note =
+      unmarkedCount === totalStudents
+        ? ATTENDANCE_NOT_TAKEN_NOTE_BN
+        : `${toBanglaNumber(unmarkedCount)} জন শিক্ষার্থীর হাজিরা এখনো নেওয়া বাকি।`;
+  }
+
+  return {
+    totalStudents,
+    presentCount: truth.presentCount,
+    absentCount: truth.absentCount,
+    lateCount: truth.lateCount,
+    leaveCount: truth.leaveCount,
+    markedCount,
+    unmarkedCount,
+    ...(otherStatusCounts ? { otherStatusCounts } : {}),
+    ...(note ? { note } : {}),
+  };
+}
 
 const PORTAL_ROLES = new Set(["student", "parent", "guardian"]);
 const FINANCE_ROLES = new Set([
@@ -324,31 +423,49 @@ export function createErpTools(ctx: ServerPermissionContext) {
             .eq("madrasa_id", madrasaId),
           adminClient
             .from("attendance")
-            .select("status")
+            .select("student_id, status")
             .eq("madrasa_id", madrasaId)
             .eq("date", today),
         ]);
 
         const attRows = attendanceRes.data || [];
+        const totalStudentsCount = studentsRes.count || 0;
         const present = attRows.filter(
           (a: any) => String(a.status).toLowerCase() === "present"
         ).length;
         const absent = attRows.filter(
           (a: any) => String(a.status).toLowerCase() === "absent"
         ).length;
+        const late = attRows.filter(
+          (a: any) => String(a.status).toLowerCase() === "late"
+        ).length;
         const leave = attRows.filter(
           (a: any) => String(a.status).toLowerCase() === "leave"
         ).length;
+        const markedStudentIds = new Set(
+          attRows.map((a: any) => String(a.student_id || "")).filter(Boolean)
+        );
+        const markedCount = markedStudentIds.size || attRows.length;
+        const unmarkedCount = Math.max(0, totalStudentsCount - markedCount);
+        const attendanceNote =
+          unmarkedCount > 0
+            ? unmarkedCount === totalStudentsCount
+              ? ATTENDANCE_NOT_TAKEN_NOTE_BN
+              : `${toBanglaNumber(unmarkedCount)} জন শিক্ষার্থীর হাজিরা এখনো নেওয়া বাকি।`
+            : undefined;
 
         const summary: Record<string, any> = {
           date: today,
-          totalStudents: studentsRes.count || 0,
+          totalStudents: totalStudentsCount,
           totalTeachers: teachersRes.count || 0,
           todayAttendance: {
             recorded: attRows.length,
             present,
             absent,
+            late,
             leave,
+            unmarkedCount,
+            ...(attendanceNote ? { note: attendanceNote } : {}),
           },
         };
 
@@ -606,8 +723,14 @@ export function createErpTools(ctx: ServerPermissionContext) {
           studentMap.set(s.id, s);
         }
 
+        const attendanceSummary = buildTodayAttendanceSummary(
+          (students || []) as any[],
+          (attRows || []) as any[],
+          classId
+        );
+
         const absentRows = (attRows || []).filter(
-          (r: any) => String(r.status || "").toLowerCase() === "absent"
+          (r: any) => normalizeAttendanceStatus(r.status) === "Absent"
         );
 
         const absentStudents = absentRows
@@ -632,6 +755,18 @@ export function createErpTools(ctx: ServerPermissionContext) {
           count: absentStudents.length,
           students: absentStudents,
           absentStudents,
+          totalStudents: attendanceSummary.totalStudents,
+          presentCount: attendanceSummary.presentCount,
+          absentCount: attendanceSummary.absentCount,
+          lateCount: attendanceSummary.lateCount,
+          leaveCount: attendanceSummary.leaveCount,
+          markedCount: attendanceSummary.markedCount,
+          unmarkedCount: attendanceSummary.unmarkedCount,
+          ...(attendanceSummary.otherStatusCounts
+            ? { otherStatusCounts: attendanceSummary.otherStatusCounts }
+            : {}),
+          ...(attendanceSummary.note ? { note: attendanceSummary.note } : {}),
+          summary: attendanceSummary,
         };
       },
     }),

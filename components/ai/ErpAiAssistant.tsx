@@ -50,6 +50,9 @@ import {
   resolveAssistantStatus,
 } from "@/lib/ai/assistant-status";
 
+export const AI_ASSISTANT_DISCLAIMER_BN =
+  "AI ভুল করতে পারে — গুরুত্বপূর্ণ তথ্য যাচাই করে নিন।";
+
 const ACTION_LABELS_BN: Record<string, string> = {
   create_expense: "খরচ এন্ট্রি",
   add_expense: "খরচ এন্ট্রি",
@@ -1185,7 +1188,7 @@ export function ErpAiAssistant({
           e.preventDefault();
           void handleSend();
         }}
-        className="p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0"
+        className="px-3 pt-2.5 pb-1.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0"
       >
         <button
           type="button"
@@ -1224,6 +1227,12 @@ export function ErpAiAssistant({
           <Send className="w-4 h-4" />
         </button>
       </form>
+      <p
+        data-ai-disclaimer="true"
+        className="px-3 pb-2 pt-0.5 bg-white dark:bg-slate-900 text-center text-[10px] sm:text-[11px] leading-snug text-slate-400 dark:text-slate-500 shrink-0 select-none"
+      >
+        {AI_ASSISTANT_DISCLAIMER_BN}
+      </p>
     </div>
   );
 
