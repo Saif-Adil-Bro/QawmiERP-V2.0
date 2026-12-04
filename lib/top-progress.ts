@@ -1,14 +1,21 @@
 /**
- * Pure state machine & navigation helpers for TopProgressBar (FOLLOWUP65 + FOLLOWUP68).
+ * Pure state machine & navigation helpers for TopProgressBar (FOLLOWUP65 + FOLLOWUP68 + FOLLOWUP69).
  * - Syncs bar completion to real route content (URL change + absence of
  *   `[data-route-loading]` skeletons) instead of short fixed timers.
  * - Uses one canonical route definition (pathname + search, hash stripped) for
  *   starting on link clicks & popstate so hash-only/no-op steps never stick.
- * - Provides continuous smooth ease-out glide toward the 80% cap while loading.
+ * - Two-phase motion (FOLLOWUP69):
+ *   1. Phase 1 (fast surge): 0% → 75% over ~700ms (ease-out, rAF-driven).
+ *   2. Phase 2 (dynamic tail): 75% → ~95% hold, advancing slowly ONLY while a
+ *      `[data-route-loading]` skeleton is present; never reaches 100% on its own.
  */
 
 export const TOP_PROGRESS_INITIAL_PCT = 30;
-export const TOP_PROGRESS_CAP_PCT = 80;
+export const TOP_PROGRESS_SURGE_TARGET_PCT = 75;
+export const TOP_PROGRESS_SURGE_DURATION_MS = 700;
+export const TOP_PROGRESS_TAIL_HOLD_PCT = 95;
+export const TOP_PROGRESS_TAIL_TAU_MS = 18_000;
+export const TOP_PROGRESS_CAP_PCT = TOP_PROGRESS_TAIL_HOLD_PCT;
 export const TOP_PROGRESS_GLIDE_START_PCT = 5;
 export const TOP_PROGRESS_GLIDE_TAU_MS = 1_800;
 export const TOP_PROGRESS_CREEP_INTERVAL_MS = 400;
@@ -70,10 +77,83 @@ export function shouldStartTopProgressForPopState(
   return getRouteKey(nextPathname, nextSearch) !== getRouteKey(prevPathname, prevSearch);
 }
 
+export interface TopProgressTwoPhaseInput {
+  /** Milliseconds elapsed since `startLoader()`. */
+  elapsedSinceStartMs: number;
+  /** Whether a `[data-route-loading]` skeleton is currently present. */
+  skeletonPresent: boolean;
+  /** Accumulated milliseconds spent with a skeleton mounted after the surge completed. */
+  tailElapsedMs?: number;
+  surgeTargetPct?: number;
+  surgeDurationMs?: number;
+  tailHoldPct?: number;
+  tailTauMs?: number;
+}
+
 /**
- * Continuous exponential ease-out glide from `startPct` toward `capPct` (~80%).
- * Sampled on every `requestAnimationFrame` tick so the bar glides smoothly
- * without stop-start steps, reserving the remaining ~20% for real load completion.
+ * Two-phase progress width model (FOLLOWUP69):
+ * - Phase 1 (0 → 75% in ~700ms): smooth cubic ease-out surge, never overshoots 75%.
+ * - Phase 2 (75% → ~95% hold): advances slowly ONLY while a `[data-route-loading]`
+ *   skeleton is present; holds at 75% if no skeleton is present; NEVER reaches 100%
+ *   on its own (completion to 100% happens only through `shouldFinishTopProgress`).
+ */
+export function computeTwoPhaseProgressWidth(
+  input: TopProgressTwoPhaseInput
+): number {
+  const surgeTarget = Math.max(
+    0,
+    Math.min(99, input.surgeTargetPct ?? TOP_PROGRESS_SURGE_TARGET_PCT)
+  );
+  const surgeDuration =
+    typeof input.surgeDurationMs === "number" &&
+    Number.isFinite(input.surgeDurationMs) &&
+    input.surgeDurationMs > 0
+      ? input.surgeDurationMs
+      : TOP_PROGRESS_SURGE_DURATION_MS;
+  const tailHold = Math.max(
+    surgeTarget,
+    Math.min(99, input.tailHoldPct ?? TOP_PROGRESS_TAIL_HOLD_PCT)
+  );
+  const tailTau =
+    typeof input.tailTauMs === "number" &&
+    Number.isFinite(input.tailTauMs) &&
+    input.tailTauMs > 0
+      ? input.tailTauMs
+      : TOP_PROGRESS_TAIL_TAU_MS;
+
+  const elapsed = Number.isFinite(input.elapsedSinceStartMs)
+    ? Math.max(0, input.elapsedSinceStartMs)
+    : 0;
+
+  // Phase 1: fast ease-out surge 0 -> 75%
+  if (elapsed < surgeDuration) {
+    const u = elapsed / surgeDuration;
+    const eased = 1 - Math.pow(1 - u, 3);
+    const raw = surgeTarget * eased;
+    return Math.round(Math.min(surgeTarget, Math.max(0, raw)) * 100) / 100;
+  }
+
+  // Phase 2: dynamic tail 75% -> ~95% hold driven only while a skeleton is present
+  const tailElapsed =
+    typeof input.tailElapsedMs === "number" && Number.isFinite(input.tailElapsedMs)
+      ? Math.max(0, input.tailElapsedMs)
+      : input.skeletonPresent
+        ? Math.max(0, elapsed - surgeDuration)
+        : 0;
+
+  if (tailElapsed <= 0) {
+    return surgeTarget;
+  }
+
+  const tailSpan = tailHold - surgeTarget;
+  const easedTail = 1 - Math.exp(-tailElapsed / tailTau);
+  const raw = surgeTarget + tailSpan * easedTail;
+  const clamped = Math.min(tailHold, Math.max(surgeTarget, raw));
+  return Math.round(clamped * 100) / 100;
+}
+
+/**
+ * Legacy single-curve ease-out glide helper retained for compatibility.
  */
 export function computeSmoothGlideWidth(
   elapsedMs: number,
@@ -95,7 +175,7 @@ export function computeSmoothGlideWidth(
 }
 
 /**
- * Asymptotically advances the bar width toward `capPct` (default 80%).
+ * Asymptotically advances the bar width toward `capPct` (default 95%).
  * Increments shrink as the bar approaches the cap, and it NEVER exceeds `capPct`.
  */
 export function computeNextCreepWidth(

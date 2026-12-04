@@ -4,11 +4,12 @@ import { useEffect, useRef, useCallback, Suspense } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   ROUTE_LOADING_SELECTOR,
-  TOP_PROGRESS_CAP_PCT,
   TOP_PROGRESS_FAST_PAGE_SETTLE_MS,
   TOP_PROGRESS_NOOP_SETTLE_MS,
   TOP_PROGRESS_SAFETY_TIMEOUT_MS,
-  computeSmoothGlideWidth,
+  TOP_PROGRESS_SURGE_DURATION_MS,
+  TOP_PROGRESS_TAIL_HOLD_PCT,
+  computeTwoPhaseProgressWidth,
   shouldFinishTopProgress,
   shouldStartTopProgressForHref,
   shouldStartTopProgressForPopState,
@@ -34,6 +35,8 @@ function TopProgressBarContent() {
   const isActiveRef = useRef(false);
   const widthRef = useRef(0);
   const startedAtRef = useRef(0);
+  const lastRafAtRef = useRef(0);
+  const tailElapsedMsRef = useRef(0);
   const urlChangedRef = useRef(false);
   const urlChangedAtRef = useRef(0);
   const sawSkeletonAfterUrlChangeRef = useRef(false);
@@ -163,8 +166,11 @@ function TopProgressBarContent() {
     stopActiveTracking();
     clearFadeTimeouts();
 
+    const now = Date.now();
     isActiveRef.current = true;
-    startedAtRef.current = Date.now();
+    startedAtRef.current = now;
+    lastRafAtRef.current = now;
+    tailElapsedMsRef.current = 0;
     urlChangedRef.current = false;
     urlChangedAtRef.current = 0;
     sawSkeletonAfterUrlChangeRef.current = false;
@@ -178,8 +184,8 @@ function TopProgressBarContent() {
       barRef.current.style.transition = "none";
     }
 
-    // Smooth continuous rAF ease-out glide toward ~80% cap; remaining ~20% completes on real content ready
-    setBarWidth(computeSmoothGlideWidth(0, TOP_PROGRESS_CAP_PCT));
+    // Two-phase rAF motion: Phase 1 fast surge 0->75% (~700ms), Phase 2 dynamic tail ->95% hold only while skeleton is mounted
+    setBarWidth(0);
 
     if (typeof requestAnimationFrame !== "undefined") {
       const tick = () => {
@@ -187,10 +193,26 @@ function TopProgressBarContent() {
           glideRafRef.current = null;
           return;
         }
-        const elapsed = Date.now() - startedAtRef.current;
-        const nextWidth = computeSmoothGlideWidth(elapsed, TOP_PROGRESS_CAP_PCT);
-        setBarWidth(nextWidth);
-        if (nextWidth < TOP_PROGRESS_CAP_PCT) {
+        const frameNow = Date.now();
+        const dt = Math.max(0, frameNow - lastRafAtRef.current);
+        lastRafAtRef.current = frameNow;
+
+        const elapsed = frameNow - startedAtRef.current;
+        const skeletonPresent = hasRouteLoadingElement();
+
+        if (elapsed >= TOP_PROGRESS_SURGE_DURATION_MS && skeletonPresent) {
+          tailElapsedMsRef.current += dt;
+        }
+
+        const nextWidth = computeTwoPhaseProgressWidth({
+          elapsedSinceStartMs: elapsed,
+          skeletonPresent,
+          tailElapsedMs: tailElapsedMsRef.current,
+        });
+
+        setBarWidth(Math.max(widthRef.current, nextWidth));
+
+        if (widthRef.current < TOP_PROGRESS_TAIL_HOLD_PCT) {
           glideRafRef.current = requestAnimationFrame(tick);
         } else {
           glideRafRef.current = null;

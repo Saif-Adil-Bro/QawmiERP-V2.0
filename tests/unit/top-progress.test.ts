@@ -4,12 +4,14 @@ import path from "node:path";
 import {
   TOP_PROGRESS_CAP_PCT,
   TOP_PROGRESS_FAST_PAGE_SETTLE_MS,
-  TOP_PROGRESS_GLIDE_START_PCT,
   TOP_PROGRESS_INITIAL_PCT,
   TOP_PROGRESS_NOOP_SETTLE_MS,
   TOP_PROGRESS_SAFETY_TIMEOUT_MS,
+  TOP_PROGRESS_SURGE_DURATION_MS,
+  TOP_PROGRESS_SURGE_TARGET_PCT,
+  TOP_PROGRESS_TAIL_HOLD_PCT,
   computeNextCreepWidth,
-  computeSmoothGlideWidth,
+  computeTwoPhaseProgressWidth,
   shouldFinishTopProgress,
   shouldStartTopProgressForHref,
   shouldStartTopProgressForPopState,
@@ -268,41 +270,130 @@ describe("FOLLOWUP68 — No-op navigation guards, no-op settle & smooth glide mo
     ).toEqual({ finish: false, reason: "none" });
   });
 
-  it("4. smooth glide motion advances continuously toward the ~80% cap without exceeding it", () => {
-    expect(TOP_PROGRESS_CAP_PCT).toBe(80);
-    expect(computeSmoothGlideWidth(0)).toBe(TOP_PROGRESS_GLIDE_START_PCT);
-    expect(computeSmoothGlideWidth(-100)).toBe(TOP_PROGRESS_GLIDE_START_PCT);
+  it("4. Phase 1 fast surge glides smoothly 0 -> 75% by ~700ms and never overshoots", () => {
+    expect(TOP_PROGRESS_SURGE_TARGET_PCT).toBe(75);
+    expect(TOP_PROGRESS_SURGE_DURATION_MS).toBe(700);
+    expect(
+      computeTwoPhaseProgressWidth({ elapsedSinceStartMs: 0, skeletonPresent: false })
+    ).toBe(0);
+    expect(
+      computeTwoPhaseProgressWidth({ elapsedSinceStartMs: -50, skeletonPresent: false })
+    ).toBe(0);
 
-    // Sample at 60fps over 15 seconds: strictly smooth monotonic ease-out, never exceeding 80%
-    let prev = computeSmoothGlideWidth(0);
+    // Sample across the 700ms surge: monotonic ease-out, never exceeds 75%
+    let prev = 0;
     let prevDelta = Number.POSITIVE_INFINITY;
-    for (let ms = 100; ms <= 15_000; ms += 100) {
-      const next = computeSmoothGlideWidth(ms);
+    for (let ms = 50; ms <= TOP_PROGRESS_SURGE_DURATION_MS; ms += 50) {
+      const next = computeTwoPhaseProgressWidth({
+        elapsedSinceStartMs: ms,
+        skeletonPresent: false,
+      });
       const delta = next - prev;
       expect(next).toBeGreaterThanOrEqual(prev);
-      expect(next).toBeLessThanOrEqual(TOP_PROGRESS_CAP_PCT);
-      // Ease-out: step sizes smoothly shrink (allow 0.02 rounding tolerance)
-      expect(delta).toBeLessThanOrEqual(prevDelta + 0.02);
+      expect(next).toBeLessThanOrEqual(TOP_PROGRESS_SURGE_TARGET_PCT);
+      expect(delta).toBeLessThanOrEqual(prevDelta + 0.05);
       prevDelta = delta;
       prev = next;
     }
 
-    // By 8s it approaches the ~80% cap, and even at 60s never exceeds 80%
-    expect(computeSmoothGlideWidth(8_000)).toBeGreaterThan(75);
-    expect(computeSmoothGlideWidth(60_000)).toBe(TOP_PROGRESS_CAP_PCT);
+    // Reaches 75% cleanly at the surge duration and holds at 75% when no skeleton is present
+    expect(prev).toBe(TOP_PROGRESS_SURGE_TARGET_PCT);
+    expect(
+      computeTwoPhaseProgressWidth({ elapsedSinceStartMs: 5_000, skeletonPresent: false })
+    ).toBe(TOP_PROGRESS_SURGE_TARGET_PCT);
   });
 
-  it("5. TopProgressBar wires rAF smooth glide, unified href/popstate guards, and noop settle timer", () => {
+  it("5. Phase 2 dynamic tail creeps slowly toward <=95% hold only while a skeleton is present and never reaches 100% on its own", () => {
+    expect(TOP_PROGRESS_TAIL_HOLD_PCT).toBe(95);
+
+    // At surge completion (700ms), handoff to tail is continuous at 75%
+    expect(
+      computeTwoPhaseProgressWidth({
+        elapsedSinceStartMs: TOP_PROGRESS_SURGE_DURATION_MS,
+        skeletonPresent: true,
+        tailElapsedMs: 0,
+      })
+    ).toBe(TOP_PROGRESS_SURGE_TARGET_PCT);
+
+    // While skeleton is present, advances slowly past 75% toward 95% hold
+    const after1s = computeTwoPhaseProgressWidth({
+      elapsedSinceStartMs: TOP_PROGRESS_SURGE_DURATION_MS + 1_000,
+      skeletonPresent: true,
+      tailElapsedMs: 1_000,
+    });
+    const after5s = computeTwoPhaseProgressWidth({
+      elapsedSinceStartMs: TOP_PROGRESS_SURGE_DURATION_MS + 5_000,
+      skeletonPresent: true,
+      tailElapsedMs: 5_000,
+    });
+    const after120s = computeTwoPhaseProgressWidth({
+      elapsedSinceStartMs: TOP_PROGRESS_SURGE_DURATION_MS + 120_000,
+      skeletonPresent: true,
+      tailElapsedMs: 120_000,
+    });
+
+    expect(after1s).toBeGreaterThan(TOP_PROGRESS_SURGE_TARGET_PCT);
+    expect(after5s).toBeGreaterThan(after1s);
+    expect(after120s).toBeGreaterThanOrEqual(after5s);
+    expect(after120s).toBeLessThanOrEqual(TOP_PROGRESS_TAIL_HOLD_PCT);
+    expect(after120s).toBeLessThan(100);
+
+    // Completion to 100% still requires an explicit finish condition (never reached by motion alone)
+    expect(
+      shouldFinishTopProgress({
+        active: true,
+        urlChanged: true,
+        skeletonPresent: true,
+        sawSkeletonAfterUrlChange: true,
+        elapsedSinceStartMs: 25_000,
+        elapsedSinceUrlChangeMs: 24_500,
+        noopSettleMs: TOP_PROGRESS_NOOP_SETTLE_MS,
+      })
+    ).toEqual({ finish: false, reason: "none" });
+    expect(
+      shouldFinishTopProgress({
+        active: true,
+        urlChanged: true,
+        skeletonPresent: false,
+        sawSkeletonAfterUrlChange: true,
+        elapsedSinceStartMs: 25_000,
+        elapsedSinceUrlChangeMs: 24_500,
+        noopSettleMs: TOP_PROGRESS_NOOP_SETTLE_MS,
+      })
+    ).toEqual({ finish: true, reason: "content_ready" });
+  });
+
+  it("6. TopProgressBar wires two-phase rAF motion, unified href/popstate guards, and noop settle timer", () => {
     const src = fs.readFileSync(
       path.join(process.cwd(), "components/TopProgressBar.tsx"),
       "utf8"
     );
     expect(src).toContain("shouldStartTopProgressForHref");
     expect(src).toContain("shouldStartTopProgressForPopState");
-    expect(src).toContain("computeSmoothGlideWidth");
+    expect(src).toContain("computeTwoPhaseProgressWidth");
     expect(src).toContain("requestAnimationFrame");
     expect(src).toContain("TOP_PROGRESS_NOOP_SETTLE_MS");
     expect(src).not.toContain("setInterval(");
+  });
+
+  it("7. Facebook-style skeleton shimmer CSS and all four route loading.tsx skeletons use shimmer with reduced-motion support", () => {
+    const css = fs.readFileSync(path.join(process.cwd(), "app/globals.css"), "utf8");
+    expect(css).toContain("@keyframes skeletonShimmer");
+    expect(css).toContain(".skeleton-shimmer");
+    expect(css).toContain("prefers-reduced-motion: reduce");
+
+    const loadingFiles = [
+      "app/loading.tsx",
+      "app/dashboard/loading.tsx",
+      "app/portal/loading.tsx",
+      "app/teacher-portal/loading.tsx",
+    ];
+    for (const rel of loadingFiles) {
+      const src = fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+      expect(src).toContain("data-route-loading");
+      expect(src).toContain("skeleton-shimmer");
+      expect(src).not.toContain("animate-pulse");
+    }
   });
 });
 

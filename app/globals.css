@@ -3568,3 +3568,73 @@ body {
     scroll-behavior: smooth;
   }
 }
+
+/* Facebook-style Route Skeleton Shimmer (FOLLOWUP69) */
+@keyframes skeletonShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.72) 50%,
+    transparent 100%
+  );
+  animation: skeletonShimmer 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+:is(
+  html.dark,
+  html.theme-dark,
+  html[data-theme="dark"],
+  .dark,
+  .theme-dark,
+  [data-theme="dark"]
+) .skeleton-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(148, 163, 184, 0.22) 50%,
+    transparent 100%
+  );
+}
+
+:is(
+  html.theme-sepia,
+  html.sepia-mode,
+  html[data-theme="sepia"],
+  .theme-sepia,
+  .sepia-mode,
+  [data-theme="sepia"]
+) .skeleton-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 250, 240, 0.7) 50%,
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer::after {
+    display: none;
+    animation: none;
+  }
+}
