@@ -5,12 +5,13 @@ import { usePathname, useSearchParams } from "next/navigation";
 import {
   ROUTE_LOADING_SELECTOR,
   TOP_PROGRESS_CAP_PCT,
-  TOP_PROGRESS_CREEP_INTERVAL_MS,
   TOP_PROGRESS_FAST_PAGE_SETTLE_MS,
-  TOP_PROGRESS_INITIAL_PCT,
+  TOP_PROGRESS_NOOP_SETTLE_MS,
   TOP_PROGRESS_SAFETY_TIMEOUT_MS,
-  computeNextCreepWidth,
+  computeSmoothGlideWidth,
   shouldFinishTopProgress,
+  shouldStartTopProgressForHref,
+  shouldStartTopProgressForPopState,
 } from "@/lib/top-progress";
 
 function TopProgressBarContent() {
@@ -21,10 +22,11 @@ function TopProgressBarContent() {
   const containerRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
-  // Timers & observer refs
+  // Timers, animation frame & observer refs
   const fadeTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const creepIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const glideRafRef = useRef<number | null>(null);
   const fastSettleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noopSettleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const safetyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const observerRef = useRef<MutationObserver | null>(null);
 
@@ -52,13 +54,19 @@ function TopProgressBarContent() {
   }, []);
 
   const stopActiveTracking = useCallback(() => {
-    if (creepIntervalRef.current !== null) {
-      clearInterval(creepIntervalRef.current);
-      creepIntervalRef.current = null;
+    if (glideRafRef.current !== null) {
+      if (typeof cancelAnimationFrame !== "undefined") {
+        cancelAnimationFrame(glideRafRef.current);
+      }
+      glideRafRef.current = null;
     }
     if (fastSettleTimeoutRef.current !== null) {
       clearTimeout(fastSettleTimeoutRef.current);
       fastSettleTimeoutRef.current = null;
+    }
+    if (noopSettleTimeoutRef.current !== null) {
+      clearTimeout(noopSettleTimeoutRef.current);
+      noopSettleTimeoutRef.current = null;
     }
     if (safetyTimeoutRef.current !== null) {
       clearTimeout(safetyTimeoutRef.current);
@@ -92,11 +100,13 @@ function TopProgressBarContent() {
       clearFadeTimeouts();
 
       if (barRef.current) {
-        barRef.current.style.transition = "width 200ms ease-out";
+        // Flush current rAF width before gliding smoothly over the final ~20% to 100%
+        void barRef.current.offsetWidth;
+        barRef.current.style.transition = "width 220ms cubic-bezier(0.22, 1, 0.36, 1)";
       }
       setBarWidth(100);
 
-      // 200ms পরে fade-out শুরু
+      // 220ms পরে fade-out শুরু
       const tFade = setTimeout(() => {
         if (containerRef.current) containerRef.current.style.opacity = "0";
 
@@ -106,10 +116,13 @@ function TopProgressBarContent() {
             containerRef.current.style.display = "none";
             containerRef.current.style.opacity = "1";
           }
+          if (barRef.current) {
+            barRef.current.style.transition = "none";
+          }
           setBarWidth(0);
         }, 350);
         fadeTimeoutsRef.current.push(tHide);
-      }, 200);
+      }, 220);
 
       fadeTimeoutsRef.current.push(tFade);
     },
@@ -136,6 +149,7 @@ function TopProgressBarContent() {
           ? now - urlChangedAtRef.current
           : 0,
         manualFinish: opts?.manualFinish,
+        noopSettleMs: TOP_PROGRESS_NOOP_SETTLE_MS,
       });
 
       if (decision.finish) {
@@ -161,17 +175,29 @@ function TopProgressBarContent() {
       containerRef.current.style.opacity = "1";
     }
     if (barRef.current) {
-      barRef.current.style.transition = "width 300ms cubic-bezier(0.4, 0, 0.2, 1)";
+      barRef.current.style.transition = "none";
     }
 
-    // Quick advance to ~30%, then slow asymptotic creep toward 90% cap
-    setBarWidth(TOP_PROGRESS_INITIAL_PCT);
+    // Smooth continuous rAF ease-out glide toward ~80% cap; remaining ~20% completes on real content ready
+    setBarWidth(computeSmoothGlideWidth(0, TOP_PROGRESS_CAP_PCT));
 
-    creepIntervalRef.current = setInterval(() => {
-      if (!isActiveRef.current) return;
-      const next = computeNextCreepWidth(widthRef.current, TOP_PROGRESS_CAP_PCT);
-      setBarWidth(next);
-    }, TOP_PROGRESS_CREEP_INTERVAL_MS);
+    if (typeof requestAnimationFrame !== "undefined") {
+      const tick = () => {
+        if (!isActiveRef.current) {
+          glideRafRef.current = null;
+          return;
+        }
+        const elapsed = Date.now() - startedAtRef.current;
+        const nextWidth = computeSmoothGlideWidth(elapsed, TOP_PROGRESS_CAP_PCT);
+        setBarWidth(nextWidth);
+        if (nextWidth < TOP_PROGRESS_CAP_PCT) {
+          glideRafRef.current = requestAnimationFrame(tick);
+        } else {
+          glideRafRef.current = null;
+        }
+      };
+      glideRafRef.current = requestAnimationFrame(tick);
+    }
 
     // Observe document.body for [data-route-loading] mounting/unmounting
     if (typeof MutationObserver !== "undefined" && document.body) {
@@ -186,6 +212,11 @@ function TopProgressBarContent() {
       });
       observerRef.current = observer;
     }
+
+    // No-op settle insurance: evaluate at 1500ms even on static pages where MutationObserver never fires
+    noopSettleTimeoutRef.current = setTimeout(() => {
+      evaluateFinish();
+    }, TOP_PROGRESS_NOOP_SETTLE_MS);
 
     // Last-resort 60s safety timeout so a bug can never trap the bar forever
     safetyTimeoutRef.current = setTimeout(() => {
@@ -206,6 +237,11 @@ function TopProgressBarContent() {
     if (isActiveRef.current && urlChanged) {
       urlChangedRef.current = true;
       urlChangedAtRef.current = Date.now();
+
+      if (noopSettleTimeoutRef.current !== null) {
+        clearTimeout(noopSettleTimeoutRef.current);
+        noopSettleTimeoutRef.current = null;
+      }
 
       if (hasRouteLoadingElement()) {
         sawSkeletonAfterUrlChangeRef.current = true;
@@ -240,25 +276,33 @@ function TopProgressBarContent() {
       const href = anchor.getAttribute("href");
       const targetAttr = anchor.getAttribute("target");
 
-      if (
-        href &&
-        href.startsWith("/") &&
-        !href.startsWith("/#") &&
-        href !== "#" &&
-        targetAttr !== "_blank" &&
-        !anchor.hasAttribute("download")
-      ) {
-        const currentPath = prevPathnameRef.current;
-        const currentSearchStr = prevSearchRef.current ? `?${prevSearchRef.current}` : "";
-        const currentFull = `${currentPath}${currentSearchStr}`;
+      if (targetAttr === "_blank" || anchor.hasAttribute("download")) {
+        return;
+      }
 
-        if (href !== currentFull && href !== currentPath) {
-          startLoader();
-        }
+      if (
+        shouldStartTopProgressForHref(
+          href,
+          prevPathnameRef.current,
+          prevSearchRef.current
+        )
+      ) {
+        startLoader();
       }
     };
 
-    const handlePopState = () => startLoader();
+    const handlePopState = () => {
+      if (
+        shouldStartTopProgressForPopState(
+          window.location.pathname,
+          window.location.search,
+          prevPathnameRef.current,
+          prevSearchRef.current
+        )
+      ) {
+        startLoader();
+      }
+    };
 
     // Supported manual start/finish signals
     const handleCustomStart = () => startLoader();
@@ -306,7 +350,7 @@ function TopProgressBarContent() {
           animation: "neonShimmer 1.5s linear infinite",
           boxShadow:
             "0 0 10px #06b6d4, 0 0 20px #3b82f6, 0 0 35px #06b6d4, 0 1px 3px rgba(0,0,0,0.3)",
-          transition: "width 300ms cubic-bezier(0.4, 0, 0.2, 1)",
+          transition: "none",
           position: "relative",
         }}
       >
