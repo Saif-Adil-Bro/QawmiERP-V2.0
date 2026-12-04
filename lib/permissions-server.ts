@@ -206,7 +206,9 @@ export function shouldEnforceStepUp(
   opts: Pick<RequirePermissionOptions, "requireStepUp" | "riskLevel" | "permissions">,
   tenantEnforceCritical = true
 ): boolean {
-  if (opts.requireStepUp === true) return true;
+  if (opts.requireStepUp === true) {
+    return tenantEnforceCritical;
+  }
   if (opts.riskLevel === "CRITICAL") {
     return tenantEnforceCritical;
   }
@@ -313,14 +315,17 @@ export async function requirePermission(
   const active = await assertActiveAccount(opts.userId, opts.madrasaId);
   if (!active.allowed || !active.context) return active;
 
-  // Only fetch tenant policy when Step-Up could potentially apply
+  // Only fetch tenant policy when Step-Up could potentially apply (including explicit requireStepUp: true)
   let tenantEnforceCritical = true;
-  if (
-    opts.requireStepUp !== true &&
-    (opts.riskLevel === "CRITICAL" ||
-      ((opts.permissions || []).length > 0 &&
-        (opts.permissions || []).every((p) => PERMISSION_MAP[p]?.riskLevel === "CRITICAL")))
-  ) {
+  const stepUpCouldApply =
+    opts.requireStepUp === true ||
+    opts.riskLevel === "CRITICAL" ||
+    ((opts.permissions || []).length > 0 &&
+      (opts.permissions || []).every(
+        (p) => PERMISSION_MAP[p]?.riskLevel === "CRITICAL"
+      ));
+
+  if (stepUpCouldApply) {
     try {
       const policy = await getTenantStepUpPolicy(opts.madrasaId);
       tenantEnforceCritical = policy.enforceCritical !== false;

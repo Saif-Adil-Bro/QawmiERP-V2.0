@@ -287,37 +287,78 @@ export default async function ZakatDashboardPage() {
           </div>
 
           <div className="divide-y divide-slate-100">
-            {recentDonations.map((donation) => (
-              <div key={donation.id} className="py-3 flex items-center justify-between gap-3 first:pt-0 last:pb-0">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h4 className="font-bold text-slate-900 text-sm truncate">
-                      {donation.donors?.name || "সাধারণ দাতা"}
-                    </h4>
-                    <span className="text-[10px] px-2 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold truncate">
-                      {donation.fund_name || donation.donation_type}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
-                    <span>{toBanglaNumber(new Date(donation.donation_date).toLocaleDateString("en-GB"))}</span>
-                    <span>• রসিদ: {donation.receipt_no || "ZR-Auto"}</span>
-                  </div>
-                </div>
+            {recentDonations.map((donation) => {
+              const isVoid =
+                donation.status === "VOID" ||
+                Boolean(donation.notes && donation.notes.includes("[VOID:"));
 
-                <div className="text-right shrink-0 flex items-center gap-3">
-                  <div className="font-black text-emerald-800 font-mono text-sm">
-                    ৳ {formatBanglaCurrency(donation.amount)}
+              return (
+                <div
+                  key={donation.id}
+                  className={`py-3 flex items-center justify-between gap-3 first:pt-0 last:pb-0 ${
+                    isVoid ? "opacity-75" : ""
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4
+                        className={`font-bold text-sm truncate ${
+                          isVoid ? "line-through text-slate-400" : "text-slate-900"
+                        }`}
+                      >
+                        {donation.donors?.name || "সাধারণ দাতা"}
+                      </h4>
+                      <span
+                        className={`text-[10px] px-2 py-0.2 rounded border font-semibold truncate ${
+                          isVoid
+                            ? "line-through bg-slate-100 text-slate-400 border-slate-200"
+                            : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                        }`}
+                      >
+                        {donation.fund_name || donation.donation_type}
+                      </span>
+                      {isVoid && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs shrink-0">
+                          বাতিল
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                      <span className={isVoid ? "line-through text-slate-400" : ""}>
+                        {toBanglaNumber(new Date(donation.donation_date).toLocaleDateString("en-GB"))}
+                      </span>
+                      <span className={isVoid ? "line-through text-slate-400" : ""}>
+                        • রসিদ: {donation.receipt_no || "ZR-Auto"}
+                      </span>
+                    </div>
+                    {isVoid && donation.cancellation_reason && (
+                      <div className="text-[10px] text-rose-600 font-medium italic mt-0.5 truncate">
+                        বাতিলের কারণ: {donation.cancellation_reason}
+                      </div>
+                    )}
                   </div>
-                  <Link
-                    href={`/dashboard/zakat/collection/${donation.id}/receipt`}
-                    className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition"
-                    title="মানি রসিদ দেখুন"
-                  >
-                    <Printer className="w-4 h-4" />
-                  </Link>
+
+                  <div className="text-right shrink-0 flex items-center gap-3">
+                    <div
+                      className={`font-mono text-sm ${
+                        isVoid
+                          ? "line-through text-slate-400 opacity-60 font-semibold"
+                          : "font-black text-emerald-800"
+                      }`}
+                    >
+                      ৳ {formatBanglaCurrency(donation.amount)}
+                    </div>
+                    <Link
+                      href={`/dashboard/zakat/collection/${donation.id}/receipt`}
+                      className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition"
+                      title="মানি রসিদ দেখুন"
+                    >
+                      <Printer className="w-4 h-4" />
+                    </Link>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {recentDonations.length === 0 && (
               <div className="py-8 text-center text-slate-500">

@@ -389,7 +389,7 @@ export default function MfaSettingsView({
           <div className="space-y-3 text-xs">
             <label className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
               <span className="font-medium text-slate-800 dark:text-slate-200">
-                CRITICAL অপারেশনে (হিসাবকাল আনলক, বাল্ক ডিলিট, ফি স্ট্রাকচার পরিবর্তন) Step-Up 2FA বাধ্যতামূলক
+                সকল সংবেদনশীল অপারেশনে (ইউজার অ্যাকাউন্ট তৈরি, হিসাবকাল আনলক, বাল্ক ডিলিট, ফি স্ট্রাকচার পরিবর্তন) Step-Up 2FA বাধ্যতামূলক
               </span>
               <input
                 type="checkbox"
