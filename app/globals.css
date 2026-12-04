@@ -3632,9 +3632,63 @@ body {
   );
 }
 
+@keyframes aiStatusCrossFade {
+  0% {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes aiEllipsisBounce {
+  0%, 80%, 100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.ai-status-fade {
+  animation: aiStatusCrossFade 220ms ease-out both;
+}
+
+.ai-ellipsis-dots {
+  display: inline-flex;
+  align-items: baseline;
+  margin-left: 1px;
+  gap: 1px;
+}
+
+.ai-ellipsis-dot {
+  display: inline-block;
+  animation: aiEllipsisBounce 1.15s ease-in-out infinite;
+}
+
+.ai-ellipsis-dot:nth-child(2) {
+  animation-delay: 180ms;
+}
+
+.ai-ellipsis-dot:nth-child(3) {
+  animation-delay: 360ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton-shimmer::after {
     display: none;
     animation: none;
+  }
+  .ai-status-fade {
+    animation: none;
+  }
+  .ai-ellipsis-dot {
+    animation: none;
+    opacity: 0.75;
+    transform: none;
   }
 }

@@ -45,6 +45,10 @@ import {
   loadAiConversations,
   saveAiConversation,
 } from "@/lib/ai/chat-history-client";
+import {
+  hasStreamingAnswerText,
+  resolveAssistantStatus,
+} from "@/lib/ai/assistant-status";
 
 const ACTION_LABELS_BN: Record<string, string> = {
   create_expense: "খরচ এন্ট্রি",
@@ -163,6 +167,79 @@ export function ErpAiAssistant({
   const isLoading = status === "submitted" || status === "streaming";
   voiceAutoSendRef.current = voiceAutoSend;
   isLoadingRef.current = isLoading;
+
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [respondingElapsedMs, setRespondingElapsedMs] = useState(0);
+  const requestStartedAtRef = useRef<number | null>(null);
+  const respondingStartedAtRef = useRef<number | null>(null);
+
+  const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const latestAssistantParts =
+    latestMessage?.role === "assistant" ? (latestMessage.parts as readonly any[]) : null;
+  const isStreamingAnswerText =
+    isLoading && !error && hasStreamingAnswerText(latestAssistantParts);
+  const isStreamingAnswerTextRef = useRef(false);
+  isStreamingAnswerTextRef.current = isStreamingAnswerText;
+
+  // Keep responding timer strictly aligned with active answer-text streaming
+  useEffect(() => {
+    if (!isLoading || error) {
+      requestStartedAtRef.current = null;
+      respondingStartedAtRef.current = null;
+      setElapsedMs(0);
+      setRespondingElapsedMs(0);
+      return;
+    }
+
+    if (requestStartedAtRef.current === null) {
+      requestStartedAtRef.current = Date.now();
+    }
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (requestStartedAtRef.current !== null) {
+        setElapsedMs(now - requestStartedAtRef.current);
+      }
+      if (isStreamingAnswerTextRef.current) {
+        if (respondingStartedAtRef.current === null) {
+          respondingStartedAtRef.current = now;
+          setRespondingElapsedMs(0);
+        } else {
+          setRespondingElapsedMs(now - respondingStartedAtRef.current);
+        }
+      } else if (respondingStartedAtRef.current !== null) {
+        respondingStartedAtRef.current = null;
+        setRespondingElapsedMs(0);
+      }
+    }, 250);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isLoading, error]);
+
+  useEffect(() => {
+    if (!isLoading || error) return;
+    if (isStreamingAnswerText && respondingStartedAtRef.current === null) {
+      respondingStartedAtRef.current = Date.now();
+      setRespondingElapsedMs(0);
+    } else if (!isStreamingAnswerText && respondingStartedAtRef.current !== null) {
+      respondingStartedAtRef.current = null;
+      setRespondingElapsedMs(0);
+    }
+  }, [isLoading, error, isStreamingAnswerText]);
+
+  const assistantStatus = useMemo(
+    () =>
+      resolveAssistantStatus({
+        chatStatus: status,
+        hasError: Boolean(error),
+        latestAssistantParts,
+        elapsedMs,
+        respondingElapsedMs,
+      }),
+    [status, error, latestAssistantParts, elapsedMs, respondingElapsedMs]
+  );
 
   const markHistoricalNavigations = useCallback((msgs: any[]) => {
     for (const m of msgs) {
@@ -781,6 +858,22 @@ export function ErpAiAssistant({
 
         {messages.map((msg) => {
           const isUser = msg.role === "user";
+          if (!isUser) {
+            const hasRenderablePart = (msg.parts || []).some((p: any) => {
+              if (p?.type === "text" && typeof p.text === "string" && p.text.trim().length > 0) {
+                return true;
+              }
+              if (
+                p?.type?.startsWith("tool-") &&
+                p?.state === "output-available" &&
+                (p?.output?.type === "navigate" || p?.output?.requiresConfirmation)
+              ) {
+                return true;
+              }
+              return false;
+            });
+            if (!hasRenderablePart) return null;
+          }
           return (
             <div
               key={msg.id}
@@ -1014,23 +1107,40 @@ export function ErpAiAssistant({
           );
         })}
 
-        {/* Facebook-style shimmer thinking indicator (reuses FOLLOWUP69 .skeleton-shimmer) */}
-        {isLoading && (
+        {/* Live staged status indicator with cross-fade, animated ellipsis, and FOLLOWUP69 shimmer bars */}
+        {assistantStatus.visible && (
           <div
-            className="flex flex-col items-start gap-1.5"
+            className={`flex flex-col items-start gap-1.5 transition-opacity duration-500 ${
+              assistantStatus.fadingOut ? "opacity-0" : "opacity-100"
+            }`}
             aria-live="polite"
-            aria-label="এআই সহায়ক উত্তর তৈরি করছে"
+            aria-label={`${assistantStatus.label}…`}
+            data-ai-status-stage={assistantStatus.stage}
           >
             <div className="w-64 sm:w-72 rounded-2xl rounded-bl-sm px-3.5 py-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-2">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>এআই সহায়ক উত্তর তৈরি করছে...</span>
+                <span key={assistantStatus.stageKey} className="ai-status-fade inline-flex items-baseline">
+                  <span>{assistantStatus.label}</span>
+                  <span className="ai-ellipsis-dots" aria-hidden="true">
+                    <span className="ai-ellipsis-dot">.</span>
+                    <span className="ai-ellipsis-dot">.</span>
+                    <span className="ai-ellipsis-dot">.</span>
+                  </span>
+                </span>
               </div>
-              <div className="space-y-1.5">
-                <div className="h-2.5 w-11/12 rounded-md skeleton-shimmer" />
-                <div className="h-2.5 w-8/12 rounded-md skeleton-shimmer" />
-                <div className="h-2.5 w-5/12 rounded-md skeleton-shimmer" />
-              </div>
+              {assistantStatus.patienceNote && (
+                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 ai-status-fade">
+                  {assistantStatus.patienceNote}
+                </p>
+              )}
+              {assistantStatus.showShimmer && (
+                <div className="space-y-1.5">
+                  <div className="h-2.5 w-11/12 rounded-md skeleton-shimmer" />
+                  <div className="h-2.5 w-8/12 rounded-md skeleton-shimmer" />
+                  <div className="h-2.5 w-5/12 rounded-md skeleton-shimmer" />
+                </div>
+              )}
             </div>
           </div>
         )}
