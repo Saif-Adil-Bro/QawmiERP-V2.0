@@ -115,6 +115,91 @@ DO $$ DECLARE tenant uuid:='a0000000-0000-4000-8000-000000000001'; pupil uuid:='
  second:=public.settle_portal_fee_intent(tenant,intent,'verified','bank');
  IF second->>'already_paid' <> 'true' OR receipt->>'receipt_no' IS DISTINCT FROM second->>'receipt_no' OR NOT EXISTS(SELECT 1 FROM public.student_fees WHERE id='bill' AND due_amount=20 AND paid_amount=60) OR (SELECT count(*) FROM public.fee_payment_allocations WHERE student_fee_id='bill')<>1 OR (SELECT count(*) FROM public.fee_payments WHERE student_id=pupil AND session_id='term')<>1 OR (SELECT count(*) FROM public.fees WHERE student_id=pupil)<>1 THEN RAISE EXCEPTION 'receipt replay'; END IF;
 END $$;
+-- Metadata-mode online fee: initiation guards, balance conflict rollback, FK-safe allocation,
+-- atomic student_fees metadata update, duplicate IPN replay, and mixed relational+metadata settlement.
+DO $$ DECLARE
+  tenant uuid:='b0000000-0000-4000-8000-000000000001';
+  pupil uuid:='b0000000-0000-4000-8000-000000000031';
+  other_pupil uuid:='a0000000-0000-4000-8000-000000000031';
+  scope text:='SANDBOX:'||repeat('c',64);
+  meta_bills jsonb;
+  bad_intent jsonb;
+  intent jsonb;
+  mixed_intent jsonb;
+  receipt jsonb;
+  second jsonb;
+  mixed_receipt jsonb;
+  after_meta jsonb;
+BEGIN
+  INSERT INTO public.fee_types(id,madrasa_id,name,code) VALUES('typ-b',tenant,'পরীক্ষা ফি','EX');
+  meta_bills:=jsonb_build_array(
+    jsonb_build_object('id','meta-bill-1','student_id',pupil,'session_id','2026','fee_type_id','ft-not-in-table','fee_type_name','মাসিক বেতন','billing_period','2026-01','payable_amount',500,'paid_amount',0,'due_amount',500,'status','UNPAID','fund_id','fund-1','fund_name','জেনারেল'),
+    jsonb_build_object('id','meta-bill-2','student_id',pupil,'session_id','2026','fee_type_id','typ-b','fee_type_name','পরীক্ষা ফি','billing_period','2026-02','payable_amount',200,'paid_amount',0,'due_amount',200,'status','UNPAID')
+  );
+  UPDATE public.madrasas SET registration_no=jsonb_build_object('student_fees',meta_bills)::text WHERE id=tenant;
+  -- Over-amount, wrong student, and missing bill must fail initiation.
+  bad_intent:=jsonb_build_object('madrasa_id',tenant,'student_id',pupil,'student_name','B Student','status','PENDING','transaction_id','meta-bad-over','amount',501,'total_payable',501,'payment_channel','bKash','allocations',jsonb_build_array(jsonb_build_object('student_fee_id','meta-bill-1','allocated_amount',501)));
+  BEGIN
+    PERFORM public.write_portal_fee_intent(tenant,bad_intent);
+    RAISE EXCEPTION 'expected over-amount refusal';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'Bill unavailable; refresh or reconcile legacy bills before payment' THEN RAISE; END IF; END;
+  bad_intent:=jsonb_build_object('madrasa_id',tenant,'student_id',other_pupil,'student_name','A Student','status','PENDING','transaction_id','meta-bad-pupil','amount',100,'total_payable',100,'payment_channel','bKash','allocations',jsonb_build_array(jsonb_build_object('student_fee_id','meta-bill-1','allocated_amount',100)));
+  BEGIN
+    PERFORM public.write_portal_fee_intent(tenant,bad_intent);
+    RAISE EXCEPTION 'expected wrong-student refusal';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'Bill unavailable; refresh or reconcile legacy bills before payment' THEN RAISE; END IF; END;
+  -- Valid SSLCommerz initiation covering 2 metadata bills (partial + full).
+  intent:=jsonb_build_object(
+    'madrasa_id',tenant,'student_id',pupil,'student_name','B Student','provider','SSLCOMMERZ','sslcommerz_scope',scope,
+    'status','PENDING','transaction_id','meta-txn-1','amount',500,'convenience_fee',10,'total_payable',510,'payment_channel','bKash',
+    'allocations',jsonb_build_array(
+      jsonb_build_object('student_fee_id','meta-bill-1','allocated_amount',300),
+      jsonb_build_object('student_fee_id','meta-bill-2','allocated_amount',200)
+    )
+  );
+  PERFORM public.write_portal_fee_intent(tenant,intent);
+  IF NOT EXISTS(SELECT 1 FROM public.portal_fee_checkouts WHERE madrasa_id=tenant AND transaction_id='meta-txn-1' AND validation_id IS NULL) THEN RAISE EXCEPTION 'missing metadata checkout reservation'; END IF;
+  -- Competing reduction of metadata bill due_amount must roll back cleanly without posting anything.
+  UPDATE public.madrasas SET registration_no=jsonb_set(registration_no::jsonb,'{student_fees,0,due_amount}','100'::jsonb)::text WHERE id=tenant;
+  BEGIN
+    PERFORM public.settle_portal_fee_intent(tenant,intent,'val-meta-1','bank-meta-1');
+    RAISE EXCEPTION 'expected metadata balance conflict';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'Bill balance changed; reconciliation required' THEN RAISE; END IF; END;
+  IF EXISTS(SELECT 1 FROM public.fees WHERE student_id=pupil) OR EXISTS(SELECT 1 FROM public.fee_payments WHERE student_id=pupil) OR EXISTS(SELECT 1 FROM public.portal_fee_checkouts WHERE madrasa_id=tenant AND transaction_id='meta-txn-1' AND validation_id IS NOT NULL) THEN RAISE EXCEPTION 'partial metadata receipt after conflict'; END IF;
+  -- Restore due_amount and settle; then replay duplicate IPN.
+  UPDATE public.madrasas SET registration_no=jsonb_set(registration_no::jsonb,'{student_fees,0,due_amount}','500'::jsonb)::text WHERE id=tenant;
+  receipt:=public.settle_portal_fee_intent(tenant,intent,'val-meta-1','bank-meta-1');
+  second:=public.settle_portal_fee_intent(tenant,intent,'val-meta-1','bank-meta-1');
+  after_meta:=public.portal_locked_metadata(tenant);
+  IF receipt->>'already_paid' <> 'false' OR second->>'already_paid' <> 'true' OR receipt->>'receipt_no' IS DISTINCT FROM second->>'receipt_no'
+    OR (SELECT count(*) FROM public.fee_payments WHERE madrasa_id=tenant AND student_id=pupil AND session_id='2026' AND total_amount_received=500) <> 1
+    OR (SELECT count(*) FROM public.fees WHERE madrasa_id=tenant AND student_id=pupil AND amount=500) <> 1
+    OR (SELECT count(*) FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':meta-txn-1' AND student_fee_id IS NULL) <> 2
+    OR NOT EXISTS(SELECT 1 FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':meta-txn-1' AND fee_type_name='মাসিক বেতন' AND fee_type_id IS NULL AND allocated_amount=300 AND fund_id='fund-1' AND fund_name='জেনারেল')
+    OR NOT EXISTS(SELECT 1 FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':meta-txn-1' AND fee_type_name='পরীক্ষা ফি' AND fee_type_id='typ-b' AND allocated_amount=200)
+    OR (after_meta->'student_fees'->0->>'paid_amount')::numeric <> 300 OR (after_meta->'student_fees'->0->>'due_amount')::numeric <> 200 OR after_meta->'student_fees'->0->>'status' <> 'PARTIAL'
+    OR (after_meta->'student_fees'->1->>'paid_amount')::numeric <> 200 OR (after_meta->'student_fees'->1->>'due_amount')::numeric <> 0 OR after_meta->'student_fees'->1->>'status' <> 'PAID'
+    OR after_meta->'online_transactions'->0->>'status' <> 'SUCCESS'
+  THEN RAISE EXCEPTION 'metadata settlement mismatch'; END IF;
+  -- Mixed relational + metadata settlement in one payment settles both stores independently.
+  INSERT INTO public.student_fees(id,madrasa_id,session_id,student_id,fee_type_id,fee_type_name,billing_period,payable_amount,due_amount) VALUES ('rel-bill-b',tenant,'2026',pupil,'typ-b','পরীক্ষা ফি','2026-03',100,100);
+  mixed_intent:=jsonb_build_object(
+    'madrasa_id',tenant,'student_id',pupil,'student_name','B Student','status','PENDING','transaction_id','mixed-txn-1','amount',300,'total_payable',300,'payment_channel','Nagad',
+    'allocations',jsonb_build_array(
+      jsonb_build_object('student_fee_id','rel-bill-b','allocated_amount',100),
+      jsonb_build_object('student_fee_id','meta-bill-1','allocated_amount',200)
+    )
+  );
+  PERFORM public.write_portal_fee_intent(tenant,mixed_intent);
+  mixed_receipt:=public.settle_portal_fee_intent(tenant,mixed_intent,'val-mixed-1','bank-mixed-1');
+  after_meta:=public.portal_locked_metadata(tenant);
+  IF mixed_receipt->>'already_paid' <> 'false'
+    OR NOT EXISTS(SELECT 1 FROM public.student_fees WHERE id='rel-bill-b' AND paid_amount=100 AND due_amount=0 AND status='PAID')
+    OR (after_meta->'student_fees'->0->>'paid_amount')::numeric <> 500 OR (after_meta->'student_fees'->0->>'due_amount')::numeric <> 0 OR after_meta->'student_fees'->0->>'status' <> 'PAID'
+    OR NOT EXISTS(SELECT 1 FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':mixed-txn-1' AND student_fee_id='rel-bill-b' AND allocated_amount=100)
+    OR NOT EXISTS(SELECT 1 FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':mixed-txn-1' AND student_fee_id IS NULL AND fee_type_name='মাসিক বেতন' AND allocated_amount=200)
+  THEN RAISE EXCEPTION 'mixed settlement mismatch'; END IF;
+END $$;
 -- A settings/donation save changes only its key. A stale same-key save fails closed.
 DO $$ DECLARE tenant uuid:='a0000000-0000-4000-8000-000000000001'; initial jsonb:=public.portal_locked_metadata(tenant); BEGIN
  PERFORM public.replace_portal_gateway_key(tenant,'online_donations',null,'[]');

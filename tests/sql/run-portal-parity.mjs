@@ -18,6 +18,8 @@ try {
     "supabase_fix_account_model_migration.sql",
     "supabase_portal_parity_migration.sql",
     "supabase_portal_parity_migration.sql",
+    "supabase_portal_fee_metadata_fix_migration.sql",
+    "supabase_portal_fee_metadata_fix_migration.sql",
   ]) {
     await db.exec(await readFile(file, "utf8"));
     console.log("OK", file);

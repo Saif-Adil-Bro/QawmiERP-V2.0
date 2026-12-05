@@ -159,7 +159,18 @@ BEGIN
     IF p_txn->>'provider'='SSLCOMMERZ' AND coalesce(p_txn->>'sslcommerz_scope','') !~ '^(SANDBOX|LIVE):[0-9a-f]{64}$' THEN RAISE EXCEPTION 'Missing checkout merchant binding'; END IF;
     IF jsonb_array_length(p_txn->'allocations') IS NULL OR jsonb_array_length(p_txn->'allocations')=0 THEN RAISE EXCEPTION 'Select a posted bill'; END IF;
     FOR allocation IN SELECT value FROM jsonb_array_elements(p_txn->'allocations') LOOP
-      IF NOT EXISTS(SELECT 1 FROM public.student_fees WHERE madrasa_id=p_tenant AND student_id=(p_txn->>'student_id')::uuid AND id=allocation->>'student_fee_id' AND (allocation->>'allocated_amount')::numeric BETWEEN 0.01 AND due_amount) THEN RAISE EXCEPTION 'Bill unavailable; refresh or reconcile legacy bills before payment'; END IF;
+      IF NOT EXISTS(
+        SELECT 1 FROM public.student_fees
+        WHERE madrasa_id=p_tenant AND student_id=(p_txn->>'student_id')::uuid
+          AND id=allocation->>'student_fee_id'
+          AND (allocation->>'allocated_amount')::numeric BETWEEN 0.01 AND due_amount
+      ) AND NOT EXISTS(
+        SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(meta->'student_fees')='array' THEN meta->'student_fees' ELSE '[]'::jsonb END) b
+        WHERE b->>'id'=allocation->>'student_fee_id'
+          AND b->>'student_id'=p_txn->>'student_id'
+          AND coalesce(b->>'due_amount','') ~ '^[0-9]+([.][0-9]+)?$'
+          AND (allocation->>'allocated_amount')::numeric BETWEEN 0.01 AND (b->>'due_amount')::numeric
+      ) THEN RAISE EXCEPTION 'Bill unavailable; refresh or reconcile legacy bills before payment'; END IF;
     END LOOP;
     IF p_txn->>'provider'='SSLCOMMERZ' THEN
       IF (p_txn->>'total_payable')::numeric IS DISTINCT FROM (p_txn->>'amount')::numeric+coalesce((p_txn->>'convenience_fee')::numeric,0)
@@ -188,6 +199,9 @@ CREATE OR REPLACE FUNCTION public.settle_portal_fee_intent(p_tenant uuid,p_expec
 RETURNS jsonb LANGUAGE plpgsql SET search_path='' AS $$
 DECLARE meta jsonb:=public.portal_locked_metadata(p_tenant); txns jsonb:=meta->'online_transactions'; txn jsonb; pos bigint;
   checkout public.portal_fee_checkouts%ROWTYPE; alloc jsonb; bill public.student_fees%ROWTYPE; pupil uuid; paid numeric; posted numeric:=0; slice numeric;
+  meta_bills jsonb:=CASE WHEN jsonb_typeof(meta->'student_fees')='array' THEN meta->'student_fees' ELSE '[]'::jsonb END;
+  meta_bills_dirty boolean:=false; meta_bill jsonb; meta_pos bigint; meta_due numeric; meta_paid numeric;
+  resolved_fee_type_id text; candidate_fee_type_id text; bill_session text;
   d date:=(now() AT TIME ZONE 'Asia/Dhaka')::date; receipt text; serial bigint; legacy_id uuid;
   ref text:=p_expected->>'transaction_id'; payment text:='online:'||p_tenant::text||':'||ref; session_key text;
 BEGIN
@@ -239,18 +253,64 @@ BEGIN
       CASE txn->>'payment_channel' WHEN 'Islami Bank' THEN 'Bank' WHEN 'Card / Other' THEN 'Other' ELSE txn->>'payment_channel' END,
       p_ref,'অনলাইন গেটওয়ে',legacy_id,'[অনলাইন ট্রানজেকশন ID: '||ref||']');
   FOR alloc IN SELECT value FROM jsonb_array_elements(txn->'allocations') ORDER BY value->>'student_fee_id' LOOP
-    SELECT * INTO STRICT bill FROM public.student_fees WHERE id=alloc->>'student_fee_id' AND madrasa_id=p_tenant AND student_id=pupil FOR UPDATE;
-    slice:=(alloc->>'allocated_amount')::numeric;
-    IF slice IS NULL OR slice<=0 OR slice<>round(slice,2) OR slice>bill.due_amount THEN RAISE EXCEPTION 'Bill balance changed; reconciliation required'; END IF;
-    posted:=posted+slice;session_key:=CASE WHEN session_key IS NULL OR session_key=bill.session_id THEN bill.session_id ELSE 'online' END;
-    UPDATE public.student_fees SET paid_amount=paid_amount+slice,due_amount=due_amount-slice,status=CASE WHEN due_amount=slice THEN 'PAID' ELSE 'PARTIAL' END,updated_at=now() WHERE id=bill.id;
-    INSERT INTO public.fee_payment_allocations(payment_id,student_fee_id,fee_type_id,fee_type_name,billing_period,allocated_amount,fund_id,fund_name)
-      VALUES(payment,bill.id,bill.fee_type_id,bill.fee_type_name,bill.billing_period,slice,bill.fund_id,bill.fund_name);
+    SELECT * INTO bill FROM public.student_fees WHERE id=alloc->>'student_fee_id' AND madrasa_id=p_tenant AND student_id=pupil FOR UPDATE;
+    IF FOUND THEN
+      slice:=(alloc->>'allocated_amount')::numeric;
+      IF slice IS NULL OR slice<=0 OR slice<>round(slice,2) OR slice>bill.due_amount THEN RAISE EXCEPTION 'Bill balance changed; reconciliation required'; END IF;
+      posted:=posted+slice;session_key:=CASE WHEN session_key IS NULL OR session_key=bill.session_id THEN bill.session_id ELSE 'online' END;
+      UPDATE public.student_fees SET paid_amount=paid_amount+slice,due_amount=due_amount-slice,status=CASE WHEN due_amount=slice THEN 'PAID' ELSE 'PARTIAL' END,updated_at=now() WHERE id=bill.id;
+      INSERT INTO public.fee_payment_allocations(payment_id,student_fee_id,fee_type_id,fee_type_name,billing_period,allocated_amount,fund_id,fund_name)
+        VALUES(payment,bill.id,bill.fee_type_id,bill.fee_type_name,bill.billing_period,slice,bill.fund_id,bill.fund_name);
+    ELSE
+      SELECT value,ordinality-1 INTO meta_bill,meta_pos
+      FROM jsonb_array_elements(meta_bills) WITH ORDINALITY
+      WHERE value->>'id'=alloc->>'student_fee_id' AND value->>'student_id'=pupil::text
+      LIMIT 1;
+      IF NOT FOUND THEN RAISE EXCEPTION 'Bill unavailable; refresh or reconcile legacy bills before payment'; END IF;
+      slice:=(alloc->>'allocated_amount')::numeric;
+      meta_due:=CASE WHEN coalesce(meta_bill->>'due_amount','') ~ '^-?[0-9]+([.][0-9]+)?$' THEN (meta_bill->>'due_amount')::numeric ELSE NULL END;
+      IF slice IS NULL OR slice<=0 OR slice<>round(slice,2) OR meta_due IS NULL OR slice>meta_due THEN RAISE EXCEPTION 'Bill balance changed; reconciliation required'; END IF;
+      meta_paid:=CASE WHEN coalesce(meta_bill->>'paid_amount','') ~ '^-?[0-9]+([.][0-9]+)?$' THEN (meta_bill->>'paid_amount')::numeric ELSE 0 END;
+      posted:=posted+slice;
+      bill_session:=coalesce(nullif(btrim(meta_bill->>'session_id'),''),'online');
+      session_key:=CASE WHEN session_key IS NULL OR session_key=bill_session THEN bill_session ELSE 'online' END;
+      meta_bills:=jsonb_set(
+        meta_bills,
+        ARRAY[meta_pos::text],
+        meta_bill || jsonb_build_object(
+          'paid_amount',meta_paid+slice,
+          'due_amount',meta_due-slice,
+          'status',CASE WHEN meta_due=slice THEN 'PAID' ELSE 'PARTIAL' END,
+          'updated_at',now()
+        )
+      );
+      meta_bills_dirty:=true;
+      resolved_fee_type_id:=NULL;
+      candidate_fee_type_id:=coalesce(nullif(meta_bill->>'fee_type_id',''),nullif(alloc->>'fee_type_id',''));
+      IF candidate_fee_type_id IS NOT NULL THEN
+        SELECT ft.id INTO resolved_fee_type_id FROM public.fee_types ft WHERE ft.id=candidate_fee_type_id AND ft.madrasa_id=p_tenant;
+      END IF;
+      INSERT INTO public.fee_payment_allocations(payment_id,student_fee_id,fee_type_id,fee_type_name,billing_period,allocated_amount,fund_id,fund_name)
+        VALUES(
+          payment,
+          NULL,
+          resolved_fee_type_id,
+          coalesce(nullif(meta_bill->>'fee_type_name',''),nullif(alloc->>'fee_type_name',''),'Fee'),
+          coalesce(nullif(meta_bill->>'billing_period',''),nullif(alloc->>'billing_period','')),
+          slice,
+          coalesce(nullif(meta_bill->>'fund_id',''),nullif(alloc->>'fund_id','')),
+          coalesce(nullif(meta_bill->>'fund_name',''),nullif(alloc->>'fund_name',''))
+        );
+    END IF;
   END LOOP;
   IF posted IS DISTINCT FROM paid OR posted<=0 THEN RAISE EXCEPTION 'Allocations do not equal fee amount'; END IF;
-  UPDATE public.fee_payments SET session_id=session_key WHERE id=payment;
+  UPDATE public.fee_payments SET session_id=coalesce(session_key,'online') WHERE id=payment;
   txn:=txn||jsonb_build_object('receipt_no',receipt,'status','SUCCESS','gateway_ref',p_ref,'bank_tran_id',p_bank,'completed_at',now());
-  UPDATE public.madrasas SET registration_no=(meta||jsonb_build_object('online_transactions',jsonb_set(txns,ARRAY[pos::text],txn),'receipt_counter',serial))::text WHERE id=p_tenant;
+  UPDATE public.madrasas SET registration_no=(
+    meta
+    || jsonb_build_object('online_transactions',jsonb_set(txns,ARRAY[pos::text],txn),'receipt_counter',serial)
+    || CASE WHEN meta_bills_dirty THEN jsonb_build_object('student_fees',meta_bills) ELSE '{}'::jsonb END
+  )::text WHERE id=p_tenant;
   RETURN jsonb_build_object('already_paid',false,'receipt_no',receipt);
 END $$;
 REVOKE ALL ON FUNCTION public.settle_portal_fee_intent(uuid,jsonb,text,text) FROM PUBLIC,anon,authenticated;

@@ -10,7 +10,11 @@ export interface StepUpRunOptions {
 
 export function isStepUpRequiredResponse(res: any): boolean {
   if (!res || typeof res !== "object") return false;
-  return res.errorCode === "STEP_UP_REQUIRED" || res.code === "STEP_UP_REQUIRED";
+  return (
+    res.stepUpRequired === true ||
+    res.errorCode === "STEP_UP_REQUIRED" ||
+    res.code === "STEP_UP_REQUIRED"
+  );
 }
 
 /**
@@ -56,7 +60,10 @@ export function useStepUpAction() {
         return first;
       }
 
-      const verified = await requestStepUp(opts);
+      const verified = await requestStepUp({
+        ...opts,
+        actionScope: opts?.actionScope || (first as any)?.actionScope,
+      });
       if (!verified) {
         return first;
       }

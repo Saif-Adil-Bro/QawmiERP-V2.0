@@ -12,6 +12,7 @@ import {
   type ServerPermissionContext,
 } from "@/lib/permissions-server";
 import { DEFAULT_TENANT_STEP_UP_POLICY } from "@/lib/step-up-auth";
+import { isStepUpRequiredResponse } from "@/components/security/useStepUpAction";
 
 function makeCtx(role = "admin"): ServerPermissionContext {
   const profile: UserSecurityProfile = {
@@ -140,5 +141,112 @@ describe("FOLLOWUP74 — Tenant Step-Up 2FA policy governs all step-up paths", (
     expect(mfaSettingsSrc).toContain(
       "সকল সংবেদনশীল অপারেশনে (ইউজার অ্যাকাউন্ট তৈরি, হিসাবকাল আনলক, বাল্ক ডিলিট, ফি স্ট্রাকচার পরিবর্তন) Step-Up 2FA বাধ্যতামূলক",
     );
+  });
+});
+
+describe("FOLLOWUP76 — /dashboard/users createUserAccount & resetUserPassword Step-Up guards", () => {
+  it("pins createUserAccount and resetUserPassword to requireStepUp: true with actionScopes and stepUpRequired forwarding", () => {
+    const usersActionSrc = readFileSync(
+      resolve(process.cwd(), "app/actions/users.ts"),
+      "utf8",
+    );
+
+    const createBlock = usersActionSrc.slice(
+      usersActionSrc.indexOf("export async function createUserAccount"),
+      usersActionSrc.indexOf("export async function updateUserAccount"),
+    );
+    expect(createBlock).toContain("requireStepUp: true");
+    expect(createBlock).toContain('actionScope: "user.create_account"');
+    expect(createBlock).toContain("stepUpRequired: guard.stepUpRequired");
+    expect(createBlock).toContain("actionScope: guard.actionScope");
+
+    const resetBlock = usersActionSrc.slice(
+      usersActionSrc.indexOf("export async function resetUserPassword"),
+      usersActionSrc.indexOf("export async function deleteUserAccount"),
+    );
+    expect(resetBlock).toContain("requireStepUp: true");
+    expect(resetBlock).toContain('actionScope: "user.reset_password"');
+    expect(resetBlock).toContain("stepUpRequired: guard.stepUpRequired");
+    expect(resetBlock).toContain("actionScope: guard.actionScope");
+  });
+
+  it("enforces policy ON and allows policy OFF for user.create_account and user.reset_password while keeping RBAC intact", async () => {
+    const adminCtx = makeCtx("admin");
+    const teacherCtx = makeCtx("teacher");
+
+    for (const cfg of [
+      {
+        permissions: ["user.create", "user.edit"],
+        actionScope: "user.create_account",
+      },
+      {
+        permissions: ["user.reset", "user.edit"],
+        actionScope: "user.reset_password",
+      },
+    ]) {
+      const blockedOn = await evaluatePermissionAndStepUp(
+        adminCtx,
+        {
+          userId: adminCtx.userId,
+          madrasaId: adminCtx.madrasaId,
+          permissions: cfg.permissions,
+          roles: ["super_admin", "admin", "muhtamim"],
+          requireStepUp: true,
+          actionScope: cfg.actionScope,
+        },
+        true,
+      );
+      expect(blockedOn.allowed).toBe(false);
+      expect(blockedOn.stepUpRequired).toBe(true);
+      expect(blockedOn.errorCode).toBe("STEP_UP_REQUIRED");
+      expect(blockedOn.actionScope).toBe(cfg.actionScope);
+
+      const allowedOff = await evaluatePermissionAndStepUp(
+        adminCtx,
+        {
+          userId: adminCtx.userId,
+          madrasaId: adminCtx.madrasaId,
+          permissions: cfg.permissions,
+          roles: ["super_admin", "admin", "muhtamim"],
+          requireStepUp: true,
+          actionScope: cfg.actionScope,
+        },
+        false,
+      );
+      expect(allowedOff.allowed).toBe(true);
+
+      const forbiddenForTeacher = await evaluatePermissionAndStepUp(
+        teacherCtx,
+        {
+          userId: teacherCtx.userId,
+          madrasaId: teacherCtx.madrasaId,
+          permissions: cfg.permissions,
+          roles: ["super_admin", "admin", "muhtamim"],
+          requireStepUp: true,
+          actionScope: cfg.actionScope,
+        },
+        false,
+      );
+      expect(forbiddenForTeacher.allowed).toBe(false);
+      expect(forbiddenForTeacher.errorCode).toBe("FORBIDDEN");
+    }
+  });
+
+  it("recognizes stepUpRequired responses in useStepUpAction and wires UserManagementClient to the shared modal", () => {
+    expect(isStepUpRequiredResponse({ stepUpRequired: true, actionScope: "user.create_account" })).toBe(true);
+    expect(isStepUpRequiredResponse({ errorCode: "STEP_UP_REQUIRED" })).toBe(true);
+    expect(isStepUpRequiredResponse({ code: "STEP_UP_REQUIRED" })).toBe(true);
+    expect(isStepUpRequiredResponse({ error: "সাধারণ ত্রুটি" })).toBe(false);
+    expect(isStepUpRequiredResponse(null)).toBe(false);
+
+    const clientSrc = readFileSync(
+      resolve(process.cwd(), "app/dashboard/users/UserManagementClient.tsx"),
+      "utf8",
+    );
+    expect(clientSrc).toContain("useStepUpAction");
+    expect(clientSrc).toContain("runWithStepUp");
+    expect(clientSrc).toContain('actionScope: "user.create_account"');
+    expect(clientSrc).toContain('actionScope: "user.reset_password"');
+    expect(clientSrc).toContain("{stepUpModal}");
   });
 });

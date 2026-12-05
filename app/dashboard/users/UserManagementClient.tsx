@@ -54,6 +54,7 @@ import RoleManagementView from "@/components/permissions/RoleManagementView";
 import UserSecurityModal from "@/components/permissions/UserSecurityModal";
 import ApprovalsCenterView from "@/components/permissions/ApprovalsCenterView";
 import SecurityAuditView from "@/components/permissions/SecurityAuditView";
+import { useStepUpAction } from "@/components/security/useStepUpAction";
 
 interface Props {
   initialUsers: MadrasaUser[];
@@ -121,6 +122,7 @@ export default function UserManagementClient({
   const [searchQuery, setSearchQuery] = useState("");
   const [userRoleFilter, setUserRoleFilter] = useState<string>("all");
   const [isPending, startTransition] = useTransition();
+  const { runWithStepUp, stepUpModal } = useStepUpAction();
 
   // Modals state
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -284,10 +286,21 @@ export default function UserManagementClient({
   const handleCreateSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const form = e.currentTarget;
-    const formData = new FormData(form);
+    const entries = Array.from(new FormData(form).entries());
+    const buildFormData = () => {
+      const fd = new FormData();
+      for (const [k, v] of entries) fd.append(k, v);
+      return fd;
+    };
 
     startTransition(async () => {
-      const res = await createUserAccount(null, formData);
+      const res = await runWithStepUp(
+        () => createUserAccount(null, buildFormData()),
+        {
+          actionLabel: "নতুন ইউজার অ্যাকাউন্ট তৈরি",
+          actionScope: "user.create_account",
+        }
+      );
       if (res.error) {
         showToast("error", res.error);
       } else {
@@ -343,19 +356,26 @@ export default function UserManagementClient({
   const handleResetPasswordSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedUser) return;
+    const targetUser = selectedUser;
     const newPass = password;
 
     startTransition(async () => {
-      const res = await resetUserPassword(selectedUser.id, newPass);
+      const res = await runWithStepUp(
+        () => resetUserPassword(targetUser.id, newPass),
+        {
+          actionLabel: "ইউজার পাসওয়ার্ড রিসেট",
+          actionScope: "user.reset_password",
+        }
+      );
       if (res.error) {
         showToast("error", res.error);
       } else {
         showToast("success", "পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে!");
         setCreatedCredential({
-          name: selectedUser.full_name,
-          email: selectedUser.email,
-          phone: selectedUser.phone || "",
-          role: selectedUser.role,
+          name: targetUser.full_name,
+          email: targetUser.email,
+          phone: targetUser.phone || "",
+          role: targetUser.role,
           pin: newPass,
         });
         setIsResetPassOpen(false);
@@ -1498,6 +1518,8 @@ export default function UserManagementClient({
           </div>
         </div>
       )}
+
+      {stepUpModal}
     </div>
   );
 }

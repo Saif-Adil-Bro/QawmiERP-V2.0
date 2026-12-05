@@ -175,8 +175,17 @@ export async function createUserAccount(prevState: any, formData: FormData) {
       madrasaId,
       permissions: ["user.create", "user.edit"],
       roles: ["super_admin", "admin", "muhtamim"],
+      requireStepUp: true,
+      actionScope: "user.create_account",
     });
-    if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
+    if (!guard.allowed) {
+      return {
+        error: guard.error || "এই কাজটি করার অনুমতি নেই।",
+        stepUpRequired: guard.stepUpRequired,
+        actionScope: guard.actionScope,
+        errorCode: guard.errorCode,
+      };
+    }
 
     const fullName = (formData.get("full_name") as string)?.trim();
     const role = (formData.get("role") as string)?.trim() || "parent";
@@ -443,8 +452,17 @@ export async function resetUserPassword(userId: string, newPassword: string) {
       madrasaId,
       permissions: ["user.reset", "user.edit"],
       roles: ["super_admin", "admin", "muhtamim"],
+      requireStepUp: true,
+      actionScope: "user.reset_password",
     });
-    if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
+    if (!guard.allowed) {
+      return {
+        error: guard.error || "এই কাজটি করার অনুমতি নেই।",
+        stepUpRequired: guard.stepUpRequired,
+        actionScope: guard.actionScope,
+        errorCode: guard.errorCode,
+      };
+    }
 
     if (user.id === userId) {
       return {
