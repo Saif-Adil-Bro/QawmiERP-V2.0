@@ -51,7 +51,7 @@ const resolveWebIdentity = cache(async (): Promise<Identity | null> => {
   if (tenant && !perms) throw new SessionUnavailableError();
   if (!perms || perms.status !== "ACTIVE") return null;
   if (userRow?.is_platform_admin !== true && tenant) {
-    const access = await checkMadrasaPlatformAccess(tenant, db);
+    const access = await checkMadrasaPlatformAccess(tenant);
     if (!access.allowed) return null;
   }
   return { db, user, userRow, tenant, perms };
@@ -128,20 +128,19 @@ export async function linkedStudents(i: Identity, requested?: string | null) {
   const meta = await getMadrasaMetadata(i.tenant, true);
   const { getMadrasaPrefixById } = await import("@/lib/madrasa-prefix-server");
   const { getStudentIdNumber } = await import("@/lib/student-utils");
-  const prefix = await getMadrasaPrefixById(i.tenant, meta, i.db);
-  const allTenantStudents = ids.length
-    ? await rows(() =>
-        i.db
-          .from("students")
-          .select("id, created_at")
-          .eq("madrasa_id", i.tenant)
-          .order("created_at", { ascending: true }),
-      )
-    : [];
-  const students = !ids.length
-    ? []
-    : (
-        await rows(() =>
+  const [prefix, allTenantStudents, rawLinkedStudents] = await Promise.all([
+    getMadrasaPrefixById(i.tenant, meta, i.db),
+    ids.length
+      ? rows(() =>
+          i.db
+            .from("students")
+            .select("id, created_at")
+            .eq("madrasa_id", i.tenant)
+            .order("created_at", { ascending: true }),
+        )
+      : Promise.resolve([]),
+    ids.length
+      ? rows(() =>
           i.db
             .from("students")
             .select("*, classes(*)")
@@ -149,7 +148,11 @@ export async function linkedStudents(i: Identity, requested?: string | null) {
             .in("id", ids)
             .order("roll_number"),
         )
-      )
+      : Promise.resolve([]),
+  ]);
+  const students = !ids.length
+    ? []
+    : rawLinkedStudents
         .map((s) => hydrateStudentWithMetadata(s, meta))
         .map((s) => {
           const computedId = getStudentIdNumber(
@@ -381,15 +384,15 @@ const cachedTeacherScope = cache(async () => {
   return { i, scope: await teacherScope(i) };
 });
 export const webTeacher = async (allowAdmin = false) => {
-  const ctx = await cachedTeacherScope();
-  if (!ctx) return null;
+  const i = await webIdentity();
+  if (!i) return null;
   if (
-    !hasRole(ctx.i, teacherRoles) &&
-    !(allowAdmin && hasRole(ctx.i, ["super_admin", "admin", "muhtamim"]))
+    !hasRole(i, teacherRoles) &&
+    !(allowAdmin && hasRole(i, ["super_admin", "admin", "muhtamim"]))
   ) {
     return null;
   }
-  return ctx;
+  return cachedTeacherScope();
 };
 export type TeacherScope = Awaited<ReturnType<typeof teacherScope>>;
 export async function teacherSchedule(i: Identity, s: TeacherScope, profile = false) {
@@ -430,20 +433,30 @@ export async function teacherStudents(
 ) {
   const ids = classIds.filter((id) => scope.classes.some((c) => c.id === id));
   if (!ids.length) return [];
-  const allTenantStudents = await rows(() =>
-    i.db
-      .from("students")
-      .select("id, created_at")
-      .eq("madrasa_id", i.tenant)
-      .order("created_at", { ascending: true }),
-  );
   const { getStudentIdNumber } = await import("@/lib/student-utils");
   const { getMadrasaPrefixById } = await import("@/lib/madrasa-prefix-server");
-  const prefix = await getMadrasaPrefixById(i.tenant, scope.meta, i.db);
+  const { isAdminBranchRole } = await import("@/lib/branches");
+  const [allTenantStudents, prefix, rawClassStudents] = await Promise.all([
+    rows(() =>
+      i.db
+        .from("students")
+        .select("id, created_at")
+        .eq("madrasa_id", i.tenant)
+        .order("created_at", { ascending: true }),
+    ),
+    getMadrasaPrefixById(i.tenant, scope.meta, i.db),
+    rows(() =>
+      i.db
+        .from("students")
+        .select("*, classes(*)")
+        .eq("madrasa_id", i.tenant)
+        .in("class_id", ids)
+        .order("roll_number"),
+    ),
+  ]);
   const classMap = new Map<string, string>(
     scope.classes.map((c: any) => [String(c.id), String(c.name || "")])
   );
-  const { isAdminBranchRole } = await import("@/lib/branches");
   const isAdmin = isAdminBranchRole([
     i.userRow?.role,
     i.perms.profile.primaryRole,
@@ -454,16 +467,7 @@ export async function teacherStudents(
       ? String(i.userRow.branch_id).trim()
       : null;
 
-  return (
-    await rows(() =>
-      i.db
-        .from("students")
-        .select("*, classes(*)")
-        .eq("madrasa_id", i.tenant)
-        .in("class_id", ids)
-        .order("roll_number"),
-    )
-  )
+  return rawClassStudents
     .map((s) => hydrateStudentWithMetadata(s, scope.meta))
     .filter((s) => ["ACTIVE", "IRREGULAR"].includes(s.student_status))
     .filter((s) => {

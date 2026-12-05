@@ -46,6 +46,28 @@ const getRequestJsonStoreCache = cache(
   () => new Map<string, Promise<Record<string, any>>>()
 );
 
+const getRequestJsonStoreRevisionMap = cache(
+  () => new Map<string, number>()
+);
+
+function bumpRequestJsonStoreRevision(madrasaId: string, kind: JsonStoreKind): void {
+  const revMap = getRequestJsonStoreRevisionMap();
+  const key = `${madrasaId}:${kind}`;
+  revMap.set(key, (revMap.get(key) || 0) + 1);
+}
+
+/**
+ * Returns the per-request write revision counter for `(madrasaId, kind)`.
+ * Automatically increments whenever `writeJsonStore` updates or invalidates the store.
+ */
+export function getRequestJsonStoreRevision(
+  madrasaId: string,
+  kind: JsonStoreKind
+): number {
+  if (!madrasaId) return 0;
+  return getRequestJsonStoreRevisionMap().get(`${madrasaId}:${kind}`) || 0;
+}
+
 /**
  * Uncached direct reader for a madrasa JSON store.
  * Always hits the database directly (used on cache miss or inside read-modify-write).
@@ -113,11 +135,25 @@ export async function readJsonStore(
   const storeMap = getRequestJsonStoreCache();
   const key = `${madrasaId}:${kind}:${strict ? "1" : "0"}`;
   let pending = storeMap.get(key);
+  if (!pending && !strict) {
+    const strictPending = storeMap.get(`${madrasaId}:${kind}:1`);
+    if (strictPending) {
+      pending = strictPending.catch(() => ({}));
+      storeMap.set(key, pending);
+    }
+  }
   if (!pending) {
-    pending = readJsonStoreUncached(madrasaId, kind, strict).catch((err) => {
-      storeMap.delete(key);
-      throw err;
-    });
+    pending = readJsonStoreUncached(madrasaId, kind, strict)
+      .then((res) => {
+        if (strict && !storeMap.has(`${madrasaId}:${kind}:0`)) {
+          storeMap.set(`${madrasaId}:${kind}:0`, Promise.resolve(res));
+        }
+        return res;
+      })
+      .catch((err) => {
+        storeMap.delete(key);
+        throw err;
+      });
     storeMap.set(key, pending);
   }
   const data = await pending;
@@ -142,6 +178,7 @@ export async function writeJsonStore(
     const snap = cloneJsonObject(nextVal);
     storeMap.set(`${madrasaId}:${kind}:0`, Promise.resolve(snap));
     storeMap.set(`${madrasaId}:${kind}:1`, Promise.resolve(snap));
+    bumpRequestJsonStoreRevision(madrasaId, kind);
   };
 
   // 1) Preferred: dedicated column.
@@ -189,6 +226,7 @@ export async function writeJsonStore(
     console.error(`Error writing madrasa ${kind} store:`, error);
     storeMap.delete(`${madrasaId}:${kind}:0`);
     storeMap.delete(`${madrasaId}:${kind}:1`);
+    bumpRequestJsonStoreRevision(madrasaId, kind);
     return false;
   }
   updateRequestCache(value);

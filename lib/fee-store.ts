@@ -24,7 +24,19 @@ export async function getFeeMetadata(
   try {
     const adminClient = await createAdminClient();
 
-    // 1. Fetch from relational tables
+    // 1. Fire metadata + waiver reads concurrently with the 5 relational table reads
+    const metaPromise = getMadrasaMetadata(madrasaId, true);
+    const metaCatchGuard = metaPromise.catch(() => null);
+    const waiversPromise = rows(
+      () =>
+        adminClient
+          .from("fee_discount_waivers")
+          .select("*")
+          .eq("madrasa_id", madrasaId),
+      true,
+    );
+    const waiversCatchGuard = waiversPromise.catch(() => []);
+
     const [ftRes, fsRes, sfRes, fpRes, alRes] = await Promise.all([
       rows(()=>adminClient.from('fee_types').select('*').eq('madrasa_id',madrasaId).order('created_at'),true).then(data=>({data})),
       rows(()=>adminClient.from('fee_structures').select('*, fee_structure_items(*)').eq('madrasa_id',madrasaId),true).then(data=>({data})),
@@ -54,7 +66,10 @@ export async function getFeeMetadata(
         .limit(100),
     ]);
 
-    if (alRes.error && !['42P01','PGRST205'].includes(alRes.error.code)) throw new Error(alRes.error.message);
+    if (alRes.error && !['42P01','PGRST205'].includes(alRes.error.code)) {
+      await Promise.all([metaCatchGuard, waiversCatchGuard]);
+      throw new Error(alRes.error.message);
+    }
     const feeStructures: FeeStructure[] = (fsRes.data || []).map((fs: any) => ({
       id: fs.id,
       madrasa_id: fs.madrasa_id,
@@ -149,18 +164,8 @@ export async function getFeeMetadata(
       ...al,
     }));
 
-    const meta = await getMadrasaMetadata(madrasaId, true);
-    const discounts = mergeWaivers(
-      meta.discounts,
-      await rows(
-        () =>
-          adminClient
-            .from("fee_discount_waivers")
-            .select("*")
-            .eq("madrasa_id", madrasaId),
-        true,
-      ),
-    );
+    const [meta, rawWaivers] = await Promise.all([metaPromise, waiversPromise]);
+    const discounts = mergeWaivers(meta.discounts, rawWaivers);
 
     const isOnlinePayment = (p: { id?: string }) =>
       String(p?.id || "").startsWith("online:");

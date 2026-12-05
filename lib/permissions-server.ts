@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { readJsonStore } from "@/lib/madrasa-store";
+import { getRequestJsonStoreRevision, readJsonStore } from "@/lib/madrasa-store";
 import {
   DEFAULT_SYSTEM_ROLES,
   PERMISSION_MAP,
@@ -81,23 +81,25 @@ const loadRequestUserRow = cache(async (userId: string) => {
   return data;
 });
 
-/**
- * Loads the effective permission context for a user on the server.
- * Status SUSPENDED/DISABLED হলে সব পারমিশন খালি হয়ে যায় (calculateEffectivePermissions ইতিমধ্যেই তা করে)।
- */
-export async function loadServerPermissions(
+const getRequestServerPermissionsCache = cache(
+  () => new Map<string, Promise<ServerPermissionContext | null>>()
+);
+
+async function computeServerPermissions(
   userId: string,
   madrasaId: string
 ): Promise<ServerPermissionContext | null> {
   if (!userId || !madrasaId) return null;
 
   try {
-    const userRow = await loadRequestUserRow(userId);
+    const [userRow, store] = await Promise.all([
+      loadRequestUserRow(userId),
+      readJsonStore(madrasaId, "security", true),
+    ]);
 
     if (!userRow || userRow.madrasa_id !== madrasaId) return null;
     const role = userRow.role || "staff";
 
-    const store = await readJsonStore(madrasaId, "security", true);
     const customRoles: RoleDefinition[] = store.custom_roles || [];
     const allRoles = [...DEFAULT_SYSTEM_ROLES, ...customRoles];
 
@@ -133,7 +135,7 @@ export async function loadServerPermissions(
       userId,
       madrasaId,
       role,
-      roles: [...new Set([role,profile.primaryRole,...profile.roles])],
+      roles: [...new Set([role, profile.primaryRole, ...profile.roles])],
       status: profile.status,
       summary,
       profile,
@@ -143,6 +145,30 @@ export async function loadServerPermissions(
     console.error("loadServerPermissions error:", err);
     return null;
   }
+}
+
+/**
+ * Loads the effective permission context for a user on the server with per-request
+ * deduplication (automatically invalidated when the tenant's "security" store is written).
+ * Status SUSPENDED/DISABLED হলে সব পারমিশন খালি হয়ে যায় (calculateEffectivePermissions ইতিমধ্যেই তা করে)।
+ */
+export async function loadServerPermissions(
+  userId: string,
+  madrasaId: string
+): Promise<ServerPermissionContext | null> {
+  if (!userId || !madrasaId) return null;
+  const rev = getRequestJsonStoreRevision(madrasaId, "security");
+  const cacheMap = getRequestServerPermissionsCache();
+  const key = `${userId}:${madrasaId}:${rev}`;
+  let pending = cacheMap.get(key);
+  if (!pending) {
+    pending = computeServerPermissions(userId, madrasaId).catch((err) => {
+      cacheMap.delete(key);
+      throw err;
+    });
+    cacheMap.set(key, pending);
+  }
+  return pending;
 }
 
 const ACCOUNT_DISABLED_ERROR =

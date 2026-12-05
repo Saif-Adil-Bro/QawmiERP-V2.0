@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { webIdentity, hasRole, teacherScope, teacherStudents, linkedStudents } from './portal/identity';
 import { studentRoles, teacherRoles } from './portal/rules';
@@ -26,13 +27,7 @@ export interface DataAccessScope {
   madrasaId: string;
 }
 
-/**
- * Resolves the data access scope for the currently authenticated user.
- * - super_admin, admin, muhtamim, or users with explicit global view permissions: isUnrestricted = true
- * - parent / student: allowedStudentIds = only their linked child/children
- * - teacher (without global permission): allowedClassIds = assigned classes, allowedStudentIds = students in those classes
- */
-export async function getUserDataAccessScope(): Promise<DataAccessScope> {
+const resolveUserDataAccessScope = cache(async (): Promise<DataAccessScope> => {
   const i = await webIdentity();
   const scope: DataAccessScope = {isUnrestricted:false, allowedClassIds:[], allowedStudentIds:[],
     userRole:i?.perms.role || 'none', userId:i?.user.id || '', madrasaId:i?.tenant || ''};
@@ -48,6 +43,16 @@ export async function getUserDataAccessScope(): Promise<DataAccessScope> {
   scope.isUnrestricted = hasRole(i,['super_admin','muhtamim','admin']) ||
     i.perms.summary.effectivePermissions.some(p => ['student.view_all','academic.view_all','academic.manage'].includes(p));
   return scope;
+});
+
+/**
+ * Resolves the data access scope for the currently authenticated user.
+ * - super_admin, admin, muhtamim, or users with explicit global view permissions: isUnrestricted = true
+ * - parent / student: allowedStudentIds = only their linked child/children
+ * - teacher (without global permission): allowedClassIds = assigned classes, allowedStudentIds = students in those classes
+ */
+export async function getUserDataAccessScope(): Promise<DataAccessScope> {
+  return resolveUserDataAccessScope();
 }
 
 export interface CurrentUserMaskingContext {
@@ -67,6 +72,22 @@ export async function getCurrentUserMaskingContext(
   field?: string
 ): Promise<CurrentUserMaskingContext> {
   try {
+    const identity = await webIdentity();
+    if (identity?.user?.id && identity.tenant) {
+      const allowUnmasked = canViewUnmaskedField(
+        identity.perms?.summary,
+        module,
+        field
+      );
+      return {
+        authenticated: true,
+        userId: identity.user.id,
+        madrasaId: identity.tenant,
+        allowUnmasked,
+        permissionContext: identity.perms,
+      };
+    }
+
     const supabase = await createClient();
     const authUser = await getAuthUser(supabase);
     if (!authUser) {

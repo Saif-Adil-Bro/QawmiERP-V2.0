@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getWebAppSession } from "@/lib/supabase/server";
 import { logAuditEvent, type AuditEventInput } from "@/lib/audit-log";
@@ -20,12 +21,15 @@ import {
   type PlatformOverviewData,
 } from "@/lib/platform-admin";
 
-/**
- * Checks whether a specific user ID has the platform-level `is_platform_admin` flag.
- * Pre-migration safe: if the column does not exist yet, returns `schemaReady: false`
- * and `authorized: false` without throwing.
- */
-export async function checkPlatformAdminForUser(
+const getRequestPlatformAdminUserCache = cache(
+  () => new Map<string, Promise<PlatformAuthCheck>>()
+);
+
+const getRequestMadrasaPlatformAccessCache = cache(
+  () => new Map<string, Promise<MadrasaPlatformAccessResult>>()
+);
+
+async function checkPlatformAdminForUserUncached(
   userId: string,
   fallbackEmail?: string | null,
   dbClient?: any
@@ -61,6 +65,35 @@ export async function checkPlatformAdminForUser(
       madrasaId: data.madrasa_id ? String(data.madrasa_id) : null,
     },
   };
+}
+
+/**
+ * Checks whether a specific user ID has the platform-level `is_platform_admin` flag.
+ * Pre-migration safe: if the column does not exist yet, returns `schemaReady: false`
+ * and `authorized: false` without throwing.
+ */
+export async function checkPlatformAdminForUser(
+  userId: string,
+  fallbackEmail?: string | null,
+  dbClient?: any
+): Promise<PlatformAuthCheck> {
+  if (!userId) {
+    return { authorized: false, schemaReady: true, actor: null };
+  }
+  if (dbClient) {
+    return checkPlatformAdminForUserUncached(userId, fallbackEmail, dbClient);
+  }
+  const cacheMap = getRequestPlatformAdminUserCache();
+  const key = `${userId}:${fallbackEmail || ""}`;
+  let pending = cacheMap.get(key);
+  if (!pending) {
+    pending = checkPlatformAdminForUserUncached(userId, fallbackEmail).catch((err) => {
+      cacheMap.delete(key);
+      throw err;
+    });
+    cacheMap.set(key, pending);
+  }
+  return pending;
 }
 
 /**
@@ -114,19 +147,10 @@ export interface MadrasaPlatformAccessResult {
   code: "MADRASA_SUSPENDED" | "MADRASA_PENDING" | "MADRASA_REJECTED" | null;
 }
 
-/**
- * Single shared platform-access resolver used by login, web/mobile session guards,
- * action authorization, and public websites.
- * Allowed ONLY when `madrasas.platform_status === 'active'`.
- * Pre-migration safe: if `platform_status` column is missing, returns `allowed: true` ('active').
- */
-export async function checkMadrasaPlatformAccess(
-  madrasaId: string | null | undefined,
+async function checkMadrasaPlatformAccessUncached(
+  madrasaId: string,
   dbClient?: any
 ): Promise<MadrasaPlatformAccessResult> {
-  if (!madrasaId) {
-    return { allowed: true, status: "active", message: null, code: null };
-  }
   try {
     const db = dbClient || (await createAdminClient());
     const { data, error } = await db
@@ -156,6 +180,34 @@ export async function checkMadrasaPlatformAccess(
   } catch {
     return { allowed: true, status: "active", message: null, code: null };
   }
+}
+
+/**
+ * Single shared platform-access resolver used by login, web/mobile session guards,
+ * action authorization, and public websites.
+ * Allowed ONLY when `madrasas.platform_status === 'active'`.
+ * Pre-migration safe: if `platform_status` column is missing, returns `allowed: true` ('active').
+ */
+export async function checkMadrasaPlatformAccess(
+  madrasaId: string | null | undefined,
+  dbClient?: any
+): Promise<MadrasaPlatformAccessResult> {
+  if (!madrasaId) {
+    return { allowed: true, status: "active", message: null, code: null };
+  }
+  if (dbClient) {
+    return checkMadrasaPlatformAccessUncached(madrasaId, dbClient);
+  }
+  const cacheMap = getRequestMadrasaPlatformAccessCache();
+  let pending = cacheMap.get(madrasaId);
+  if (!pending) {
+    pending = checkMadrasaPlatformAccessUncached(madrasaId).catch((err) => {
+      cacheMap.delete(madrasaId);
+      throw err;
+    });
+    cacheMap.set(madrasaId, pending);
+  }
+  return pending;
 }
 
 /**
@@ -540,6 +592,8 @@ export async function setMadrasaPlatformStatus(
     }
     return { ok: false, error: "মাদরাসার স্ট্যাটাস আপডেট করা যায়নি।" };
   }
+
+  getRequestMadrasaPlatformAccessCache().delete(madrasaId);
 
   const cleanReason = String(reason || "").trim().slice(0, 300) || null;
   let action: string;

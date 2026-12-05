@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/server";
 import {
   extractMadrasaPrefix,
@@ -6,6 +7,39 @@ import {
   findUniquePrefix,
   resolveMadrasaPrefix,
 } from "./madrasa-prefix";
+
+const getRequestMadrasaRowCache = cache(
+  () => new Map<string, Promise<any>>()
+);
+
+async function fetchMadrasaRowById(madrasaId: string, dbClient?: any): Promise<any> {
+  if (dbClient) {
+    const { data } = await dbClient
+      .from("madrasas")
+      .select("*")
+      .eq("id", madrasaId)
+      .maybeSingle();
+    return data;
+  }
+  const cacheMap = getRequestMadrasaRowCache();
+  let pending = cacheMap.get(madrasaId);
+  if (!pending) {
+    pending = (async () => {
+      const db = await createAdminClient();
+      const { data } = await db
+        .from("madrasas")
+        .select("*")
+        .eq("id", madrasaId)
+        .maybeSingle();
+      return data;
+    })().catch((err) => {
+      cacheMap.delete(madrasaId);
+      throw err;
+    });
+    cacheMap.set(madrasaId, pending);
+  }
+  return pending;
+}
 
 /**
  * Resolves a single tenant's prefix on the server in strict priority order:
@@ -23,12 +57,7 @@ export async function getMadrasaPrefixById(
 
   if (madrasaId) {
     try {
-      const db = dbClient || (await createAdminClient());
-      const { data: madrasaRow } = await db
-        .from("madrasas")
-        .select("*")
-        .eq("id", madrasaId)
-        .maybeSingle();
+      const madrasaRow = await fetchMadrasaRowById(madrasaId, dbClient);
       if (madrasaRow) {
         return resolveMadrasaPrefix(
           { ...madrasaRow, metadata: meta || (madrasaRow as any).metadata },

@@ -245,11 +245,25 @@ export async function getMadrasaMetadata(
   const cacheMap = getRequestMadrasaMetaCache();
   const key = `${madrasaId}:${strict ? "1" : "0"}`;
   let pending = cacheMap.get(key);
+  if (!pending && !strict) {
+    const strictPending = cacheMap.get(`${madrasaId}:1`);
+    if (strictPending) {
+      pending = strictPending.catch(() => ({}));
+      cacheMap.set(key, pending);
+    }
+  }
   if (!pending) {
-    pending = getMadrasaMetadataUncached(madrasaId, strict).catch((err) => {
-      cacheMap.delete(key);
-      throw err;
-    });
+    pending = getMadrasaMetadataUncached(madrasaId, strict)
+      .then((res) => {
+        if (strict && !cacheMap.has(`${madrasaId}:0`)) {
+          cacheMap.set(`${madrasaId}:0`, Promise.resolve(res));
+        }
+        return res;
+      })
+      .catch((err) => {
+        cacheMap.delete(key);
+        throw err;
+      });
     cacheMap.set(key, pending);
   }
   const meta = await pending;

@@ -87,12 +87,15 @@ export async function getStudents() {
     if (rawStudents.length === 0) return [];
 
     const { getCurrentUserMaskingContext, maskStudentSensitiveFields } = await import("@/lib/data-access-guards");
-    const maskingCtx = await getCurrentUserMaskingContext("students", "phone");
+    const maskingPromise = getCurrentUserMaskingContext("students", "phone");
 
     try {
       const madrasaId = rawStudents[0]?.madrasa_id || (await getAuthMadrasaId(supabase));
       if (madrasaId) {
-        const meta = await getMadrasaMetadata(madrasaId);
+        const [maskingCtx, meta] = await Promise.all([
+          maskingPromise,
+          getMadrasaMetadata(madrasaId),
+        ]);
         const prefix = await getMadrasaPrefixById(madrasaId, meta);
         const hydrated = rawStudents.map((std: any) => hydrateStudentWithMetadata(std, meta));
         return hydrated.map((st: any) => {
@@ -123,7 +126,10 @@ export async function getStudents() {
       console.warn("Hydrate students metadata warning:", hydrateErr);
     }
 
-    const fallbackPrefix = await getMadrasaPrefixById(rawStudents[0]?.madrasa_id);
+    const [maskingCtx, fallbackPrefix] = await Promise.all([
+      maskingPromise,
+      getMadrasaPrefixById(rawStudents[0]?.madrasa_id),
+    ]);
     return rawStudents.map((st: any) => {
       const formattedId = getStudentIdNumber(st, rawStudents, fallbackPrefix);
       return maskStudentSensitiveFields(
@@ -187,6 +193,8 @@ export async function getStudentById(id: string) {
     }
 
     if (student) {
+      const { getCurrentUserMaskingContext, maskStudentSensitiveFields } = await import("@/lib/data-access-guards");
+      const maskingPromise = getCurrentUserMaskingContext("students", "phone");
       try {
         const mId = student.madrasa_id || (await getAuthMadrasaId(supabase));
         if (mId) {
@@ -205,8 +213,7 @@ export async function getStudentById(id: string) {
       } catch (metaErr) {
         console.warn("Hydrate student metadata warning:", metaErr);
       }
-      const { getCurrentUserMaskingContext, maskStudentSensitiveFields } = await import("@/lib/data-access-guards");
-      const maskingCtx = await getCurrentUserMaskingContext("students", "phone");
+      const maskingCtx = await maskingPromise;
       return maskStudentSensitiveFields(student, maskingCtx.allowUnmasked);
     }
     return null;
@@ -914,35 +921,43 @@ export async function updateStudent(prevState: any, formData: FormData) {
     }
   }
 
-  // 1. Look up class details for class_name and madrasa_id
+  // 1 & 2. Look up class details and existing student madrasa_id in parallel
   let className = "";
   let classMadrasaId = "";
-  try {
-    const { data: cls } = await adminClient
-      .from("classes")
-      .select("id, name, madrasa_id")
-      .eq("id", classId)
-      .single();
-    if (cls) {
-      className = cls.name || "";
-      classMadrasaId = cls.madrasa_id || "";
-    }
-  } catch (clsErr) {
-    console.warn("Class lookup warning:", clsErr);
-  }
+  let madrasaId = "";
+  const [clsLookup, stdLookup] = await Promise.all([
+    (async () => {
+      try {
+        const { data: cls } = await adminClient
+          .from("classes")
+          .select("id, name, madrasa_id")
+          .eq("id", classId)
+          .single();
+        return cls || null;
+      } catch (clsErr) {
+        console.warn("Class lookup warning:", clsErr);
+        return null;
+      }
+    })(),
+    (async () => {
+      try {
+        const { data: std } = await adminClient
+          .from("students")
+          .select("madrasa_id")
+          .eq("id", id)
+          .single();
+        return std || null;
+      } catch {
+        return null;
+      }
+    })(),
+  ]);
 
-  // 2. Fetch existing student to determine madrasaId
-  let madrasaId = classMadrasaId;
-  try {
-    const { data: std } = await adminClient
-      .from("students")
-      .select("madrasa_id")
-      .eq("id", id)
-      .single();
-    if (std?.madrasa_id) {
-      madrasaId = std.madrasa_id;
-    }
-  } catch {}
+  if (clsLookup) {
+    className = clsLookup.name || "";
+    classMadrasaId = clsLookup.madrasa_id || "";
+  }
+  madrasaId = stdLookup?.madrasa_id || classMadrasaId;
 
   if (!madrasaId) {
     madrasaId = await getAuthMadrasaId(supabase, user);
