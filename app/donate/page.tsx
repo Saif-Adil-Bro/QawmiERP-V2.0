@@ -3,6 +3,8 @@ import PublicDonateClient from "@/app/portal/donate/PublicDonateClient";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { getOnlineDonationSettings, getSafeMadrasaId } from "@/app/actions/fundraising";
 import { resolveMadrasaForAdmission } from "@/lib/madrasa-resolver";
+import { resolveSubdomainTenantPrecedence } from "@/lib/subdomain";
+import { getRequestSubdomainContext } from "@/lib/subdomain-server";
 import { fundCatalog } from "@/lib/finance/funds";
 import { Loader2 } from "lucide-react";
 
@@ -19,9 +21,19 @@ export default async function PublicDonatePage(props: {
   const params = props.searchParams ? (await props.searchParams) || {} : {};
   const madrasaParam = params.madrasa || params.madrasa_id || params.m || null;
 
-  let resolvedMadrasaId: string | undefined = undefined;
-  if (madrasaParam) {
-    const resolved = await resolveMadrasaForAdmission(madrasaParam).catch(() => null);
+  const subdomainCtx = await getRequestSubdomainContext();
+  const precedence = resolveSubdomainTenantPrecedence(
+    subdomainCtx.tenant?.madrasaId ?? null,
+    madrasaParam
+  );
+
+  let resolvedMadrasaId: string | undefined =
+    precedence.isSubdomainLocked && subdomainCtx.tenant?.madrasaId
+      ? subdomainCtx.tenant.madrasaId
+      : undefined;
+
+  if (!resolvedMadrasaId && precedence.effectiveIdentifier) {
+    const resolved = await resolveMadrasaForAdmission(precedence.effectiveIdentifier).catch(() => null);
     if (resolved?.selectedMadrasa?.id) {
       resolvedMadrasaId = resolved.selectedMadrasa.id;
     }

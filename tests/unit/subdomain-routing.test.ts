@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import {
   RESERVED_SUBDOMAIN_LABELS,
   SUBDOMAIN_MISMATCH_REWRITE_PATH,
@@ -9,6 +9,7 @@ import {
   isSubdomainTenantGuardedPath,
   parseTenantSubdomain,
   resolveSubdomainPublicRewrite,
+  resolveSubdomainTenantPrecedence,
 } from "@/lib/subdomain";
 import { resolveTenantByWebsiteSlug } from "@/lib/public-website-server";
 
@@ -410,6 +411,194 @@ describe("FOLLOWUP81 — Subdomain host->tenant resolution & routing decisions",
 
       const unknown = await resolveTenantByWebsiteSlug("nonexistent-slug", mockDb);
       expect(unknown).toBeNull();
+    });
+  });
+
+  describe("FOLLOWUP82 — Donation & online admission subdomain host precedence", () => {
+    const subdomainMadrasaId = "1a61e28a-0935-4b77-a478-23cdb2bfb3be";
+    const defaultMadrasaId = "00000000-0000-4000-8000-000000000001";
+    const otherMadrasaId = "99999999-0000-4000-8000-000000000002";
+
+    it("host fills a missing param on a tenant subdomain", () => {
+      expect(resolveSubdomainTenantPrecedence(subdomainMadrasaId, null)).toEqual({
+        effectiveIdentifier: subdomainMadrasaId,
+        isSubdomainLocked: true,
+        overrodeParam: false,
+      });
+      expect(resolveSubdomainTenantPrecedence(subdomainMadrasaId, undefined)).toEqual({
+        effectiveIdentifier: subdomainMadrasaId,
+        isSubdomainLocked: true,
+        overrodeParam: false,
+      });
+      expect(resolveSubdomainTenantPrecedence(subdomainMadrasaId, "   ")).toEqual({
+        effectiveIdentifier: subdomainMadrasaId,
+        isSubdomainLocked: true,
+        overrodeParam: false,
+      });
+    });
+
+    it("host preserves a matching param on a tenant subdomain", () => {
+      expect(
+        resolveSubdomainTenantPrecedence(subdomainMadrasaId, subdomainMadrasaId)
+      ).toEqual({
+        effectiveIdentifier: subdomainMadrasaId,
+        isSubdomainLocked: true,
+        overrodeParam: false,
+      });
+      expect(
+        resolveSubdomainTenantPrecedence(
+          subdomainMadrasaId,
+          subdomainMadrasaId.toUpperCase()
+        )
+      ).toEqual({
+        effectiveIdentifier: subdomainMadrasaId,
+        isSubdomainLocked: true,
+        overrodeParam: false,
+      });
+    });
+
+    it("host beats a conflicting param on a tenant subdomain", () => {
+      expect(
+        resolveSubdomainTenantPrecedence(subdomainMadrasaId, otherMadrasaId)
+      ).toEqual({
+        effectiveIdentifier: subdomainMadrasaId,
+        isSubdomainLocked: true,
+        overrodeParam: true,
+      });
+      expect(resolveSubdomainTenantPrecedence(subdomainMadrasaId, "OTHER")).toEqual({
+        effectiveIdentifier: subdomainMadrasaId,
+        isSubdomainLocked: true,
+        overrodeParam: true,
+      });
+    });
+
+    it("leaves non-subdomain hosts byte-for-byte unchanged", () => {
+      expect(resolveSubdomainTenantPrecedence(null, otherMadrasaId)).toEqual({
+        effectiveIdentifier: otherMadrasaId,
+        isSubdomainLocked: false,
+        overrodeParam: false,
+      });
+      expect(resolveSubdomainTenantPrecedence(null, "MUSE")).toEqual({
+        effectiveIdentifier: "MUSE",
+        isSubdomainLocked: false,
+        overrodeParam: false,
+      });
+      expect(resolveSubdomainTenantPrecedence(null, null)).toEqual({
+        effectiveIdentifier: null,
+        isSubdomainLocked: false,
+        overrodeParam: false,
+      });
+    });
+
+    it("resolveMadrasaForAdmission resolves subdomain tenant over missing/conflicting params and hides cross-madrasa picker on subdomains while keeping main domain picker intact", async () => {
+      const mockMadrasas = [
+        {
+          id: defaultMadrasaId,
+          name: "ডিফল্ট মাদরাসা",
+          prefix: "DEF",
+          raw: { address: "ঢাকা", phone: "01700000001" },
+        },
+        {
+          id: subdomainMadrasaId,
+          name: "মাদ্রাসাতুল মুসলিমিন",
+          prefix: "MUSE",
+          raw: { address: "চট্টগ্রাম", phone: "01700000002" },
+        },
+        {
+          id: otherMadrasaId,
+          name: "অন্য মাদরাসা",
+          prefix: "OTH",
+          raw: { address: "সিলেট", phone: "01700000003" },
+        },
+      ];
+
+      let simulatedSubdomainTenant: {
+        madrasaId: string;
+        madrasaName: string;
+        slug: string;
+        enabled: boolean;
+      } | null = {
+        madrasaId: subdomainMadrasaId,
+        madrasaName: "মাদ্রাসাতুল মুসলিমিন",
+        slug: "muse-test",
+        enabled: true,
+      };
+
+      vi.resetModules();
+      vi.doMock("@/lib/supabase/server", () => ({
+        createAdminClient: async () => ({}),
+        createClient: async () => ({
+          storage: {
+            from: () => ({
+              getPublicUrl: () => ({ data: { publicUrl: "" } }),
+            }),
+          },
+        }),
+        getAuthUser: async () => null,
+      }));
+      vi.doMock("@/lib/madrasa-prefix-server", () => ({
+        getAllMadrasasWithPrefixes: async () => mockMadrasas,
+      }));
+      vi.doMock("@/lib/madrasa-default", () => ({
+        getDefaultMadrasaId: async () => defaultMadrasaId,
+      }));
+      vi.doMock("@/app/actions/students", () => ({
+        getAuthMadrasaId: async () => null,
+      }));
+      vi.doMock("@/lib/subdomain-server", () => ({
+        getRequestSubdomainContext: async () => ({
+          slug: simulatedSubdomainTenant?.slug ?? null,
+          tenant: simulatedSubdomainTenant,
+        }),
+      }));
+
+      const { resolveMadrasaForAdmission } = await import("@/lib/madrasa-resolver");
+
+      // (a) Subdomain + no param -> resolves to subdomain tenant (never defaultMadrasaId), picker locked to 1 item
+      const bareOnSubdomain = await resolveMadrasaForAdmission(null);
+      expect(bareOnSubdomain.selectedMadrasa.id).toBe(subdomainMadrasaId);
+      expect(bareOnSubdomain.selectedMadrasa.isSpecificMatch).toBe(true);
+      expect(bareOnSubdomain.isSubdomainLocked).toBe(true);
+      expect(bareOnSubdomain.availableMadrasas.map((m) => m.id)).toEqual([
+        subdomainMadrasaId,
+      ]);
+
+      // (b) Subdomain + matching param -> unchanged, still locked
+      const sameOnSubdomain = await resolveMadrasaForAdmission(subdomainMadrasaId);
+      expect(sameOnSubdomain.selectedMadrasa.id).toBe(subdomainMadrasaId);
+      expect(sameOnSubdomain.isSubdomainLocked).toBe(true);
+      expect(sameOnSubdomain.availableMadrasas.map((m) => m.id)).toEqual([
+        subdomainMadrasaId,
+      ]);
+
+      // (c) Subdomain + conflicting param -> host wins over conflicting param
+      const conflictingOnSubdomain = await resolveMadrasaForAdmission(otherMadrasaId);
+      expect(conflictingOnSubdomain.selectedMadrasa.id).toBe(subdomainMadrasaId);
+      expect(conflictingOnSubdomain.isSubdomainLocked).toBe(true);
+      expect(conflictingOnSubdomain.availableMadrasas.map((m) => m.id)).toEqual([
+        subdomainMadrasaId,
+      ]);
+
+      // (d) Non-subdomain host -> param -> resolver -> default fallback, full picker intact
+      simulatedSubdomainTenant = null;
+
+      const bareOnMainDomain = await resolveMadrasaForAdmission(null);
+      expect(bareOnMainDomain.selectedMadrasa.id).toBe(defaultMadrasaId);
+      expect(bareOnMainDomain.selectedMadrasa.isSpecificMatch).toBe(false);
+      expect(bareOnMainDomain.isSubdomainLocked).toBeFalsy();
+      expect(bareOnMainDomain.availableMadrasas.length).toBe(3);
+
+      const paramOnMainDomain = await resolveMadrasaForAdmission(otherMadrasaId);
+      expect(paramOnMainDomain.selectedMadrasa.id).toBe(otherMadrasaId);
+      expect(paramOnMainDomain.selectedMadrasa.isSpecificMatch).toBe(true);
+      expect(paramOnMainDomain.isSubdomainLocked).toBe(false);
+      expect(paramOnMainDomain.availableMadrasas.length).toBe(3);
+
+      vi.doUnmock("@/lib/supabase/server");
+      vi.doUnmock("@/lib/madrasa-prefix-server");
+      vi.doUnmock("@/lib/madrasa-default");
+      vi.doUnmock("@/app/actions/students");
+      vi.doUnmock("@/lib/subdomain-server");
     });
   });
 });

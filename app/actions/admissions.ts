@@ -15,6 +15,8 @@ import {
   normalizePhoneNumber,
 } from "@/lib/admissions";
 import { resolveMadrasaForAdmission, MadrasaAdmissionInfo } from "@/lib/madrasa-resolver";
+import { resolveSubdomainTenantPrecedence } from "@/lib/subdomain";
+import { getRequestSubdomainContext } from "@/lib/subdomain-server";
 import { revalidatePath } from "next/cache";
 
 /**
@@ -161,8 +163,15 @@ export interface AdmissionSearchResult {
  */
 export async function searchAdmissionPublic(query: string, targetMadrasaId?: string): Promise<AdmissionSearchResult> {
   try {
-    const adminClient = await createAdminClient();
-    let madrasaId = targetMadrasaId;
+    const [adminClient, subdomainCtx] = await Promise.all([
+      createAdminClient(),
+      getRequestSubdomainContext(),
+    ]);
+    const precedence = resolveSubdomainTenantPrecedence(
+      subdomainCtx.tenant?.madrasaId ?? null,
+      targetMadrasaId ?? null
+    );
+    let madrasaId = precedence.effectiveIdentifier || undefined;
 
     if (!madrasaId) {
       const resolved = await resolveMadrasaForAdmission(null);
@@ -273,11 +282,18 @@ export async function submitAdmissionApplication(formData: {
   madrasa_id?: string;
 }) {
   try {
-    const supabase = await createClient();
+    const [supabase, , subdomainCtx] = await Promise.all([
+      createClient(),
+      createAdminClient(),
+      getRequestSubdomainContext(),
+    ]);
     const user = await getAuthUser(supabase);
-    const adminClient = await createAdminClient();
 
-    let safeMadrasaId: string | null = formData.madrasa_id || null;
+    const precedence = resolveSubdomainTenantPrecedence(
+      subdomainCtx.tenant?.madrasaId ?? null,
+      formData.madrasa_id || null
+    );
+    let safeMadrasaId: string | null = precedence.effectiveIdentifier;
 
     if (!safeMadrasaId && user) {
       safeMadrasaId = await getAuthMadrasaId(supabase, user);

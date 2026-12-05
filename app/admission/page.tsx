@@ -55,6 +55,7 @@ function PublicAdmissionContent() {
   // Madrasa State
   const [currentMadrasa, setCurrentMadrasa] = useState<any>(null);
   const [availableMadrasas, setAvailableMadrasas] = useState<any[]>([]);
+  const [isSubdomainLocked, setIsSubdomainLocked] = useState(false);
   const [isLoadingMadrasa, setIsLoadingMadrasa] = useState(true);
 
   // Search State
@@ -110,6 +111,7 @@ function PublicAdmissionContent() {
         if (!isMounted) return;
         setCurrentMadrasa(res.selectedMadrasa);
         setAvailableMadrasas(res.availableMadrasas || []);
+        setIsSubdomainLocked(Boolean(res.isSubdomainLocked));
 
         // Fetch classes specifically for the resolved madrasa
         getClasses(res.selectedMadrasa?.id)
@@ -148,6 +150,7 @@ function PublicAdmissionContent() {
   }, [madrasaParam]);
 
   const handleMadrasaChange = (selectedId: string) => {
+    if (isSubdomainLocked) return;
     const found = availableMadrasas.find((m) => m.id === selectedId);
     if (found) {
       setCurrentMadrasa({ ...found, isSpecificMatch: true });
@@ -366,8 +369,8 @@ function PublicAdmissionContent() {
             </div>
           </div>
 
-          {/* Madrasa Switcher if multiple available */}
-          {availableMadrasas.length > 1 && (
+          {/* Madrasa Switcher if multiple available (disabled on tenant subdomains) */}
+          {!isSubdomainLocked && availableMadrasas.length > 1 && (
             <div className="shrink-0 flex items-center gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 text-xs">
               <span className="text-slate-500 font-medium">মাদরাসা পরিবর্তন:</span>
               <select

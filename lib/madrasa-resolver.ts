@@ -2,6 +2,8 @@ import { getDefaultMadrasaId } from "@/lib/madrasa-default";
 import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAllMadrasasWithPrefixes } from "@/lib/madrasa-prefix-server";
 import { getAuthMadrasaId } from "@/app/actions/students";
+import { resolveSubdomainTenantPrecedence } from "@/lib/subdomain";
+import { getRequestSubdomainContext } from "@/lib/subdomain-server";
 
 export interface MadrasaAdmissionInfo {
   id: string;
@@ -24,19 +26,30 @@ export interface ResolveAdmissionResult {
     short_code: string;
     address?: string;
   }>;
+  isSubdomainLocked?: boolean;
 }
 
 /**
- * Resolves which madrasa should receive the admission application
- * based on query parameter (?madrasa=xxx, ?madrasa_id=xxx, ?m=xxx),
+ * Resolves which madrasa should receive the admission application.
+ * On a tenant subdomain (`<slug>.qawmierp.shop`), the subdomain host always wins
+ * over a missing or conflicting query parameter and locks the picker to that tenant.
+ * On non-subdomain hosts, resolves by query parameter (?madrasa=xxx, ?madrasa_id=xxx, ?m=xxx),
  * or logged-in user context, or defaults to the primary active madrasa.
  */
 export async function resolveMadrasaForAdmission(
   identifier?: string | null
 ): Promise<ResolveAdmissionResult> {
   try {
-    const adminClient = await createAdminClient();
-    const allMadrasas = await getAllMadrasasWithPrefixes();
+    const [ , allMadrasas, subdomainCtx] = await Promise.all([
+      createAdminClient(),
+      getAllMadrasasWithPrefixes(),
+      getRequestSubdomainContext(),
+    ]);
+
+    const precedence = resolveSubdomainTenantPrecedence(
+      subdomainCtx.tenant?.madrasaId ?? null,
+      identifier
+    );
 
     const availableMadrasas = allMadrasas.map((m) => {
       const meta = m.raw?.registration_no?.startsWith("{")
@@ -54,13 +67,13 @@ export async function resolveMadrasaForAdmission(
       };
     });
 
-    let cleanInput = (identifier || "").trim();
+    let cleanInput = (precedence.effectiveIdentifier || "").trim();
     try {
       cleanInput = decodeURIComponent(cleanInput).trim();
     } catch {}
     const lowerInput = cleanInput.toLowerCase();
 
-    // 1. Try matching with provided identifier if any
+    // 1. Try matching with effective identifier (subdomain tenant ID on tenant subdomains, or query param otherwise)
     if (lowerInput) {
       // a. Match full ID (exact 36-char UUID)
       let match = allMadrasas.find((m) => m.id.toLowerCase() === lowerInput);
@@ -120,9 +133,35 @@ export async function resolveMadrasaForAdmission(
             logo_url,
             isSpecificMatch: true,
           },
-          availableMadrasas,
+          availableMadrasas: precedence.isSubdomainLocked
+            ? availableMadrasas.filter((m) => m.id === match.id)
+            : availableMadrasas,
+          isSubdomainLocked: precedence.isSubdomainLocked,
         };
       }
+    }
+
+    // If locked to a tenant subdomain, never fall through to another signed-in user or default madrasa
+    if (precedence.isSubdomainLocked && subdomainCtx.tenant) {
+      const fallbackPrefix = subdomainCtx.tenant.slug.slice(0, 4).toUpperCase();
+      return {
+        selectedMadrasa: {
+          id: subdomainCtx.tenant.madrasaId,
+          name: subdomainCtx.tenant.madrasaName,
+          prefix: fallbackPrefix,
+          short_code: subdomainCtx.tenant.slug,
+          isSpecificMatch: true,
+        },
+        availableMadrasas: [
+          {
+            id: subdomainCtx.tenant.madrasaId,
+            name: subdomainCtx.tenant.madrasaName,
+            prefix: fallbackPrefix,
+            short_code: subdomainCtx.tenant.slug,
+          },
+        ],
+        isSubdomainLocked: true,
+      };
     }
 
     // 2. If no identifier provided or no match, check if there is a logged in user

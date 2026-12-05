@@ -362,3 +362,49 @@ export function evaluateSubdomainRequest(params: {
 
   return { action: "pass", slug };
 }
+
+export interface SubdomainTenantPrecedenceResult {
+  effectiveIdentifier: string | null;
+  isSubdomainLocked: boolean;
+  overrodeParam: boolean;
+}
+
+/**
+ * Pure precedence resolver for public tenant-scoped links (`/donate`, `/admission`) — FOLLOWUP82:
+ *
+ * - When `subdomainMadrasaId` is resolved server-side from a tenant subdomain host:
+ *   (a) missing `queryParam` -> fills with `subdomainMadrasaId` (never falls back to default madrasa)
+ *   (b) matching `queryParam` -> preserves `subdomainMadrasaId`
+ *   (c) conflicting `queryParam` -> host wins (`subdomainMadrasaId` overrides `queryParam`)
+ *   and sets `isSubdomainLocked: true`.
+ * - When `subdomainMadrasaId` is null/empty (non-subdomain host), returns `queryParam`
+ *   unchanged with `isSubdomainLocked: false`.
+ */
+export function resolveSubdomainTenantPrecedence(
+  subdomainMadrasaId: string | null | undefined,
+  queryParam: string | null | undefined
+): SubdomainTenantPrecedenceResult {
+  const hostTenant =
+    typeof subdomainMadrasaId === "string" && subdomainMadrasaId.trim()
+      ? subdomainMadrasaId.trim()
+      : null;
+  const cleanParam =
+    typeof queryParam === "string" && queryParam.trim() ? queryParam.trim() : null;
+
+  if (hostTenant) {
+    const overrodeParam =
+      cleanParam !== null && cleanParam.toLowerCase() !== hostTenant.toLowerCase();
+    return {
+      effectiveIdentifier: hostTenant,
+      isSubdomainLocked: true,
+      overrodeParam,
+    };
+  }
+
+  return {
+    effectiveIdentifier: cleanParam,
+    isSubdomainLocked: false,
+    overrodeParam: false,
+  };
+}
+
