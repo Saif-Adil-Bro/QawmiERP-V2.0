@@ -1,5 +1,10 @@
 import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  getRequestJsonStoreRevision,
+  invalidateJsonStoreServerCache,
+  readMergedMetaStore,
+} from "@/lib/madrasa-store";
 import { AcademicHoliday, HOLIDAY_CATEGORIES } from "./holidays";
 import { getStudentIdNumber, isUuid } from "./student-utils";
 
@@ -234,7 +239,8 @@ export async function getMadrasaMetadataUncached(
 }
 
 /**
- * Helper to get parsed metadata from madrasas table with per-request deduplication
+ * Helper to get parsed metadata from madrasas table with per-request deduplication,
+ * shared cross-request revision-checked server caching (`lib/madrasa-store.ts`),
  * and write-through cache invalidation on saveMadrasaMetadata.
  */
 export async function getMadrasaMetadata(
@@ -243,20 +249,21 @@ export async function getMadrasaMetadata(
 ): Promise<MadrasaMetaWithSessions> {
   if (!madrasaId) return {};
   const cacheMap = getRequestMadrasaMetaCache();
-  const key = `${madrasaId}:${strict ? "1" : "0"}`;
+  const rev = getRequestJsonStoreRevision(madrasaId, "meta");
+  const key = `${madrasaId}:${rev}:${strict ? "1" : "0"}`;
   let pending = cacheMap.get(key);
   if (!pending && !strict) {
-    const strictPending = cacheMap.get(`${madrasaId}:1`);
+    const strictPending = cacheMap.get(`${madrasaId}:${rev}:1`);
     if (strictPending) {
       pending = strictPending.catch(() => ({}));
       cacheMap.set(key, pending);
     }
   }
   if (!pending) {
-    pending = getMadrasaMetadataUncached(madrasaId, strict)
+    pending = readMergedMetaStore(madrasaId, strict)
       .then((res) => {
-        if (strict && !cacheMap.has(`${madrasaId}:0`)) {
-          cacheMap.set(`${madrasaId}:0`, Promise.resolve(res));
+        if (strict && !cacheMap.has(`${madrasaId}:${rev}:0`)) {
+          cacheMap.set(`${madrasaId}:${rev}:0`, Promise.resolve(res));
         }
         return res;
       })
@@ -271,25 +278,42 @@ export async function getMadrasaMetadata(
 }
 
 /**
- * Invalidate the per-request madrasa metadata cache after direct DB or RPC
- * updates that bypass saveMadrasaMetadata (e.g. payroll RPCs / direct updates).
+ * Invalidate both the per-request madrasa metadata cache and the shared
+ * cross-request server cache after direct DB or RPC updates that bypass
+ * saveMadrasaMetadata (e.g. payroll RPCs / direct updates).
  */
 export function invalidateMadrasaMetadataCache(madrasaId: string): void {
   if (!madrasaId) return;
-  const cacheMap = getRequestMadrasaMetaCache();
-  cacheMap.delete(`${madrasaId}:0`);
-  cacheMap.delete(`${madrasaId}:1`);
+  invalidateJsonStoreServerCache(madrasaId, "meta");
+  try {
+    const cacheMap = getRequestMadrasaMetaCache();
+    for (const k of Array.from(cacheMap.keys())) {
+      if (k.startsWith(`${madrasaId}:`)) {
+        cacheMap.delete(k);
+      }
+    }
+  } catch {
+    // Ignore outside React request context
+  }
 }
 
 /**
- * Helper to save metadata to madrasas table and immediately update the request cache
- * so no post-write read within the same request can observe stale metadata.
+ * Helper to save metadata to madrasas table, immediately update the request cache
+ * so no post-write read within the same request can observe stale metadata, and
+ * invalidate the shared cross-request server cache so the next request re-probes.
  */
 export async function saveMadrasaMetadata(
   madrasaId: string,
   meta: MadrasaMetaWithSessions
 ): Promise<boolean> {
   const cacheMap = getRequestMadrasaMetaCache();
+  const clearLocalKeys = () => {
+    for (const k of Array.from(cacheMap.keys())) {
+      if (k.startsWith(`${madrasaId}:`)) {
+        cacheMap.delete(k);
+      }
+    }
+  };
   try {
     const adminClient = await createAdminClient();
     const jsonStr = JSON.stringify(meta);
@@ -300,18 +324,21 @@ export async function saveMadrasaMetadata(
 
     if (error) {
       console.error("Error saving madrasa metadata:", error);
-      cacheMap.delete(`${madrasaId}:0`);
-      cacheMap.delete(`${madrasaId}:1`);
+      invalidateJsonStoreServerCache(madrasaId, "meta");
+      clearLocalKeys();
       return false;
     }
+    invalidateJsonStoreServerCache(madrasaId, "meta");
+    clearLocalKeys();
+    const nextRev = getRequestJsonStoreRevision(madrasaId, "meta");
     const snap = cloneMetadataObject(meta);
-    cacheMap.set(`${madrasaId}:0`, Promise.resolve(snap));
-    cacheMap.set(`${madrasaId}:1`, Promise.resolve(snap));
+    cacheMap.set(`${madrasaId}:${nextRev}:0`, Promise.resolve(snap));
+    cacheMap.set(`${madrasaId}:${nextRev}:1`, Promise.resolve(snap));
     return true;
   } catch (err) {
     console.error("Exception saving madrasa metadata:", err);
-    cacheMap.delete(`${madrasaId}:0`);
-    cacheMap.delete(`${madrasaId}:1`);
+    invalidateJsonStoreServerCache(madrasaId, "meta");
+    clearLocalKeys();
     return false;
   }
 }
