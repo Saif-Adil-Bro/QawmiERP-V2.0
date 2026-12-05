@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_SYSTEM_ROLES,
   calculateEffectivePermissions,
@@ -248,5 +248,124 @@ describe("FOLLOWUP76 — /dashboard/users createUserAccount & resetUserPassword 
     expect(clientSrc).toContain('actionScope: "user.create_account"');
     expect(clientSrc).toContain('actionScope: "user.reset_password"');
     expect(clientSrc).toContain("{stepUpModal}");
+  });
+});
+
+describe("FOLLOWUP78 — Atomic combined tenant security policy save", () => {
+  it("persists enforceCritical: false alongside maskingPolicy changes in a single mergeJsonStore write (no lost-update race)", async () => {
+    vi.resetModules();
+
+    let remoteSecurityStore: Record<string, any> = {
+      user_security_profiles: { "user-1": { roles: ["admin"] } },
+      step_up_policy: {
+        enforceCritical: true,
+        tokenTtlSeconds: 300,
+        allowedChannels: ["totp", "sms", "email"],
+      },
+      masking_policy: {
+        enforceMasking: true,
+        watermarkExports: true,
+        requireAuditOnExport: true,
+      },
+    };
+    let mergeCallCount = 0;
+
+    // Simulate an async read-then-write DB store with a microtask yield between read and write
+    // (the exact condition under which two concurrent mergeJsonStore calls overwrite each other).
+    vi.doMock("@/lib/madrasa-store", () => ({
+      readJsonStore: async () => structuredClone(remoteSecurityStore),
+      mergeJsonStore: async (
+        _madrasaId: string,
+        _kind: string,
+        updater: (cur: Record<string, any>) => Record<string, any>,
+      ) => {
+        mergeCallCount += 1;
+        const snapshot = structuredClone(remoteSecurityStore);
+        await Promise.resolve();
+        const next = updater(snapshot);
+        await Promise.resolve();
+        remoteSecurityStore = structuredClone(next);
+        return structuredClone(remoteSecurityStore);
+      },
+    }));
+
+    try {
+      const mod = await import("@/lib/step-up-auth");
+
+      // 1. Confirm the old two-concurrent-saves shape actually loses one key under async read-modify-write
+      await Promise.all([
+        mod.saveTenantStepUpPolicy("m-race", { enforceCritical: false }),
+        mod.saveTenantMaskingPolicy("m-race", { enforceMasking: false }),
+      ]);
+      // Because saveTenantMaskingPolicy read the pre-save snapshot and wrote second, step_up_policy reverted to true!
+      expect(remoteSecurityStore.step_up_policy.enforceCritical).toBe(true);
+
+      // Reset to ON and verify the new atomic combined saver
+      remoteSecurityStore.step_up_policy.enforceCritical = true;
+      remoteSecurityStore.masking_policy.enforceMasking = true;
+      mergeCallCount = 0;
+
+      const saved = await mod.saveTenantSecurityPolicies("m-race", {
+        stepUpPolicy: { enforceCritical: false },
+        maskingPolicy: { enforceMasking: false, watermarkExports: false },
+      });
+
+      expect(mergeCallCount).toBe(1);
+      expect(saved.stepUpPolicy.enforceCritical).toBe(false);
+      expect(saved.maskingPolicy.enforceMasking).toBe(false);
+      expect(saved.maskingPolicy.watermarkExports).toBe(false);
+      expect(remoteSecurityStore.step_up_policy.enforceCritical).toBe(false);
+      expect(remoteSecurityStore.masking_policy.enforceMasking).toBe(false);
+      expect(remoteSecurityStore.masking_policy.watermarkExports).toBe(false);
+      expect(remoteSecurityStore.user_security_profiles).toEqual({
+        "user-1": { roles: ["admin"] },
+      });
+
+      // Reloading via readers reflects both updated flags
+      expect((await mod.getTenantStepUpPolicy("m-race")).enforceCritical).toBe(false);
+      expect((await mod.getTenantMaskingPolicy("m-race")).enforceMasking).toBe(false);
+
+      // 2. Partial masking save preserves existing enforceCritical: false
+      await mod.saveTenantSecurityPolicies("m-race", {
+        maskingPolicy: { requireAuditOnExport: false },
+      });
+      expect((await mod.getTenantStepUpPolicy("m-race")).enforceCritical).toBe(false);
+      expect((await mod.getTenantMaskingPolicy("m-race")).requireAuditOnExport).toBe(false);
+
+      // 3. Turning Step-Up back ON persists while keeping masking toggles intact
+      await mod.saveTenantSecurityPolicies("m-race", {
+        stepUpPolicy: { enforceCritical: true },
+      });
+      expect((await mod.getTenantStepUpPolicy("m-race")).enforceCritical).toBe(true);
+      expect((await mod.getTenantMaskingPolicy("m-race")).enforceMasking).toBe(false);
+    } finally {
+      vi.doUnmock("@/lib/madrasa-store");
+      vi.resetModules();
+    }
+  });
+
+  it("wires both update_tenant_policy entry points to saveTenantSecurityPolicies with no concurrent Promise.all pair", () => {
+    const routeSrc = readFileSync(
+      resolve(process.cwd(), "app/api/auth/mfa/setup/route.ts"),
+      "utf8",
+    );
+    const routePolicyBlock = routeSrc.slice(
+      routeSrc.indexOf('action === "update_tenant_policy"'),
+    );
+    expect(routePolicyBlock).toContain("saveTenantSecurityPolicies(");
+    expect(routePolicyBlock).not.toContain("saveTenantStepUpPolicy");
+    expect(routePolicyBlock).not.toContain("saveTenantMaskingPolicy");
+
+    const actionSrc = readFileSync(
+      resolve(process.cwd(), "app/actions/security.ts"),
+      "utf8",
+    );
+    const actionPolicyBlock = actionSrc.slice(
+      actionSrc.indexOf("export async function updateTenantSecurityPolicyAction"),
+      actionSrc.indexOf("export async function createStepUpChallengeAction"),
+    );
+    expect(actionPolicyBlock).toContain("saveTenantSecurityPolicies(");
+    expect(actionPolicyBlock).not.toContain("saveTenantStepUpPolicy");
+    expect(actionPolicyBlock).not.toContain("saveTenantMaskingPolicy");
   });
 });

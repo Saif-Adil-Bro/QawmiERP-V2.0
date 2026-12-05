@@ -22,8 +22,7 @@ import {
   getTenantMaskingPolicy,
   getTenantStepUpPolicy,
   getUserMfaSettings,
-  saveTenantMaskingPolicy,
-  saveTenantStepUpPolicy,
+  saveTenantSecurityPolicies,
   updateMfaPreferences,
   verifyStepUpChallenge,
   type StepUpChannel,
@@ -301,14 +300,13 @@ export async function updateTenantSecurityPolicyAction(input: {
     return { success: false, error: "মাদ্রাসা তথ্য পাওয়া যায়নি।" };
   }
 
-  const [stepUpPolicy, maskingPolicy] = await Promise.all([
-    input.stepUpPolicy
-      ? saveTenantStepUpPolicy(guard.madrasaId, input.stepUpPolicy)
-      : getTenantStepUpPolicy(guard.madrasaId),
-    input.maskingPolicy
-      ? saveTenantMaskingPolicy(guard.madrasaId, input.maskingPolicy)
-      : getTenantMaskingPolicy(guard.madrasaId),
-  ]);
+  const { stepUpPolicy, maskingPolicy } = await saveTenantSecurityPolicies(
+    guard.madrasaId,
+    {
+      stepUpPolicy: input.stepUpPolicy,
+      maskingPolicy: input.maskingPolicy,
+    },
+  );
 
   await guard.logAudit({
     module: "security",

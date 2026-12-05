@@ -9,8 +9,7 @@ import {
   getTenantMaskingPolicy,
   getTenantStepUpPolicy,
   getUserMfaSettings,
-  saveTenantMaskingPolicy,
-  saveTenantStepUpPolicy,
+  saveTenantSecurityPolicies,
   updateMfaPreferences,
 } from "@/lib/step-up-auth";
 
@@ -162,14 +161,13 @@ export async function POST(req: NextRequest) {
     if (!actor.canManageTenantPolicy) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
-    const [stepUpPolicy, maskingPolicy] = await Promise.all([
-      body.stepUpPolicy
-        ? saveTenantStepUpPolicy(actor.madrasaId, body.stepUpPolicy)
-        : getTenantStepUpPolicy(actor.madrasaId),
-      body.maskingPolicy
-        ? saveTenantMaskingPolicy(actor.madrasaId, body.maskingPolicy)
-        : getTenantMaskingPolicy(actor.madrasaId),
-    ]);
+    const { stepUpPolicy, maskingPolicy } = await saveTenantSecurityPolicies(
+      actor.madrasaId,
+      {
+        stepUpPolicy: body.stepUpPolicy,
+        maskingPolicy: body.maskingPolicy,
+      },
+    );
     return NextResponse.json({ success: true, stepUpPolicy, maskingPolicy });
   }
 

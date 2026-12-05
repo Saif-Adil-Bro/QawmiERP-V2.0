@@ -632,6 +632,90 @@ export async function verifyStepUpToken(params: {
 // 2. TENANT SECURITY POLICIES (Step-Up & Masking Policy)
 // ─────────────────────────────────────────────────────────────────────────────
 
+export function resolveTenantStepUpPolicy(
+  raw: unknown,
+  patch?: Partial<TenantStepUpPolicy>
+): TenantStepUpPolicy {
+  const baseObj = raw && typeof raw === "object" ? (raw as Record<string, any>) : null;
+  const current: TenantStepUpPolicy = baseObj
+    ? {
+        enforceCritical:
+          typeof baseObj.enforceCritical === "boolean"
+            ? baseObj.enforceCritical
+            : DEFAULT_TENANT_STEP_UP_POLICY.enforceCritical,
+        tokenTtlSeconds:
+          typeof baseObj.tokenTtlSeconds === "number" &&
+          baseObj.tokenTtlSeconds >= 60 &&
+          baseObj.tokenTtlSeconds <= 3600
+            ? baseObj.tokenTtlSeconds
+            : DEFAULT_TENANT_STEP_UP_POLICY.tokenTtlSeconds,
+        allowedChannels:
+          Array.isArray(baseObj.allowedChannels) && baseObj.allowedChannels.length > 0
+            ? (baseObj.allowedChannels as StepUpChannel[])
+            : DEFAULT_TENANT_STEP_UP_POLICY.allowedChannels,
+      }
+    : { ...DEFAULT_TENANT_STEP_UP_POLICY };
+
+  if (!patch || typeof patch !== "object") return current;
+
+  return {
+    enforceCritical:
+      typeof patch.enforceCritical === "boolean"
+        ? patch.enforceCritical
+        : current.enforceCritical,
+    tokenTtlSeconds:
+      typeof patch.tokenTtlSeconds === "number" &&
+      patch.tokenTtlSeconds >= 60 &&
+      patch.tokenTtlSeconds <= 3600
+        ? patch.tokenTtlSeconds
+        : current.tokenTtlSeconds,
+    allowedChannels:
+      Array.isArray(patch.allowedChannels) && patch.allowedChannels.length > 0
+        ? patch.allowedChannels
+        : current.allowedChannels,
+  };
+}
+
+export function resolveTenantMaskingPolicy(
+  raw: unknown,
+  patch?: Partial<TenantMaskingPolicy>
+): TenantMaskingPolicy {
+  const baseObj = raw && typeof raw === "object" ? (raw as Record<string, any>) : null;
+  const current: TenantMaskingPolicy = baseObj
+    ? {
+        enforceMasking:
+          typeof baseObj.enforceMasking === "boolean"
+            ? baseObj.enforceMasking
+            : DEFAULT_TENANT_MASKING_POLICY.enforceMasking,
+        watermarkExports:
+          typeof baseObj.watermarkExports === "boolean"
+            ? baseObj.watermarkExports
+            : DEFAULT_TENANT_MASKING_POLICY.watermarkExports,
+        requireAuditOnExport:
+          typeof baseObj.requireAuditOnExport === "boolean"
+            ? baseObj.requireAuditOnExport
+            : DEFAULT_TENANT_MASKING_POLICY.requireAuditOnExport,
+      }
+    : { ...DEFAULT_TENANT_MASKING_POLICY };
+
+  if (!patch || typeof patch !== "object") return current;
+
+  return {
+    enforceMasking:
+      typeof patch.enforceMasking === "boolean"
+        ? patch.enforceMasking
+        : current.enforceMasking,
+    watermarkExports:
+      typeof patch.watermarkExports === "boolean"
+        ? patch.watermarkExports
+        : current.watermarkExports,
+    requireAuditOnExport:
+      typeof patch.requireAuditOnExport === "boolean"
+        ? patch.requireAuditOnExport
+        : current.requireAuditOnExport,
+  };
+}
+
 export async function getTenantStepUpPolicy(madrasaId: string): Promise<TenantStepUpPolicy> {
   if (!madrasaId) return { ...DEFAULT_TENANT_STEP_UP_POLICY };
   try {
@@ -661,26 +745,16 @@ export async function saveTenantStepUpPolicy(
   madrasaId: string,
   policy: Partial<TenantStepUpPolicy>
 ): Promise<TenantStepUpPolicy> {
-  const currentPolicy = await getTenantStepUpPolicy(madrasaId);
-  const next: TenantStepUpPolicy = {
-    enforceCritical:
-      typeof policy.enforceCritical === "boolean"
-        ? policy.enforceCritical
-        : currentPolicy.enforceCritical,
-    tokenTtlSeconds:
-      typeof policy.tokenTtlSeconds === "number" && policy.tokenTtlSeconds >= 60 && policy.tokenTtlSeconds <= 3600
-        ? policy.tokenTtlSeconds
-        : currentPolicy.tokenTtlSeconds,
-    allowedChannels:
-      Array.isArray(policy.allowedChannels) && policy.allowedChannels.length > 0
-        ? policy.allowedChannels
-        : currentPolicy.allowedChannels,
-  };
+  let next: TenantStepUpPolicy = { ...DEFAULT_TENANT_STEP_UP_POLICY };
 
-  await mergeJsonStore(madrasaId, "security", (store) => ({
-    ...store,
-    [STEP_UP_POLICY_KEY]: next,
-  }));
+  await mergeJsonStore(madrasaId, "security", (store) => {
+    const safeStore = store || {};
+    next = resolveTenantStepUpPolicy(safeStore[STEP_UP_POLICY_KEY], policy);
+    return {
+      ...safeStore,
+      [STEP_UP_POLICY_KEY]: next,
+    };
+  });
 
   return next;
 }
@@ -714,28 +788,61 @@ export async function saveTenantMaskingPolicy(
   madrasaId: string,
   policy: Partial<TenantMaskingPolicy>
 ): Promise<TenantMaskingPolicy> {
-  const currentPolicy = await getTenantMaskingPolicy(madrasaId);
-  const next: TenantMaskingPolicy = {
-    enforceMasking:
-      typeof policy.enforceMasking === "boolean"
-        ? policy.enforceMasking
-        : currentPolicy.enforceMasking,
-    watermarkExports:
-      typeof policy.watermarkExports === "boolean"
-        ? policy.watermarkExports
-        : currentPolicy.watermarkExports,
-    requireAuditOnExport:
-      typeof policy.requireAuditOnExport === "boolean"
-        ? policy.requireAuditOnExport
-        : currentPolicy.requireAuditOnExport,
-  };
+  let next: TenantMaskingPolicy = { ...DEFAULT_TENANT_MASKING_POLICY };
 
-  await mergeJsonStore(madrasaId, "security", (store) => ({
-    ...store,
-    [MASKING_POLICY_KEY]: next,
-  }));
+  await mergeJsonStore(madrasaId, "security", (store) => {
+    const safeStore = store || {};
+    next = resolveTenantMaskingPolicy(safeStore[MASKING_POLICY_KEY], policy);
+    return {
+      ...safeStore,
+      [MASKING_POLICY_KEY]: next,
+    };
+  });
 
   return next;
+}
+
+/**
+ * Atomically saves both tenant Step-Up and PII Masking policies in a single
+ * read-modify-write against the shared `"security"` JSON store, preventing the
+ * lost-update race when both policies are submitted together.
+ */
+export async function saveTenantSecurityPolicies(
+  madrasaId: string,
+  policies: {
+    stepUpPolicy?: Partial<TenantStepUpPolicy>;
+    maskingPolicy?: Partial<TenantMaskingPolicy>;
+  }
+): Promise<{ stepUpPolicy: TenantStepUpPolicy; maskingPolicy: TenantMaskingPolicy }> {
+  if (!policies.stepUpPolicy && !policies.maskingPolicy) {
+    const [stepUpPolicy, maskingPolicy] = await Promise.all([
+      getTenantStepUpPolicy(madrasaId),
+      getTenantMaskingPolicy(madrasaId),
+    ]);
+    return { stepUpPolicy, maskingPolicy };
+  }
+
+  let nextStepUp: TenantStepUpPolicy = { ...DEFAULT_TENANT_STEP_UP_POLICY };
+  let nextMasking: TenantMaskingPolicy = { ...DEFAULT_TENANT_MASKING_POLICY };
+
+  await mergeJsonStore(madrasaId, "security", (store) => {
+    const safeStore = store || {};
+    nextStepUp = resolveTenantStepUpPolicy(
+      safeStore[STEP_UP_POLICY_KEY],
+      policies.stepUpPolicy
+    );
+    nextMasking = resolveTenantMaskingPolicy(
+      safeStore[MASKING_POLICY_KEY],
+      policies.maskingPolicy
+    );
+    return {
+      ...safeStore,
+      [STEP_UP_POLICY_KEY]: nextStepUp,
+      [MASKING_POLICY_KEY]: nextMasking,
+    };
+  });
+
+  return { stepUpPolicy: nextStepUp, maskingPolicy: nextMasking };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
