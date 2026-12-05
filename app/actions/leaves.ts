@@ -127,7 +127,7 @@ async function syncApprovedAttendance(db:any,tenant:string,kind:'student'|'teach
   }
 }
 
-export async function getAllLeaveData() {
+export async function getAllLeaveData(options?: { includeDirectory?: boolean }) {
   if (!(await writeGuard('leaves')).allowed || await webTeacher()) return {error:'ছুটির তালিকা দেখার অনুমতি নেই।'};
   try {
     const supabase = await createClient();
@@ -137,9 +137,22 @@ export async function getAllLeaveData() {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
-    let studentLeaves: StudentLeaveApplication[] = (meta.student_leave_applications || []);
-    let teacherLeaves: TeacherLeaveApplication[] = (meta.teacher_leave_applications || []);
+    const includeDirectory = options?.includeDirectory !== false;
+
+    const [meta, allParentFeedbacks, studentsData, classesData, teachersData] = await Promise.all([
+      getMadrasaMetadata(madrasaId),
+      getParentFeedbacks({ leaveOnly: true }),
+      includeDirectory ? getStudents() : Promise.resolve(null),
+      includeDirectory ? getClasses() : Promise.resolve([]),
+      includeDirectory ? getStaffRoster() : Promise.resolve([]),
+    ]);
+
+    const studentLeaves: StudentLeaveApplication[] = Array.isArray(meta.student_leave_applications)
+      ? [...meta.student_leave_applications]
+      : [];
+    const teacherLeaves: TeacherLeaveApplication[] = Array.isArray(meta.teacher_leave_applications)
+      ? [...meta.teacher_leave_applications]
+      : [];
 
     // Also fetch staff metadata to merge any leave_requests if not yet present
     const {leaves:rawStaffLeaves}=await listStructuredStaffLeaves(madrasaId,meta.staff_leave_requests || []);
@@ -169,21 +182,38 @@ export async function getAllLeaveData() {
       }
     });
 
-    // Fetch authoritative student and class lists
-    const [studentsData, classesData] = await Promise.all([
-      getStudents(),
-      getClasses(),
-    ]);
-
-    const studentsList = studentsData || [];
-    const studentsMap = new Map<string, any>(studentsList.map((s: any) => [s.id, s]));
-
-    // Fetch all feedbacks / leave requests from parent communication log
-    const allParentFeedbacks: ParentFeedbackItem[] = await getParentFeedbacks({leaveOnly:true});
     const existingFeedbackIds = new Set(studentLeaves.map((sl) => sl.feedback_id).filter(Boolean));
+    const leaveFeedbacks = (allParentFeedbacks || []).filter(isLeaveFeedback);
 
-    // Filter feedback entries that are leave applications
-    const leaveFeedbacks = allParentFeedbacks.filter(isLeaveFeedback);
+    let studentsList: any[] = studentsData || [];
+    if (!includeDirectory) {
+      const missingStudentIds = Array.from(
+        new Set(
+          leaveFeedbacks
+            .filter(
+              (fb) =>
+                !existingFeedbackIds.has(fb.id) &&
+                fb.student_id &&
+                (!fb.student_name || !fb.class_name)
+            )
+            .map((fb) => String(fb.student_id))
+        )
+      );
+      if (missingStudentIds.length > 0) {
+        try {
+          const adminClient = await createAdminClient();
+          const { data: lightStudents } = await adminClient
+            .from("students")
+            .select("id, first_name, last_name, roll_number, parent_phone, classes(name)")
+            .eq("madrasa_id", madrasaId)
+            .in("id", missingStudentIds);
+          studentsList = lightStudents || [];
+        } catch {
+          studentsList = [];
+        }
+      }
+    }
+    const studentsMap = new Map<string, any>(studentsList.map((s: any) => [s.id, s]));
 
     leaveFeedbacks.forEach((fb: ParentFeedbackItem) => {
       if (!existingFeedbackIds.has(fb.id)) {
@@ -252,13 +282,11 @@ export async function getAllLeaveData() {
     studentLeaves.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     teacherLeaves.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-    const teachersData=await getStaffRoster();
-
     return {
       studentLeaves,
       teacherLeaves,
       students: studentsList,
-      teachers: teachersData,
+      teachers: teachersData || [],
       classes: classesData || [],
     };
   } catch (err: any) {

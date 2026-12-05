@@ -11,7 +11,11 @@ import {
   generateSuggestedPrefix,
   findUniquePrefix,
 } from "@/lib/madrasa-prefix";
-import { getAllMadrasasWithPrefixes } from "@/lib/madrasa-prefix-server";
+import {
+  getAllMadrasasWithPrefixes,
+  invalidateMadrasaPrefixDirectoryCache,
+} from "@/lib/madrasa-prefix-server";
+import { invalidateMadrasaMetadataCache } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
 
 import { provisionMadrasaTenant } from "@/lib/madrasa-provisioning";
@@ -612,6 +616,9 @@ export async function updateMadrasaDetails(formData: FormData) {
     if (!updatedRows || updatedRows.length === 0) {
       return { error: "মাদরাসা আইডি ডাটাবেজে পাওয়া যায়নি। অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।" };
     }
+
+    invalidateMadrasaPrefixDirectoryCache(madrasaId);
+    invalidateMadrasaMetadataCache(madrasaId);
 
     await logAuditEvent({
       madrasaId,

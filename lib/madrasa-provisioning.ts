@@ -3,7 +3,10 @@ import {
   findUniquePrefix,
   generateSuggestedPrefix,
 } from "@/lib/madrasa-prefix";
-import { getAllMadrasasWithPrefixes } from "@/lib/madrasa-prefix-server";
+import {
+  getAllMadrasasWithPrefixes,
+  invalidateMadrasaPrefixDirectoryCache,
+} from "@/lib/madrasa-prefix-server";
 import {
   isPlatformCheckConstraintError,
   isPlatformSchemaMissingError,
@@ -237,6 +240,8 @@ export async function provisionMadrasaTenant(
       error: userError.message || "প্রোফাইল তৈরিতে সমস্যা হয়েছে।",
     };
   }
+
+  invalidateMadrasaPrefixDirectoryCache(madrasaId);
 
   return {
     ok: true,

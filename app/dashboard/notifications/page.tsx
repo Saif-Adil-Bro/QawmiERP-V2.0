@@ -11,8 +11,14 @@ export const dynamic = "force-dynamic";
 
 export default async function NotificationsPage() {
   const [notifData, activityData] = await Promise.all([
-    getGlobalNotifications(100),
-    getActivityLogs({ limit: 150 }),
+    getGlobalNotifications(100).catch((err) => {
+      console.error("NotificationsPage getGlobalNotifications fallback:", err);
+      return null;
+    }),
+    getActivityLogs({ limit: 150 }).catch((err) => {
+      console.error("NotificationsPage getActivityLogs fallback:", err);
+      return null;
+    }),
   ]);
 
   return (
@@ -25,6 +31,9 @@ export default async function NotificationsPage() {
           pendingLeaves: 0,
           pendingComplaints: 0,
           pendingAdmissions: 0,
+          pendingPayments: 0,
+          pendingDonations: 0,
+          pendingAlerts: 0,
         }
       }
       initialActivityLogs={activityData?.logs || []}

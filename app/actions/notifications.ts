@@ -77,6 +77,129 @@ export async function getRelativeTimeBangla(dateStr: string): Promise<string> {
   }
 }
 
+const VALID_NOTIFICATION_CATEGORIES = new Set<NotificationCategory>([
+  "LEAVE",
+  "COMPLAINT",
+  "ADMISSION",
+  "PAYMENT",
+  "FINANCE",
+  "LIBRARY",
+  "INVENTORY",
+  "ATTENDANCE",
+  "ACADEMIC",
+  "SYSTEM",
+]);
+
+function inferCategoryFromEvent(eventStr: string): NotificationCategory {
+  const ev = eventStr.toLowerCase();
+  if (ev.includes("fee") || ev.includes("payment")) return "PAYMENT";
+  if (ev.includes("donation") || ev.includes("finance") || ev.includes("salary")) return "FINANCE";
+  if (ev.includes("admission") || ev.includes("admitted")) return "ADMISSION";
+  if (ev.includes("attendance") || ev.includes("absent") || ev.includes("gatepass")) return "ATTENDANCE";
+  if (ev.includes("leave")) return "LEAVE";
+  if (ev.includes("complaint") || ev.includes("feedback")) return "COMPLAINT";
+  if (ev.includes("library") || ev.includes("book")) return "LIBRARY";
+  if (ev.includes("inventory") || ev.includes("stock")) return "INVENTORY";
+  if (ev.includes("early_warning") || ev.includes("academic") || ev.includes("exam") || ev.includes("assignment")) {
+    return "ACADEMIC";
+  }
+  return "SYSTEM";
+}
+
+function normalizeSystemNotificationItem(
+  raw: any,
+  index: number,
+  isTeacher: boolean,
+  fallbackIso: string
+): GlobalNotificationItem | null {
+  if (!raw || typeof raw !== "object") return null;
+
+  const eventStr = typeof raw.event === "string" ? raw.event : "";
+  const category: NotificationCategory = VALID_NOTIFICATION_CATEGORIES.has(raw.category)
+    ? raw.category
+    : inferCategoryFromEvent(eventStr);
+
+  const titleRaw = raw.title ?? raw.subject ?? "সিস্টেম বিজ্ঞপ্তি";
+  const title = (typeof titleRaw === "string" ? titleRaw.trim() : String(titleRaw || "")).trim() || "সিস্টেম বিজ্ঞপ্তি";
+
+  const descRaw = raw.description ?? raw.body ?? raw.message ?? "";
+  const description = typeof descRaw === "string" ? descRaw : String(descRaw || "");
+
+  const tsCandidate = raw.timestamp || raw.created_at;
+  const tsTime = typeof tsCandidate === "string" && tsCandidate.trim() ? new Date(tsCandidate).getTime() : NaN;
+  const timestamp = Number.isFinite(tsTime) ? String(tsCandidate) : fallbackIso;
+
+  const defaultLink = isTeacher ? "/teacher-portal/notices" : "/dashboard/notifications";
+  const linkCandidate =
+    (typeof raw.link === "string" && raw.link.trim()) ||
+    (typeof raw.metadata?.link === "string" && raw.metadata.link.trim()) ||
+    defaultLink;
+
+  let status: "PENDING" | "RESOLVED" | "UNREAD" | "READ" = "PENDING";
+  if (
+    raw.status === "PENDING" ||
+    raw.status === "RESOLVED" ||
+    raw.status === "UNREAD" ||
+    raw.status === "READ"
+  ) {
+    status = raw.status;
+  } else if (typeof raw.read === "boolean") {
+    status = raw.read ? "RESOLVED" : "PENDING";
+  }
+
+  let severity: "INFO" | "WARNING" | "CRITICAL" | "SUCCESS" = "INFO";
+  if (
+    raw.severity === "INFO" ||
+    raw.severity === "WARNING" ||
+    raw.severity === "CRITICAL" ||
+    raw.severity === "SUCCESS"
+  ) {
+    severity = raw.severity;
+  } else if (
+    eventStr.includes("warning") ||
+    eventStr.includes("alert") ||
+    eventStr.includes("overdue") ||
+    eventStr.includes("absent")
+  ) {
+    severity = "WARNING";
+  }
+
+  const sourceModuleRaw =
+    raw.sourceModule ||
+    (eventStr.includes("early_warning")
+      ? "আর্লি ওয়ার্নিং সিস্টেম"
+      : eventStr.includes("fee")
+      ? "ফি ও হিসাব ব্যবস্থাপনা"
+      : eventStr.includes("attendance")
+      ? "হাজিরা ও ছুটি"
+      : "সিস্টেম নোটিফিকেশন");
+  const sourceModule =
+    (typeof sourceModuleRaw === "string" ? sourceModuleRaw.trim() : String(sourceModuleRaw || "")).trim() ||
+    "সিস্টেম নোটিফিকেশন";
+
+  const idStr =
+    (typeof raw.id === "string" && raw.id.trim()) ||
+    (raw.id !== undefined && raw.id !== null ? String(raw.id).trim() : "") ||
+    `sys-notif-${index}`;
+
+  return {
+    ...raw,
+    id: idStr,
+    category,
+    title,
+    description,
+    timestamp,
+    link: linkCandidate,
+    status,
+    severity,
+    sourceModule,
+    senderName: typeof raw.senderName === "string" ? raw.senderName : undefined,
+    senderRole: typeof raw.senderRole === "string" ? raw.senderRole : undefined,
+    isRead: Boolean(raw.isRead ?? raw.read ?? false),
+    metadata: raw.metadata && typeof raw.metadata === "object" ? raw.metadata : undefined,
+  };
+}
+
 /**
  * Aggregates all global notifications across all madrasa modules with persistent read tracking
  */
@@ -95,15 +218,26 @@ export async function getGlobalNotifications(limit = 60): Promise<{
     const items: GlobalNotificationItem[] = [];
     let meta: any = {};
     let persistentReadIds: string[] = [];
+    const fallbackIso = new Date().toISOString();
 
-    const [metaRes, leaveResult, feedbacksRes, admissionsRes] = await Promise.all([
+    const { webTeacher } = await import("@/lib/portal/identity");
+    const { maskPhoneNumber } = await import("@/lib/data-access-guards");
+
+    const [
+      metaRes,
+      leaveResult,
+      feedbacksRes,
+      admissionsRes,
+      teacherCtx,
+      overduesRes,
+    ] = await Promise.all([
       madrasaId
         ? getMadrasaMetadata(madrasaId).catch((err) => {
             console.warn("Error fetching madrasa metadata for notifications:", err);
             return {};
           })
         : Promise.resolve({}),
-      getAllLeaveData().catch((err) => {
+      getAllLeaveData({ includeDirectory: false }).catch((err) => {
         console.warn("Notification error fetching leaves:", err);
         return null;
       }),
@@ -115,15 +249,32 @@ export async function getGlobalNotifications(limit = 60): Promise<{
         console.warn("Notification error fetching admissions:", err);
         return [] as any[];
       }),
+      webTeacher().catch(() => null),
+      madrasaId
+        ? (async () => {
+            try {
+              const adminClient = await createAdminClient();
+              const todayStr = toDhakaDateString();
+              const { data } = await adminClient
+                .from("borrow_records")
+                .select(
+                  "id, book_id, student_id, due_date, status, books(title), students(first_name, last_name, roll_number)"
+                )
+                .eq("madrasa_id", madrasaId)
+                .eq("status", "BORROWED")
+                .lt("due_date", todayStr)
+                .limit(20);
+              return Array.isArray(data) ? data : [];
+            } catch {
+              return [];
+            }
+          })()
+        : Promise.resolve([]),
     ]);
 
     meta = metaRes || {};
     persistentReadIds = Array.isArray(meta.read_notification_ids) ? meta.read_notification_ids : [];
     const readSet = new Set(persistentReadIds);
-
-    const { webTeacher } = await import("@/lib/portal/identity");
-    const { maskPhoneNumber } = await import("@/lib/data-access-guards");
-    const teacherCtx = await webTeacher();
     const isTeacher = !!teacherCtx;
     const allowedClassIds = new Set(teacherCtx?.scope.classes.map((c) => c.id) || []);
     const allowedClassNames = new Set(
@@ -432,67 +583,53 @@ export async function getGlobalNotifications(limit = 60): Promise<{
     }
 
     // 7. Fetch Library Overdue Book Returns (Borrow Records)
-    if (madrasaId) {
-      try {
-        const adminClient = await createAdminClient();
-        const todayStr = toDhakaDateString();
-        const { data: overdues } = await adminClient
-          .from("borrow_records")
-          .select("id, book_id, student_id, due_date, status, books(title), students(first_name, last_name, roll_number)")
-          .eq("madrasa_id", madrasaId)
-          .eq("status", "BORROWED")
-          .lt("due_date", todayStr)
-          .limit(20);
-
-        if (overdues && overdues.length > 0) {
-          overdues.forEach((b: any) => {
-            if (isTeacher && !allowedStudentIds.has(b.student_id)) return;
-            const bookTitle = b.books?.title || "কিতাব";
-            const studentName = `${b.students?.first_name || ""} ${b.students?.last_name || ""}`.trim() || "শিক্ষার্থী";
-            items.push({
-              id: `lib-overdue-${b.id}`,
-              category: "LIBRARY",
-              title: `কিতাব ফেরত বিলম্ব: ${bookTitle}`,
-              description: `গ্রহীতা: ${studentName} (রোল: ${toBanglaNumber(b.students?.roll_number || "")}) • নির্ধারিত শেষ তারিখ: ${b.due_date}`,
-              timestamp: b.due_date ? `${b.due_date}T00:00:00.000Z` : new Date().toISOString(),
-              link: isTeacher ? "/teacher-portal/students" : "/dashboard/library",
-              status: "PENDING",
-              severity: "WARNING",
-              sourceModule: "মাদরাসা গ্রন্থাগার",
-              senderName: studentName,
-              senderRole: "শিক্ষার্থী",
-              metadata: {
-                borrow_id: b.id,
-                due_date: b.due_date,
-              },
-            });
-          });
-        }
-      } catch (err) {
-        // Table may not have all fields or is optional
-      }
+    if (madrasaId && Array.isArray(overduesRes) && overduesRes.length > 0) {
+      overduesRes.forEach((b: any) => {
+        if (isTeacher && !allowedStudentIds.has(b.student_id)) return;
+        const bookTitle = b.books?.title || "কিতাব";
+        const studentName = `${b.students?.first_name || ""} ${b.students?.last_name || ""}`.trim() || "শিক্ষার্থী";
+        items.push({
+          id: `lib-overdue-${b.id}`,
+          category: "LIBRARY",
+          title: `কিতাব ফেরত বিলম্ব: ${bookTitle}`,
+          description: `গ্রহীতা: ${studentName} (রোল: ${toBanglaNumber(b.students?.roll_number || "")}) • নির্ধারিত শেষ তারিখ: ${b.due_date}`,
+          timestamp: b.due_date ? `${b.due_date}T00:00:00.000Z` : fallbackIso,
+          link: isTeacher ? "/teacher-portal/students" : "/dashboard/library",
+          status: "PENDING",
+          severity: "WARNING",
+          sourceModule: "মাদরাসা গ্রন্থাগার",
+          senderName: studentName,
+          senderRole: "শিক্ষার্থী",
+          metadata: {
+            borrow_id: b.id,
+            due_date: b.due_date,
+          },
+        });
+      });
     }
 
     // 8. Fetch Custom System Notifications & Broadcasts
-    if (madrasaId && meta.system_notifications) {
+    if (madrasaId && Array.isArray(meta.system_notifications)) {
       try {
-        const sysList: GlobalNotificationItem[] = meta.system_notifications || [];
+        const sysList: any[] = meta.system_notifications;
         const activeInvMap = new Map<string, number>();
         for (const it of meta.inventory?.items || []) {
           if (it?.name) {
             activeInvMap.set(String(it.name).trim(), Number(it.in_stock_qty ?? it.quantity ?? 0));
           }
         }
-        sysList.forEach((sys) => {
+        sysList.forEach((rawSys, idx) => {
+          const sys = normalizeSystemNotificationItem(rawSys, idx, isTeacher, fallbackIso);
+          if (!sys) return;
           // Skip stale inventory 0-stock notifications when the item currently has positive stock
           if (
             sys.category === "INVENTORY" ||
-            sys.title?.includes("মজুদ ঘাটতি") ||
-            sys.description?.includes("বর্তমান মজুদ: ০")
+            sys.title.includes("মজুদ ঘাটতি") ||
+            sys.description.includes("বর্তমান মজুদ: ০")
           ) {
             let isStaleZero = false;
             activeInvMap.forEach((qty, name) => {
-              if ((sys.title?.includes(name) || sys.description?.includes(name)) && qty > 0) {
+              if ((sys.title.includes(name) || sys.description.includes(name)) && qty > 0) {
                 isStaleZero = true;
               }
             });
@@ -508,16 +645,16 @@ export async function getGlobalNotifications(limit = 60): Promise<{
             ) {
               const mentionedOwnName =
                 teacherCtx?.scope.display.name &&
-                (sys.title?.includes(teacherCtx.scope.display.name) ||
-                  sys.description?.includes(teacherCtx.scope.display.name));
+                (sys.title.includes(teacherCtx.scope.display.name) ||
+                  sys.description.includes(teacherCtx.scope.display.name));
               if (!mentionedOwnName) return;
             }
             if (sys.category === "ACADEMIC") {
               const matchesAnyOwnClass = Array.from(allowedClassNames).some(
-                (cn) => sys.title?.includes(cn) || sys.description?.includes(cn)
+                (cn) => sys.title.includes(cn) || sys.description.includes(cn)
               );
               const mentionsAnyClass =
-                sys.title?.includes("জামাত") || sys.description?.includes("জামাত");
+                sys.title.includes("জামাত") || sys.description.includes("জামাত");
               if (mentionsAnyClass && !matchesAnyOwnClass) return;
             }
           }
@@ -531,22 +668,26 @@ export async function getGlobalNotifications(limit = 60): Promise<{
     // Apply persistent read statuses
     items.forEach((item) => {
       const isRead = readSet.has(item.id);
-      item.isRead = isRead;
-      if (isRead) {
+      item.isRead = Boolean(item.isRead || isRead);
+      if (item.isRead) {
         item.status = "RESOLVED";
       }
     });
 
-    // Sort by timestamp descending (newest first)
-    items.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    // Sort by timestamp descending (newest first) with NaN-safe comparator
+    items.sort((a, b) => {
+      const tb = new Date(b.timestamp).getTime();
+      const ta = new Date(a.timestamp).getTime();
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+    });
 
     // Calculate dynamic stats taking persistent read tracking into account
-    const unreadItems = items.filter((i) => !readSet.has(i.id) && (i.status === "PENDING" || i.status === "UNREAD"));
+    const unreadItems = items.filter((i) => !readSet.has(i.id) && !i.isRead && (i.status === "PENDING" || i.status === "UNREAD"));
     const pendingLeaves = items.filter((i) => i.category === "LEAVE" && !readSet.has(i.id) && i.status === "PENDING").length;
     const pendingComplaints = items.filter((i) => i.category === "COMPLAINT" && !readSet.has(i.id) && i.status === "PENDING").length;
     const pendingAdmissions = items.filter((i) => i.category === "ADMISSION" && !readSet.has(i.id) && i.status === "PENDING").length;
     const pendingPayments = items.filter((i) => (i.category === "PAYMENT" || i.category === "FINANCE") && !readSet.has(i.id) && i.status === "PENDING").length;
-    const pendingDonations = items.filter((i) => i.id.startsWith("donation-") && !readSet.has(i.id) && i.status === "PENDING").length;
+    const pendingDonations = items.filter((i) => String(i.id || "").startsWith("donation-") && !readSet.has(i.id) && i.status === "PENDING").length;
     const pendingAlerts = items.filter((i) => (i.category === "ATTENDANCE" || i.category === "LIBRARY" || i.category === "INVENTORY") && !readSet.has(i.id) && i.status === "PENDING").length;
 
     const stats: NotificationStats = {

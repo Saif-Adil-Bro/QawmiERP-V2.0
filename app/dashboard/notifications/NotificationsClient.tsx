@@ -167,10 +167,10 @@ export default function NotificationsClient({
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const matchTitle = item.title.toLowerCase().includes(q);
-        const matchDesc = item.description.toLowerCase().includes(q);
-        const matchSender = item.senderName?.toLowerCase().includes(q) || false;
-        const matchModule = item.sourceModule.toLowerCase().includes(q);
+        const matchTitle = String(item.title || "").toLowerCase().includes(q);
+        const matchDesc = String(item.description || "").toLowerCase().includes(q);
+        const matchSender = String(item.senderName || "").toLowerCase().includes(q);
+        const matchModule = String(item.sourceModule || "").toLowerCase().includes(q);
         if (!matchTitle && !matchDesc && !matchSender && !matchModule) {
           return false;
         }
@@ -199,11 +199,11 @@ export default function NotificationsClient({
 
       if (actSearch.trim()) {
         const q = actSearch.toLowerCase().trim();
-        const matchTitle = log.title.toLowerCase().includes(q);
-        const matchDesc = log.description.toLowerCase().includes(q);
-        const matchActor = log.actor_name.toLowerCase().includes(q);
-        const matchModule = log.module_name_bn.toLowerCase().includes(q);
-        const matchIp = log.ip_address?.toLowerCase().includes(q) || false;
+        const matchTitle = String(log.title || "").toLowerCase().includes(q);
+        const matchDesc = String(log.description || "").toLowerCase().includes(q);
+        const matchActor = String(log.actor_name || "").toLowerCase().includes(q);
+        const matchModule = String(log.module_name_bn || "").toLowerCase().includes(q);
+        const matchIp = String(log.ip_address || "").toLowerCase().includes(q);
         if (!matchTitle && !matchDesc && !matchActor && !matchModule && !matchIp) {
           return false;
         }
@@ -1017,7 +1017,7 @@ export default function NotificationsClient({
                         </button>
 
                         <Link
-                          href={item.link}
+                          href={item.link || "/dashboard/notifications"}
                           className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-xs"
                         >
                           <span>কার্যক্রম গ্রহণ করুন</span>

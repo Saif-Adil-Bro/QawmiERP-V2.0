@@ -42,12 +42,12 @@ export async function getAdmissionApplications(filters?: {
     const madrasaId = await getAuthMadrasaId(supabase, user);
 
     const meta = await getMadrasaMetadata(madrasaId);
-    let list: AdmissionApplication[] = meta.admissions || [];
+    let list: AdmissionApplication[] = Array.isArray(meta.admissions)
+      ? [...meta.admissions]
+      : [];
 
     if (!list || list.length === 0) {
-      list = getDefaultAdmissionsSeed(madrasaId);
-      meta.admissions = list;
-      await saveMadrasaMetadata(madrasaId, meta);
+      list = madrasaId ? getDefaultAdmissionsSeed(madrasaId) : [];
     }
 
     list = list.map((item) => ({

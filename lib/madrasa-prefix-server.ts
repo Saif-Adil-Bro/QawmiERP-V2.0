@@ -72,29 +72,43 @@ export async function getMadrasaPrefixById(
   return resolveMadrasaPrefix(meta);
 }
 
+export const PREFIX_DIRECTORY_TTL_MS = 30_000;
+
+let cachedDirectoryEntries: Array<{ id: string; name: string; prefix: string; raw: any }> | null = null;
+let cachedDirectoryExpiresAt = 0;
+let inFlightDirectoryPromise: Promise<Array<{ id: string; name: string; prefix: string; raw: any }>> | null = null;
+
 /**
- * Fetches all existing prefixes across all madrasas in the database.
- * SERVER-ONLY function. Guarantees 100% uniqueness across all madrasas.
+ * Invalidates the in-memory madrasa prefix directory cache and per-request row cache.
+ * Must be called whenever a tenant is created or its settings/metadata are updated.
  */
-export async function getAllMadrasasWithPrefixes(dbClient?: any): Promise<
-  Array<{ id: string; name: string; prefix: string; raw: any }>
-> {
-  const adminClient = dbClient || (await createAdminClient());
-  let { data: madrasas, error } = await adminClient
-    .from("madrasas")
-    .select("id, name, registration_no, metadata, created_at")
-    .order("created_at", { ascending: true });
-
-  if (error && /column|schema cache|does not exist/i.test(error.message || "")) {
-    const fallback = await adminClient
-      .from("madrasas")
-      .select("id, name, registration_no, created_at")
-      .order("created_at", { ascending: true });
-    madrasas = fallback.data;
-    error = fallback.error;
+export function invalidateMadrasaPrefixDirectoryCache(madrasaId?: string): void {
+  cachedDirectoryEntries = null;
+  cachedDirectoryExpiresAt = 0;
+  inFlightDirectoryPromise = null;
+  try {
+    const rowCache = getRequestMadrasaRowCache();
+    if (madrasaId) {
+      rowCache.delete(madrasaId);
+    } else {
+      rowCache.clear();
+    }
+  } catch {
+    // Ignore if called outside a React request context
   }
+}
 
-  if (error || !madrasas) return [];
+/**
+ * Pure helper that computes unique prefixes across an ordered list of madrasa rows.
+ * Preserves exact priority order:
+ *   1. Saved prefix in metadata or registration_no JSON (id_prefix / prefix / short_code / code / madrasa_info)
+ *   2. Derived from the madrasa's own name
+ *   3. Disambiguated via findUniquePrefix when a collision occurs
+ */
+export function computeMadrasasWithPrefixes(
+  madrasas: any[]
+): Array<{ id: string; name: string; prefix: string; raw: any }> {
+  if (!Array.isArray(madrasas) || madrasas.length === 0) return [];
 
   const assignedPrefixes: string[] = [];
   const results: Array<{ id: string; name: string; prefix: string; raw: any }> = [];
@@ -118,3 +132,75 @@ export async function getAllMadrasasWithPrefixes(dbClient?: any): Promise<
 
   return results;
 }
+
+async function fetchAllMadrasasWithPrefixesFromDb(
+  dbClient?: any
+): Promise<{
+  entries: Array<{ id: string; name: string; prefix: string; raw: any }>;
+  cacheable: boolean;
+}> {
+  const adminClient = dbClient || (await createAdminClient());
+  let { data: madrasas, error } = await adminClient
+    .from("madrasas")
+    .select("id, name, registration_no, metadata, created_at")
+    .order("created_at", { ascending: true });
+
+  if (error && /column|schema cache|does not exist/i.test(error.message || "")) {
+    const fallback = await adminClient
+      .from("madrasas")
+      .select("id, name, registration_no, created_at")
+      .order("created_at", { ascending: true });
+    madrasas = fallback.data;
+    error = fallback.error;
+  }
+
+  if (error || !madrasas) {
+    return { entries: [], cacheable: false };
+  }
+
+  return {
+    entries: computeMadrasasWithPrefixes(madrasas),
+    cacheable: true,
+  };
+}
+
+/**
+ * Fetches all existing prefixes across all madrasas in the database.
+ * SERVER-ONLY function. Guarantees 100% uniqueness across all madrasas.
+ * Uses a short in-memory TTL cache (30s) and in-flight deduplication on the
+ * server instance, invalidated immediately on tenant create/update.
+ */
+export async function getAllMadrasasWithPrefixes(dbClient?: any): Promise<
+  Array<{ id: string; name: string; prefix: string; raw: any }>
+> {
+  if (dbClient) {
+    const { entries, cacheable } = await fetchAllMadrasasWithPrefixesFromDb(dbClient);
+    if (cacheable) {
+      cachedDirectoryEntries = entries;
+      cachedDirectoryExpiresAt = Date.now() + PREFIX_DIRECTORY_TTL_MS;
+    }
+    return entries.map((entry) => ({ ...entry }));
+  }
+
+  const now = Date.now();
+  if (cachedDirectoryEntries && now < cachedDirectoryExpiresAt) {
+    return cachedDirectoryEntries.map((entry) => ({ ...entry }));
+  }
+
+  if (!inFlightDirectoryPromise) {
+    inFlightDirectoryPromise = (async () => {
+      const { entries, cacheable } = await fetchAllMadrasasWithPrefixesFromDb();
+      if (cacheable) {
+        cachedDirectoryEntries = entries;
+        cachedDirectoryExpiresAt = Date.now() + PREFIX_DIRECTORY_TTL_MS;
+      }
+      return entries;
+    })().finally(() => {
+      inFlightDirectoryPromise = null;
+    });
+  }
+
+  const resolved = await inFlightDirectoryPromise;
+  return resolved.map((entry) => ({ ...entry }));
+}
+

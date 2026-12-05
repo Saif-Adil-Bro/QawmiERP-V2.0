@@ -446,15 +446,45 @@ export async function sendInAppNotification(input: ChannelSendInput): Promise<Ch
 
   try {
     const id = `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const nowIso = new Date().toISOString();
+    const eventStr = input.event || "notification";
+    const subjectStr = input.subject || "নোটিফিকেশন";
+    const bodyStr = input.body || "";
     const record = {
       id,
-      event: input.event || "notification",
+      event: eventStr,
       recipient_user_id: input.recipientUserId || null,
       recipient_student_id: input.recipientStudentId || null,
-      subject: input.subject || "নোটিফিকেশন",
-      body: input.body,
+      subject: subjectStr,
+      body: bodyStr,
+      title: subjectStr,
+      description: bodyStr,
+      timestamp: nowIso,
+      link:
+        (typeof input.metadata?.link === "string" && input.metadata.link.trim()) ||
+        "/dashboard/notifications",
+      category: eventStr.includes("fee") || eventStr.includes("payment")
+        ? "PAYMENT"
+        : eventStr.includes("admission")
+        ? "ADMISSION"
+        : eventStr.includes("attendance")
+        ? "ATTENDANCE"
+        : eventStr.includes("early_warning")
+        ? "ACADEMIC"
+        : "SYSTEM",
+      status: "PENDING",
+      severity:
+        eventStr.includes("warning") ||
+        eventStr.includes("alert") ||
+        eventStr.includes("overdue") ||
+        eventStr.includes("absent")
+          ? "WARNING"
+          : "INFO",
+      sourceModule: eventStr.includes("early_warning")
+        ? "আর্লি ওয়ার্নিং সিস্টেম"
+        : "সিস্টেম নোটিফিকেশন",
       read: false,
-      created_at: new Date().toISOString(),
+      created_at: nowIso,
       metadata: input.metadata || {},
     };
 
