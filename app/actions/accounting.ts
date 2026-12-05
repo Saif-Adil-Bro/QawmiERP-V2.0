@@ -9,7 +9,7 @@ import {changeVoucherStatus} from "@/lib/finance/voucher-status";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import {readBooks} from "@/lib/finance/read-books";
 import {ledgerEntries,money} from "@/lib/finance/entries";
-import {reconcilePayments} from "@/lib/portal/ledger";
+import {reconcilePayments,receiptAllocations} from "@/lib/portal/ledger";
 import {postExpense,nextExpenseNumber} from '@/lib/finance/expense';
 
 import { toDhakaDateStringFrom, toDhakaDateString, getDhakaYear, toDhakaMonthString } from "@/lib/date-utils";
@@ -88,6 +88,12 @@ export async function getFees(filters?: { month?: string; year?: string; student
 }
 
 export async function getFeeWithReceiptNo(feeId: string) {
+  let decodedId = feeId;
+  try {
+    decodedId = decodeURIComponent(feeId);
+  } catch {
+    decodedId = feeId;
+  }
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   if (!user) return null;
@@ -97,8 +103,27 @@ export async function getFeeWithReceiptNo(feeId: string) {
   const gate=await writeGuard('financeRead');if(!gate.allowed || gate.madrasaId!==finalMadrasaId)throw Error('হিসাব দেখার অনুমতি নেই।');
   const db=await createAdminClient();
   const [meta,legacy]=await Promise.all([getFeeMetadata(finalMadrasaId),financeRows(db,finalMadrasaId,'fees')]);
-  const matches=reconcilePayments(meta.payments || [],legacy,true).filter(p=>p.id===feeId || p.db_fee_id===feeId || p.receipt_no===feeId);
-  const payment=matches.length===1?matches[0]:null;
+  const matches=reconcilePayments(meta.payments || [],legacy,true).filter(p=>p.id===decodedId || p.db_fee_id===decodedId || p.receipt_no===decodedId);
+  let payment=matches.length===1?matches[0]:null;
+
+  if ((!payment || payment.finance_review_reason) && decodedId.startsWith(`online:${finalMadrasaId}:`)) {
+    const { data: onlineRow } = await db
+      .from("fee_payments")
+      .select("*, fee_payment_allocations(*)")
+      .eq("madrasa_id", finalMadrasaId)
+      .eq("id", decodedId)
+      .maybeSingle();
+    if (onlineRow) {
+      payment = {
+        ...onlineRow,
+        total_amount_received: Number(onlineRow.total_amount_received) || 0,
+        discount_total: Number(onlineRow.discount_total) || 0,
+        fine_total: Number(onlineRow.fine_total) || 0,
+        advance_amount: Number(onlineRow.advance_amount) || 0,
+        allocations: receiptAllocations(onlineRow),
+      };
+    }
+  }
 
   if (!payment || payment.finance_review_reason) return null;
 

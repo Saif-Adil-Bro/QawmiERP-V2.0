@@ -97,7 +97,15 @@ BEGIN
   IF EXISTS(SELECT 1 FROM jsonb_array_elements(txn->'allocations') a GROUP BY a->>'student_fee_id' HAVING count(*)>1) THEN RAISE EXCEPTION 'Duplicate bill'; END IF;
   -- The tenant lock serializes callback retries. The receipt uniqueness constraint also
   -- prevents a collision with a concurrent legacy cashier from partially writing anything.
-  SELECT greatest(100,coalesce((meta->>'receipt_counter')::bigint,0),coalesce(max((substring(receipt_no FROM ('^MR-'||extract(year FROM d)::text||'-([0-9]+)')))::bigint),0))+1
+  SELECT greatest(
+    100,
+    coalesce((meta->>'receipt_counter')::bigint,0),
+    coalesce(max((substring(receipt_no FROM ('^MR-'||extract(year FROM d)::text||'-([0-9]+)')))::bigint),0),
+    coalesce((
+      SELECT max((substring(mp->>'receipt_no' FROM ('^MR-'||extract(year FROM d)::text||'-([0-9]+)')))::bigint)
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(meta->'payments')='array' THEN meta->'payments' ELSE '[]'::jsonb END) mp
+    ),0)
+  )+1
     INTO serial FROM public.fee_payments WHERE madrasa_id=p_tenant;
   receipt:='MR-'||extract(year FROM d)::text||'-'||lpad(serial::text,greatest(5,length(serial::text)), '0');
   INSERT INTO public.fees(madrasa_id,student_id,fee_type,amount,payment_date,fee_month,fee_year,notes) VALUES
@@ -142,7 +150,7 @@ BEGIN
       resolved_fee_type_id:=NULL;
       candidate_fee_type_id:=coalesce(nullif(meta_bill->>'fee_type_id',''),nullif(alloc->>'fee_type_id',''));
       IF candidate_fee_type_id IS NOT NULL THEN
-        SELECT ft.id INTO resolved_fee_type_id FROM public.fee_types ft WHERE ft.id=candidate_fee_type_id AND ft.madrasa_id=p_tenant;
+        SELECT ft.id INTO resolved_fee_type_id FROM public.fee_types ft WHERE ft.id=candidate_fee_type_id AND (ft.madrasa_id=p_tenant OR ft.is_system);
       END IF;
       INSERT INTO public.fee_payment_allocations(payment_id,student_fee_id,fee_type_id,fee_type_name,billing_period,allocated_amount,fund_id,fund_name)
         VALUES(
@@ -164,7 +172,7 @@ BEGIN
     meta
     || jsonb_build_object('online_transactions',jsonb_set(txns,ARRAY[pos::text],txn),'receipt_counter',serial)
     || CASE WHEN meta_bills_dirty THEN jsonb_build_object('student_fees',meta_bills) ELSE '{}'::jsonb END
-  )::text WHERE id=p_tenant;
+  )::text,finance_source_revision=finance_source_revision+1 WHERE id=p_tenant;
   RETURN jsonb_build_object('already_paid',false,'receipt_no',receipt);
 END $$;
 REVOKE ALL ON FUNCTION public.settle_portal_fee_intent(uuid,jsonb,text,text) FROM PUBLIC,anon,authenticated;

@@ -559,18 +559,20 @@ export async function validateSSLCommerzTransaction(
   val_id: string,
   config: PaymentGatewayConfig,
 ): Promise<GatewayValidationResponse> {
-  const failure = (unavailable = false): GatewayValidationResponse => ({
+  const failure = (unavailable = false, error_message?: string): GatewayValidationResponse => ({
     is_valid: false,
     status: "FAILED",
     tran_id: "",
     amount: 0,
     unavailable,
+    error_message,
   });
   const account = sslCommerzAccount(config);
-  if (!account || !val_id) return failure();
+  const trimmedValId = typeof val_id === "string" ? val_id.trim() : "";
+  if (!account || !trimmedValId) return failure(false, "SSLCommerz কনফিগারেশন বা ভ্যালিডেশন আইডি অনুপস্থিত।");
   try {
     const query = new URLSearchParams({
-      val_id,
+      val_id: trimmedValId,
       store_id: config.sslcommerz.store_id.trim(),
       store_passwd: config.sslcommerz.store_passwd.trim(),
       format: "json",
@@ -583,30 +585,152 @@ export async function validateSSLCommerzTransaction(
       redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
-    if (!res.ok) return failure(res.status >= 500 || res.status === 429 || res.status === 408);
+    if (!res.ok) {
+      return failure(
+        res.status >= 500 || res.status === 429 || res.status === 408,
+        `SSLCommerz ভ্যালিডেটর HTTP ত্রুটি (${res.status})।`,
+      );
+    }
     const data = await res.json();
+    const rawStatus = String(data?.status || "").trim().toUpperCase();
+    const tranId = typeof data?.tran_id === "string" ? data.tran_id.trim() : "";
+    const returnedValId = typeof data?.val_id === "string" ? data.val_id.trim() : "";
+    const currency = String(data?.currency || data?.currency_type || "").trim().toUpperCase();
     const poisha = bdtPoisha(data?.amount);
     if (
       !data ||
-      !["VALID", "VALIDATED"].includes(data.status) ||
-      typeof data.tran_id !== "string" ||
-      !data.tran_id ||
-      data.val_id !== val_id ||
-      data.currency !== "BDT" ||
+      !["VALID", "VALIDATED"].includes(rawStatus) ||
+      !tranId ||
+      returnedValId !== trimmedValId ||
+      currency !== "BDT" ||
       poisha === null ||
       poisha === 0
-    )
-      return failure();
+    ) {
+      const gwMsg =
+        typeof data?.error === "string" && data.error.trim()
+          ? data.error.trim()
+          : typeof data?.failedreason === "string" && data.failedreason.trim()
+          ? data.failedreason.trim()
+          : rawStatus
+          ? `গেটওয়ে স্ট্যাটাস: ${rawStatus}`
+          : "অবৈধ গেটওয়ে রেসপন্স";
+      return failure(false, gwMsg);
+    }
     return {
       is_valid: true,
       status: "VALID",
-      tran_id: data.tran_id,
-      val_id: data.val_id,
+      tran_id: tranId,
+      val_id: returnedValId,
       amount: poisha / 100,
       bank_tran_id: typeof data.bank_tran_id === "string" ? data.bank_tran_id.trim() || undefined : undefined,
-      currency: data.currency,
+      currency,
     };
   } catch {
-    return failure(true);
+    return failure(true, "SSLCommerz ভ্যালিডেশন সার্ভারে সংযোগ করা যায়নি।");
+  }
+}
+
+/**
+ * 4. Query SSLCommerz Merchant Transaction API by merchant tran_id
+ * Used by authorized admin recovery when val_id was never captured (e.g. missed IPN/callback)
+ * or when the operator supplies an SSLCommerz invoice / bank_tran_id instead of val_id.
+ */
+export async function lookupSSLCommerzTransactionByTranId(
+  tran_id: string,
+  config: PaymentGatewayConfig,
+  expectedAmount?: number,
+  hintRef?: string,
+): Promise<GatewayValidationResponse> {
+  const failure = (unavailable = false, error_message?: string): GatewayValidationResponse => ({
+    is_valid: false,
+    status: "FAILED",
+    tran_id: "",
+    amount: 0,
+    unavailable,
+    error_message,
+  });
+  const account = sslCommerzAccount(config);
+  const trimmedTranId = typeof tran_id === "string" ? tran_id.trim() : "";
+  if (!account || !trimmedTranId) {
+    return failure(false, "SSLCommerz কনফিগারেশন বা ট্রানজেকশন আইডি অনুপস্থিত।");
+  }
+  try {
+    const query = new URLSearchParams({
+      tran_id: trimmedTranId,
+      store_id: config.sslcommerz.store_id.trim(),
+      store_passwd: config.sslcommerz.store_passwd.trim(),
+      format: "json",
+    });
+    const res = await fetch(`${account.origin}/validator/api/merchantTransIDvalidationAPI.php?${query}`, {
+      method: "GET",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      return failure(
+        res.status >= 500 || res.status === 429 || res.status === 408,
+        `SSLCommerz ট্রানজেকশন কুয়েরি HTTP ত্রুটি (${res.status})।`,
+      );
+    }
+    const data = await res.json();
+    const elements: any[] = Array.isArray(data?.element) ? data.element : [];
+    if (elements.length === 0) {
+      const apiStatus = typeof data?.APIConnect === "string" ? data.APIConnect : "";
+      return failure(
+        false,
+        `SSLCommerz গেটওয়েতে এই ট্রানজেকশনটি (${trimmedTranId}) পাওয়া যায়নি${apiStatus ? ` (${apiStatus})` : ""}।`,
+      );
+    }
+    const expectedPoisha = expectedAmount !== undefined ? bdtPoisha(expectedAmount) : null;
+    const validMatches = elements.filter((el) => {
+      const status = String(el?.status || "").trim().toUpperCase();
+      const elTranId = String(el?.tran_id || "").trim();
+      const elValId = String(el?.val_id || "").trim();
+      const currency = String(el?.currency || el?.currency_type || "").trim().toUpperCase();
+      const poisha = bdtPoisha(el?.amount);
+      if (!["VALID", "VALIDATED"].includes(status)) return false;
+      if (elTranId !== trimmedTranId || !elValId || currency !== "BDT" || poisha === null || poisha <= 0)
+        return false;
+      if (expectedPoisha !== null && poisha !== expectedPoisha) return false;
+      return true;
+    });
+    if (validMatches.length === 0) {
+      const statuses = Array.from(
+        new Set(elements.map((el) => String(el?.status || "UNKNOWN").trim().toUpperCase())),
+      ).join(", ");
+      return failure(
+        false,
+        `SSLCommerz গেটওয়েতে এই ট্রানজেকশনটির কোনো বৈধ সফল পেমেন্ট পাওয়া যায়নি (গেটওয়ে স্ট্যাটাস: ${statuses})।`,
+      );
+    }
+    const trimmedHint = typeof hintRef === "string" ? hintRef.trim() : "";
+    let chosen =
+      (trimmedHint
+        ? validMatches.find(
+            (el) =>
+              String(el?.val_id || "").trim() === trimmedHint ||
+              String(el?.bank_tran_id || "").trim() === trimmedHint,
+          )
+        : undefined) ?? (validMatches.length === 1 ? validMatches[0] : undefined);
+    if (!chosen) {
+      return failure(
+        false,
+        "গেটওয়েতে একাধিক বৈধ রেকর্ড পাওয়া গেছে; সঠিক val_id বা bank_tran_id দিন।",
+      );
+    }
+    const poisha = bdtPoisha(chosen.amount)!;
+    return {
+      is_valid: true,
+      status: "VALID",
+      tran_id: String(chosen.tran_id).trim(),
+      val_id: String(chosen.val_id).trim(),
+      amount: poisha / 100,
+      bank_tran_id:
+        typeof chosen.bank_tran_id === "string" ? chosen.bank_tran_id.trim() || undefined : undefined,
+      currency: String(chosen.currency || chosen.currency_type || "BDT").trim().toUpperCase(),
+    };
+  } catch {
+    return failure(true, "SSLCommerz ট্রানজেকশন কুয়েরি সার্ভারে সংযোগ করা যায়নি।");
   }
 }

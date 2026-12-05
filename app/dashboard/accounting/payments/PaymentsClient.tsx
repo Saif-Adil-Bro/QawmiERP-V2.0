@@ -460,7 +460,7 @@ export default function PaymentsClient({
                             <div className="flex items-center justify-end gap-1.5">
                               {/* Print Receipt */}
                               <Link
-                                href={`/dashboard/accounting/fees/${p.id}/receipt`}
+                                href={`/dashboard/accounting/fees/${encodeURIComponent(p.id)}/receipt`}
                                 className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition"
                                 title="রসিদ দেখুন ও প্রিন্ট করুন"
                               >

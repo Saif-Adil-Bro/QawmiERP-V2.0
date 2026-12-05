@@ -16,6 +16,15 @@ const sqlChecks = readFileSync(
   "utf8",
 );
 
+const serialFixSql = readFileSync(
+  resolve(ROOT, "supabase_portal_fee_serial_fix_migration.sql"),
+  "utf8",
+);
+const financeIntegritySql = readFileSync(
+  resolve(ROOT, "supabase_finance_integrity_migration.sql"),
+  "utf8",
+);
+
 function extractFunctionBlock(sql: string, fnName: string): string {
   const pattern = new RegExp(
     `CREATE OR REPLACE FUNCTION public\\.${fnName}\\([\\s\\S]*?END \\$\\$;\\s*REVOKE ALL ON FUNCTION public\\.${fnName}\\([^\\n]+\\nGRANT EXECUTE ON FUNCTION public\\.${fnName}\\([^\\n]+`,
@@ -28,39 +37,51 @@ function extractFunctionBlock(sql: string, fnName: string): string {
 }
 
 describe("Portal fee metadata-mode SQL migration", () => {
-  it("keeps write_portal_fee_intent and settle_portal_fee_intent byte-for-byte identical between both SQL files", () => {
+  it("keeps write_portal_fee_intent and settle_portal_fee_intent byte-for-byte identical across all migration files", () => {
     expect(extractFunctionBlock(fixSql, "write_portal_fee_intent")).toBe(
       extractFunctionBlock(paritySql, "write_portal_fee_intent"),
     );
     expect(extractFunctionBlock(fixSql, "settle_portal_fee_intent")).toBe(
       extractFunctionBlock(paritySql, "settle_portal_fee_intent"),
     );
+    expect(extractFunctionBlock(serialFixSql, "settle_portal_fee_intent")).toBe(
+      extractFunctionBlock(paritySql, "settle_portal_fee_intent"),
+    );
   });
 
-  it("wraps standalone migration in BEGIN/COMMIT and contains no destructive DDL or DML", () => {
-    expect(fixSql).toMatch(/^--[\s\S]*?\nBEGIN;/);
-    expect(fixSql.trimEnd()).toMatch(/COMMIT;$/);
-    expect(fixSql).not.toMatch(/\b(DROP\s+TABLE|DROP\s+FUNCTION|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
+  it("wraps standalone migrations in BEGIN/COMMIT and contains no destructive DDL or DML", () => {
+    for (const sql of [fixSql, serialFixSql]) {
+      expect(sql).toMatch(/^--[\s\S]*?\nBEGIN;/);
+      expect(sql.trimEnd()).toMatch(/COMMIT;$/);
+      expect(sql).not.toMatch(/\b(DROP\s+TABLE|DROP\s+FUNCTION|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
+    }
 
     const functionHeaders = fixSql.match(/CREATE OR REPLACE FUNCTION public\.\w+/g) ?? [];
     expect(functionHeaders).toEqual([
       "CREATE OR REPLACE FUNCTION public.write_portal_fee_intent",
       "CREATE OR REPLACE FUNCTION public.settle_portal_fee_intent",
     ]);
+
+    const serialHeaders = serialFixSql.match(/CREATE OR REPLACE FUNCTION public\.\w+/g) ?? [];
+    expect(serialHeaders).toEqual([
+      "CREATE OR REPLACE FUNCTION public.settle_portal_fee_intent",
+    ]);
   });
 
   it("uses SET search_path='' ONLY on function headers (42501 safe — never sets qawmi.registry_write)", () => {
-    const fnHeaders = [
-      ...fixSql.matchAll(/CREATE OR REPLACE FUNCTION[\s\S]*?AS \$\$/g),
-    ].map((m) => m[0]);
-    expect(fnHeaders).toHaveLength(2);
-    for (const header of fnHeaders) {
-      expect(header).toMatch(/SET search_path=(''|TO '')/);
-      expect(header).not.toContain("qawmi.registry_write");
-      const setClauses = header.match(/\bSET\s+\S+/gi) ?? [];
-      expect(setClauses).toHaveLength(1);
+    for (const sql of [fixSql, serialFixSql]) {
+      const fnHeaders = [
+        ...sql.matchAll(/CREATE OR REPLACE FUNCTION[\s\S]*?AS \$\$/g),
+      ].map((m) => m[0]);
+      expect(fnHeaders.length).toBeGreaterThanOrEqual(1);
+      for (const header of fnHeaders) {
+        expect(header).toMatch(/SET search_path=(''|TO '')/);
+        expect(header).not.toContain("qawmi.registry_write");
+        const setClauses = header.match(/\bSET\s+\S+/gi) ?? [];
+        expect(setClauses).toHaveLength(1);
+      }
+      expect(sql).not.toContain("qawmi.registry_write");
     }
-    expect(fixSql).not.toContain("qawmi.registry_write");
   });
 
   it("write_portal_fee_intent accepts relational OR metadata student_fees bills and keeps SSLCommerz/cancel guards intact", () => {
@@ -76,8 +97,11 @@ describe("Portal fee metadata-mode SQL migration", () => {
     expect(fn).toContain("GRANT EXECUTE ON FUNCTION public.write_portal_fee_intent(uuid,jsonb,boolean) TO service_role;");
   });
 
-  it("settle_portal_fee_intent branches per allocation with relational path intact and FK-safe metadata settlement", () => {
+  it("settle_portal_fee_intent computes serial across both stores, resolves system fee types, bumps finance_source_revision, and settles metadata bills atomically", () => {
     const fn = extractFunctionBlock(fixSql, "settle_portal_fee_intent");
+    // Serial computation covers both public.fee_payments and meta->'payments'
+    expect(fn).toContain("meta->'payments'");
+    expect(fn).toContain("substring(mp->>'receipt_no' FROM ('^MR-'||extract(year FROM d)::text||'-([0-9]+)'))");
     // Relational lookup no longer uses STRICT so metadata allocations fall into ELSE
     expect(fn).not.toContain("SELECT * INTO STRICT bill FROM public.student_fees");
     expect(fn).toContain("SELECT * INTO bill FROM public.student_fees WHERE id=alloc->>'student_fee_id' AND madrasa_id=p_tenant AND student_id=pupil FOR UPDATE;");
@@ -91,21 +115,41 @@ describe("Portal fee metadata-mode SQL migration", () => {
     expect(fn).toContain("'due_amount',meta_due-slice");
     expect(fn).toContain("'status',CASE WHEN meta_due=slice THEN 'PAID' ELSE 'PARTIAL' END");
     expect(fn).toContain("meta_bills_dirty:=true;");
-    // FK-safe allocation insert: student_fee_id = NULL, fee_type_id verified against public.fee_types
-    expect(fn).toContain("SELECT ft.id INTO resolved_fee_type_id FROM public.fee_types ft WHERE ft.id=candidate_fee_type_id AND ft.madrasa_id=p_tenant;");
+    // FK-safe allocation insert: student_fee_id = NULL, fee_type_id resolves tenant OR is_system rows
+    expect(fn).toContain("SELECT ft.id INTO resolved_fee_type_id FROM public.fee_types ft WHERE ft.id=candidate_fee_type_id AND (ft.madrasa_id=p_tenant OR ft.is_system);");
     expect(fn).toMatch(/VALUES\(\s*payment,\s*NULL,\s*resolved_fee_type_id,/);
-    // Single atomic madrasas update merges updated student_fees alongside online_transactions and receipt_counter
+    // Single atomic madrasas update merges updated student_fees AND bumps finance_source_revision
     expect(fn).toContain("CASE WHEN meta_bills_dirty THEN jsonb_build_object('student_fees',meta_bills) ELSE '{}'::jsonb END");
+    expect(fn).toContain("finance_source_revision=finance_source_revision+1 WHERE id=p_tenant;");
     // Already-paid proof and checkout validation_id claim preserved
     expect(fn).toContain("RETURN jsonb_build_object('receipt_no',txn->>'receipt_no','already_paid',true);");
     expect(fn).toContain("UPDATE public.portal_fee_checkouts c SET validation_id=p_ref");
     expect(fn).toContain("GRANT EXECUTE ON FUNCTION public.settle_portal_fee_intent(uuid,jsonb,text,text) TO service_role;");
   });
 
-  it("extends tests/sql/portal-parity.sql with metadata-mode and mixed-mode settlement assertions", () => {
+  it("folds live metadata-aware finance_check_checkout, finance_new_allocation, and confirm_portal_donation_return revision bump into repo migrations", () => {
+    expect(financeIntegritySql).toContain(
+      "OR EXISTS(SELECT FROM jsonb_array_elements(coalesce(meta->'student_fees','[]'::jsonb)) b WHERE b->>'id'=a->>'student_fee_id' AND b->>'student_id'=NEW.student_id::text AND b->>'fund_id'=f->>'id' AND b->>'fund_name'=f->>'name')",
+    );
+    expect(financeIntegritySql).toContain(
+      "(a->>'student_fee_id'=NEW.student_fee_id OR (NEW.student_fee_id IS NULL AND EXISTS(SELECT FROM jsonb_array_elements(coalesce(meta->'student_fees','[]'::jsonb)) b WHERE b->>'id'=a->>'student_fee_id' AND b->>'student_id'=fp.student_id::text))))",
+    );
+    expect(extractFunctionBlock(paritySql, "confirm_portal_donation_return")).toContain(
+      "finance_source_revision=finance_source_revision+1",
+    );
+    expect(extractFunctionBlock(financeIntegritySql, "confirm_portal_donation_return")).toContain(
+      "finance_source_revision=finance_source_revision+1",
+    );
+  });
+
+  it("extends tests/sql/portal-parity.sql with metadata-mode, serial-collision, system fee_type, and mixed-mode assertions", () => {
     expect(sqlChecks).toContain("meta-bill-1");
     expect(sqlChecks).toContain("meta-txn-1");
     expect(sqlChecks).toContain("ft-not-in-table");
+    expect(sqlChecks).toContain("sys-ft-global");
+    expect(sqlChecks).toContain("00250");
+    expect(sqlChecks).toContain("00251");
+    expect(sqlChecks).toContain("rev_after IS DISTINCT FROM rev_before + 1");
     expect(sqlChecks).toContain("student_fee_id IS NULL");
     expect(sqlChecks).toContain("mixed-txn-1");
   });

@@ -130,13 +130,21 @@ DO $$ DECLARE
   second jsonb;
   mixed_receipt jsonb;
   after_meta jsonb;
+  dhaka_year text:=extract(year FROM (now() AT TIME ZONE 'Asia/Dhaka')::date)::text;
+  rev_before bigint;
+  rev_after bigint;
 BEGIN
+  INSERT INTO public.fee_types(id,madrasa_id,name,code,is_system) VALUES('sys-ft-global','a0000000-0000-4000-8000-000000000001','সিস্টেম ফি','SYS',true);
   INSERT INTO public.fee_types(id,madrasa_id,name,code) VALUES('typ-b',tenant,'পরীক্ষা ফি','EX');
   meta_bills:=jsonb_build_array(
     jsonb_build_object('id','meta-bill-1','student_id',pupil,'session_id','2026','fee_type_id','ft-not-in-table','fee_type_name','মাসিক বেতন','billing_period','2026-01','payable_amount',500,'paid_amount',0,'due_amount',500,'status','UNPAID','fund_id','fund-1','fund_name','জেনারেল'),
-    jsonb_build_object('id','meta-bill-2','student_id',pupil,'session_id','2026','fee_type_id','typ-b','fee_type_name','পরীক্ষা ফি','billing_period','2026-02','payable_amount',200,'paid_amount',0,'due_amount',200,'status','UNPAID')
+    jsonb_build_object('id','meta-bill-2','student_id',pupil,'session_id','2026','fee_type_id','sys-ft-global','fee_type_name','পরীক্ষা ফি','billing_period','2026-02','payable_amount',200,'paid_amount',0,'due_amount',200,'status','UNPAID')
   );
-  UPDATE public.madrasas SET registration_no=jsonb_build_object('student_fees',meta_bills)::text WHERE id=tenant;
+  -- Existing metadata cash receipt MR-<year>-00250 (while receipt_counter is absent): online receipt must NOT collide.
+  UPDATE public.madrasas SET registration_no=jsonb_build_object(
+    'student_fees',meta_bills,
+    'payments',jsonb_build_array(jsonb_build_object('id','cash-meta-1','receipt_no','MR-'||dhaka_year||'-00250','student_id',pupil,'total_amount_received',100,'status','COMPLETED'))
+  )::text WHERE id=tenant;
   -- Over-amount, wrong student, and missing bill must fail initiation.
   bad_intent:=jsonb_build_object('madrasa_id',tenant,'student_id',pupil,'student_name','B Student','status','PENDING','transaction_id','meta-bad-over','amount',501,'total_payable',501,'payment_channel','bKash','allocations',jsonb_build_array(jsonb_build_object('student_fee_id','meta-bill-1','allocated_amount',501)));
   BEGIN
@@ -168,15 +176,19 @@ BEGIN
   IF EXISTS(SELECT 1 FROM public.fees WHERE student_id=pupil) OR EXISTS(SELECT 1 FROM public.fee_payments WHERE student_id=pupil) OR EXISTS(SELECT 1 FROM public.portal_fee_checkouts WHERE madrasa_id=tenant AND transaction_id='meta-txn-1' AND validation_id IS NOT NULL) THEN RAISE EXCEPTION 'partial metadata receipt after conflict'; END IF;
   -- Restore due_amount and settle; then replay duplicate IPN.
   UPDATE public.madrasas SET registration_no=jsonb_set(registration_no::jsonb,'{student_fees,0,due_amount}','500'::jsonb)::text WHERE id=tenant;
+  SELECT finance_source_revision INTO rev_before FROM public.madrasas WHERE id=tenant;
   receipt:=public.settle_portal_fee_intent(tenant,intent,'val-meta-1','bank-meta-1');
+  SELECT finance_source_revision INTO rev_after FROM public.madrasas WHERE id=tenant;
   second:=public.settle_portal_fee_intent(tenant,intent,'val-meta-1','bank-meta-1');
   after_meta:=public.portal_locked_metadata(tenant);
   IF receipt->>'already_paid' <> 'false' OR second->>'already_paid' <> 'true' OR receipt->>'receipt_no' IS DISTINCT FROM second->>'receipt_no'
+    OR receipt->>'receipt_no' IS DISTINCT FROM ('MR-'||dhaka_year||'-00251')
+    OR rev_after IS DISTINCT FROM rev_before + 1
     OR (SELECT count(*) FROM public.fee_payments WHERE madrasa_id=tenant AND student_id=pupil AND session_id='2026' AND total_amount_received=500) <> 1
     OR (SELECT count(*) FROM public.fees WHERE madrasa_id=tenant AND student_id=pupil AND amount=500) <> 1
     OR (SELECT count(*) FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':meta-txn-1' AND student_fee_id IS NULL) <> 2
     OR NOT EXISTS(SELECT 1 FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':meta-txn-1' AND fee_type_name='মাসিক বেতন' AND fee_type_id IS NULL AND allocated_amount=300 AND fund_id='fund-1' AND fund_name='জেনারেল')
-    OR NOT EXISTS(SELECT 1 FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':meta-txn-1' AND fee_type_name='পরীক্ষা ফি' AND fee_type_id='typ-b' AND allocated_amount=200)
+    OR NOT EXISTS(SELECT 1 FROM public.fee_payment_allocations WHERE payment_id='online:'||tenant::text||':meta-txn-1' AND fee_type_name='পরীক্ষা ফি' AND fee_type_id='sys-ft-global' AND allocated_amount=200)
     OR (after_meta->'student_fees'->0->>'paid_amount')::numeric <> 300 OR (after_meta->'student_fees'->0->>'due_amount')::numeric <> 200 OR after_meta->'student_fees'->0->>'status' <> 'PARTIAL'
     OR (after_meta->'student_fees'->1->>'paid_amount')::numeric <> 200 OR (after_meta->'student_fees'->1->>'due_amount')::numeric <> 0 OR after_meta->'student_fees'->1->>'status' <> 'PAID'
     OR after_meta->'online_transactions'->0->>'status' <> 'SUCCESS'

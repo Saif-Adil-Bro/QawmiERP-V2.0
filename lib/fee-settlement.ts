@@ -10,6 +10,7 @@ import { paymentTenant } from "./payment-return";
 import type { OnlinePaymentTransaction, PaymentGatewayConfig } from "./payment-gateway";
 import {
   bdtPoisha,
+  lookupSSLCommerzTransactionByTranId,
   matchesVerifiedPayment,
   sslCommerzAccount,
   validateSSLCommerzTransaction,
@@ -97,17 +98,41 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
       ) {
         return refuse(409, "ফি ও গেটওয়ে চার্জের হিসাব মেলেনি।");
       }
-      if (
-        !config ||
-        typeof input.gateway_ref !== "string" ||
-        !input.gateway_ref ||
-        input.gateway_ref.length > 255
-      )
+      const providedRef = typeof input.gateway_ref === "string" ? input.gateway_ref.trim() : "";
+      if (providedRef.length > 255) return refuse(400, "গেটওয়ে ভ্যালিডেশন আইডি সঠিক নয়।");
+      const canLookupByTranId = source === "interactive" && !family;
+      if (!config || (!providedRef && !canLookupByTranId)) {
         return refuse(400, "গেটওয়ে ভ্যালিডেশন আইডি নেই।");
-      const proof = await validateSSLCommerzTransaction(input.gateway_ref, config);
+      }
+      let effectiveValId = providedRef;
+      let proof = providedRef
+        ? await validateSSLCommerzTransaction(providedRef, config)
+        : await lookupSSLCommerzTransactionByTranId(txn.transaction_id, config, txn.total_payable);
       if (proof.unavailable) return refuse(503, "গেটওয়ে যাচাই এখন করা যায়নি। নতুন পেমেন্ট করবেন না।");
-      if (!matchesVerifiedPayment(proof, txn.transaction_id, txn.total_payable, input.gateway_ref)) {
-        return refuse(400, "গেটওয়ে যাচাই, রেফারেন্স, মুদ্রা বা অঙ্ক মেলেনি।");
+      if (!proof.is_valid && canLookupByTranId && providedRef) {
+        // Admin may have entered the SSLCommerz invoice / bank_tran_id instead of val_id.
+        const lookedUp = await lookupSSLCommerzTransactionByTranId(
+          txn.transaction_id,
+          config,
+          txn.total_payable,
+          providedRef,
+        );
+        if (lookedUp.unavailable) return refuse(503, "গেটওয়ে যাচাই এখন করা যায়নি। নতুন পেমেন্ট করবেন না।");
+        if (lookedUp.is_valid && lookedUp.val_id) {
+          effectiveValId = lookedUp.val_id;
+          proof = await validateSSLCommerzTransaction(effectiveValId, config);
+          if (proof.unavailable) return refuse(503, "গেটওয়ে যাচাই এখন করা যায়নি। নতুন পেমেন্ট করবেন না।");
+        } else if (lookedUp.error_message) {
+          proof = lookedUp;
+        }
+      } else if (!providedRef && proof.is_valid && proof.val_id) {
+        effectiveValId = proof.val_id;
+        proof = await validateSSLCommerzTransaction(effectiveValId, config);
+        if (proof.unavailable) return refuse(503, "গেটওয়ে যাচাই এখন করা যায়নি। নতুন পেমেন্ট করবেন না।");
+      }
+      if (!effectiveValId || !matchesVerifiedPayment(proof, txn.transaction_id, txn.total_payable, effectiveValId)) {
+        const detail = proof.error_message ? ` (${proof.error_message})` : "";
+        return refuse(400, `গেটওয়ে যাচাই, রেফারেন্স, মুদ্রা বা অঙ্ক মেলেনি।${detail}`);
       }
       reference = proof.val_id!;
       bankReference = proof.bank_tran_id ?? null; // never bank_tran_id from the browser/notification
@@ -127,10 +152,20 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
     });
     if (error || !data?.receipt_no) {
       const conflict = ["P0001", "P0002", "P0003", "23505", "23503"].includes(error?.code ?? "");
-      return refuse(
-        conflict ? 409 : 503,
-        "রসিদ নিশ্চিত হয়নি। আবার টাকা না দিয়ে বকেয়া ও গেটওয়ে স্টেটমেন্ট মিলিয়ে দেখুন।",
-      );
+      const msg = String(error?.message || "");
+      let friendly = "রসিদ নিশ্চিত হয়নি। আবার টাকা না দিয়ে বকেয়া ও গেটওয়ে স্টেটমেন্ট মিলিয়ে দেখুন।";
+      if (msg.includes("Bill balance changed")) {
+        friendly = "সংশ্লিষ্ট বিলের বকেয়া অঙ্ক ইতিমধ্যেই পরিবর্তিত বা পরিশোধিত হয়েছে। বকেয়া ও গেটওয়ে স্টেটমেন্ট মিলিয়ে দেখুন।";
+      } else if (msg.includes("Bill unavailable")) {
+        friendly = "সংশ্লিষ্ট বিলটি আর বকেয়া অবস্থায় পাওয়া যায়নি। বিলের তালিকা যাচাই করুন।";
+      } else if (msg.includes("Missing checkout reservation") || msg.includes("Checkout terms changed")) {
+        friendly = "এই ট্রানজেকশনটির চেকআউট রিজার্ভেশন বা শর্ত মেলেনি (পুরোনো বা অসম্পূর্ণ চেকআউট)। গেটওয়ে স্টেটমেন্ট দেখে ম্যানুয়াল সমন্বয় করুন।";
+      } else if (msg.includes("Unbound or already claimed checkout")) {
+        friendly = "এই গেটওয়ে ভ্যালিডেশন আইডিটি ইতিমধ্যেই অন্য রসিদে ব্যবহৃত হয়েছে।";
+      } else if (msg.includes("Checkout fund/period changed") || msg.includes("হিসাবকাল লক করা আছে")) {
+        friendly = "হিসাবকাল লক বা ফান্ডের তথ্য পরিবর্তিত হয়েছে। হিসাবকাল ও ফান্ড যাচাই করুন।";
+      }
+      return refuse(conflict ? 409 : 503, friendly);
     }
     const receipt: string = data.receipt_no;
     const confirmed = {

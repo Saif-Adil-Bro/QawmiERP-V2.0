@@ -291,7 +291,7 @@ export function ledgerEntries({
           id: part.id,
           donor_id: p.student_id,
           reason: p.finance_review_reason,
-          receiptUrl: `/dashboard/accounting/fees/${p.id}/receipt`,
+          receiptUrl: `/dashboard/accounting/fees/${encodeURIComponent(String(p.id))}/receipt`,
         },
       );
     }

@@ -79,7 +79,7 @@ export default async function FeesPage(props: {
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end space-x-2">
                         <Link
-                          href={`/dashboard/accounting/fees/${fee.id}/receipt`}
+                          href={`/dashboard/accounting/fees/${encodeURIComponent(fee.id)}/receipt`}
                           className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-md transition"
                           title="রিসিট প্রিন্ট করুন"
                         >

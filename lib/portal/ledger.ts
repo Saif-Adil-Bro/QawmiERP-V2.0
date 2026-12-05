@@ -48,6 +48,15 @@ export function reconcilePayments(
   for(const f of legacy){
     const number=numberOf(f),num=key(number),id=key(f.id);
     const amount=Number(f.amount_paid??f.amount??0),cancelled=['VOID','VOIDED','REVERSED'].includes(f.status);
+    // Direct db_fee_id link: a legacy fees row referenced by fee_payments.db_fee_id is the same payment.
+    // The fee_payments representation wins even if another unrelated legacy row shares a receipt number.
+    const directOwners=id?[...(byId.get(id)||[])].filter(p=>p.db_fee_id && key(p.db_fee_id)===id):[];
+    if(directOwners.length===1 && (legacyIds.get(id)||0)===1){
+      const [p]=directOwners;
+      const directCompatible=(!number || !p.receipt_no || num===key(p.receipt_no)) &&
+        (!f.madrasa_id || !p.madrasa_id || f.madrasa_id===p.madrasa_id) && (!f.student_id || !p.student_id || f.student_id===p.student_id) && Number(p.total_amount_received)===amount;
+      if(directCompatible){if(f.status && (p.status==='COMPLETED')===cancelled) mark(p);continue;}
+    }
     const candidates=new Set([...(byId.get(id)||[]),...(byNumber.get(num)||[])]);
     const row={...f,db_fee_id:f.id,receipt_no:number||'',status:cancelled?'VOID':'COMPLETED',total_amount_received:amount,discount_total:0,fine_total:0,advance_amount:0,allocations:[{fee_type_name:f.fee_type,allocated_amount:amount}]};
     const duplicate=!id || (legacyIds.get(id)||0)>1 || (legacyNumbers.get(num)||0)>1;
@@ -99,28 +108,40 @@ export async function studentLedger(
     scoped("fee_discount_waivers", "*", true),
   ]);
   // Follow Admin's relational-first cutover. An empty student ledger in a migrated tenant is authoritative.
-  let relational = !!(sqlBills.length || sqlPayments.length);
-  if (!relational && (meta.payments?.length || meta.student_fees?.length)) {
-    const probes = await Promise.all(
-      ["student_fees", "fee_payments", "fee_structures"].map((table) =>
-        db.from(table).select("id").eq("madrasa_id", tenant).limit(1),
-      ),
-    );
-    for (const p of probes)
+  // Online fee payments write directly to relational fee_payments even for metadata-bill tenants,
+  // so relational online:* payment rows alone must NOT flip metadata bills into relational mode.
+  const isOnlinePayment = (p: any) => String(p?.id || "").startsWith("online:");
+  let relationalBills =
+    sqlBills.length > 0 || sqlPayments.some((p: any) => !isOnlinePayment(p));
+  if (!relationalBills && (meta.payments?.length || meta.student_fees?.length)) {
+    const [sfProbe, fsProbe, fpProbe] = await Promise.all([
+      db.from("student_fees").select("id").eq("madrasa_id", tenant).limit(1),
+      db.from("fee_structures").select("id").eq("madrasa_id", tenant).limit(1),
+      db.from("fee_payments").select("id").eq("madrasa_id", tenant).limit(50),
+    ]);
+    for (const p of [sfProbe, fsProbe, fpProbe])
       if (p.error && !["PGRST205", "42P01"].includes(p.error.code))
         throw new Error(p.error.message);
-    relational = probes.some((p) => p.data?.length);
+    relationalBills = Boolean(
+      sfProbe.data?.length ||
+      fsProbe.data?.length ||
+      (fpProbe.data || []).some((row: any) => !isOnlinePayment(row)),
+    );
   }
   const own = (list: any[] = []) => list.filter((x) => x.student_id === id);
   const inPeriod = (x: any) =>
     !sessionId || sessionId === "ALL" || x.session_id === sessionId;
-  const fees: any[] = (relational ? sqlBills : own(meta.student_fees)).filter(
+  const fees: any[] = (relationalBills ? sqlBills : own(meta.student_fees)).filter(
     inPeriod,
   );
-  const payments = reconcilePayments(
-    relational ? sqlPayments : own(meta.payments),
-    legacy,
-  ).filter(inPeriod);
+  const basePayments = relationalBills
+    ? sqlPayments
+    : Array.from(
+        new Map(
+          [...own(meta.payments), ...sqlPayments].map((p: any) => [p.id, p]),
+        ).values(),
+      );
+  const payments = reconcilePayments(basePayments, legacy).filter(inPeriod);
   const outstanding = fees.filter((f) => Number(f.due_amount) > 0);
   const month = toDhakaMonthString();
   const inMonth = (f: any) =>

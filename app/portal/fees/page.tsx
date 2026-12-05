@@ -43,7 +43,13 @@ export default async function ParentPortalFees(props: {
   const gatewayConfig = toPublicPaymentGatewayConfig(gatewayConfigRaw);
   const madrasaInfo = toPublicMadrasaInfo(madrasaInfoRaw);
 
-  const notice = feeReturnNotice(params, madrasaId, child.id, combinedPayments);
+  const notice = feeReturnNotice(
+    params,
+    madrasaId,
+    child.id,
+    combinedPayments,
+    portalData.meta?.online_transactions,
+  );
   return (
     <>
       {notice && (

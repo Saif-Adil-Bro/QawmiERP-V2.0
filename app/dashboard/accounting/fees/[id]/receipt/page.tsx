@@ -11,7 +11,13 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
   const user = await getAuthUser(supabase);
   const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
 
-  const fee = await getFeeWithReceiptNo(resolvedParams.id);
+  let decodedId = resolvedParams.id;
+  try {
+    decodedId = decodeURIComponent(resolvedParams.id);
+  } catch {
+    decodedId = resolvedParams.id;
+  }
+  const fee = await getFeeWithReceiptNo(decodedId);
 
   if (!fee) {
     return notFound();

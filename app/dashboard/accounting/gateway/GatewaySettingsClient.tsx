@@ -67,6 +67,9 @@ export default function GatewaySettingsClient({
   const [transactions, setTransactions] = useState<OnlinePaymentTransaction[]>(recentTransactions);
   const [isTestingGateway, setIsTestingGateway] = useState(false);
   const [processingTxnId, setProcessingTxnId] = useState<string | null>(null);
+  const [verifyModalTxn, setVerifyModalTxn] = useState<OnlinePaymentTransaction | null>(null);
+  const [verifyRefInput, setVerifyRefInput] = useState("");
+  const [txnErrors, setTxnErrors] = useState<Record<string, string>>({});
 
   // Test Modal
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
@@ -97,22 +100,24 @@ export default function GatewaySettingsClient({
     }
   };
 
-  const handleApproveTransaction = async (txn: OnlinePaymentTransaction) => {
+  const handleOpenVerifyModal = (txn: OnlinePaymentTransaction) => {
+    setVerifyModalTxn(txn);
+    setVerifyRefInput(txn.gateway_ref || "");
+  };
+
+  const handleConfirmVerifyTransaction = async () => {
+    const txn = verifyModalTxn;
+    if (!txn) return;
     const txnId = txn.transaction_id;
     const ssl = txn.provider === "SSLCOMMERZ";
-    const validationId = ssl
-      ? prompt(
-          "SSLCommerz মার্চেন্ট পোর্টাল থেকে এই পেমেন্টের val_id দিন। সার্ভার অঙ্ক ও রেফারেন্স মিলিয়ে নেবে।",
-        )?.trim()
-      : undefined;
-    if (ssl && !validationId) return;
-    if (
-      !ssl &&
-      !confirm("আপনি কি নিশ্চিত যে এই ট্রানজেকশনটি ভেরিফাই করে মূল মানি রসিদ ইস্যু করবেন এবং বকেয়া সমন্বয় করবেন?")
-    ) {
-      return;
-    }
+    const validationId = ssl ? verifyRefInput.trim() || undefined : undefined;
+    setVerifyModalTxn(null);
     setProcessingTxnId(txnId);
+    setTxnErrors((prev) => {
+      const next = { ...prev };
+      delete next[txnId];
+      return next;
+    });
     try {
       const res = await verifyOnlineTransactionAsAdmin(txnId, validationId);
       if (res.success) {
@@ -126,16 +131,14 @@ export default function GatewaySettingsClient({
           ),
         );
       } else {
-        setAlert({
-          type: "error",
-          text: res.error || "ভেরিফিকেশন সম্পন্ন হতে সমস্যা হয়েছে।",
-        });
+        const reason = res.error || "ভেরিফিকেশন সম্পন্ন হতে সমস্যা হয়েছে।";
+        setTxnErrors((prev) => ({ ...prev, [txnId]: reason }));
+        setAlert({ type: "error", text: reason });
       }
     } catch (err: any) {
-      setAlert({
-        type: "error",
-        text: err.message || "ভেরিফিকেশনে ত্রুটি ঘটেছে।",
-      });
+      const reason = err?.message || "ভেরিফিকেশনে ত্রুটি ঘটেছে।";
+      setTxnErrors((prev) => ({ ...prev, [txnId]: reason }));
+      setAlert({ type: "error", text: reason });
     } finally {
       setProcessingTxnId(null);
     }
@@ -1220,6 +1223,33 @@ export default function GatewaySettingsClient({
             </div>
           </div>
 
+          {alert && (
+            <div
+              role="alert"
+              className={`mx-4 mt-4 p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs font-semibold ${
+                alert.type === "success"
+                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                  : "bg-rose-50 border-rose-200 text-rose-800"
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {alert.type === "success" ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                )}
+                <span>{alert.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAlert(null)}
+                className="text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -1279,23 +1309,33 @@ export default function GatewaySettingsClient({
                       </td>
                       <td className="px-4 py-3 text-right">
                         {t.status === "PENDING" ? (
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleApproveTransaction(t)}
-                              disabled={processingTxnId === t.transaction_id}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold shadow-xs transition disabled:opacity-50"
-                            >
-                              {processingTxnId === t.transaction_id ? "..." : t.provider === "SSLCOMMERZ" ? "গেটওয়েতে যাচাই" : "অনুমোদন"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRejectTransaction(t.transaction_id)}
-                              disabled={processingTxnId === t.transaction_id}
-                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition disabled:opacity-50"
-                            >
-                              বাতিল
-                            </button>
+                          <div className="flex flex-col items-end gap-1">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenVerifyModal(t)}
+                                disabled={processingTxnId === t.transaction_id}
+                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold shadow-xs transition disabled:opacity-50 cursor-pointer"
+                              >
+                                {processingTxnId === t.transaction_id ? "..." : t.provider === "SSLCOMMERZ" ? "গেটওয়েতে যাচাই" : "অনুমোদন"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRejectTransaction(t.transaction_id)}
+                                disabled={processingTxnId === t.transaction_id}
+                                className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
+                              >
+                                বাতিল
+                              </button>
+                            </div>
+                            {txnErrors[t.transaction_id] && (
+                              <p
+                                role="alert"
+                                className="text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-2 py-1 text-left max-w-xs"
+                              >
+                                {txnErrors[t.transaction_id]}
+                              </p>
+                            )}
                           </div>
                         ) : (
                           <span className="text-slate-400 text-[11px] font-medium">
@@ -1349,6 +1389,77 @@ export default function GatewaySettingsClient({
           });
         }}
       />
+      {/* Verify Pending Transaction Modal */}
+      {verifyModalTxn && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="গেটওয়ে যাচাই"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-base font-bold text-slate-900">
+                  {verifyModalTxn.provider === "SSLCOMMERZ"
+                    ? "SSLCommerz গেটওয়েতে যাচাই"
+                    : "পেমেন্ট অনুমোদন নিশ্চিত করুন"}
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                  {verifyModalTxn.transaction_id} • ৳ {formatBanglaCurrency(verifyModalTxn.amount)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVerifyModalTxn(null)}
+                className="text-slate-400 hover:text-slate-600 text-sm font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {verifyModalTxn.provider === "SSLCOMMERZ" ? (
+              <div className="space-y-2">
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  সার্ভার সরাসরি SSLCommerz থেকে এই ট্রানজেকশনের অঙ্ক ও স্ট্যাটাস যাচাই করে রসিদ ইস্যু করবে।
+                  আপনার কাছে <span className="font-mono font-semibold">val_id</span> বা ইনভয়েস নম্বর থাকলে নিচে দিন, অথবা খালি রেখেই যাচাই করুন।
+                </p>
+                <label className="block text-xs font-bold text-slate-700">
+                  SSLCommerz val_id / ইনভয়েস নম্বর (ঐচ্ছিক)
+                </label>
+                <input
+                  type="text"
+                  value={verifyRefInput}
+                  onChange={(e) => setVerifyRefInput(e.target.value)}
+                  placeholder="যেমন: 26120571837oqke79YONcp6VKv (ঐচ্ছিক)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            ) : (
+              <p className="text-xs text-slate-600 leading-relaxed">
+                আপনি কি নিশ্চিত যে এই ট্রানজেকশনটি ভেরিফাই করে মূল মানি রসিদ ইস্যু করবেন এবং বকেয়া সমন্বয় করবেন?
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setVerifyModalTxn(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmVerifyTransaction}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+              >
+                {verifyModalTxn.provider === "SSLCOMMERZ" ? "গেটওয়েতে যাচাই করুন" : "নিশ্চিত অনুমোদন"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

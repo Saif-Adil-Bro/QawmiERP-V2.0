@@ -40,21 +40,50 @@ export function feeReturnNotice(
   tenant: string,
   child: string,
   payments: { id: string; student_id: string; status: string; receipt_no: string }[],
+  onlineTransactions?: {
+    transaction_id: string;
+    madrasa_id?: string;
+    student_id: string;
+    status: string;
+    receipt_no?: string;
+  }[],
 ) {
   if (!params.error && params.success !== "true") return null;
-  const receipt =
+  const onlineId = params.txn ? `online:${tenant}:${params.txn}` : "";
+  const ledgerRow =
     !params.error &&
     params.txn &&
     params.receipt &&
     payments.find(
       (p) =>
-        p.id === `online:${tenant}:${params.txn}` &&
+        p.id === onlineId &&
         p.student_id === child &&
-        p.status === "COMPLETED" &&
         p.receipt_no === params.receipt,
     );
-  return receipt
-    ? { confirmed: true, message: `ফি জমা হয়েছে। রসিদ নম্বর: ${receipt.receipt_no}` }
+  const confirmedFromLedger =
+    ledgerRow && ledgerRow.status === "COMPLETED" ? ledgerRow : null;
+  const blockedByLedgerStatus = Boolean(
+    ledgerRow && ledgerRow.status !== "COMPLETED",
+  );
+  const confirmedFromOnlineTxn =
+    !confirmedFromLedger &&
+    !blockedByLedgerStatus &&
+    !params.error &&
+    params.txn &&
+    params.receipt
+      ? onlineTransactions?.find(
+          (t) =>
+            t.transaction_id === params.txn &&
+            (!t.madrasa_id || t.madrasa_id === tenant) &&
+            t.student_id === child &&
+            t.status === "SUCCESS" &&
+            t.receipt_no === params.receipt,
+        ) ?? null
+      : null;
+  const receiptNo =
+    confirmedFromLedger?.receipt_no || confirmedFromOnlineTxn?.receipt_no;
+  return receiptNo
+    ? { confirmed: true, message: `ফি জমা হয়েছে। রসিদ নম্বর: ${receiptNo}` }
     : {
         confirmed: false,
         message:

@@ -162,12 +162,15 @@ export async function getFeeMetadata(
       ),
     );
 
-    // If relational data exists, prefer it as the single source of truth
-    if (
+    const isOnlinePayment = (p: { id?: string }) =>
+      String(p?.id || "").startsWith("online:");
+    const hasRelationalLedger =
       studentFees.length > 0 ||
-      payments.length > 0 ||
-      feeStructures.length > 0
-    ) {
+      feeStructures.length > 0 ||
+      payments.some((p) => !isOnlinePayment(p));
+
+    // If genuine relational ledger data exists, prefer it as the single source of truth
+    if (hasRelationalLedger) {
       return {
         fee_types: feeTypes,
         fee_structures: feeStructures,
@@ -180,7 +183,14 @@ export async function getFeeMetadata(
       };
     }
 
-    // Fallback if relational has no rows yet
+    // Metadata / hybrid mode: bills live in metadata while online payments post to relational fee_payments.
+    // Merge relational online payments with metadata payments (deduplicated by id; relational wins).
+    const mergedHybridPayments = Array.from(
+      new Map(
+        [...(meta.payments || []), ...payments].map((p: any) => [p.id, p]),
+      ).values(),
+    );
+
     return {
       fee_types:
         meta.fee_types && meta.fee_types.length > 0 ? meta.fee_types : feeTypes,
@@ -189,13 +199,13 @@ export async function getFeeMetadata(
           ? meta.fee_structures
           : feeStructures,
       student_fees: meta.student_fees || [],
-      payments: meta.payments || [],
+      payments: mergedHybridPayments,
       discounts,
       audit_logs:
         meta.audit_logs && meta.audit_logs.length > 0
           ? meta.audit_logs
           : auditLogs,
-      receipt_counter: meta.receipt_counter || receiptCounter,
+      receipt_counter: Math.max(Number(meta.receipt_counter || 0), receiptCounter),
       student_profiles: meta.student_profiles || {},
     };
   } catch (err) {

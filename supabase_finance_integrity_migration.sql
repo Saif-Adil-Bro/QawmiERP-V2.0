@@ -1281,13 +1281,18 @@ REVOKE ALL ON FUNCTION public.confirm_portal_donation_return(uuid,jsonb,text) FR
 GRANT EXECUTE ON FUNCTION public.confirm_portal_donation_return(uuid,jsonb,text) TO service_role;
 
 -- Verify institution, fund and period before opening a new PSP checkout, as well as at posting.
-CREATE OR REPLACE FUNCTION public.finance_check_checkout() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
-DECLARE a jsonb; f jsonb;
+CREATE OR REPLACE FUNCTION public.finance_check_checkout() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE a jsonb; f jsonb; meta jsonb;
 BEGIN
   IF EXISTS(SELECT FROM public.finance_closed_periods(NEW.madrasa_id) WHERE (now() AT TIME ZONE 'Asia/Dhaka')::date BETWEEN start_date AND end_date) THEN RAISE EXCEPTION 'হিসাবকাল লক করা আছে।'; END IF;
+  SELECT public.finance_metadata(m) INTO meta FROM public.madrasas m WHERE m.id=NEW.madrasa_id;
   FOR a IN SELECT value FROM jsonb_array_elements(NEW.allocations) LOOP
     f:=public.finance_posting_fund(NEW.madrasa_id,a->>'fund_id','deposit','','');
-    IF a->>'fund_name' IS DISTINCT FROM f->>'name' OR NOT EXISTS(SELECT FROM public.student_fees WHERE madrasa_id=NEW.madrasa_id AND student_id=NEW.student_id AND id=a->>'student_fee_id' AND fund_id=f->>'id' AND fund_name=f->>'name') THEN RAISE EXCEPTION 'Checkout bill fund changed; refresh'; END IF;
+    IF a->>'fund_name' IS DISTINCT FROM f->>'name' OR NOT (
+      EXISTS(SELECT FROM public.student_fees WHERE madrasa_id=NEW.madrasa_id AND student_id=NEW.student_id AND id=a->>'student_fee_id' AND fund_id=f->>'id' AND fund_name=f->>'name')
+      OR EXISTS(SELECT FROM jsonb_array_elements(coalesce(meta->'student_fees','[]'::jsonb)) b WHERE b->>'id'=a->>'student_fee_id' AND b->>'student_id'=NEW.student_id::text AND b->>'fund_id'=f->>'id' AND b->>'fund_name'=f->>'name')
+    ) THEN RAISE EXCEPTION 'Checkout bill fund changed; refresh'; END IF;
   END LOOP;
   RETURN NEW;
 END $$;
@@ -1307,7 +1312,8 @@ BEGIN
   IF fp.id LIKE 'online:%' THEN
     SELECT public.finance_metadata(m) INTO meta FROM public.madrasas m WHERE m.id=fp.madrasa_id;
     IF NOT EXISTS(SELECT FROM jsonb_array_elements(meta->'online_transactions') t,jsonb_array_elements(t->'allocations') a
-      WHERE fp.id=('online:'||fp.madrasa_id::text||':'||(t->>'transaction_id')) AND a->>'student_fee_id'=NEW.student_fee_id AND a->>'fund_id'=NEW.fund_id AND a->>'fund_name'=NEW.fund_name) OR
+      WHERE fp.id=('online:'||fp.madrasa_id::text||':'||(t->>'transaction_id')) AND a->>'fund_id'=NEW.fund_id AND a->>'fund_name'=NEW.fund_name AND
+      (a->>'student_fee_id'=NEW.student_fee_id OR (NEW.student_fee_id IS NULL AND EXISTS(SELECT FROM jsonb_array_elements(coalesce(meta->'student_fees','[]'::jsonb)) b WHERE b->>'id'=a->>'student_fee_id' AND b->>'student_id'=fp.student_id::text)))) OR
       EXISTS(SELECT FROM public.finance_closed_periods(fp.madrasa_id) WHERE fp.payment_date BETWEEN start_date AND end_date) THEN RAISE EXCEPTION 'Checkout fund/period changed; reconciliation required'; END IF;
   END IF;
   RETURN NEW;
