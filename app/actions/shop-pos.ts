@@ -12,7 +12,7 @@ import { logAuditEvent } from "@/lib/audit-log";
 import {
   applySaleStockDecrement,
   applySaleStockRestock,
-  makeShopReceiptNo,
+  nextShopReceiptNo,
   normalizeShopProducts,
   normalizeShopSales,
   roundShopMoney,
@@ -22,6 +22,10 @@ import {
   type ShopSale,
   type ShopSaleLine,
 } from "@/lib/shop-pos";
+import {
+  allocateLockedTenantSerial,
+  withTenantSerialLock,
+} from "@/lib/document-serials";
 
 export interface ShopPosWorkspaceData {
   products: ShopProduct[];
@@ -417,99 +421,125 @@ export async function recordShopSale(input: {
   if (!guard.allowed) return guard.fallback as { error: string };
   if (!guard.madrasaId) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
+  const madrasaId = guard.madrasaId;
   const actorId = guard.userId ? String(guard.userId) : "";
   const paymentMethod = String(input?.paymentMethod || "Cash").trim() || "Cash";
 
   try {
-    const meta = await getMadrasaMetadata(guard.madrasaId);
-    ensureInventoryBucket(meta);
-    const products = normalizeShopProducts(meta.inventory.shop_products);
-    const existingSales = normalizeShopSales(meta.inventory.shop_sales);
+    return await withTenantSerialLock(`${madrasaId}:POS`, async () => {
+      const meta = await getMadrasaMetadata(madrasaId);
+      ensureInventoryBucket(meta);
+      const products = normalizeShopProducts(meta.inventory.shop_products);
+      const existingSales = normalizeShopSales(meta.inventory.shop_sales);
 
-    // 1. Validate EVERY line before any money posting or stock change
-    const validated = validateAndBuildSaleLines(products, input?.lines || []);
-    if (!validated.ok) {
-      return { error: validated.error };
-    }
+      // 1. Validate EVERY line before any money posting or stock change
+      const validated = validateAndBuildSaleLines(products, input?.lines || []);
+      if (!validated.ok) {
+        return { error: validated.error };
+      }
 
-    const saleId =
-      String(input?.saleId || "").trim() || crypto.randomUUID();
-    const receiptNo = makeShopReceiptNo(saleId);
+      const saleId =
+        String(input?.saleId || "").trim() || crypto.randomUUID();
 
-    // Prevent duplicate recording if the same saleId was already persisted
-    const existing = existingSales.find((s) => s.id === saleId);
-    if (existing) {
-      return { success: true, sale: existing };
-    }
+      // Prevent duplicate recording if the same saleId was already persisted
+      const existing = existingSales.find((s) => s.id === saleId);
+      if (existing) {
+        return { success: true, sale: existing };
+      }
 
-    const today = toDhakaDateString();
+      const adminClient = await createAdminClient();
+      const storedCounter = Math.max(
+        Number(meta.inventory.shop_sale_counter || 0),
+        Number(meta.document_counters?.POS || 0),
+      );
+      const localSerial = nextShopReceiptNo(existingSales, storedCounter);
+      const allocated = await allocateLockedTenantSerial({
+        adminClient,
+        madrasaId,
+        series: "POS",
+        prefix: "POS-",
+        localFloor: localSerial.floor,
+        minDigits: 5,
+      });
+      const receiptNo = allocated.number;
 
-    // 2 & 3. Post to General fund FIRST, then Double-Entry GL SECOND
-    const posted = await collectShopSaleInternal({
-      madrasaId: guard.madrasaId,
-      saleId,
-      receiptNo,
-      date: today,
-      total: validated.total,
-      lines: validated.lines,
-      paymentMethod,
-      actorId: actorId || null,
-    });
+      const today = toDhakaDateString();
 
-    if (!posted.ok) {
-      // Do NOT change stock or append sale when fund/GL posting fails
-      return { error: posted.error };
-    }
+      // 2 & 3. Post to General fund FIRST, then Double-Entry GL SECOND
+      const posted = await collectShopSaleInternal({
+        madrasaId,
+        saleId,
+        receiptNo,
+        date: today,
+        total: validated.total,
+        lines: validated.lines,
+        paymentMethod,
+        actorId: actorId || null,
+      });
 
-    // 4. Only after BOTH postings succeed: decrement stock + append sale in ONE metadata save
-    const nowIso = new Date().toISOString();
-    const updatedProducts = applySaleStockDecrement(
-      products,
-      validated.lines,
-      nowIso
-    );
+      if (!posted.ok) {
+        // Do NOT change stock or append sale when fund/GL posting fails
+        return { error: posted.error };
+      }
 
-    const saleRecord: ShopSale = {
-      id: saleId,
-      receipt_no: receiptNo,
-      lines: validated.lines,
-      total: validated.total,
-      date: today,
-      recorded_by: actorId,
-      recorded_by_name: guard.actorName || guard.actorEmail || undefined,
-      payment_method: paymentMethod,
-      fund_receipt_id: posted.fundReceiptId,
-      gl_entry_id: posted.glEntryId,
-    };
+      // 4. Only after BOTH postings succeed: decrement stock + append sale in ONE metadata save
+      const nowIso = new Date().toISOString();
+      const updatedProducts = applySaleStockDecrement(
+        products,
+        validated.lines,
+        nowIso
+      );
 
-    meta.inventory.shop_products = updatedProducts;
-    meta.inventory.shop_sales = [saleRecord, ...existingSales];
-    await saveMadrasaMetadata(guard.madrasaId, meta);
-
-    // 5. Audit log
-    await logAuditEvent({
-      madrasaId: guard.madrasaId,
-      actorId: actorId || null,
-      actorEmail: guard.actorEmail || null,
-      module: "inventory",
-      action: "SHOP_SALE_RECORDED",
-      entityType: "shop_sale",
-      entityId: saleRecord.id,
-      entityLabel: saleRecord.receipt_no,
-      summary: `দোকান বিক্রয় সম্পন্ন: রসিদ ${saleRecord.receipt_no}, মোট ৳${saleRecord.total} (${saleRecord.lines.length}টি আইটেম)`,
-      newValue: {
-        receipt_no: saleRecord.receipt_no,
-        total: saleRecord.total,
-        date: saleRecord.date,
+      const saleRecord: ShopSale = {
+        id: saleId,
+        receipt_no: receiptNo,
+        lines: validated.lines,
+        total: validated.total,
+        date: today,
+        recorded_by: actorId,
+        recorded_by_name: guard.actorName || guard.actorEmail || undefined,
         payment_method: paymentMethod,
-        fund_receipt_id: saleRecord.fund_receipt_id,
-        gl_entry_id: saleRecord.gl_entry_id,
-        lines: saleRecord.lines,
-      },
-    });
+        fund_receipt_id: posted.fundReceiptId,
+        gl_entry_id: posted.glEntryId,
+      };
 
-    revalidateShopPaths();
-    return { success: true, sale: saleRecord };
+      meta.inventory.shop_products = updatedProducts;
+      meta.inventory.shop_sales = [saleRecord, ...existingSales];
+      meta.inventory.shop_sale_counter = Math.max(
+        Number(meta.inventory.shop_sale_counter || 0),
+        allocated.nextCounter,
+      );
+      meta.document_counters = {
+        ...(meta.document_counters || {}),
+        POS: Math.max(Number(meta.document_counters?.POS || 0), allocated.nextCounter),
+      };
+      await saveMadrasaMetadata(madrasaId, meta);
+
+      // 5. Audit log
+      await logAuditEvent({
+        madrasaId,
+        actorId: actorId || null,
+        actorEmail: guard.actorEmail || null,
+        module: "inventory",
+        action: "SHOP_SALE_RECORDED",
+        entityType: "shop_sale",
+        entityId: saleRecord.id,
+        entityLabel: saleRecord.receipt_no,
+        summary: `দোকান বিক্রয় সম্পন্ন: রসিদ ${saleRecord.receipt_no}, মোট ৳${saleRecord.total} (${saleRecord.lines.length}টি আইটেম)`,
+        newValue: {
+          receipt_no: saleRecord.receipt_no,
+          total: saleRecord.total,
+          date: saleRecord.date,
+          payment_method: paymentMethod,
+          fund_receipt_id: saleRecord.fund_receipt_id,
+          gl_entry_id: saleRecord.gl_entry_id,
+          lines: saleRecord.lines,
+        },
+      });
+
+      revalidateShopPaths();
+      return { success: true, sale: saleRecord };
+    });
   } catch (error: any) {
     return { error: error?.message || "বিক্রয় সংরক্ষণ ব্যর্থ হয়েছে।" };
   }

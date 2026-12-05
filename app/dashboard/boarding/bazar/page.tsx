@@ -502,7 +502,7 @@ export default function BazarExpensesPage() {
                     required
                     value={formVoucherNo}
                     onChange={(e) => setFormVoucherNo(e.target.value)}
-                    placeholder="যেমন: BV-2608001"
+                    placeholder="যেমন: BV-26080001"
                     className="w-full font-mono font-bold text-slate-900 border border-slate-300 rounded-xl px-3.5 py-2.5 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
                   />
                 </div>

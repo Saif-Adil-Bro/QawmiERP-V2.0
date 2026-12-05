@@ -856,16 +856,33 @@ export default function MahfilDetailClient({ mahfil: initialMahfil }: { mahfil: 
     if (txn) {
       setEditingTxn({ ...txn });
     } else {
+      const today = toDhakaDateString();
+      const year = today.slice(0, 4);
+      const pattern = new RegExp(`^MHF(?:-(?:SURP|DEF|SURPLUS|DEFICIT))?-${year}-(\\d+)$`, "i");
+      const existingNos = [
+        ...(mahfil.transactions || []).flatMap((t) => [t.receipt_no, t.voucher_no]),
+        ...(mahfil.settlements || []).map((s) => s.accounting_voucher_no),
+        mahfil.settlement?.accounting_voucher_no,
+      ];
+      let maxSeq = 0;
+      for (const raw of existingNos) {
+        const m = String(raw || "").trim().match(pattern);
+        if (m) {
+          const n = Number.parseInt(m[1], 10);
+          if (Number.isSafeInteger(n) && n > maxSeq) maxSeq = n;
+        }
+      }
+      const nextSerial = `MHF-${year}-${String(maxSeq + 1).padStart(4, "0")}`;
       setEditingTxn({
         type,
         category: type === "INCOME" ? "মঞ্চের প্রকাশ্য দান" : "বক্তা হাদিয়া",
         amount: 5000,
         description: "",
-        date: toDhakaDateString(),
-        receipt_no: `MHF-${Date.now().toString().slice(-4)}`,
+        date: today,
+        receipt_no: type === "INCOME" ? nextSerial : "",
         paid_to_or_received_from: "",
         payment_method: "Cash",
-        voucher_no: "",
+        voucher_no: type === "EXPENSE" ? nextSerial : "",
       });
     }
     setTxnModalOpen(true);

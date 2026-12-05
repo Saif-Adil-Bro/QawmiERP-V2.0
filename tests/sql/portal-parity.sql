@@ -113,6 +113,8 @@ DO $$ DECLARE tenant uuid:='a0000000-0000-4000-8000-000000000001'; pupil uuid:='
  UPDATE public.student_fees SET due_amount=80 WHERE id='bill';
  receipt:=public.settle_portal_fee_intent(tenant,intent,'verified','bank');
  second:=public.settle_portal_fee_intent(tenant,intent,'verified','bank');
+ IF receipt->>'receipt_no' IS DISTINCT FROM ('MR-'||extract(year FROM (now() AT TIME ZONE 'Asia/Dhaka')::date)::text||'-00001') THEN RAISE EXCEPTION 'fresh MR receipt did not start at 00001'; END IF;
+ IF public.allocate_tenant_document_serial(tenant,'LN',0) <> 1 OR public.allocate_tenant_document_serial(tenant,'LN',0) <> 2 OR public.allocate_tenant_document_serial(tenant,'LN',10) <> 11 THEN RAISE EXCEPTION 'document serial allocation mismatch'; END IF;
  IF second->>'already_paid' <> 'true' OR receipt->>'receipt_no' IS DISTINCT FROM second->>'receipt_no' OR NOT EXISTS(SELECT 1 FROM public.student_fees WHERE id='bill' AND due_amount=20 AND paid_amount=60) OR (SELECT count(*) FROM public.fee_payment_allocations WHERE student_fee_id='bill')<>1 OR (SELECT count(*) FROM public.fee_payments WHERE student_id=pupil AND session_id='term')<>1 OR (SELECT count(*) FROM public.fees WHERE student_id=pupil)<>1 THEN RAISE EXCEPTION 'receipt replay'; END IF;
 END $$;
 -- Metadata-mode online fee: initiation guards, balance conflict rollback, FK-safe allocation,

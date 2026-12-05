@@ -34,5 +34,5 @@ export async function nextVoucherNumber(
       max = Math.max(max, Number(n.slice(prefix.length)));
   }
   if (!Number.isSafeInteger(max + 1)) throw Error("ভাউচার সিরিজ যাচাই করুন।");
-  return `${prefix}${String(max + 1).padStart(3, "0")}`;
+  return `${prefix}${String(max + 1).padStart(4, "0")}`;
 }

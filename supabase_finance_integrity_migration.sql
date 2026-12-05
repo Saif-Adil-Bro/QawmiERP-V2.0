@@ -591,7 +591,7 @@ BEGIN
   -- including legacy mirrors, without rewriting or renumbering any older receipt.
   IF receipt IS NULL THEN
     series:='MR-'||to_char(d,'YYYY')||'-';
-    SELECT greatest(100,coalesce((meta->>'receipt_counter')::numeric,0),coalesce(max((substring(n FROM ('^'||series||'([0-9]+)')))::numeric),0))+1 INTO serial
+    SELECT greatest(coalesce((meta->>'receipt_counter')::numeric,0),coalesce(max((substring(n FROM ('^'||series||'([0-9]+)')))::numeric),0))+1 INTO serial
       FROM (SELECT receipt_no AS n FROM public.fee_payments WHERE madrasa_id=p_tenant
         UNION ALL SELECT r->>'receipt_no' FROM jsonb_array_elements(meta->'payments') r
         UNION ALL SELECT public.finance_fee_ref(notes) FROM public.fees WHERE madrasa_id=p_tenant) numbers;
@@ -650,6 +650,23 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.finance_collect_fee(uuid,uuid,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.finance_collect_fee(uuid,uuid,jsonb,jsonb) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.allocate_tenant_document_serial(p_tenant uuid,p_series text,p_min_floor bigint DEFAULT 0)
+RETURNS bigint LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE meta jsonb:=public.portal_locked_metadata(p_tenant);
+  counters jsonb:=CASE WHEN jsonb_typeof(meta->'document_counters')='object' THEN meta->'document_counters' ELSE '{}'::jsonb END;
+  stored bigint:=CASE WHEN coalesce(counters->>p_series,'') ~ '^[0-9]+$' THEN (counters->>p_series)::bigint ELSE 0 END;
+  next_val bigint:=greatest(0,coalesce(p_min_floor,0),stored)+1;
+BEGIN
+  IF coalesce(btrim(p_series),'')='' OR length(p_series)>40 OR p_series ~ '[^A-Za-z0-9_-]' THEN
+    RAISE EXCEPTION 'Invalid document series key';
+  END IF;
+  counters:=jsonb_set(counters,ARRAY[p_series],to_jsonb(next_val),true);
+  UPDATE public.madrasas SET registration_no=jsonb_set(meta,'{document_counters}',counters,true)::text WHERE id=p_tenant;
+  RETURN next_val;
+END $$;
+REVOKE ALL ON FUNCTION public.allocate_tenant_document_serial(uuid,text,bigint) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.allocate_tenant_document_serial(uuid,text,bigint) TO service_role;
 
 -- These tables have no madrasa_id. Page by their own primary key but authorize
 -- through the owning parent. Browser roles cannot read an unscoped child table.

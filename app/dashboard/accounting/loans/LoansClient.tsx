@@ -529,6 +529,11 @@ export default function LoansClient({
                         <h3 className="text-base font-bold text-slate-900">
                           {loan.party_name}
                         </h3>
+                        {loan.receipt_no && (
+                          <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                            {loan.receipt_no}
+                          </span>
+                        )}
                         <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
                           {loan.party_type === "staff" ? "স্টাফ" : "অন্যান্য"}
                         </span>

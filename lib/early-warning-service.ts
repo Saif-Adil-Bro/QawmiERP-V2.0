@@ -5,7 +5,10 @@ import {
   saveStructuredMadrasaSetting,
 } from "@/lib/structured-config";
 import { toDhakaDateString, toDhakaDateStringFrom } from "@/lib/date-utils";
-import { computeStudentRiskScore } from "@/lib/early-warning-engine";
+import {
+  classifyRiskLevel,
+  computeStudentRiskScore,
+} from "@/lib/early-warning-engine";
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
 import { getFeeMetadata } from "@/lib/fee-store";
 import type {
@@ -62,6 +65,171 @@ function computeDistribution(records: StudentRiskScoreRecord[]): RiskDistributio
     else dist.LOW++;
   }
   return dist;
+}
+
+const FEE_FACTOR_RE =
+  /বকে(?:য়া|য়া)|ফি\s*বকে|ফি\s*ইনভ|কিস্তির\s*ফি|বকে(?:য়া|য়া)\s*পরিমাণ/;
+const FEE_REC_RE =
+  /বকে(?:য়া|য়া)\s*ফি|ফি\s*পরিশোধ|ফি\s*রিমাইন্ডার|লিল্লাহ\/বৃত্তি\s*মওকুফ/;
+const NORMAL_FACTOR = "স্বাভাবিক একাডেমিক ও হাজিরা অগ্রগতি";
+const NORMAL_REC = "নিয়মিত পর্যবেক্ষণ অব্যাহত রাখুন।";
+
+export interface LiveStudentFeeStats {
+  overdueCount: number;
+  overdueAmount: number;
+  totalPayable: number;
+  maxOverdueDays: number;
+  allPaid: boolean;
+}
+
+export function buildCanonicalStudentFeeStats(
+  studentFees: any[] | undefined | null,
+  todayStr: string
+): Map<string, LiveStudentFeeStats> {
+  const feeStatsByStudent = new Map<string, LiveStudentFeeStats>();
+  const seenFeeRowIds = new Set<string>();
+  for (const f of Array.isArray(studentFees) ? studentFees : []) {
+    if (!f?.student_id) continue;
+    const rid = String(f.id || "");
+    if (rid && seenFeeRowIds.has(rid)) continue;
+    if (rid) seenFeeRowIds.add(rid);
+
+    const sid = String(f.student_id);
+    const cur = feeStatsByStudent.get(sid) || {
+      overdueCount: 0,
+      overdueAmount: 0,
+      totalPayable: 0,
+      maxOverdueDays: 0,
+      allPaid: true,
+    };
+    const payable = Number(f.payable_amount ?? f.amount ?? 0);
+    const paid = Number(f.paid_amount ?? 0);
+    const due = Math.max(0, Number(f.due_amount ?? Math.max(0, payable - paid)));
+    const status = String(f.status || "").toUpperCase();
+    cur.totalPayable += payable;
+
+    if (status !== "PAID" && status !== "WAIVED" && due > 0) {
+      cur.allPaid = false;
+      const dueDateStr = f.due_date
+        ? String(f.due_date).slice(0, 10)
+        : f.created_at
+          ? String(f.created_at).slice(0, 10)
+          : "";
+      const daysOverdue =
+        dueDateStr && dueDateStr < todayStr ? diffDays(todayStr, dueDateStr) : 0;
+      if (
+        daysOverdue > 0 ||
+        status === "OVERDUE" ||
+        status === "UNPAID" ||
+        status === "PARTIAL" ||
+        due > 0
+      ) {
+        cur.overdueCount += 1;
+        cur.overdueAmount += due;
+        if (daysOverdue > cur.maxOverdueDays) cur.maxOverdueDays = daysOverdue;
+      }
+    }
+    feeStatsByStudent.set(sid, cur);
+  }
+  return feeStatsByStudent;
+}
+
+/**
+ * Reconciles persisted or baseline student risk records against the canonical live fee
+ * ledger (`getFeeMetadata`), so bills paid in metadata or via relational online payments
+ * immediately clear stale persisted overdue-fee alerts and scores.
+ */
+export function reconcileRiskRecordsWithLiveFees(
+  records: StudentRiskScoreRecord[],
+  feeBook: { student_fees?: any[]; discounts?: any[] } | null | undefined,
+  todayStr: string = toDhakaDateString()
+): StudentRiskScoreRecord[] {
+  if (!records.length) return records;
+  const feeStatsByStudent = buildCanonicalStudentFeeStats(
+    feeBook?.student_fees,
+    todayStr
+  );
+  const waivedStudents = new Set<string>();
+  for (const w of Array.isArray(feeBook?.discounts) ? feeBook.discounts : []) {
+    const status = String(w?.status || "").toUpperCase();
+    const dtype = String(w?.discount_type || "").toUpperCase();
+    if (status === "APPROVED" && dtype === "FULL_WAIVER" && w?.student_id) {
+      waivedStudents.add(String(w.student_id));
+    }
+  }
+
+  return records.map((rec) => {
+    const sid = String(rec.student_id);
+    const liveStats = feeStatsByStudent.get(sid);
+    const isWaived = waivedStudents.has(sid);
+
+    const liveFee = computeStudentRiskScore({
+      studentId: sid,
+      overdueInvoiceCount: liveStats?.overdueCount || 0,
+      overdueAmount: liveStats?.overdueAmount || 0,
+      totalPayableAmount: liveStats?.totalPayable || 0,
+      overdueDays: liveStats?.maxOverdueDays || 0,
+      feeStatus:
+        liveStats && liveStats.overdueAmount === 0 && liveStats.overdueCount === 0
+          ? "PAID"
+          : undefined,
+      isWaived,
+    });
+
+    const nonFeeFactors = (Array.isArray(rec.factors) ? rec.factors : []).filter(
+      (f) =>
+        !FEE_FACTOR_RE.test(f) &&
+        f !== NORMAL_FACTOR &&
+        (liveFee.feeScore === 0 ||
+          (!f.includes("প্রাথমিক গ্রেস পিরিয়ড") &&
+            !f.includes("নতুন ভর্তি হওয়া শিক্ষার্থী")))
+    );
+    const mergedFactors = [...nonFeeFactors];
+    if (liveFee.feeScore > 0) {
+      for (const f of liveFee.factors) {
+        if (!mergedFactors.includes(f)) mergedFactors.push(f);
+      }
+    }
+    if (mergedFactors.length === 0) {
+      mergedFactors.push(NORMAL_FACTOR);
+    }
+
+    const nonFeeRecs = (
+      Array.isArray(rec.recommendations) ? rec.recommendations : []
+    ).filter(
+      (r) =>
+        !FEE_REC_RE.test(r) &&
+        r !== NORMAL_REC &&
+        r !== "নিয়মিত পর্যবেক্ষণ অব্যাহত রাখুন।" &&
+        (liveFee.feeScore === 0 ||
+          !r.includes("প্রাথমিক ক্লাস পর্যবেক্ষণ চালু রাখুন"))
+    );
+    const mergedRecs = [...nonFeeRecs];
+    if (liveFee.feeScore > 0) {
+      for (const r of liveFee.recommendations) {
+        if (!mergedRecs.includes(r)) mergedRecs.push(r);
+      }
+    }
+    if (mergedRecs.length === 0) {
+      mergedRecs.push(NORMAL_REC);
+    }
+
+    const attScore = Number(rec.attendance_score || 0);
+    const acadScore = Number(rec.academic_score || 0);
+    const nextComposite = Math.min(
+      100,
+      Math.max(0, Math.round((attScore + acadScore + liveFee.feeScore) * 100) / 100)
+    );
+
+    return {
+      ...rec,
+      fee_score: liveFee.feeScore,
+      composite_score: nextComposite,
+      risk_level: classifyRiskLevel(nextComposite),
+      factors: mergedFactors,
+      recommendations: mergedRecs,
+    };
+  });
 }
 
 async function readFallbackRiskScores(
@@ -300,67 +468,34 @@ export async function recalculateStudentRiskScores(
     }
   }
 
-  const feeStatsByStudent = new Map<
-    string,
-    { overdueCount: number; overdueAmount: number; totalPayable: number; maxOverdueDays: number; allPaid: boolean }
-  >();
-  const seenFeeRowIds = new Set<string>();
-  const allFeeRows: any[] = [];
-  for (const row of studentFeesRes.data || []) {
-    const rid = String(row.id || "");
-    if (rid) seenFeeRowIds.add(rid);
-    allFeeRows.push(row);
-  }
-  for (const row of Array.isArray((feeBook as any)?.student_fees) ? (feeBook as any).student_fees : []) {
-    const rid = String(row?.id || "");
-    if (rid && seenFeeRowIds.has(rid)) continue;
-    if (rid) seenFeeRowIds.add(rid);
-    allFeeRows.push(row);
-  }
+  const canonicalBills: any[] =
+    Array.isArray((feeBook as any)?.student_fees) &&
+    (feeBook as any).student_fees.length > 0
+      ? (feeBook as any).student_fees
+      : studentFeesRes.data || [];
+  const feeStatsByStudent = buildCanonicalStudentFeeStats(
+    canonicalBills,
+    todayStr
+  );
 
-  for (const f of allFeeRows) {
-    if (!f?.student_id) continue;
-    const sid = String(f.student_id);
-    const cur = feeStatsByStudent.get(sid) || {
-      overdueCount: 0,
-      overdueAmount: 0,
-      totalPayable: 0,
-      maxOverdueDays: 0,
-      allPaid: true,
-    };
-    const payable = Number(f.payable_amount ?? f.amount ?? 0);
-    const paid = Number(f.paid_amount ?? 0);
-    const due = Math.max(0, Number(f.due_amount ?? Math.max(0, payable - paid)));
-    const status = String(f.status || "").toUpperCase();
-    cur.totalPayable += payable;
-
-    if (status !== "PAID" && status !== "WAIVED" && due > 0) {
-      cur.allPaid = false;
-      const dueDateStr = f.due_date
-        ? String(f.due_date).slice(0, 10)
-        : f.created_at
-          ? String(f.created_at).slice(0, 10)
-          : "";
-      const daysOverdue = dueDateStr && dueDateStr < todayStr ? diffDays(todayStr, dueDateStr) : 0;
-      if (daysOverdue > 0 || status === "OVERDUE" || status === "UNPAID" || status === "PARTIAL" || due > 0) {
-        cur.overdueCount += 1;
-        cur.overdueAmount += due;
-        if (daysOverdue > cur.maxOverdueDays) cur.maxOverdueDays = daysOverdue;
-      }
-    }
-    feeStatsByStudent.set(sid, cur);
-  }
-
-  // Fallback for legacy SQL `fees` rows when student has no records in `student_fees`
+  // Fallback for legacy SQL `fees` rows ONLY when a student has no records in canonical `student_fees`
+  // and the legacy row explicitly carries an unpaid status (paid mirror rows in `public.fees` have no unpaid status).
+  const EXPLICIT_UNPAID_STATUSES = new Set([
+    "UNPAID",
+    "PARTIAL",
+    "OVERDUE",
+    "PENDING",
+  ]);
   for (const lf of legacyFeesRes.data || []) {
     if (!lf?.student_id) continue;
     const sid = String(lf.student_id);
     if (feeStatsByStudent.has(sid)) continue;
     const status = String(lf.status || "").toUpperCase();
+    if (!EXPLICIT_UNPAID_STATUSES.has(status)) continue;
     const amount = Number(lf.amount || 0);
     const paid = Number(lf.paid_amount || 0);
     const due = Math.max(0, amount - paid);
-    if (status !== "PAID" && status !== "WAIVED" && due > 0) {
+    if (due > 0) {
       const cur = feeStatsByStudent.get(sid) || {
         overdueCount: 0,
         overdueAmount: 0,
@@ -621,6 +756,9 @@ export async function getStudentRiskScores(
 ): Promise<StudentRiskScoreRecord[]> {
   if (!madrasaId) return [];
 
+  let list: StudentRiskScoreRecord[] = [];
+  let loadedFromDb = false;
+
   try {
     const admin = await createAdminClient();
     let query = admin
@@ -629,19 +767,14 @@ export async function getStudentRiskScores(
       .eq("madrasa_id", madrasaId)
       .order("composite_score", { ascending: false });
 
-    if (filters?.riskLevel && filters.riskLevel !== "ALL") {
-      query = query.eq("risk_level", filters.riskLevel.toUpperCase());
-    }
     if (filters?.classId && filters.classId !== "All" && filters.classId !== "all") {
       query = query.eq("class_id", filters.classId);
-    }
-    if (filters?.limit && filters.limit > 0) {
-      query = query.limit(filters.limit);
     }
 
     const { data, error } = await query;
     if (!error && Array.isArray(data) && data.length > 0) {
-      return data.map((row: any) => ({
+      loadedFromDb = true;
+      list = data.map((row: any) => ({
         ...row,
         composite_score: Number(row.composite_score || 0),
         attendance_score: Number(row.attendance_score || 0),
@@ -651,26 +784,35 @@ export async function getStudentRiskScores(
         recommendations: Array.isArray(row.recommendations) ? row.recommendations : [],
         intervention_status: (row.intervention_status || "PENDING") as InterventionStatus,
       }));
-    }
-
-    if (error && !isMissingTableError(error)) {
+    } else if (error && !isMissingTableError(error)) {
       console.error("getStudentRiskScores error:", error.message);
     }
   } catch {
     // fallback below
   }
 
-  let list = await readFallbackRiskScores(madrasaId);
-  list = list.filter((r) => r.madrasa_id === madrasaId);
+  if (!loadedFromDb) {
+    list = (await readFallbackRiskScores(madrasaId)).filter(
+      (r) => r.madrasa_id === madrasaId
+    );
+    if (list.length === 0 && (!filters?.riskLevel || filters.riskLevel === "ALL")) {
+      try {
+        const recalc = await recalculateStudentRiskScores(madrasaId, {
+          classId: filters?.classId,
+        });
+        list = Array.isArray(recalc.risk_scores) ? [...recalc.risk_scores] : [];
+      } catch (e) {
+        console.error("Auto recalculateStudentRiskScores failed:", e);
+      }
+    }
+  }
 
-  if (list.length === 0 && (!filters?.riskLevel || filters.riskLevel === "ALL")) {
+  if (list.length > 0) {
     try {
-      const recalc = await recalculateStudentRiskScores(madrasaId, {
-        classId: filters?.classId,
-      });
-      list = Array.isArray(recalc.risk_scores) ? [...recalc.risk_scores] : [];
-    } catch (e) {
-      console.error("Auto recalculateStudentRiskScores failed:", e);
+      const feeBook = await getFeeMetadata(madrasaId);
+      list = reconcileRiskRecordsWithLiveFees(list, feeBook, toDhakaDateString());
+    } catch {
+      // keep existing scores if canonical fee store cannot be loaded
     }
   }
 

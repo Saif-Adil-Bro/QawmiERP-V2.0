@@ -23,8 +23,10 @@ import { writeGuard } from "@/lib/action-authorization";
 import {
   getStudentRiskScores,
   recalculateStudentRiskScores,
+  reconcileRiskRecordsWithLiveFees,
   updateRiskIntervention,
 } from "@/lib/early-warning-service";
+import { toDhakaDateString } from "@/lib/date-utils";
 
 function applyPhoneMaskingToSummary(
   summary: EarlyWarningSummary,
@@ -294,84 +296,13 @@ export async function getEarlyWarningAlerts(
     ]);
     result.total_critical_students = criticalStudentIds.size;
 
-    // Attach persisted composite risk scores if available
-    const allPersistedScores = (await getStudentRiskScores(madrasaId, { classId })).filter((s) =>
-      studentMap.has(s.student_id)
-    );
-
-    // Also inspect unpaid/overdue fee invoices and SQL/metadata student_fees / fees for students in scope (PB-04 & N11)
-    const metaForFees = teacher?.scope.meta || (await getMadrasaMetadata(madrasaId));
-    const dueByStudent = new Map<string, number>();
-
-    const scopedIds = Array.from(studentMap.keys());
-    const [{ data: studentFeesRows }, { data: sqlFees }, feeBook] = await Promise.all([
-      adminClient
-        .from("student_fees")
-        .select("id, student_id, payable_amount, paid_amount, due_amount, status")
-        .eq("madrasa_id", madrasaId)
-        .in("student_id", scopedIds),
-      adminClient
-        .from("fees")
-        .select("student_id, amount, paid_amount, status")
-        .eq("madrasa_id", madrasaId)
-        .in("student_id", scopedIds),
-      getFeeMetadata(madrasaId).catch(() => ({ student_fees: [] as any[] })),
+    // Attach persisted composite risk scores if available (already reconciled with live fee-store)
+    const [allPersistedScores, feeBook] = await Promise.all([
+      getStudentRiskScores(madrasaId, { classId }).then((list) =>
+        list.filter((s) => studentMap.has(s.student_id))
+      ),
+      getFeeMetadata(madrasaId).catch(() => ({ student_fees: [] as any[], discounts: [] as any[] })),
     ]);
-
-    const seenFeeIds = new Set<string>();
-    for (const sf of studentFeesRows || []) {
-      if (!sf?.student_id) continue;
-      if (sf.id) seenFeeIds.add(String(sf.id));
-      const stStatus = String(sf.status || "").toUpperCase();
-      if (stStatus === "PAID" || stStatus === "WAIVED") continue;
-      const payable = Number(sf.payable_amount || 0);
-      const paid = Number(sf.paid_amount || 0);
-      const due = Math.max(0, Number(sf.due_amount ?? payable - paid));
-      if (due > 0) {
-        dueByStudent.set(sf.student_id, (dueByStudent.get(sf.student_id) || 0) + due);
-      }
-    }
-
-    // Merge canonical fee-store / metadata student_fees (deduplicated by fee id)
-    const metaStudentFees: any[] = Array.isArray((feeBook as any)?.student_fees)
-      ? (feeBook as any).student_fees
-      : Array.isArray((metaForFees as any)?.student_fees)
-        ? (metaForFees as any).student_fees
-        : [];
-    for (const sf of metaStudentFees) {
-      if (!sf?.student_id || !studentMap.has(sf.student_id)) continue;
-      if (sf.id && seenFeeIds.has(String(sf.id))) continue;
-      if (sf.id) seenFeeIds.add(String(sf.id));
-      const stStatus = String(sf.status || "").toUpperCase();
-      if (stStatus === "PAID" || stStatus === "WAIVED") continue;
-      const payable = Number(sf.payable_amount ?? sf.amount ?? 0);
-      const paid = Number(sf.paid_amount ?? 0);
-      const due = Math.max(0, Number(sf.due_amount ?? Math.max(0, payable - paid)));
-      if (due > 0) {
-        dueByStudent.set(sf.student_id, (dueByStudent.get(sf.student_id) || 0) + due);
-      }
-    }
-
-    const invoices: any[] = Array.isArray(metaForFees?.fee_invoices) ? metaForFees.fee_invoices : [];
-    for (const inv of invoices) {
-      if (!inv?.student_id || !studentMap.has(inv.student_id)) continue;
-      if (inv.status === "PAID" || inv.status === "WAIVED") continue;
-      const due = Math.max(
-        0,
-        Number(inv.due_amount ?? (Number(inv.net_payable ?? inv.total_amount ?? 0) - Number(inv.paid_amount ?? 0)))
-      );
-      if (due > 0 && !dueByStudent.has(inv.student_id)) {
-        dueByStudent.set(inv.student_id, (dueByStudent.get(inv.student_id) || 0) + due);
-      }
-    }
-
-    for (const f of sqlFees || []) {
-      if (!f?.student_id || f.status === "PAID" || f.status === "paid") continue;
-      const due = Math.max(0, Number(f.amount || 0) - Number(f.paid_amount || 0));
-      if (due > 0 && !dueByStudent.has(f.student_id)) {
-        dueByStudent.set(f.student_id, (dueByStudent.get(f.student_id) || 0) + due);
-      }
-    }
 
     const nowIso = new Date().toISOString();
     const scoreByStudent = new Map<string, StudentRiskScoreRecord>();
@@ -458,59 +389,13 @@ export async function getEarlyWarningAlerts(
       });
     }
 
-    // Apply overdue fees into composite score (overrides new-student grace period when due > 0)
-    dueByStudent.forEach((totalDue, studentId) => {
-      if (totalDue <= 0) return;
-      const existing = scoreByStudent.get(studentId);
-      if (!existing) return;
-      const feeFactor = `বকেয়া ফি: ৳${totalDue.toLocaleString("bn-BD")}`;
-      const feeRiskLevel = totalDue >= 5000 ? "HIGH" : "MEDIUM";
-      const feeScorePart = totalDue >= 5000 ? 30 : totalDue >= 2000 ? 25 : 15;
-      const compositeFloor = totalDue >= 5000 ? 55 : totalDue >= 2000 ? 35 : 25;
-      const factors = Array.isArray(existing.factors)
-        ? existing.factors.filter(
-            (f) =>
-              f !== "স্বাভাবিক একাডেমিক ও হাজিরা অগ্রগতি" &&
-              !f.includes("প্রাথমিক গ্রেস পিরিয়ড") &&
-              !f.includes("নতুন ভর্তি হওয়া শিক্ষার্থী")
-          )
-        : [];
-      if (!factors.some((f) => f.includes("বকেয়া ফি") || f.includes("ফি বকেয়া"))) {
-        factors.unshift(feeFactor);
-      }
-      const recs = Array.isArray(existing.recommendations)
-        ? existing.recommendations.filter(
-            (r) =>
-              r !== "নিয়মিত পর্যবেক্ষণ অব্যাহত রাখুন।" &&
-              !r.includes("প্রাথমিক ক্লাস পর্যবেক্ষণ চালু রাখুন")
-          )
-        : [];
-      if (!recs.some((r) => r.includes("বকেয়া ফি") || r.includes("বকেয়া ফি"))) {
-        recs.push("অভিভাবকের সাথে যোগাযোগ করে বকেয়া ফি পরিশোধের তাগিদ দিন।");
-      }
-      const nextFeeScore = Math.max(existing.fee_score || 0, feeScorePart);
-      const summedComposite = Math.min(
-        100,
-        (existing.attendance_score || 0) + (existing.academic_score || 0) + nextFeeScore
-      );
-      scoreByStudent.set(studentId, {
-        ...existing,
-        composite_score: Math.max(existing.composite_score || 0, summedComposite, compositeFloor),
-        fee_score: nextFeeScore,
-        risk_level:
-          existing.risk_level === "CRITICAL"
-            ? "CRITICAL"
-            : feeRiskLevel === "HIGH" || existing.risk_level === "HIGH"
-              ? "HIGH"
-              : "MEDIUM",
-        factors,
-        recommendations: recs.length > 0 ? recs : existing.recommendations,
-      });
-    });
-
-    const combinedScores = Array.from(scoreByStudent.values()).sort(
-      (a, b) => (b.composite_score || 0) - (a.composite_score || 0)
-    );
+    // Reconcile every student (persisted or baseline) against the canonical fee-store ledger truth
+    // so bills settled in metadata or via relational online payments never linger as overdue.
+    const combinedScores = reconcileRiskRecordsWithLiveFees(
+      Array.from(scoreByStudent.values()),
+      feeBook,
+      toDhakaDateString()
+    ).sort((a, b) => (b.composite_score || 0) - (a.composite_score || 0));
 
     result.risk_scores = combinedScores;
     result.risk_distribution = {

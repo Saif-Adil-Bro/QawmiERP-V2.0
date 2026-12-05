@@ -98,7 +98,6 @@ BEGIN
   -- The tenant lock serializes callback retries. The receipt uniqueness constraint also
   -- prevents a collision with a concurrent legacy cashier from partially writing anything.
   SELECT greatest(
-    100,
     coalesce((meta->>'receipt_counter')::bigint,0),
     coalesce(max((substring(receipt_no FROM ('^MR-'||extract(year FROM d)::text||'-([0-9]+)')))::bigint),0),
     coalesce((

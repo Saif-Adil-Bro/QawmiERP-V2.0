@@ -280,7 +280,7 @@ describe("FOLLOWUP46 — Shop / Canteen POS (দোকান বিক্রয�
       line_total: 30,
     });
     expect(res.total).toBe(136.5);
-    expect(makeShopReceiptNo("a1b2-c3d4-e5f6")).toBe("POS-A1B2C3D4");
+    expect(makeShopReceiptNo("a1b2-c3d4-e5f6")).toBe("POS-00001");
   });
 
   it("2. insufficient-stock refusal: refuses the WHOLE sale with Bengali error naming the product and makes zero fund/GL/stock changes", async () => {
@@ -352,7 +352,7 @@ describe("FOLLOWUP46 — Shop / Canteen POS (দোকান বিক্রয�
     });
 
     expect(res.success).toBe(true);
-    expect(res.sale?.receipt_no).toBe("POS-SALEABC1");
+    expect(res.sale?.receipt_no).toBe("POS-00001");
     expect(res.sale?.total).toBe(130);
     expect(res.sale?.recorded_by).toBe("user-cashier-1");
     expect(typeof res.sale?.recorded_by).toBe("string");
@@ -366,7 +366,7 @@ describe("FOLLOWUP46 — Shop / Canteen POS (দোকান বিক্রয�
     const rpcCall = stHolder.current.donationRpcs[0];
     expect(rpcCall.p_receipt.fund_id).toBe("fund-general");
     expect(rpcCall.p_receipt.amount).toBe(130);
-    expect(rpcCall.p_receipt.receipt_no).toBe("POS-SALEABC1");
+    expect(rpcCall.p_receipt.receipt_no).toBe("POS-00001");
     expect(rpcCall.p_receipt.notes).toMatch(/^\[দোকান বিক্রয়\]/);
     expect("donation_type" in rpcCall.p_receipt).toBe(false);
 
@@ -393,7 +393,7 @@ describe("FOLLOWUP46 — Shop / Canteen POS (দোকান বিক্রয�
     // Audit emitted
     expect(
       stHolder.current.audits.some(
-        (a) => a.action === "SHOP_SALE_RECORDED" && a.entityLabel === "POS-SALEABC1"
+        (a) => a.action === "SHOP_SALE_RECORDED" && a.entityLabel === "POS-00001"
       )
     ).toBe(true);
 

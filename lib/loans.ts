@@ -4,6 +4,8 @@
  * Zero DB / Next.js side effects — safe to import anywhere and unit-test directly.
  */
 
+import { computeNextSerial, formatSequentialNo } from "./document-serials";
+
 export type LoanDirection = "given" | "taken";
 export type LoanPartyType = "staff" | "other";
 export type LoanStatus = "active" | "settled" | "overdue" | "voided";
@@ -16,6 +18,7 @@ export interface LoanVoidInfo {
 
 export interface LoanRecord {
   id: string;
+  receipt_no?: string;
   direction: LoanDirection;
   party_type: LoanPartyType;
   staff_id?: string | null;
@@ -36,6 +39,7 @@ export interface LoanRecord {
 
 export interface LoanPaymentRecord {
   id: string;
+  receipt_no?: string;
   loan_id: string;
   date: string; // YYYY-MM-DD (Asia/Dhaka)
   amount: number;
@@ -49,6 +53,8 @@ export interface LoanPaymentRecord {
 export interface LoanStoreMetadata {
   loans: LoanRecord[];
   payments: LoanPaymentRecord[];
+  loan_counter?: number;
+  payment_counter?: number;
 }
 
 export interface LoanComputedSummary {
@@ -66,12 +72,49 @@ export function roundLoanMoney(value: number): number {
   return Math.round(n * 100) / 100;
 }
 
-export function makeLoanReceiptNo(prefix: "LN" | "LP", id: string): string {
-  const clean = String(id || "")
-    .replace(/[^a-zA-Z0-9]/g, "")
-    .slice(0, 8)
-    .toUpperCase();
-  return `${prefix}-${clean || "00000000"}`;
+/**
+ * Formats a sequential loan or loan-payment receipt number (`LN-00001`, `LP-00001`).
+ */
+export function makeLoanReceiptNo(
+  prefix: "LN" | "LP",
+  sequence: number | string = 1,
+): string {
+  const num = typeof sequence === "number" ? sequence : Number.parseInt(String(sequence), 10);
+  return formatSequentialNo(`${prefix}-`, Number.isFinite(num) && num >= 1 ? num : 1, 5);
+}
+
+/**
+ * Computes the next per-tenant sequential loan (`LN-00001`) or loan-payment (`LP-00001`)
+ * number from the existing store and optional persisted counter, continuing seamlessly
+ * from existing records without renumbering historical entries.
+ */
+export function nextLoanReceiptNo(
+  prefix: "LN" | "LP",
+  storeOrList: LoanStoreMetadata | Array<{ receipt_no?: string | null } | string>,
+  externalCounter?: number | null,
+): { receiptNo: string; nextCounter: number; floor: number } {
+  const isLoan = prefix === "LN";
+  const isArray = Array.isArray(storeOrList);
+  const records = isArray
+    ? storeOrList
+    : isLoan
+      ? storeOrList.loans
+      : storeOrList.payments;
+  const storedCounter = Math.max(
+    isArray
+      ? 0
+      : Number(isLoan ? storeOrList.loan_counter ?? 0 : storeOrList.payment_counter ?? 0) || 0,
+    Number(externalCounter ?? 0) || 0,
+  );
+  const existingNumbers = records.map((r) =>
+    typeof r === "string" ? r : r?.receipt_no,
+  );
+  const res = computeNextSerial(`${prefix}-`, existingNumbers, {
+    storedCounter,
+    minExistingCount: records.length,
+    minDigits: 5,
+  });
+  return { receiptNo: res.number, nextCounter: res.nextCounter, floor: res.floor };
 }
 
 /**
@@ -237,6 +280,10 @@ export function normalizeLoanStore(raw: unknown): LoanStoreMetadata {
 
     loans.push({
       id,
+      receipt_no:
+        typeof r.receipt_no === "string" && r.receipt_no.trim()
+          ? r.receipt_no.trim()
+          : undefined,
       direction,
       party_type,
       staff_id: typeof r.staff_id === "string" ? r.staff_id : null,
@@ -282,6 +329,10 @@ export function normalizeLoanStore(raw: unknown): LoanStoreMetadata {
     if (!id || !loan_id) continue;
     payments.push({
       id,
+      receipt_no:
+        typeof r.receipt_no === "string" && r.receipt_no.trim()
+          ? r.receipt_no.trim()
+          : undefined,
       loan_id,
       date: String(r.date || "").trim(),
       amount: roundLoanMoney(Math.max(0, Number(r.amount ?? 0))),
@@ -294,5 +345,16 @@ export function normalizeLoanStore(raw: unknown): LoanStoreMetadata {
     });
   }
 
-  return { loans, payments };
+  const loanCounter = Number(obj.loan_counter);
+  const paymentCounter = Number(obj.payment_counter);
+  return {
+    loans,
+    payments,
+    ...(Number.isSafeInteger(loanCounter) && loanCounter > 0
+      ? { loan_counter: loanCounter }
+      : {}),
+    ...(Number.isSafeInteger(paymentCounter) && paymentCounter > 0
+      ? { payment_counter: paymentCounter }
+      : {}),
+  };
 }

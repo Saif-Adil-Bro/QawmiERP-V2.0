@@ -21,6 +21,11 @@ import {
   type LibraryFinePolicy,
   type LibraryFineStatus,
 } from "@/lib/library/library-domain";
+import {
+  allocateLockedTenantSerial,
+  computeNextSerial,
+  withTenantSerialLock,
+} from "@/lib/document-serials";
 
 function isMissingRound16ColumnError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -467,6 +472,59 @@ export async function issueBook(prevState: any, formData: FormData) {
  *   3. Updates `book_issues.fine_status = 'PAID'` + `fine_paid_at`
  *   4. Writes `LIBRARY_FINE_COLLECTED` audit log
  */
+async function nextLibraryFineReceiptNo(
+  adminClient: any,
+  madrasaId: string,
+): Promise<string> {
+  const existingReceiptNos: Array<string | null | undefined> = [];
+  let legacyPaidCount = 0;
+
+  try {
+    const { data: donationRows } = await adminClient
+      .from("donations")
+      .select("receipt_no")
+      .eq("madrasa_id", madrasaId);
+    if (Array.isArray(donationRows)) {
+      for (const row of donationRows) {
+        const r = String(row?.receipt_no || "").trim();
+        if (r) existingReceiptNos.push(r);
+        if (/^LF-/i.test(r)) legacyPaidCount += 1;
+      }
+    }
+  } catch {
+    // Graceful fallback when mocked DBs do not model donations table
+  }
+
+  try {
+    const { data: paidIssues } = await adminClient
+      .from("book_issues")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("fine_status", "PAID");
+    if (Array.isArray(paidIssues) && paidIssues.length > legacyPaidCount) {
+      legacyPaidCount = paidIssues.length;
+    }
+  } catch {
+    // Graceful fallback
+  }
+
+  const { floor } = computeNextSerial("LF-", existingReceiptNos, {
+    minExistingCount: legacyPaidCount,
+    minDigits: 5,
+  });
+
+  const allocated = await allocateLockedTenantSerial({
+    adminClient,
+    madrasaId,
+    series: "LF",
+    prefix: "LF-",
+    localFloor: floor,
+    minDigits: 5,
+  });
+
+  return allocated.number;
+}
+
 async function collectFineInternal(params: {
   madrasaId: string;
   issueId: string;
@@ -474,6 +532,7 @@ async function collectFineInternal(params: {
   actorEmail: string | null;
   paymentMethod: string;
 }) {
+  return withTenantSerialLock(`library-fine:${params.madrasaId}`, async () => {
   const adminClient = await createAdminClient();
 
   const { data: issue, error: issueErr } = await adminClient
@@ -520,7 +579,7 @@ async function collectFineInternal(params: {
   const studentObj: any = Array.isArray(issue.students) ? issue.students[0] : issue.students;
   const bookTitle = String(bookObj?.title || "কিতাব");
   const studentName = `${studentObj?.first_name || ""} ${studentObj?.last_name || ""}`.trim() || "শিক্ষার্থী";
-  const receiptNo = `LF-${String(issue.id).replace(/[^a-zA-Z0-9]/g, "").slice(0, 8).toUpperCase()}`;
+  const receiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
   const method = String(params.paymentMethod || "Cash").trim() || "Cash";
 
   // 1. Resolve General fund & post ONCE into fund books via finance_receive_donation RPC
@@ -636,6 +695,7 @@ async function collectFineInternal(params: {
     finePaidAt: paidAtIso,
     receiptNo,
   };
+  });
 }
 
 export async function returnBook(

@@ -20,6 +20,10 @@ const serialFixSql = readFileSync(
   resolve(ROOT, "supabase_portal_fee_serial_fix_migration.sql"),
   "utf8",
 );
+const sequentialNumberingSql = readFileSync(
+  resolve(ROOT, "supabase_sequential_receipt_numbering_migration.sql"),
+  "utf8",
+);
 const financeIntegritySql = readFileSync(
   resolve(ROOT, "supabase_finance_integrity_migration.sql"),
   "utf8",
@@ -37,7 +41,7 @@ function extractFunctionBlock(sql: string, fnName: string): string {
 }
 
 describe("Portal fee metadata-mode SQL migration", () => {
-  it("keeps write_portal_fee_intent and settle_portal_fee_intent byte-for-byte identical across all migration files", () => {
+  it("keeps write_portal_fee_intent, settle_portal_fee_intent, finance_collect_fee, and allocate_tenant_document_serial byte-for-byte identical across all migration files", () => {
     expect(extractFunctionBlock(fixSql, "write_portal_fee_intent")).toBe(
       extractFunctionBlock(paritySql, "write_portal_fee_intent"),
     );
@@ -47,10 +51,28 @@ describe("Portal fee metadata-mode SQL migration", () => {
     expect(extractFunctionBlock(serialFixSql, "settle_portal_fee_intent")).toBe(
       extractFunctionBlock(paritySql, "settle_portal_fee_intent"),
     );
+    expect(extractFunctionBlock(sequentialNumberingSql, "settle_portal_fee_intent")).toBe(
+      extractFunctionBlock(paritySql, "settle_portal_fee_intent"),
+    );
+    expect(extractFunctionBlock(sequentialNumberingSql, "finance_collect_fee")).toBe(
+      extractFunctionBlock(financeIntegritySql, "finance_collect_fee"),
+    );
+    expect(extractFunctionBlock(sequentialNumberingSql, "allocate_tenant_document_serial")).toBe(
+      extractFunctionBlock(financeIntegritySql, "allocate_tenant_document_serial"),
+    );
+  });
+
+  it("removes the artificial 100 starting floor from MR serial calculation in both finance_collect_fee and settle_portal_fee_intent", () => {
+    const collectFn = extractFunctionBlock(sequentialNumberingSql, "finance_collect_fee");
+    const settleFn = extractFunctionBlock(sequentialNumberingSql, "settle_portal_fee_intent");
+    expect(collectFn).not.toMatch(/greatest\(\s*100\s*,/);
+    expect(settleFn).not.toMatch(/greatest\(\s*100\s*,/);
+    expect(collectFn).toContain("SELECT greatest(coalesce((meta->>'receipt_counter')::numeric,0)");
+    expect(settleFn).toContain("SELECT greatest(\n    coalesce((meta->>'receipt_counter')::bigint,0),");
   });
 
   it("wraps standalone migrations in BEGIN/COMMIT and contains no destructive DDL or DML", () => {
-    for (const sql of [fixSql, serialFixSql]) {
+    for (const sql of [fixSql, serialFixSql, sequentialNumberingSql]) {
       expect(sql).toMatch(/^--[\s\S]*?\nBEGIN;/);
       expect(sql.trimEnd()).toMatch(/COMMIT;$/);
       expect(sql).not.toMatch(/\b(DROP\s+TABLE|DROP\s+FUNCTION|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
@@ -66,10 +88,17 @@ describe("Portal fee metadata-mode SQL migration", () => {
     expect(serialHeaders).toEqual([
       "CREATE OR REPLACE FUNCTION public.settle_portal_fee_intent",
     ]);
+
+    const seqHeaders = sequentialNumberingSql.match(/CREATE OR REPLACE FUNCTION public\.\w+/g) ?? [];
+    expect(seqHeaders).toEqual([
+      "CREATE OR REPLACE FUNCTION public.finance_collect_fee",
+      "CREATE OR REPLACE FUNCTION public.settle_portal_fee_intent",
+      "CREATE OR REPLACE FUNCTION public.allocate_tenant_document_serial",
+    ]);
   });
 
   it("uses SET search_path='' ONLY on function headers (42501 safe — never sets qawmi.registry_write)", () => {
-    for (const sql of [fixSql, serialFixSql]) {
+    for (const sql of [fixSql, serialFixSql, sequentialNumberingSql]) {
       const fnHeaders = [
         ...sql.matchAll(/CREATE OR REPLACE FUNCTION[\s\S]*?AS \$\$/g),
       ].map((m) => m[0]);

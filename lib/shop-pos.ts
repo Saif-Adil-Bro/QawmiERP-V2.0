@@ -3,6 +3,8 @@
  * Zero DB / Next.js side effects — safe to import anywhere and unit-test directly.
  */
 
+import { computeNextSerial, formatSequentialNo } from "./document-serials";
+
 export const SHOP_PRODUCT_UNITS = [
   "টি",
   "প্যাকেট",
@@ -63,14 +65,32 @@ export function roundShopMoney(value: number): number {
 }
 
 /**
- * Deterministic POS receipt number: `POS-<saleIdShort>` (8 uppercase alphanumeric chars).
+ * Formats a sequential POS receipt number (`POS-00001`, `POS-00002`, ...).
  */
-export function makeShopReceiptNo(saleId: string): string {
-  const clean = String(saleId || "")
-    .replace(/[^a-zA-Z0-9]/g, "")
-    .slice(0, 8)
-    .toUpperCase();
-  return `POS-${clean || "00000000"}`;
+export function makeShopReceiptNo(sequence: number | string = 1): string {
+  const num = typeof sequence === "number" ? sequence : Number.parseInt(String(sequence), 10);
+  return formatSequentialNo("POS-", Number.isFinite(num) && num >= 1 ? num : 1, 5);
+}
+
+/**
+ * Computes the next per-tenant sequential POS receipt number (`POS-00001`)
+ * from existing sales and any stored counter, continuing seamlessly from
+ * legacy sales without renumbering historical records.
+ */
+export function nextShopReceiptNo(
+  sales: Array<{ receipt_no?: string | null } | string>,
+  storedCounter?: number | null,
+): { receiptNo: string; nextCounter: number; floor: number } {
+  const res = computeNextSerial(
+    "POS-",
+    sales.map((s) => (typeof s === "string" ? s : s?.receipt_no)),
+    {
+      storedCounter,
+      minExistingCount: sales.length,
+      minDigits: 5,
+    },
+  );
+  return { receiptNo: res.number, nextCounter: res.nextCounter, floor: res.floor };
 }
 
 /**
@@ -140,7 +160,7 @@ export function normalizeShopSales(raw: unknown): ShopSale[] {
 
     out.push({
       id,
-      receipt_no: String(r.receipt_no || makeShopReceiptNo(id)),
+      receipt_no: String(r.receipt_no || makeShopReceiptNo(out.length + 1)),
       lines,
       total: roundShopMoney(Number(r.total ?? 0)),
       date: String(r.date || ""),

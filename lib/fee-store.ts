@@ -124,7 +124,7 @@ export async function getFeeMetadata(
       due_amount: Number(sf.due_amount) || 0,
     }));
 
-    let receiptCounter = 100;
+    let receiptCounter = 0;
     if (payments.length > 0) {
       for (const p of payments) {
         if (p.receipt_no) {

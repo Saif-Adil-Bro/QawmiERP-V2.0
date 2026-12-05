@@ -13,7 +13,7 @@ import { getFeeMetadata } from "@/lib/fee-store";
 import { logAuditEvent } from "@/lib/audit-log";
 import {
   computeLoanSummary,
-  makeLoanReceiptNo,
+  nextLoanReceiptNo,
   normalizeLoanStore,
   roundLoanMoney,
   type LoanDirection,
@@ -21,6 +21,10 @@ import {
   type LoanPaymentRecord,
   type LoanRecord,
 } from "@/lib/loans";
+import {
+  allocateLockedTenantSerial,
+  withTenantSerialLock,
+} from "@/lib/document-serials";
 
 export interface LoanStaffOption {
   id: string;
@@ -333,125 +337,149 @@ export async function createLoan(input: {
     instalmentDay = dayNum;
   }
 
+  const madrasaId = guard.madrasaId;
   try {
-    const meta = await getMadrasaMetadata(guard.madrasaId);
-    const store = normalizeLoanStore(meta.loans);
+    return await withTenantSerialLock(`${madrasaId}:LN`, async () => {
+      const meta = await getMadrasaMetadata(madrasaId);
+      const store = normalizeLoanStore(meta.loans);
 
-    const loanId = String(input?.id || "").trim() || crypto.randomUUID();
-    const existing = store.loans.find((l) => l.id === loanId);
-    if (existing) {
-      return { success: true, loan: existing };
-    }
+      const loanId = String(input?.id || "").trim() || crypto.randomUUID();
+      const existing = store.loans.find((l) => l.id === loanId);
+      if (existing) {
+        return { success: true, loan: existing };
+      }
 
-    const actorId = String(guard.userId);
-    const fund = await resolveLoanFund(guard.madrasaId, input?.fund_id);
-    const receiptNo = makeLoanReceiptNo("LN", loanId);
-    const adminClient = await createAdminClient();
-
-    // 1. Fund book movement FIRST
-    let fundTxnRef: string | null = null;
-    if (direction === "given") {
-      const outRes = await postLoanMoneyOut({
+      const actorId = String(guard.userId);
+      const fund = await resolveLoanFund(madrasaId, input?.fund_id);
+      const adminClient = await createAdminClient();
+      const localSerial = nextLoanReceiptNo(
+        "LN",
+        store,
+        Number(meta.document_counters?.LN || 0),
+      );
+      const allocated = await allocateLockedTenantSerial({
         adminClient,
-        madrasaId: guard.madrasaId,
-        actorId,
-        journalId: loanId,
-        fundId: fund.id,
-        amount: principal,
-        date: disbursedDate,
-        memo: `[ঋণ প্রদান] ${partyName} — ${purpose} (${receiptNo})`,
+        madrasaId,
+        series: "LN",
+        prefix: "LN-",
+        localFloor: localSerial.floor,
+        minDigits: 5,
       });
-      if (!outRes.ok) return { error: outRes.error };
-      fundTxnRef = outRes.fundTxnRef;
-    } else {
-      const inRes = await postLoanMoneyIn({
-        adminClient,
-        madrasaId: guard.madrasaId,
-        actorId,
-        journalId: loanId,
-        fundId: fund.id,
-        amount: principal,
-        date: disbursedDate,
-        memo: `[ঋণ গ্রহণ] ${partyName} — ${purpose} (${receiptNo})${notes ? ` | ${notes}` : ""}`,
-      });
-      if (!inRes.ok) return { error: inRes.error };
-      fundTxnRef = inRes.fundTxnRef;
-    }
+      const receiptNo = allocated.number;
 
-    // 2. Double-entry GL movement SECOND
-    const { postGlForLoanMovement } = await import(
-      "@/lib/finance/double-entry-server"
-    );
-    const glRes = await postGlForLoanMovement(
-      {
-        madrasaId: guard.madrasaId,
-        date: disbursedDate,
-        movementType: direction === "given" ? "LOAN_GIVEN" : "LOAN_TAKEN",
-        sourceId: loanId,
-        fundId: fund.id,
-        fundName: fund.name,
-        amount: principal,
-        partyName,
-        receiptNo,
-        actorId,
-      },
-      adminClient
-    );
-    if (!glRes.ok) {
-      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
-    }
+      // 1. Fund book movement FIRST
+      let fundTxnRef: string | null = null;
+      if (direction === "given") {
+        const outRes = await postLoanMoneyOut({
+          adminClient,
+          madrasaId,
+          actorId,
+          journalId: loanId,
+          fundId: fund.id,
+          amount: principal,
+          date: disbursedDate,
+          memo: `[ঋণ প্রদান] ${partyName} — ${purpose} (${receiptNo})`,
+        });
+        if (!outRes.ok) return { error: outRes.error };
+        fundTxnRef = outRes.fundTxnRef;
+      } else {
+        const inRes = await postLoanMoneyIn({
+          adminClient,
+          madrasaId,
+          actorId,
+          journalId: loanId,
+          fundId: fund.id,
+          amount: principal,
+          date: disbursedDate,
+          memo: `[ঋণ গ্রহণ] ${partyName} — ${purpose} (${receiptNo})${notes ? ` | ${notes}` : ""}`,
+        });
+        if (!inRes.ok) return { error: inRes.error };
+        fundTxnRef = inRes.fundTxnRef;
+      }
 
-    // 3. Persist loan ONLY after both fund + GL succeed
-    const loan: LoanRecord = {
-      id: loanId,
-      direction,
-      party_type: partyType,
-      staff_id: partyType === "staff" ? String(input?.staff_id || "") || null : null,
-      party_name: partyName,
-      purpose,
-      principal,
-      fund_id: fund.id,
-      disbursed_date: disbursedDate,
-      instalment_amount: instalmentAmount,
-      instalment_day: instalmentDay,
-      created_by: actorId,
-      fund_txn_ref: fundTxnRef,
-      gl_entry_id: glRes.entryId || null,
-      notes,
-      created_at: new Date().toISOString(),
-    };
+      // 2. Double-entry GL movement SECOND
+      const { postGlForLoanMovement } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      const glRes = await postGlForLoanMovement(
+        {
+          madrasaId,
+          date: disbursedDate,
+          movementType: direction === "given" ? "LOAN_GIVEN" : "LOAN_TAKEN",
+          sourceId: loanId,
+          fundId: fund.id,
+          fundName: fund.name,
+          amount: principal,
+          partyName,
+          receiptNo,
+          actorId,
+        },
+        adminClient
+      );
+      if (!glRes.ok) {
+        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
 
-    meta.loans = {
-      loans: [loan, ...store.loans],
-      payments: store.payments,
-    };
-    await saveMadrasaMetadata(guard.madrasaId, meta);
-
-    // 4. Audit log
-    await logAuditEvent({
-      madrasaId: guard.madrasaId,
-      actorId,
-      actorEmail: guard.actorEmail || null,
-      module: "finance",
-      action: "LOAN_CREATED",
-      entityType: "loan",
-      entityId: loan.id,
-      entityLabel: `${direction === "given" ? "প্রদত্ত ঋণ" : "গৃহীত ঋণ"} — ${partyName}`,
-      summary: `${direction === "given" ? "ঋণ প্রদান" : "ঋণ গ্রহণ"}: ${partyName}, মূলধন ৳${principal} (${receiptNo})`,
-      newValue: {
-        id: loan.id,
+      // 3. Persist loan ONLY after both fund + GL succeed
+      const loan: LoanRecord = {
+        id: loanId,
+        receipt_no: receiptNo,
         direction,
+        party_type: partyType,
+        staff_id: partyType === "staff" ? String(input?.staff_id || "") || null : null,
         party_name: partyName,
+        purpose,
         principal,
         fund_id: fund.id,
         disbursed_date: disbursedDate,
+        instalment_amount: instalmentAmount,
+        instalment_day: instalmentDay,
+        created_by: actorId,
         fund_txn_ref: fundTxnRef,
         gl_entry_id: glRes.entryId || null,
-      },
-    });
+        notes,
+        created_at: new Date().toISOString(),
+      };
 
-    revalidateLoanPaths();
-    return { success: true, loan };
+      meta.loans = {
+        loans: [loan, ...store.loans],
+        payments: store.payments,
+        loan_counter: Math.max(store.loan_counter || 0, allocated.nextCounter),
+        ...(store.payment_counter ? { payment_counter: store.payment_counter } : {}),
+      };
+      meta.document_counters = {
+        ...(meta.document_counters || {}),
+        LN: Math.max(Number(meta.document_counters?.LN || 0), allocated.nextCounter),
+      };
+      await saveMadrasaMetadata(madrasaId, meta);
+
+      // 4. Audit log
+      await logAuditEvent({
+        madrasaId,
+        actorId,
+        actorEmail: guard.actorEmail || null,
+        module: "finance",
+        action: "LOAN_CREATED",
+        entityType: "loan",
+        entityId: loan.id,
+        entityLabel: `${direction === "given" ? "প্রদত্ত ঋণ" : "গৃহীত ঋণ"} — ${partyName} (${receiptNo})`,
+        summary: `${direction === "given" ? "ঋণ প্রদান" : "ঋণ গ্রহণ"}: ${partyName}, মূলধন ৳${principal} (${receiptNo})`,
+        newValue: {
+          id: loan.id,
+          receipt_no: receiptNo,
+          direction,
+          party_name: partyName,
+          principal,
+          fund_id: fund.id,
+          disbursed_date: disbursedDate,
+          fund_txn_ref: fundTxnRef,
+          gl_entry_id: glRes.entryId || null,
+        },
+      });
+
+      revalidateLoanPaths();
+      return { success: true, loan };
+    });
   } catch (error: any) {
     return { error: error?.message || "ঋণ সংরক্ষণ ব্যর্থ হয়েছে।" };
   }
@@ -494,133 +522,160 @@ export async function recordLoanPayment(input: {
     return { error: "ভবিষ্যতের তারিখে পরিশোধ এন্ট্রি করা যাবে না।" };
   }
 
+  const madrasaId = guard.madrasaId;
   try {
-    const meta = await getMadrasaMetadata(guard.madrasaId);
-    const store = normalizeLoanStore(meta.loans);
-    const loan = store.loans.find((l) => l.id === loanId);
-    if (!loan) return { error: "ঋণ রেকর্ড খুঁজে পাওয়া যায়নি।" };
-    if (loan.voided) return { error: "বাতিলকৃত ঋণে পরিশোধ যোগ করা যাবে না।" };
+    return await withTenantSerialLock(`${madrasaId}:LP`, async () => {
+      const meta = await getMadrasaMetadata(madrasaId);
+      const store = normalizeLoanStore(meta.loans);
+      const loan = store.loans.find((l) => l.id === loanId);
+      if (!loan) return { error: "ঋণ রেকর্ড খুঁজে পাওয়া যায়নি।" };
+      if (loan.voided) return { error: "বাতিলকৃত ঋণে পরিশোধ যোগ করা যাবে না।" };
 
-    const paymentId = String(input?.id || "").trim() || crypto.randomUUID();
-    const existingPay = store.payments.find((p) => p.id === paymentId);
-    if (existingPay) {
-      return { success: true, payment: existingPay };
-    }
+      const paymentId = String(input?.id || "").trim() || crypto.randomUUID();
+      const existingPay = store.payments.find((p) => p.id === paymentId);
+      if (existingPay) {
+        return { success: true, payment: existingPay };
+      }
 
-    const summary = computeLoanSummary(loan, store.payments, today);
-    if (summary.balance <= 0) {
-      return { error: "এই ঋণটি ইতিমধ্যেই সম্পূর্ণ পরিশোধিত হয়েছে।" };
-    }
-    if (amount > summary.balance) {
-      return {
-        error: `পরিশোধের পরিমাণ (৳${amount}) বকেয়া স্থিতির (৳${summary.balance}) চেয়ে বেশি হতে পারবে না।`,
-      };
-    }
+      const summary = computeLoanSummary(loan, store.payments, today);
+      if (summary.balance <= 0) {
+        return { error: "এই ঋণটি ইতিমধ্যেই সম্পূর্ণ পরিশোধিত হয়েছে।" };
+      }
+      if (amount > summary.balance) {
+        return {
+          error: `পরিশোধের পরিমাণ (৳${amount}) বকেয়া স্থিতির (৳${summary.balance}) চেয়ে বেশি হতে পারবে না।`,
+        };
+      }
 
-    const actorId = String(guard.userId);
-    const fund = await resolveLoanFund(guard.madrasaId, loan.fund_id);
-    const receiptNo = makeLoanReceiptNo("LP", paymentId);
-    const adminClient = await createAdminClient();
-
-    // 1. Fund book movement FIRST
-    let fundTxnRef: string | null = null;
-    if (loan.direction === "given") {
-      // Repayment received (money IN via treasury_post_journal ADJUST_IN)
-      const inRes = await postLoanMoneyIn({
+      const actorId = String(guard.userId);
+      const fund = await resolveLoanFund(madrasaId, loan.fund_id);
+      const adminClient = await createAdminClient();
+      const localSerial = nextLoanReceiptNo(
+        "LP",
+        store,
+        Number(meta.document_counters?.LP || 0),
+      );
+      const allocated = await allocateLockedTenantSerial({
         adminClient,
-        madrasaId: guard.madrasaId,
-        actorId,
-        journalId: paymentId,
-        fundId: fund.id,
-        amount,
-        date: payDate,
-        memo: `[ঋণ পরিশোধ] ${loan.party_name} — ${loan.purpose} (${receiptNo})${notes ? ` | ${notes}` : ""}`,
+        madrasaId,
+        series: "LP",
+        prefix: "LP-",
+        localFloor: localSerial.floor,
+        minDigits: 5,
       });
-      if (!inRes.ok) return { error: inRes.error };
-      fundTxnRef = inRes.fundTxnRef;
-    } else {
-      // Repayment paid (money OUT via treasury_post_journal ADJUST_OUT)
-      const outRes = await postLoanMoneyOut({
-        adminClient,
-        madrasaId: guard.madrasaId,
-        actorId,
-        journalId: paymentId,
-        fundId: fund.id,
-        amount,
-        date: payDate,
-        memo: `[ঋণ পরিশোধ] ${loan.party_name} — ${loan.purpose} (${receiptNo})`,
-      });
-      if (!outRes.ok) return { error: outRes.error };
-      fundTxnRef = outRes.fundTxnRef;
-    }
+      const receiptNo = allocated.number;
 
-    // 2. Double-entry GL movement SECOND
-    const { postGlForLoanMovement } = await import(
-      "@/lib/finance/double-entry-server"
-    );
-    const glRes = await postGlForLoanMovement(
-      {
-        madrasaId: guard.madrasaId,
-        date: payDate,
-        movementType:
-          loan.direction === "given" ? "LOAN_REPAYMENT_IN" : "LOAN_REPAYMENT_OUT",
-        sourceId: paymentId,
-        fundId: fund.id,
-        fundName: fund.name,
-        amount,
-        partyName: loan.party_name,
-        receiptNo,
-        actorId,
-      },
-      adminClient
-    );
-    if (!glRes.ok) {
-      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
-    }
+      // 1. Fund book movement FIRST
+      let fundTxnRef: string | null = null;
+      if (loan.direction === "given") {
+        // Repayment received (money IN via treasury_post_journal ADJUST_IN)
+        const inRes = await postLoanMoneyIn({
+          adminClient,
+          madrasaId,
+          actorId,
+          journalId: paymentId,
+          fundId: fund.id,
+          amount,
+          date: payDate,
+          memo: `[ঋণ পরিশোধ] ${loan.party_name} — ${loan.purpose} (${receiptNo})${notes ? ` | ${notes}` : ""}`,
+        });
+        if (!inRes.ok) return { error: inRes.error };
+        fundTxnRef = inRes.fundTxnRef;
+      } else {
+        // Repayment paid (money OUT via treasury_post_journal ADJUST_OUT)
+        const outRes = await postLoanMoneyOut({
+          adminClient,
+          madrasaId,
+          actorId,
+          journalId: paymentId,
+          fundId: fund.id,
+          amount,
+          date: payDate,
+          memo: `[ঋণ পরিশোধ] ${loan.party_name} — ${loan.purpose} (${receiptNo})`,
+        });
+        if (!outRes.ok) return { error: outRes.error };
+        fundTxnRef = outRes.fundTxnRef;
+      }
 
-    // 3. Persist payment ONLY after both fund + GL succeed
-    const payment: LoanPaymentRecord = {
-      id: paymentId,
-      loan_id: loan.id,
-      date: payDate,
-      amount,
-      fund_txn_ref: fundTxnRef,
-      gl_entry_id: glRes.entryId || null,
-      recorded_by: actorId,
-      notes,
-      created_at: new Date().toISOString(),
-    };
+      // 2. Double-entry GL movement SECOND
+      const { postGlForLoanMovement } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      const glRes = await postGlForLoanMovement(
+        {
+          madrasaId,
+          date: payDate,
+          movementType:
+            loan.direction === "given" ? "LOAN_REPAYMENT_IN" : "LOAN_REPAYMENT_OUT",
+          sourceId: paymentId,
+          fundId: fund.id,
+          fundName: fund.name,
+          amount,
+          partyName: loan.party_name,
+          receiptNo,
+          actorId,
+        },
+        adminClient
+      );
+      if (!glRes.ok) {
+        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
 
-    meta.loans = {
-      loans: store.loans,
-      payments: [payment, ...store.payments],
-    };
-    await saveMadrasaMetadata(guard.madrasaId, meta);
-
-    // 4. Audit log
-    await logAuditEvent({
-      madrasaId: guard.madrasaId,
-      actorId,
-      actorEmail: guard.actorEmail || null,
-      module: "finance",
-      action: "LOAN_PAYMENT_RECORDED",
-      entityType: "loan_payment",
-      entityId: payment.id,
-      entityLabel: `${loan.party_name} (${receiptNo})`,
-      summary: `${loan.direction === "given" ? "প্রদত্ত ঋণ আদায়" : "গৃহীত ঋণ পরিশোধ"}: ${loan.party_name}, ৳${amount} (${receiptNo})`,
-      newValue: {
+      // 3. Persist payment ONLY after both fund + GL succeed
+      const payment: LoanPaymentRecord = {
+        id: paymentId,
+        receipt_no: receiptNo,
         loan_id: loan.id,
-        payment_id: payment.id,
-        amount,
         date: payDate,
-        remaining_balance: roundLoanMoney(summary.balance - amount),
+        amount,
         fund_txn_ref: fundTxnRef,
         gl_entry_id: glRes.entryId || null,
-      },
-    });
+        recorded_by: actorId,
+        notes,
+        created_at: new Date().toISOString(),
+      };
 
-    revalidateLoanPaths();
-    return { success: true, payment };
+      meta.loans = {
+        loans: store.loans,
+        payments: [payment, ...store.payments],
+        ...(store.loan_counter ? { loan_counter: store.loan_counter } : {}),
+        payment_counter: Math.max(
+          store.payment_counter || 0,
+          allocated.nextCounter,
+        ),
+      };
+      meta.document_counters = {
+        ...(meta.document_counters || {}),
+        LP: Math.max(Number(meta.document_counters?.LP || 0), allocated.nextCounter),
+      };
+      await saveMadrasaMetadata(madrasaId, meta);
+
+      // 4. Audit log
+      await logAuditEvent({
+        madrasaId,
+        actorId,
+        actorEmail: guard.actorEmail || null,
+        module: "finance",
+        action: "LOAN_PAYMENT_RECORDED",
+        entityType: "loan_payment",
+        entityId: payment.id,
+        entityLabel: `${loan.party_name} (${receiptNo})`,
+        summary: `${loan.direction === "given" ? "প্রদত্ত ঋণ আদায়" : "গৃহীত ঋণ পরিশোধ"}: ${loan.party_name}, ৳${amount} (${receiptNo})`,
+        newValue: {
+          loan_id: loan.id,
+          payment_id: payment.id,
+          receipt_no: receiptNo,
+          amount,
+          date: payDate,
+          remaining_balance: roundLoanMoney(summary.balance - amount),
+          fund_txn_ref: fundTxnRef,
+          gl_entry_id: glRes.entryId || null,
+        },
+      });
+
+      revalidateLoanPaths();
+      return { success: true, payment };
+    });
   } catch (error: any) {
     return { error: error?.message || "পরিশোধ সংরক্ষণ ব্যর্থ হয়েছে।" };
   }

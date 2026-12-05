@@ -37,6 +37,11 @@ import {
 } from "@/lib/payment-gateway-engine";
 import { DEFAULT_GATEWAY_CONFIG, PaymentGatewayConfig } from "@/lib/payment-gateway";
 import { logAuditEvent } from "@/lib/audit-log";
+import {
+  allocateLockedTenantSerial,
+  computeNextSerial,
+  withTenantSerialLock,
+} from "@/lib/document-serials";
 
 // ============================================================================
 // 1. MAHFIL (বার্ষিক মহাসম্মেলন ও মাহফিল)
@@ -602,6 +607,7 @@ export async function saveMahfilTransaction(mahfilId: string, txn: Partial<Mahfi
     if (!__authz.allowed) return __authz.fallback;
   }
 
+  return withTenantSerialLock(`mahfil-txn:${mahfilId}`, async () => {
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil, before } = await resolveMadrasaAndMahfil(mahfilId);
     if (!activeMadrasaId || !targetMahfil) return { error: "মাহফিল পাওয়া যায়নি" };
@@ -620,18 +626,59 @@ export async function saveMahfilTransaction(mahfilId: string, txn: Partial<Mahfi
         };
       }
     } else {
+      const txnDate = txn.date || toDhakaDateString();
+      const txnType = txn.type || "EXPENSE";
+      const year = String(txnDate).slice(0, 4) || String(getDhakaYear());
+      const prefix = `MHF-${year}-`;
+      const seriesKey = `MHF-${year}`;
+      const existingRefs = mahfils.flatMap((m: Mahfil) => [
+        ...(m.transactions || []).flatMap((t) => [t.receipt_no, t.voucher_no]),
+        ...(m.settlements || []).map((s) => s.accounting_voucher_no),
+        m.settlement?.accounting_voucher_no,
+      ]);
+      const existingSet = new Set(
+        existingRefs.map((v) => String(v || "").trim().toLowerCase()).filter(Boolean),
+      );
+      const rawRef = txnType === "INCOME" ? String(txn.receipt_no || "").trim() : String(txn.voucher_no || "").trim();
+      let resolvedRef = rawRef;
+      if (!resolvedRef || existingSet.has(resolvedRef.toLowerCase())) {
+        const storedCounter = Number(meta?.document_counters?.[seriesKey] || 0);
+        const { floor } = computeNextSerial(prefix, existingRefs, {
+          storedCounter,
+          minDigits: 4,
+        });
+        let adminClient: any = null;
+        try {
+          adminClient = await createAdminClient();
+        } catch {
+          adminClient = null;
+        }
+        const allocated = await allocateLockedTenantSerial({
+          adminClient,
+          madrasaId: activeMadrasaId,
+          series: seriesKey,
+          prefix,
+          localFloor: floor,
+          minDigits: 4,
+        });
+        resolvedRef = allocated.number;
+        meta.document_counters = {
+          ...(meta.document_counters || {}),
+          [seriesKey]: Math.max(storedCounter, allocated.nextCounter),
+        };
+      }
       const newTxn: MahfilTransaction = {
         id: `txn_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
         mahfil_id: mahfilId,
-        type: txn.type || "EXPENSE",
+        type: txnType,
         category: txn.category || "অন্যান্য",
         amount: Number(txn.amount || 0),
         description: txn.description || "",
-        date: txn.date || toDhakaDateString(),
-        receipt_no: txn.receipt_no || "",
+        date: txnDate,
+        receipt_no: txnType === "INCOME" ? resolvedRef : String(txn.receipt_no || "").trim(),
         paid_to_or_received_from: txn.paid_to_or_received_from || "",
         payment_method: txn.payment_method || "Cash",
-        voucher_no: txn.voucher_no || "",
+        voucher_no: txnType === "EXPENSE" ? resolvedRef : String(txn.voucher_no || "").trim(),
       };
       txns.unshift(newTxn);
       if (newTxn.type === "INCOME") {
@@ -672,6 +719,7 @@ export async function saveMahfilTransaction(mahfilId: string, txn: Partial<Mahfi
   } catch (err: any) {
     return { error: err.message || "ভাউচার সংরক্ষণে সমস্যা" };
   }
+  });
 }
 
 export async function deleteMahfilTransaction(mahfilId: string, txnId: string) {

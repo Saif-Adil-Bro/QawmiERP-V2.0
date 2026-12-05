@@ -43,34 +43,119 @@ export function reconcilePayments(
   const mark=(r:any)=>{r.finance_review_reason='ফি রসিদ ও পুরোনো খাতার পরিচয় যাচাই প্রয়োজন';};
   for (const p of stored){add(byId,key(p.id),p);add(byId,key(p.db_fee_id),p);add(byNumber,key(p.receipt_no),p);}
   for(const f of legacy){const id=key(f.id),num=key(numberOf(f));legacyIds.set(id,(legacyIds.get(id)||0)+1);if(num)legacyNumbers.set(num,(legacyNumbers.get(num)||0)+1);}
-  for(const p of stored) if(!p.id || (p.db_fee_id && !legacyIds.has(key(p.db_fee_id))) || byId.get(key(p.id))!.size>1 || (byNumber.get(key(p.receipt_no))?.size||0)>1) mark(p);
-  const others:any[]=[];
-  for(const f of legacy){
-    const number=numberOf(f),num=key(number),id=key(f.id);
-    const amount=Number(f.amount_paid??f.amount??0),cancelled=['VOID','VOIDED','REVERSED'].includes(f.status);
-    // Direct db_fee_id link: a legacy fees row referenced by fee_payments.db_fee_id is the same payment.
-    // The fee_payments representation wins even if another unrelated legacy row shares a receipt number.
-    const directOwners=id?[...(byId.get(id)||[])].filter(p=>p.db_fee_id && key(p.db_fee_id)===id):[];
-    if(directOwners.length===1 && (legacyIds.get(id)||0)===1){
-      const [p]=directOwners;
-      const directCompatible=(!number || !p.receipt_no || num===key(p.receipt_no)) &&
-        (!f.madrasa_id || !p.madrasa_id || f.madrasa_id===p.madrasa_id) && (!f.student_id || !p.student_id || f.student_id===p.student_id) && Number(p.total_amount_received)===amount;
-      if(directCompatible){if(f.status && (p.status==='COMPLETED')===cancelled) mark(p);continue;}
+  const isOnlineRow = (p: any) => String(p?.id || "").startsWith("online:");
+  const isCrossStoreSerialPair = (group: Set<any> | undefined) => {
+    if (!group || group.size !== 2) return false;
+    const [a, b] = [...group];
+    const onlineCount = Number(isOnlineRow(a)) + Number(isOnlineRow(b));
+    if (onlineCount !== 1) return false;
+    if (!a.id || !b.id || key(a.id) === key(b.id)) return false;
+    if (a.db_fee_id && b.db_fee_id && key(a.db_fee_id) === key(b.db_fee_id))
+      return false;
+    return true;
+  };
+  for (const p of stored) {
+    const dupNumber =
+      (byNumber.get(key(p.receipt_no))?.size || 0) > 1 &&
+      !isCrossStoreSerialPair(byNumber.get(key(p.receipt_no)));
+    if (
+      !p.id ||
+      (p.db_fee_id && !legacyIds.has(key(p.db_fee_id))) ||
+      byId.get(key(p.id))!.size > 1 ||
+      dupNumber
+    ) {
+      mark(p);
     }
-    const candidates=new Set([...(byId.get(id)||[]),...(byNumber.get(num)||[])]);
-    const row={...f,db_fee_id:f.id,receipt_no:number||'',status:cancelled?'VOID':'COMPLETED',total_amount_received:amount,discount_total:0,fine_total:0,advance_amount:0,allocations:[{fee_type_name:f.fee_type,allocated_amount:amount}]};
-    const duplicate=!id || (legacyIds.get(id)||0)>1 || (legacyNumbers.get(num)||0)>1;
-    if(candidates.size===1 && !duplicate){
-      const [p]=candidates;
-      const compatible=(!p.db_fee_id || key(p.db_fee_id)===id) && (!number || !p.receipt_no || num===key(p.receipt_no)) &&
-        (!f.madrasa_id || !p.madrasa_id || f.madrasa_id===p.madrasa_id) && (!f.student_id || !p.student_id || f.student_id===p.student_id) && Number(p.total_amount_received)===amount;
+  }
+  const matchedLegacyIdx = new Set<number>();
+  const directMatchedStored = new Set<any>();
+  // Pass 1: Direct db_fee_id link — a legacy fees row uniquely referenced by fee_payments.db_fee_id
+  // is the exact same payment, even when an unrelated receipt shares a historical receipt number.
+  for (let idx = 0; idx < legacy.length; idx++) {
+    const f = legacy[idx];
+    const number = numberOf(f),
+      num = key(number),
+      id = key(f.id);
+    const amount = Number(f.amount_paid ?? f.amount ?? 0),
+      cancelled = ["VOID", "VOIDED", "REVERSED"].includes(f.status);
+    const directOwners = id
+      ? [...(byId.get(id) || [])].filter(
+          (p) => p.db_fee_id && key(p.db_fee_id) === id,
+        )
+      : [];
+    if (directOwners.length === 1 && (legacyIds.get(id) || 0) === 1) {
+      const [p] = directOwners;
+      const directCompatible =
+        (!number || !p.receipt_no || num === key(p.receipt_no)) &&
+        (!f.madrasa_id || !p.madrasa_id || f.madrasa_id === p.madrasa_id) &&
+        (!f.student_id || !p.student_id || f.student_id === p.student_id) &&
+        Number(p.total_amount_received) === amount;
+      if (directCompatible) {
+        if (f.status && (p.status === "COMPLETED") === cancelled) mark(p);
+        matchedLegacyIdx.add(idx);
+        directMatchedStored.add(p);
+      }
+    }
+  }
+  // Pass 2: Reconcile remaining unmatched legacy rows against remaining unmatched stored payments.
+  const remLegacyNumbers = new Map<string, number>();
+  for (let idx = 0; idx < legacy.length; idx++) {
+    if (matchedLegacyIdx.has(idx)) continue;
+    const num = key(numberOf(legacy[idx]));
+    if (num) remLegacyNumbers.set(num, (remLegacyNumbers.get(num) || 0) + 1);
+  }
+  const others: any[] = [];
+  for (let idx = 0; idx < legacy.length; idx++) {
+    if (matchedLegacyIdx.has(idx)) continue;
+    const f = legacy[idx];
+    const number = numberOf(f),
+      num = key(number),
+      id = key(f.id);
+    const amount = Number(f.amount_paid ?? f.amount ?? 0),
+      cancelled = ["VOID", "VOIDED", "REVERSED"].includes(f.status);
+    const candidates = new Set(
+      [...(byId.get(id) || []), ...(byNumber.get(num) || [])].filter(
+        (p) => !directMatchedStored.has(p),
+      ),
+    );
+    const row = {
+      ...f,
+      db_fee_id: f.id,
+      receipt_no: number || "",
+      status: cancelled ? "VOID" : "COMPLETED",
+      total_amount_received: amount,
+      discount_total: 0,
+      fine_total: 0,
+      advance_amount: 0,
+      allocations: [{ fee_type_name: f.fee_type, allocated_amount: amount }],
+    };
+    const duplicate =
+      !id ||
+      (legacyIds.get(id) || 0) > 1 ||
+      (remLegacyNumbers.get(num) || 0) > 1;
+    if (candidates.size === 1 && !duplicate) {
+      const [p] = candidates;
+      const compatible =
+        (!p.db_fee_id || key(p.db_fee_id) === id) &&
+        (!number || !p.receipt_no || num === key(p.receipt_no)) &&
+        (!f.madrasa_id || !p.madrasa_id || f.madrasa_id === p.madrasa_id) &&
+        (!f.student_id || !p.student_id || f.student_id === p.student_id) &&
+        Number(p.total_amount_received) === amount;
       // In old books the legacy copy often had no status. Do not revive a cancelled receipt.
-      if(compatible){if(f.status && (p.status==='COMPLETED')===cancelled) mark(p);continue;}
+      if (compatible) {
+        if (f.status && (p.status === "COMPLETED") === cancelled) mark(p);
+        continue;
+      }
     }
-    if(duplicate || candidates.size){mark(row);for(const p of candidates)mark(p);}
+    if (duplicate || candidates.size) {
+      mark(row);
+      for (const p of candidates) mark(p);
+    }
     others.push(row);
   }
-  const merged=[...stored,...others].filter(p=>includeCancelled || (p.status==='COMPLETED' && !p.finance_review_reason));
+  const merged = [...stored, ...others].filter(
+    (p) => includeCancelled || (p.status === "COMPLETED" && !p.finance_review_reason),
+  );
   return merged.sort(
     (a, b) =>
       String(b.payment_date || "").localeCompare(
@@ -134,6 +219,30 @@ export async function studentLedger(
   const fees: any[] = (relationalBills ? sqlBills : own(meta.student_fees)).filter(
     inPeriod,
   );
+  const feeIdsInPeriod = new Set(fees.map((f) => String(f.id || "")).filter(Boolean));
+  const feeBillingPeriodsInPeriod = new Set(
+    fees.map((f) => String(f.billing_period || "").trim()).filter(Boolean),
+  );
+  const paymentInPeriod = (p: any) => {
+    if (!sessionId || sessionId === "ALL") return true;
+    if (p.session_id === sessionId) return true;
+    // Online payments and legacy cash rows may carry generic session markers ('online', 'default', or empty)
+    // while paying bills that belong to the selected academic session.
+    // Metadata-mode online payment allocations store student_fee_id = NULL (FK constraint) and match via billing_period.
+    const allocs: any[] = Array.isArray(p.allocations) ? p.allocations : [];
+    if (
+      allocs.some(
+        (a) =>
+          (a?.student_fee_id && feeIdsInPeriod.has(String(a.student_fee_id))) ||
+          (a?.billing_period &&
+            feeBillingPeriodsInPeriod.has(String(a.billing_period).trim())),
+      )
+    ) {
+      return true;
+    }
+    const sid = String(p.session_id || "").trim();
+    return (!sid || sid === "online" || sid === "default") && feeIdsInPeriod.size === 0;
+  };
   const basePayments = relationalBills
     ? sqlPayments
     : Array.from(
@@ -141,7 +250,7 @@ export async function studentLedger(
           [...own(meta.payments), ...sqlPayments].map((p: any) => [p.id, p]),
         ).values(),
       );
-  const payments = reconcilePayments(basePayments, legacy).filter(inPeriod);
+  const payments = reconcilePayments(basePayments, legacy).filter(paymentInPeriod);
   const outstanding = fees.filter((f) => Number(f.due_amount) > 0);
   const month = toDhakaMonthString();
   const inMonth = (f: any) =>
