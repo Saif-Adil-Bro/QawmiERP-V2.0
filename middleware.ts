@@ -1,4 +1,14 @@
 import { currentAppSession } from "./lib/current-app-session";
+import {
+  evaluateSubdomainRequest,
+  extractHostFromHeaders,
+  getSubdomainBaseDomain,
+  isSubdomainTenantGuardedPath,
+  parseTenantSubdomain,
+  resolveSubdomainPublicRewrite,
+  SUBDOMAIN_HEADER_NAME,
+} from "./lib/subdomain";
+import { resolveTenantByWebsiteSlug } from "./lib/public-website-server";
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
@@ -28,9 +38,45 @@ const PUBLIC_ROUTE_PREFIXES = [
   "/auth",
 ];
 
+function copySetCookies(from: NextResponse, to: NextResponse): NextResponse {
+  const setCookies = from.headers.getSetCookie();
+  for (const cookie of setCookies) {
+    to.headers.append("set-cookie", cookie);
+  }
+  return to;
+}
+
 export async function middleware(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+  const isApiRoute = isSameOrChildPath(pathname, "/api");
+
+  const baseDomain = getSubdomainBaseDomain();
+  const host = extractHostFromHeaders(request.headers);
+  const subdomainSlug = parseTenantSubdomain(host, baseDomain);
+
+  // Forward resolved tenant subdomain slug to downstream Server Components
+  const requestHeaders = new Headers(request.headers);
+  if (subdomainSlug) {
+    requestHeaders.set(SUBDOMAIN_HEADER_NAME, subdomainSlug);
+  } else {
+    requestHeaders.delete(SUBDOMAIN_HEADER_NAME);
+  }
+
+  // On a tenant subdomain, rewrite `/` and public-website paths directly to `/s/<slug>...`
+  // (never redirect; never touch `/api/*`).
+  if (subdomainSlug && !isApiRoute) {
+    const publicRewritePath = resolveSubdomainPublicRewrite(pathname, subdomainSlug);
+    if (publicRewritePath) {
+      const rewriteUrl = request.nextUrl.clone();
+      rewriteUrl.pathname = publicRewritePath;
+      return NextResponse.rewrite(rewriteUrl, {
+        request: { headers: requestHeaders },
+      });
+    }
+  }
+
   let supabaseResponse = NextResponse.next({
-    request,
+    request: { headers: requestHeaders },
   });
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
@@ -40,8 +86,6 @@ export async function middleware(request: NextRequest) {
     // If keys are missing, pass through
     return supabaseResponse;
   }
-
-  const pathname = request.nextUrl.pathname;
 
   // Redirect any legacy /portal/donate links directly to standalone /donate page
   if (isSameOrChildPath(pathname, "/portal/donate")) {
@@ -55,10 +99,11 @@ export async function middleware(request: NextRequest) {
     isSameOrChildPath(pathname, "/signup") ||
     isSameOrChildPath(pathname, "/register") ||
     pathname === "/";
-  const isApiRoute = isSameOrChildPath(pathname, "/api");
   const isPublicRoute = PUBLIC_ROUTE_PREFIXES.some((prefix) =>
     isSameOrChildPath(pathname, prefix)
   );
+  const isGuardedSubdomainPage =
+    Boolean(subdomainSlug) && !isApiRoute && isSubdomainTenantGuardedPath(pathname);
 
   // Next.js marks client-side soft-navigations (Link clicks / prefetches that
   // fetch just the RSC payload instead of a full document) with this header.
@@ -74,6 +119,7 @@ export async function middleware(request: NextRequest) {
   const isSoftNavigation = request.headers.get("RSC") === "1";
 
   let user: { id: string; email?: string | null; user_metadata?: any } | null = null;
+  let activeAppSession: Awaited<ReturnType<typeof currentAppSession>> = null;
 
   try {
     const rememberVal = request.cookies.get("qawmi_remember_me")?.value;
@@ -88,7 +134,9 @@ export async function middleware(request: NextRequest) {
           cookiesToSet.forEach(({ name, value }) => {
             request.cookies.set(name, value);
           });
-          supabaseResponse = NextResponse.next({request});
+          supabaseResponse = NextResponse.next({
+            request: { headers: requestHeaders },
+          });
           cookiesToSet.forEach(({ name, value, options }) => {
             supabaseResponse.cookies.set(name, value, {
               ...options,
@@ -123,24 +171,52 @@ export async function middleware(request: NextRequest) {
 
     // API routes authenticate their own cookie/Bearer transport. Protected page
     // navigations (including RSC) use the same issuer-bound lookup as the layouts.
-    if (user && !isApiRoute && !isPublicRoute && !isAuthRoute) {
-      if ((await currentAppSession(supabase))?.user_id !== user.id) user = null;
+    if (user && !isApiRoute && ((!isPublicRoute && !isAuthRoute) || isGuardedSubdomainPage)) {
+      activeAppSession = await currentAppSession(supabase);
+      if (activeAppSession?.user_id !== user.id) {
+        activeAppSession = null;
+        if (!isPublicRoute && !isAuthRoute) {
+          user = null;
+        }
+      }
     }
   } catch (error) {
     console.warn("Middleware Supabase auth validation warning:", error);
     user = null;
+    activeAppSession = null;
   }
 
   if (!user && !isAuthRoute && !isApiRoute && !isPublicRoute) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     const redirectResponse = NextResponse.redirect(url);
+    return copySetCookies(supabaseResponse, redirectResponse);
+  }
 
-    const setCookies = supabaseResponse.headers.getSetCookie();
-    for (const cookie of setCookies) {
-      redirectResponse.headers.append("set-cookie", cookie);
+  // On a tenant subdomain, enforce that an authenticated user's session madrasa_id
+  // matches the subdomain tenant before serving any dashboard/portal page route.
+  if (subdomainSlug && isGuardedSubdomainPage && activeAppSession?.madrasa_id) {
+    try {
+      const subdomainTenant = await resolveTenantByWebsiteSlug(subdomainSlug);
+      const decision = evaluateSubdomainRequest({
+        host,
+        baseDomain,
+        pathname,
+        sessionMadrasaId: activeAppSession.madrasa_id,
+        subdomainMadrasaId: subdomainTenant?.madrasaId ?? null,
+      });
+
+      if (decision.action === "mismatch-block") {
+        const rewriteUrl = request.nextUrl.clone();
+        rewriteUrl.pathname = decision.rewritePath;
+        const rewriteResponse = NextResponse.rewrite(rewriteUrl, {
+          request: { headers: requestHeaders },
+        });
+        return copySetCookies(supabaseResponse, rewriteResponse);
+      }
+    } catch (err) {
+      console.warn("Middleware subdomain tenant resolution warning:", err);
     }
-    return redirectResponse;
   }
 
   // Layouts resolve the complete server-owned role set; never send an inactive

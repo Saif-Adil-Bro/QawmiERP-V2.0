@@ -2,6 +2,8 @@ import PortalOwnerProvider from "@/components/portal/PortalOwnerProvider";
 import { redirect } from "next/navigation";
 import { webIdentity, hasRole } from "@/lib/portal/identity";
 import { studentRoles } from "@/lib/portal/rules";
+import SubdomainTenantMismatchNotice from "@/components/auth/SubdomainTenantMismatchNotice";
+import { verifySubdomainTenantMatch } from "@/lib/subdomain-server";
 import PortalShell from "./PortalShell";
 export const dynamic = "force-dynamic";
 export default async function Layout({
@@ -13,6 +15,15 @@ export default async function Layout({
 }) {
   const identity = await webIdentity();
   if (!identity) redirect("/login");
+  const subdomainCheck = await verifySubdomainTenantMatch(identity.tenant, identity.db);
+  if (!subdomainCheck.matched) {
+    return (
+      <SubdomainTenantMismatchNotice
+        subdomainMadrasaName={subdomainCheck.subdomainTenant?.madrasaName ?? null}
+        slug={subdomainCheck.slug}
+      />
+    );
+  }
   if (!hasRole(identity, [...studentRoles, "super_admin", "admin", "muhtamim"])) redirect("/dashboard");
   return (
     <PortalOwnerProvider

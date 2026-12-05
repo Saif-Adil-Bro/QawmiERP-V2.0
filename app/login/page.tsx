@@ -3,13 +3,28 @@ import { BookOpen } from "lucide-react";
 import { webIdentity } from "@/lib/portal/identity";
 import { redirect } from "next/navigation";
 import { getPortalRedirectUrl } from "@/lib/role-redirect";
+import { getRequestSubdomainContext } from "@/lib/subdomain-server";
 
 export const dynamic = "force-dynamic";
 
 export default async function LoginPage({searchParams}: {searchParams:Promise<{logout?:string}>}) {
   const logoutUnconfirmed = (await searchParams).logout === "unconfirmed";
-  const identity = await webIdentity();
-  if (identity) redirect(getPortalRedirectUrl(identity.userRow.role, identity.perms.roles));
+  const [identity, subdomainCtx] = await Promise.all([
+    webIdentity(),
+    getRequestSubdomainContext(),
+  ]);
+  const isSubdomainMatch =
+    !subdomainCtx.slug ||
+    Boolean(
+      identity &&
+        subdomainCtx.tenant &&
+        String(subdomainCtx.tenant.madrasaId) === String(identity.tenant)
+    );
+  if (identity && isSubdomainMatch) {
+    redirect(getPortalRedirectUrl(identity.userRow.role, identity.perms.roles));
+  }
+  const headingTitle =
+    subdomainCtx.tenant?.madrasaName || "কওমি মাদ্রাসা ম্যানেজমেন্ট";
   return (
     <div className="h-dvh overflow-hidden sm:h-auto sm:min-h-screen sm:overflow-auto bg-white dark:bg-slate-900 sm:bg-gradient-to-br sm:from-emerald-950 sm:via-slate-900 sm:to-slate-950 flex flex-col justify-between sm:justify-center sm:py-12 sm:px-6 lg:px-8">
       <div className="bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 sm:bg-none px-5 pt-6 pb-5 sm:p-0 sm:mx-auto sm:w-full sm:max-w-md text-center shrink-0">
@@ -17,7 +32,7 @@ export default async function LoginPage({searchParams}: {searchParams:Promise<{l
           <BookOpen className="w-6 h-6 sm:w-8 sm:h-8" />
         </div>
         <h2 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight">
-          কওমি মাদ্রাসা ম্যানেজমেন্ট
+          {headingTitle}
         </h2>
         <p className="mt-1 sm:mt-2 text-xs sm:text-sm text-emerald-200/75">
           অ্যাকাডেমিক ও আর্থিক ব্যবস্থাপনা পোর্টালে লগইন করুন

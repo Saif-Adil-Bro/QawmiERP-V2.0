@@ -301,6 +301,60 @@ export async function saveMadrasaWebsiteConfig(
   return next;
 }
 
+export interface ResolvedWebsiteSlugTenant {
+  madrasaId: string;
+  madrasaName: string;
+  slug: string;
+  enabled: boolean;
+}
+
+/**
+ * Lightweight slug -> tenant lookup for subdomain login branding and tenant-match guard.
+ * Uses the same `madrasa_settings` (`website / public_website_config`) store as `resolvePublicWebsiteBySlug`
+ * and `isWebsiteSlugAvailable`.
+ */
+export async function resolveTenantByWebsiteSlug(
+  rawSlug: string,
+  dbClient?: any
+): Promise<ResolvedWebsiteSlugTenant | null> {
+  const check = validateWebsiteSlug(rawSlug);
+  if (!check.valid) return null;
+
+  const db = dbClient || (await createAdminClient());
+  const { data: rows, error } = await db
+    .from("madrasa_settings")
+    .select("madrasa_id, setting_value")
+    .eq("namespace", WEBSITE_NAMESPACE)
+    .eq("setting_key", WEBSITE_SETTING_KEY);
+
+  if (error || !Array.isArray(rows)) return null;
+
+  const matches = rows.filter((row: any) => {
+    const val = row?.setting_value;
+    if (!val || typeof val !== "object") return false;
+    return String(val.slug || "").trim().toLowerCase() === check.normalized;
+  });
+
+  const match =
+    matches.find((row: any) => Boolean(row?.setting_value?.enabled) === true) ||
+    matches[0];
+
+  if (!match?.madrasa_id) return null;
+
+  const madrasaId = String(match.madrasa_id);
+  const { checkMadrasaPlatformAccess } = await import("@/lib/platform-admin-server");
+  const access = await checkMadrasaPlatformAccess(madrasaId, db);
+  if (!access.allowed) return null;
+
+  const profile = await fetchMadrasaBaseProfile(madrasaId, db);
+  return {
+    madrasaId,
+    madrasaName: profile.name,
+    slug: check.normalized,
+    enabled: Boolean(match?.setting_value?.enabled),
+  };
+}
+
 /**
  * Resolves a public madrasa website by its unique slug.
  * - Returns `null` if slug is invalid, unknown, OR if the madrasa's website is OFF.

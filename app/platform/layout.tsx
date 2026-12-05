@@ -5,6 +5,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Building2, LayoutDashboard, ShieldCheck } from "lucide-react";
 import { requirePlatformAdmin } from "@/lib/platform-admin-server";
+import SubdomainTenantMismatchNotice from "@/components/auth/SubdomainTenantMismatchNotice";
+import { verifySubdomainTenantMatch } from "@/lib/subdomain-server";
 
 export default async function PlatformLayout({
   children,
@@ -39,6 +41,16 @@ export default async function PlatformLayout({
   }
   if (!auth.authorized || !auth.actor) {
     notFound();
+  }
+
+  const subdomainCheck = await verifySubdomainTenantMatch(auth.actor.madrasaId);
+  if (!subdomainCheck.matched) {
+    return (
+      <SubdomainTenantMismatchNotice
+        subdomainMadrasaName={subdomainCheck.subdomainTenant?.madrasaName ?? null}
+        slug={subdomainCheck.slug}
+      />
+    );
   }
 
   return (
