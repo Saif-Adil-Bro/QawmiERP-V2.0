@@ -22,6 +22,28 @@
     pay: true,
   };
 
+  var BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+
+  var prefersReducedMotion = false;
+  try {
+    prefersReducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch (e) {
+    prefersReducedMotion = false;
+  }
+
+  function formatBengaliInteger(num) {
+    var n = Math.max(0, Math.round(Number(num) || 0));
+    try {
+      return new Intl.NumberFormat("bn-BD").format(n);
+    } catch (e) {
+      return String(n).replace(/\d/g, function (d) {
+        return BN_DIGITS[Number(d)] || d;
+      });
+    }
+  }
+
   // Mobile navigation toggle
   var menuToggle = document.getElementById("menuToggle");
   var mobileNav = document.getElementById("mobileNav");
@@ -41,7 +63,7 @@
     }
   }
 
-  // Interactive workspace preview tabs
+  // Interactive workspace preview tabs (Hero)
   var tabButtons = document.querySelectorAll(".tab-btn[data-tab]");
   var tabPanels = document.querySelectorAll(".tab-panel[data-panel]");
   var previewUrlText = document.getElementById("previewUrlText");
@@ -77,7 +99,266 @@
     });
   }
 
-  // Live subdomain URL previewer
+  // Part A: Dashboard Preview Role Tabs & Mock Card Highlighting
+  var roleTabs = document.querySelectorAll(".role-tab[data-role]");
+  var rolePanels = document.querySelectorAll(".role-panel[data-role-panel]");
+  var mockRoleBadge = document.getElementById("mockRoleBadge");
+  var mockHighlightLabel = document.getElementById("mockHighlightLabel");
+  var mockHighlightValue = document.getElementById("mockHighlightValue");
+  var mockKpiItems = document.querySelectorAll(".mock-kpi-item[data-kpi-card]");
+
+  var ROLE_MOCK_CONFIG = {
+    muhtamim: {
+      badge: "দৃশ্যপট: মুহতামিম ড্যাশবোর্ড",
+      label: "পুরো প্রতিষ্ঠানের মাসিক উদ্বৃত্ত (নমুনা)",
+      value: "৳ ১,৪৫,০০০ · উপস্থিতি ৯৪%",
+      highlightKpis: { income: true, students: true },
+    },
+    accountant: {
+      badge: "দৃশ্যপট: হিসাবরক্ষক প্যানেল",
+      label: "চলতি মাসে ফি ও অনুদান আদায় (নমুনা)",
+      value: "৳ ৪,৮৫,০০০ · আদায় হার ৯১%",
+      highlightKpis: { income: true, expense: true },
+    },
+    teacher: {
+      badge: "দৃশ্যপট: শিক্ষক পোর্টাল",
+      label: "আজকের উপস্থিত শিক্ষার্থী (নমুনা)",
+      value: "৩০১ / ৩২০ জন · উপস্থিতি ৯৪%",
+      highlightKpis: { attendance: true, students: true },
+    },
+    guardian: {
+      badge: "দৃশ্যপট: অভিভাবক পোর্টাল",
+      label: "শিক্ষার্থীর মাসিক হাজিরা ও ফলাফল (নমুনা)",
+      value: "উপস্থিতি ৯৬% · বকেয়া ৳ ০",
+      highlightKpis: { attendance: true },
+    },
+  };
+
+  function activateRoleTab(roleKey, focusTab) {
+    var config = ROLE_MOCK_CONFIG[roleKey] || ROLE_MOCK_CONFIG.muhtamim;
+
+    for (var r = 0; r < roleTabs.length; r++) {
+      var rBtn = roleTabs[r];
+      var isMatch = rBtn.getAttribute("data-role") === roleKey;
+      rBtn.classList.toggle("is-active", isMatch);
+      rBtn.setAttribute("aria-selected", String(isMatch));
+      if (isMatch && focusTab) {
+        rBtn.focus();
+      }
+    }
+
+    for (var p = 0; p < rolePanels.length; p++) {
+      var rPanel = rolePanels[p];
+      var isPanelMatch = rPanel.getAttribute("data-role-panel") === roleKey;
+      rPanel.classList.toggle("is-active", isPanelMatch);
+      rPanel.hidden = !isPanelMatch;
+    }
+
+    if (mockRoleBadge) mockRoleBadge.textContent = config.badge;
+    if (mockHighlightLabel) mockHighlightLabel.textContent = config.label;
+    if (mockHighlightValue) mockHighlightValue.textContent = config.value;
+
+    for (var m = 0; m < mockKpiItems.length; m++) {
+      var kpiEl = mockKpiItems[m];
+      var kpiKey = kpiEl.getAttribute("data-kpi-card");
+      kpiEl.classList.toggle(
+        "is-highlighted",
+        Boolean(kpiKey && config.highlightKpis[kpiKey])
+      );
+    }
+  }
+
+  for (var rt = 0; rt < roleTabs.length; rt++) {
+    roleTabs[rt].addEventListener("click", function (ev) {
+      var key = ev.currentTarget.getAttribute("data-role");
+      if (key) activateRoleTab(key, false);
+    });
+
+    roleTabs[rt].addEventListener("keydown", function (ev) {
+      if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+      ev.preventDefault();
+      var currentIdx = Array.prototype.indexOf.call(roleTabs, ev.currentTarget);
+      if (currentIdx === -1) return;
+      var delta = ev.key === "ArrowRight" ? 1 : -1;
+      var nextIdx = (currentIdx + delta + roleTabs.length) % roleTabs.length;
+      var nextRole = roleTabs[nextIdx].getAttribute("data-role");
+      if (nextRole) activateRoleTab(nextRole, true);
+    });
+  }
+
+  // Part A: Count-Up Animation in Bengali Numerals for Mock Dashboard Numbers
+  var countNodes = document.querySelectorAll(".mock-kpi-value[data-count-target]");
+  var hasAnimatedCounts = false;
+
+  function renderFinalCountValues() {
+    for (var c = 0; c < countNodes.length; c++) {
+      var node = countNodes[c];
+      var target = Number(node.getAttribute("data-count-target") || 0);
+      var prefix = node.getAttribute("data-count-prefix") || "";
+      var suffix = node.getAttribute("data-count-suffix") || "";
+      node.textContent = prefix + formatBengaliInteger(target) + suffix;
+    }
+  }
+
+  function runCountUpAnimation() {
+    if (hasAnimatedCounts) return;
+    hasAnimatedCounts = true;
+
+    if (prefersReducedMotion || typeof window.requestAnimationFrame !== "function") {
+      renderFinalCountValues();
+      return;
+    }
+
+    var durationMs = 1100;
+    var startTime = null;
+
+    function step(timestamp) {
+      if (!startTime) startTime = timestamp;
+      var elapsed = timestamp - startTime;
+      var progress = Math.min(1, elapsed / durationMs);
+      var eased = 1 - Math.pow(1 - progress, 3);
+
+      for (var c = 0; c < countNodes.length; c++) {
+        var node = countNodes[c];
+        var target = Number(node.getAttribute("data-count-target") || 0);
+        var prefix = node.getAttribute("data-count-prefix") || "";
+        var suffix = node.getAttribute("data-count-suffix") || "";
+        var currentVal = Math.round(target * eased);
+        node.textContent = prefix + formatBengaliInteger(currentVal) + suffix;
+      }
+
+      if (progress < 1) {
+        window.requestAnimationFrame(step);
+      } else {
+        renderFinalCountValues();
+      }
+    }
+
+    window.requestAnimationFrame(step);
+  }
+
+  var mockDashboardCard = document.getElementById("mockDashboardCard");
+  if (mockDashboardCard && countNodes.length > 0) {
+    if (prefersReducedMotion || typeof window.IntersectionObserver !== "function") {
+      renderFinalCountValues();
+    } else {
+      var countObserver = new IntersectionObserver(
+        function (entries) {
+          for (var e = 0; e < entries.length; e++) {
+            if (entries[e].isIntersecting) {
+              runCountUpAnimation();
+              countObserver.disconnect();
+              break;
+            }
+          }
+        },
+        { threshold: 0.25 }
+      );
+      countObserver.observe(mockDashboardCard);
+    }
+  }
+
+  // Part B: Accessible FAQ Accordion
+  var faqTriggers = document.querySelectorAll(".faq-trigger[aria-controls]");
+  for (var fq = 0; fq < faqTriggers.length; fq++) {
+    faqTriggers[fq].addEventListener("click", function (ev) {
+      var trigger = ev.currentTarget;
+      var isExpanded = trigger.getAttribute("aria-expanded") === "true";
+      var nextExpanded = !isExpanded;
+      var panelId = trigger.getAttribute("aria-controls");
+      var panel = panelId ? document.getElementById(panelId) : null;
+      var item = trigger.closest ? trigger.closest(".faq-item") : null;
+
+      trigger.setAttribute("aria-expanded", String(nextExpanded));
+      if (panel) {
+        panel.hidden = !nextExpanded;
+      }
+      if (item) {
+        item.classList.toggle("is-open", nextExpanded);
+      }
+    });
+  }
+
+  // Part C: Progressive-Enhancement Scroll-Reveal
+  var revealElements = document.querySelectorAll(".reveal-on-scroll");
+  if (
+    !prefersReducedMotion &&
+    typeof window.IntersectionObserver === "function" &&
+    revealElements.length > 0
+  ) {
+    document.documentElement.classList.add("js-reveal-ready");
+    var revealObserver = new IntersectionObserver(
+      function (entries) {
+        for (var re = 0; re < entries.length; re++) {
+          if (entries[re].isIntersecting) {
+            entries[re].target.classList.add("is-visible");
+            revealObserver.unobserve(entries[re].target);
+          }
+        }
+      },
+      { threshold: 0.12, rootMargin: "0px 0px -40px 0px" }
+    );
+
+    for (var rv = 0; rv < revealElements.length; rv++) {
+      revealObserver.observe(revealElements[rv]);
+    }
+  }
+
+  // Part C: Sticky Header Elevation & Scrollspy Navigation
+  var siteHeader = document.getElementById("siteHeader");
+  function updateHeaderScrolledState() {
+    if (!siteHeader) return;
+    siteHeader.classList.toggle("is-scrolled", window.scrollY > 12);
+  }
+  window.addEventListener("scroll", updateHeaderScrolledState, { passive: true });
+  updateHeaderScrolledState();
+
+  var navLinks = document.querySelectorAll("[data-nav-link]");
+  var spySectionIds = [
+    "features",
+    "dashboard-preview",
+    "website",
+    "security",
+    "process",
+    "faq",
+  ];
+  var spySections = [];
+  for (var s = 0; s < spySectionIds.length; s++) {
+    var secEl = document.getElementById(spySectionIds[s]);
+    if (secEl) spySections.push(secEl);
+  }
+
+  function setActiveNavSection(activeId) {
+    for (var n = 0; n < navLinks.length; n++) {
+      var link = navLinks[n];
+      var match = link.getAttribute("data-nav-link") === activeId;
+      link.classList.toggle("is-active", match);
+      if (match) {
+        link.setAttribute("aria-current", "true");
+      } else {
+        link.removeAttribute("aria-current");
+      }
+    }
+  }
+
+  if (typeof window.IntersectionObserver === "function" && spySections.length > 0) {
+    var spyObserver = new IntersectionObserver(
+      function (entries) {
+        for (var sp = 0; sp < entries.length; sp++) {
+          if (entries[sp].isIntersecting && entries[sp].target.id) {
+            setActiveNavSection(entries[sp].target.id);
+          }
+        }
+      },
+      { rootMargin: "-28% 0px -60% 0px", threshold: 0 }
+    );
+
+    for (var sc = 0; sc < spySections.length; sc++) {
+      spyObserver.observe(spySections[sc]);
+    }
+  }
+
+  // Live subdomain URL previewer (preserved intact)
   var slugInput = document.getElementById("slugTryInput");
   var slugHint = document.getElementById("slugTryHint");
   var routeHome = document.getElementById("routeHome");

@@ -48,4 +48,4 @@ This folder contains the standalone, zero-build static promotional site for the 
 - `https://qawmierp.shop` → loads this static promotional site (Cloudflare Pages).
 - `https://signup.qawmierp.shop` → loads the QawmiERP registration application form (Railway).
 - `https://platform.qawmierp.shop` → loads the standalone QawmiERP Platform Admin login (Railway).
-- `https://muse-test.qawmierp.shop` → loads the test madrasa's public website (Railway).
+- `https://demo.qawmierp.shop` → loads the demo madrasa's public website (`মাদ্রাসাতুল মুসলিমিন`, Railway).

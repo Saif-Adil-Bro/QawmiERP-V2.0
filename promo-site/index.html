@@ -26,7 +26,7 @@
   <body>
     <a class="skip-link" href="#main-content">মূল বিষয়বস্তুতে যান</a>
 
-    <header class="site-header">
+    <header class="site-header" id="siteHeader">
       <div class="container header-inner">
         <a href="#" class="brand" aria-label="QawmiERP হোম">
           <span class="brand-mark" aria-hidden="true">
@@ -38,15 +38,16 @@
           </span>
           <span class="brand-text">
             <strong>QawmiERP</strong>
-            <small>মাদরাসা ব্যবস্থাপনা প্ল্যাটফর্ম</small>
           </span>
         </a>
 
         <nav class="main-nav" aria-label="প্রধান নেভিগেশন">
-          <a href="#features">মডিউলসমূহ</a>
-          <a href="#website">নিজস্ব ওয়েবসাইট</a>
-          <a href="#security">নিরাপত্তা</a>
-          <a href="#process">কিভাবে শুরু করবেন</a>
+          <a href="#features" data-nav-link="features">মডিউলসমূহ</a>
+          <a href="#dashboard-preview" data-nav-link="dashboard-preview">ড্যাশবোর্ড</a>
+          <a href="#website" data-nav-link="website">নিজস্ব ওয়েবসাইট</a>
+          <a href="#security" data-nav-link="security">নিরাপত্তা</a>
+          <a href="#process" data-nav-link="process">শুরু করার ধাপ</a>
+          <a href="#faq" data-nav-link="faq">জিজ্ঞাসা</a>
         </nav>
 
         <div class="header-actions">
@@ -72,10 +73,12 @@
 
       <nav class="mobile-nav" id="mobileNav" hidden aria-label="মোবাইল নেভিগেশন">
         <div class="container mobile-nav-inner">
-          <a href="#features">মডিউলসমূহ</a>
-          <a href="#website">নিজস্ব ওয়েবসাইট</a>
-          <a href="#security">নিরাপত্তা</a>
-          <a href="#process">কিভাবে শুরু করবেন</a>
+          <a href="#features" data-nav-link="features">মডিউলসমূহ</a>
+          <a href="#dashboard-preview" data-nav-link="dashboard-preview">ড্যাশবোর্ডের এক ঝলক</a>
+          <a href="#website" data-nav-link="website">নিজস্ব ওয়েবসাইট</a>
+          <a href="#security" data-nav-link="security">নিরাপত্তা</a>
+          <a href="#process" data-nav-link="process">কিভাবে শুরু করবেন</a>
+          <a href="#faq" data-nav-link="faq">জিজ্ঞাসা</a>
           <a href="https://signup.qawmierp.shop" class="btn btn-primary mobile-cta">
             নিবন্ধনের আবেদন করুন
           </a>
@@ -87,7 +90,7 @@
       <!-- Editorial Split Hero -->
       <section class="hero">
         <div class="container hero-grid">
-          <div class="hero-copy">
+          <div class="hero-copy reveal-on-scroll">
             <p class="eyebrow">বাংলাদেশের কওমি মাদরাসাসমূহের জন্য নির্মিত</p>
             <h1>
               মাদরাসার পূর্ণাঙ্গ প্রশাসন ও নিজস্ব ওয়েবসাইট — এক নির্ভরযোগ্য প্ল্যাটফর্মে
@@ -107,7 +110,7 @@
                 </svg>
               </a>
               <a
-                href="https://muse-test.qawmierp.shop"
+                href="https://demo.qawmierp.shop"
                 target="_blank"
                 rel="noreferrer"
                 class="btn btn-secondary btn-lg"
@@ -117,11 +120,11 @@
             </div>
             <p class="hero-note">
               প্রতিটি নিবন্ধন আবেদন QawmiERP প্ল্যাটফর্ম অ্যাডমিন যাচাই করে অনুমোদন করেন।
-              ডেমো লিংকটি টেস্ট মাদরাসার (<code>muse-test.qawmierp.shop</code>) নমুনা পাবলিক সাইট।
+              ডেমো লিংকটি <strong>মাদ্রাসাতুল মুসলিমিন</strong> (<code>demo.qawmierp.shop</code>)-এর নমুনা পাবলিক সাইট।
             </p>
           </div>
 
-          <div class="hero-visual" aria-label="QawmiERP ওয়ার্কস্পেস প্রিভিউ">
+          <div class="hero-visual reveal-on-scroll" aria-label="QawmiERP ওয়ার্কস্পেস প্রিভিউ">
             <div class="workspace-frame">
               <div class="browser-bar">
                 <div class="url-field">
@@ -213,7 +216,7 @@
       <!-- Features Bento Grid -->
       <section class="section" id="features">
         <div class="container">
-          <div class="section-head">
+          <div class="section-head reveal-on-scroll">
             <p class="eyebrow">সমন্বিত মডিউলসমূহ</p>
             <h2>একটি মাদরাসা পরিচালনার প্রতিটি কাজের জন্য আলাদা ও সুসংগঠিত ব্যবস্থা</h2>
             <p class="section-lead">
@@ -223,7 +226,7 @@
           </div>
 
           <div class="bento-grid">
-            <article class="bento-card bento-wide">
+            <article class="bento-card bento-wide reveal-on-scroll">
               <div class="card-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
@@ -241,7 +244,7 @@
               </p>
             </article>
 
-            <article class="bento-card">
+            <article class="bento-card reveal-on-scroll">
               <div class="card-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <rect x="2" y="5" width="20" height="14" rx="2" />
@@ -255,7 +258,7 @@
               </p>
             </article>
 
-            <article class="bento-card">
+            <article class="bento-card reveal-on-scroll">
               <div class="card-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -271,7 +274,7 @@
               </p>
             </article>
 
-            <article class="bento-card">
+            <article class="bento-card reveal-on-scroll">
               <div class="card-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="12" cy="12" r="10" />
@@ -286,7 +289,7 @@
               </p>
             </article>
 
-            <article class="bento-card">
+            <article class="bento-card reveal-on-scroll">
               <div class="card-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -303,10 +306,273 @@
         </div>
       </section>
 
+      <!-- Dashboard Preview Section (Part A) -->
+      <section class="section section-dashboard" id="dashboard-preview">
+        <div class="container">
+          <div class="section-head reveal-on-scroll">
+            <p class="eyebrow">ড্যাশবোর্ডের এক ঝলক</p>
+            <h2>দপ্তরের প্রতিটি দায়িত্বশীল ব্যক্তির জন্য নির্ধারিত ও পরিষ্কার ড্যাশবোর্ড</h2>
+            <p class="section-lead">
+              মুহতামিম থেকে শুরু করে হিসাবরক্ষক, শিক্ষক ও অভিভাবক — প্রত্যেকে নিজের ভূমিকা
+              অনুযায়ী প্রয়োজনীয় তথ্য ও কাজের প্যানেল দেখতে পান।
+            </p>
+          </div>
+
+          <div class="dashboard-preview-grid">
+            <!-- Left column: Role tabs + Role-specific view details -->
+            <div class="role-explorer reveal-on-scroll">
+              <div
+                class="role-tablist"
+                role="tablist"
+                aria-label="ব্যবহারকারীর ভূমিকা নির্বাচন করুন"
+              >
+                <button
+                  type="button"
+                  class="role-tab is-active"
+                  role="tab"
+                  id="role-tab-muhtamim"
+                  aria-selected="true"
+                  aria-controls="role-panel-muhtamim"
+                  data-role="muhtamim"
+                >
+                  মুহতামিম
+                </button>
+                <button
+                  type="button"
+                  class="role-tab"
+                  role="tab"
+                  id="role-tab-accountant"
+                  aria-selected="false"
+                  aria-controls="role-panel-accountant"
+                  data-role="accountant"
+                >
+                  হিসাবরক্ষক
+                </button>
+                <button
+                  type="button"
+                  class="role-tab"
+                  role="tab"
+                  id="role-tab-teacher"
+                  aria-selected="false"
+                  aria-controls="role-panel-teacher"
+                  data-role="teacher"
+                >
+                  শিক্ষক
+                </button>
+                <button
+                  type="button"
+                  class="role-tab"
+                  role="tab"
+                  id="role-tab-guardian"
+                  aria-selected="false"
+                  aria-controls="role-panel-guardian"
+                  data-role="guardian"
+                >
+                  অভিভাবক
+                </button>
+              </div>
+
+              <div class="role-panels">
+                <div
+                  class="role-panel is-active"
+                  id="role-panel-muhtamim"
+                  role="tabpanel"
+                  aria-labelledby="role-tab-muhtamim"
+                  data-role-panel="muhtamim"
+                >
+                  <p class="role-summary-kicker">প্রধান তত্ত্বাবধান</p>
+                  <h3>মুহতামিম: পুরো প্রতিষ্ঠানের চিত্র — আয়-ব্যয়, উপস্থিতি, শিক্ষক-শিক্ষার্থী এক নজরে।</h3>
+                  <ul class="role-bullet-list">
+                    <li>পুরো প্রতিষ্ঠানের মাসিক আয়-ব্যয় ও তহবিলের সারসংক্ষেপ এক নজরে পর্যবেক্ষণ</li>
+                    <li>সকল শাখা ও জামাতের শিক্ষার্থী সংখ্যা এবং শিক্ষক-কর্মচারীর উপস্থিতি তদারকি</li>
+                    <li>গুরুত্বপূর্ণ প্রশাসনিক পরিবর্তনে Step-Up যাচাই ও সম্পূর্ণ অডিট লগ পর্যালোচনা</li>
+                    <li>ভর্তি, পরীক্ষা ও বোর্ডিং কার্যক্রমের তাৎক্ষণিক অগ্রগতি প্রতিবেদন</li>
+                  </ul>
+                </div>
+
+                <div
+                  class="role-panel"
+                  id="role-panel-accountant"
+                  role="tabpanel"
+                  aria-labelledby="role-tab-accountant"
+                  data-role-panel="accountant"
+                  hidden
+                >
+                  <p class="role-summary-kicker">আর্থিক ব্যবস্থাপনা</p>
+                  <h3>হিসাবরক্ষক: ফি আদায়, রসিদ, বকেয়া তালিকা, ট্রায়াল ব্যালেন্স।</h3>
+                  <ul class="role-bullet-list">
+                    <li>মাসিক বেতন-ফি আদায় এবং ধারাবাহিক নম্বরে তাৎক্ষণিক ডিজিটাল রসিদ প্রদান</li>
+                    <li>জামাতভিত্তিক বকেয়া তালিকা যাচাই ও অভিভাবকদের ফি-রিমাইন্ডার প্রেরণ</li>
+                    <li>ডাবল-এন্ট্রি পদ্ধতিতে দৈনন্দিন আয়-ব্যয়, ভাউচার ও ফান্ডভিত্তিক লেজার সংরক্ষণ</li>
+                    <li>দিনশেষে ক্যাশবুক মিলকরণ এবং স্বয়ংক্রিয় ট্রায়াল ব্যালেন্স ও আর্থিক প্রতিবেদন</li>
+                  </ul>
+                </div>
+
+                <div
+                  class="role-panel"
+                  id="role-panel-teacher"
+                  role="tabpanel"
+                  aria-labelledby="role-tab-teacher"
+                  data-role-panel="teacher"
+                  hidden
+                >
+                  <p class="role-summary-kicker">শিক্ষা ও ক্লাসরুম</p>
+                  <h3>শিক্ষক: হাজিরা, হিফজ সবক, পরীক্ষার নম্বর, গেট পাস।</h3>
+                  <ul class="role-bullet-list">
+                    <li>মোবাইল বা কম্পিউটার থেকে জামাতভিত্তিক দৈনিক হাজিরা গ্রহণ</li>
+                    <li>হিফজ বিভাগের শিক্ষার্থীদের দৈনিক সবক, সাতসবক ও আমুখতার অগ্রগতি লিপিবদ্ধকরণ</li>
+                    <li>সাময়িক ও বার্ষিক পরীক্ষার বিষয়ভিত্তিক নম্বর এন্ট্রি ও ফলাফল যাচাই</li>
+                    <li>শিক্ষার্থীদের ছুটি ও গেট পাস অনুমোদনের তথ্য সংরক্ষণ</li>
+                  </ul>
+                </div>
+
+                <div
+                  class="role-panel"
+                  id="role-panel-guardian"
+                  role="tabpanel"
+                  aria-labelledby="role-tab-guardian"
+                  data-role-panel="guardian"
+                  hidden
+                >
+                  <p class="role-summary-kicker">অভিভাবক পোর্টাল</p>
+                  <h3>অভিভাবক: সন্তানের ফি, হাজিরা, ফলাফল — নিজস্ব পোর্টালে।</h3>
+                  <ul class="role-bullet-list">
+                    <li>নিজস্ব অভিভাবক পোর্টালে লগইন করে সন্তানের দৈনিক হাজিরা ও ছুটির তথ্য দেখা</li>
+                    <li>পরিশোধিত ফি-এর রসিদ ডাউনলোড এবং বকেয়া ফি-এর পরিষ্কার হিসাব দেখা</li>
+                    <li>পরীক্ষার নম্বরপত্র, মেধাস্থান ও হিফজ সবকের নিয়মিত অগ্রগতি জানা</li>
+                    <li>মাদরাসার জরুরি নোটিশ ও বিজ্ঞপ্তি সরাসরি পোর্টাল ও WhatsApp-এ প্রাপ্তি</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right column: Pure HTML/CSS Mock Dashboard Card -->
+            <div class="mock-dashboard-card reveal-on-scroll" id="mockDashboardCard" aria-label="ড্যাশবোর্ডের নমুনা চিত্র">
+              <div class="mock-dash-topbar">
+                <div class="mock-dash-title-group">
+                  <span class="mock-dash-heading">প্রশাসনিক সারসংক্ষেপ</span>
+                  <span class="mock-dash-subtitle" id="mockRoleBadge">দৃশ্যপট: মুহতামিম ড্যাশবোর্ড</span>
+                </div>
+                <span class="sample-label">নমুনা চিত্র</span>
+              </div>
+
+              <!-- Highlighted Role Figure Banner -->
+              <div class="mock-highlight-banner" id="mockHighlightBanner" aria-live="polite">
+                <span class="mock-highlight-label" id="mockHighlightLabel">পুরো প্রতিষ্ঠানের মাসিক উদ্বৃত্ত (নমুনা)</span>
+                <strong class="mock-highlight-value" id="mockHighlightValue">৳ ১,৪৫,০০০ · উপস্থিতি ৯৪%</strong>
+              </div>
+
+              <!-- 4 Illustrative KPI Cards with Count-Up -->
+              <div class="mock-kpi-grid">
+                <div class="mock-kpi-item is-highlighted" data-kpi-card="income">
+                  <span class="mock-kpi-label">মাসিক আয়</span>
+                  <strong
+                    class="mock-kpi-value"
+                    data-count-target="485000"
+                    data-count-prefix="৳ "
+                    data-count-suffix=""
+                  >৳ ৪,৮৫,০০০</strong>
+                  <span class="mock-kpi-sub">ফি ও সাধারণ অনুদান</span>
+                </div>
+
+                <div class="mock-kpi-item" data-kpi-card="expense">
+                  <span class="mock-kpi-label">মাসিক ব্যয়</span>
+                  <strong
+                    class="mock-kpi-value"
+                    data-count-target="340000"
+                    data-count-prefix="৳ "
+                    data-count-suffix=""
+                  >৳ ৩,৪০,০০০</strong>
+                  <span class="mock-kpi-sub">বেতন, বোর্ডিং ও দপ্তর</span>
+                </div>
+
+                <div class="mock-kpi-item is-highlighted" data-kpi-card="students">
+                  <span class="mock-kpi-label">মোট শিক্ষার্থী</span>
+                  <strong
+                    class="mock-kpi-value"
+                    data-count-target="320"
+                    data-count-prefix=""
+                    data-count-suffix=" জন"
+                  >৩২০ জন</strong>
+                  <span class="mock-kpi-sub">শিক্ষক ১৮ জন · ৬টি জামাত</span>
+                </div>
+
+                <div class="mock-kpi-item" data-kpi-card="attendance">
+                  <span class="mock-kpi-label">আজকের উপস্থিতি</span>
+                  <strong
+                    class="mock-kpi-value"
+                    data-count-target="94"
+                    data-count-prefix=""
+                    data-count-suffix="%"
+                  >৯৪%</strong>
+                  <span class="mock-kpi-sub">৩০১ জন উপস্থিত</span>
+                </div>
+              </div>
+
+              <!-- Pure CSS Div Bar Chart -->
+              <div class="mock-chart-box">
+                <div class="mock-chart-header">
+                  <span class="mock-chart-title">মাসিক আয় ও ব্যয়ের তুলনা (নমুনা চিত্র)</span>
+                  <div class="mock-chart-legend" aria-hidden="true">
+                    <span class="legend-item"><i class="legend-swatch swatch-income"></i>আয়</span>
+                    <span class="legend-item"><i class="legend-swatch swatch-expense"></i>ব্যয়</span>
+                  </div>
+                </div>
+
+                <div class="mock-bars-grid" role="img" aria-label="ছয় মাসের আয় ও ব্যয়ের নমুনা বার চার্ট">
+                  <div class="mock-bar-col">
+                    <div class="mock-bar-pair">
+                      <div class="mock-bar bar-income" style="height: 68%"></div>
+                      <div class="mock-bar bar-expense" style="height: 50%"></div>
+                    </div>
+                    <span class="mock-bar-label">মহররম</span>
+                  </div>
+                  <div class="mock-bar-col">
+                    <div class="mock-bar-pair">
+                      <div class="mock-bar bar-income" style="height: 74%"></div>
+                      <div class="mock-bar bar-expense" style="height: 54%"></div>
+                    </div>
+                    <span class="mock-bar-label">সফর</span>
+                  </div>
+                  <div class="mock-bar-col">
+                    <div class="mock-bar-pair">
+                      <div class="mock-bar bar-income" style="height: 64%"></div>
+                      <div class="mock-bar bar-expense" style="height: 48%"></div>
+                    </div>
+                    <span class="mock-bar-label">রবিউল আ.</span>
+                  </div>
+                  <div class="mock-bar-col">
+                    <div class="mock-bar-pair">
+                      <div class="mock-bar bar-income" style="height: 82%"></div>
+                      <div class="mock-bar bar-expense" style="height: 58%"></div>
+                    </div>
+                    <span class="mock-bar-label">রবিউস সা.</span>
+                  </div>
+                  <div class="mock-bar-col">
+                    <div class="mock-bar-pair">
+                      <div class="mock-bar bar-income" style="height: 78%"></div>
+                      <div class="mock-bar bar-expense" style="height: 55%"></div>
+                    </div>
+                    <span class="mock-bar-label">জমাদিউল আ.</span>
+                  </div>
+                  <div class="mock-bar-col">
+                    <div class="mock-bar-pair">
+                      <div class="mock-bar bar-income" style="height: 92%"></div>
+                      <div class="mock-bar bar-expense" style="height: 64%"></div>
+                    </div>
+                    <span class="mock-bar-label">জমাদিউস সা.</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Own Subdomain Interactive Preview -->
       <section class="section section-tint" id="website">
         <div class="container subdomain-grid">
-          <div class="subdomain-copy">
+          <div class="subdomain-copy reveal-on-scroll">
             <p class="eyebrow">প্রতিটি প্রতিষ্ঠানের স্বতন্ত্র ঠিকানা</p>
             <h2>আপনার মাদরাসার নামেই আলাদা সাবডোমেইন ওয়েবসাইট</h2>
             <p>
@@ -323,7 +589,7 @@
             </ul>
           </div>
 
-          <div class="subdomain-card">
+          <div class="subdomain-card reveal-on-scroll">
             <label for="slugTryInput" class="slug-label">
               আপনার মাদরাসার সম্ভাব্য ওয়েবসাইট ঠিকানা দেখে নিন
             </label>
@@ -374,7 +640,7 @@
       <!-- Security & Multi-Tenant Governance Band -->
       <section class="section section-dark" id="security">
         <div class="container">
-          <div class="section-head section-head-dark">
+          <div class="section-head section-head-dark reveal-on-scroll">
             <p class="eyebrow eyebrow-light">তথ্য সুরক্ষা ও গোপনীয়তা</p>
             <h2>প্রতিষ্ঠানের আমানত ও তথ্যের নিরাপত্তাকে সর্বোচ্চ অগ্রাধিকার</h2>
             <p class="section-lead">
@@ -384,28 +650,28 @@
           </div>
 
           <div class="security-grid">
-            <div class="security-item">
+            <div class="security-item reveal-on-scroll">
               <h3>কঠোর টেন্যান্ট বিচ্ছিন্নতা</h3>
               <p>
                 এক মাদরাসার ব্যবহারকারী কখনোই অন্য মাদরাসার সাবডোমেইন, শিক্ষার্থী, হিসাব বা
                 নোটিশে প্রবেশ করতে পারেন না।
               </p>
             </div>
-            <div class="security-item">
+            <div class="security-item reveal-on-scroll">
               <h3>রোল-ভিত্তিক অনুমতি ও Step-Up 2FA</h3>
               <p>
                 অ্যাডমিন, হিসাবরক্ষক, শিক্ষক ও অভিভাবকের জন্য আলাদা অনুমতি স্তর এবং সংবেদনশীল
                 পরিবর্তনে অতিরিক্ত Step-Up 2FA যাচাইয়ের সুবিধা।
               </p>
             </div>
-            <div class="security-item">
+            <div class="security-item reveal-on-scroll">
               <h3>PII মাস্কিং ও অডিট লগ</h3>
               <p>
                 গোপন ব্যক্তিগত তথ্য মাস্কিং নীতিমালা এবং প্রতিটি গুরুত্বপূর্ণ লগইন ও পরিবর্তনের
                 সময়ভিত্তিক অডিট রেকর্ড সংরক্ষিত থাকে।
               </p>
             </div>
-            <div class="security-item">
+            <div class="security-item reveal-on-scroll">
               <h3>যাচাইকৃত অনুমোদন প্রক্রিয়া</h3>
               <p>
                 অননুমোদিত বা ভুয়া অ্যাকাউন্ট রোধে নতুন মাদরাসা নিবন্ধন প্ল্যাটফর্ম অ্যাডমিনের
@@ -419,13 +685,13 @@
       <!-- Onboarding Steps -->
       <section class="section" id="process">
         <div class="container">
-          <div class="section-head">
+          <div class="section-head reveal-on-scroll">
             <p class="eyebrow">শুরু করার প্রক্রিয়া</p>
             <h2>তিনটি সহজ ধাপে আপনার মাদরাসা চালু করুন</h2>
           </div>
 
           <ol class="steps-grid">
-            <li class="step-card">
+            <li class="step-card reveal-on-scroll">
               <span class="step-num">০১</span>
               <h3>নিবন্ধনের আবেদন জমা দিন</h3>
               <p>
@@ -434,7 +700,7 @@
                 ইমেইল দিয়ে আবেদন করুন।
               </p>
             </li>
-            <li class="step-card">
+            <li class="step-card reveal-on-scroll">
               <span class="step-num">০২</span>
               <h3>প্ল্যাটফর্ম অ্যাডমিনের যাচাই ও অনুমোদন</h3>
               <p>
@@ -442,7 +708,7 @@
                 জন্য নিরাপদ ওয়ার্কস্পেস প্রস্তুত করবেন।
               </p>
             </li>
-            <li class="step-card">
+            <li class="step-card reveal-on-scroll">
               <span class="step-num">০৩</span>
               <h3>নিজস্ব সাবডোমেইনে কার্যক্রম শুরু</h3>
               <p>
@@ -454,9 +720,255 @@
         </div>
       </section>
 
+      <!-- FAQ Section (Part B) -->
+      <section class="section section-tint" id="faq">
+        <div class="container">
+          <div class="section-head reveal-on-scroll">
+            <p class="eyebrow">সাধারণ জিজ্ঞাসা</p>
+            <h2>QawmiERP সম্পর্কে সচরাচর জিজ্ঞাসিত প্রশ্নোত্তর</h2>
+            <p class="section-lead">
+              মাদরাসা নিবন্ধন, আলাদা ওয়েবসাইট, ডেটা নিরাপত্তা ও দৈনন্দিন ব্যবহারের গুরুত্বপূর্ণ
+              প্রশ্নগুলোর সংক্ষিপ্ত উত্তর।
+            </p>
+          </div>
+
+          <div class="faq-list">
+            <div class="faq-item is-open reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="true"
+                  aria-controls="faq-panel-1"
+                  id="faq-btn-1"
+                >
+                  <span>কীভাবে আমার মাদরাসা চালু করবো?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-1"
+                role="region"
+                aria-labelledby="faq-btn-1"
+              >
+                <p>
+                  <a href="https://signup.qawmierp.shop" class="text-link">signup.qawmierp.shop</a>-এ
+                  ফরম পূরণ করে আবেদন করুন। প্ল্যাটফর্ম অ্যাডমিন অনুমোদন দিলে আপনার মাদরাসার আলাদা
+                  সাবডোমেইন ও লগইন দেওয়া হবে।
+                </p>
+              </div>
+            </div>
+
+            <div class="faq-item reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="false"
+                  aria-controls="faq-panel-2"
+                  id="faq-btn-2"
+                >
+                  <span>আগে ডেমো দেখতে পারবো?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-2"
+                role="region"
+                aria-labelledby="faq-btn-2"
+                hidden
+              >
+                <p>
+                  হ্যাঁ, <a href="https://demo.qawmierp.shop" target="_blank" rel="noreferrer" class="text-link">demo.qawmierp.shop</a>-এ
+                  লাইভ ডেমো দেখতে পারবেন (ডেমো লগইন: <code class="inline-code">demo@qawmierp.com</code>)।
+                </p>
+              </div>
+            </div>
+
+            <div class="faq-item reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="false"
+                  aria-controls="faq-panel-3"
+                  id="faq-btn-3"
+                >
+                  <span>প্রত্যেক মাদরাসার আলাদা ওয়েবসাইট হয় কীভাবে?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-3"
+                role="region"
+                aria-labelledby="faq-btn-3"
+                hidden
+              >
+                <p>
+                  আপনার মাদরাসার নামে আলাদা সাবডোমেইন দেওয়া হয়, যেমন
+                  <code class="inline-code">jamia-madania.qawmierp.shop</code>। ভর্তি, দান, নোটিশ —
+                  সব ওই ঠিকানাতেই থাকে।
+                </p>
+              </div>
+            </div>
+
+            <div class="faq-item reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="false"
+                  aria-controls="faq-panel-4"
+                  id="faq-btn-4"
+                >
+                  <span>আমার মাদরাসার তথ্য কি নিরাপদ থাকবে?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-4"
+                role="region"
+                aria-labelledby="faq-btn-4"
+                hidden
+              >
+                <p>
+                  প্রত্যেক মাদরাসার তথ্য সম্পূর্ণ আলাদা থাকে। গুরুত্বপূর্ণ কাজে অতিরিক্ত যাচাই
+                  (Step-Up) লাগে, আর নিয়মিত ব্যাকআপ নেওয়া হয়।
+                </p>
+              </div>
+            </div>
+
+            <div class="faq-item reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="false"
+                  aria-controls="faq-panel-5"
+                  id="faq-btn-5"
+                >
+                  <span>মোবাইল থেকে কি চালানো যাবে?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-5"
+                role="region"
+                aria-labelledby="faq-btn-5"
+                hidden
+              >
+                <p>
+                  হ্যাঁ, সাইট ও ড্যাশবোর্ড মোবাইল-বান্ধব, আর Android অ্যাপও আছে।
+                </p>
+              </div>
+            </div>
+
+            <div class="faq-item reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="false"
+                  aria-controls="faq-panel-6"
+                  id="faq-btn-6"
+                >
+                  <span>অভিভাবকরা কী কী দেখতে পারবেন?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-6"
+                role="region"
+                aria-labelledby="faq-btn-6"
+                hidden
+              >
+                <p>
+                  নিজের সন্তানের ফি, হাজিরা আর পরীক্ষার ফলাফল — নিজস্ব অভিভাবক পোর্টালে।
+                </p>
+              </div>
+            </div>
+
+            <div class="faq-item reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="false"
+                  aria-controls="faq-panel-7"
+                  id="faq-btn-7"
+                >
+                  <span>WhatsApp-এ নোটিশ পাঠানো যায়?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-7"
+                role="region"
+                aria-labelledby="faq-btn-7"
+                hidden
+              >
+                <p>
+                  হ্যাঁ, অভিভাবকদের WhatsApp-এ নোটিশ ও ফি-রিমাইন্ডার পাঠানো যায়।
+                </p>
+              </div>
+            </div>
+
+            <div class="faq-item reveal-on-scroll">
+              <h3 class="faq-question-heading">
+                <button
+                  type="button"
+                  class="faq-trigger"
+                  aria-expanded="false"
+                  aria-controls="faq-panel-8"
+                  id="faq-btn-8"
+                >
+                  <span>হিসাব-নিকাশ কীভাবে থাকে?</span>
+                  <svg class="faq-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </h3>
+              <div
+                class="faq-panel"
+                id="faq-panel-8"
+                role="region"
+                aria-labelledby="faq-btn-8"
+                hidden
+              >
+                <p>
+                  ডাবল-এন্ট্রি হিসাব, ধারাবাহিক রসিদ নম্বর আর ট্রায়াল ব্যালেন্স — প্রতিটি টাকা
+                  যাচাইযোগ্য।
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Closing CTA -->
       <section class="cta-band">
-        <div class="container cta-inner">
+        <div class="container cta-inner reveal-on-scroll">
           <div>
             <h2>আপনার মাদরাসার ডিজিটাল শৃঙ্খলা আজই শুরু করুন</h2>
             <p>
@@ -480,8 +992,10 @@
         </div>
         <nav class="footer-links" aria-label="ফুটার লিংক">
           <a href="#features">মডিউলসমূহ</a>
+          <a href="#dashboard-preview">ড্যাশবোর্ড</a>
           <a href="#website">নিজস্ব ওয়েবসাইট</a>
           <a href="#security">নিরাপত্তা</a>
+          <a href="#faq">জিজ্ঞাসা</a>
           <a href="https://signup.qawmierp.shop">নিবন্ধন আবেদন</a>
         </nav>
         <p class="footer-copy">© <span id="footerYear">2026</span> QawmiERP · qawmierp.shop</p>
