@@ -16,7 +16,6 @@ import { checkIsOnline } from "@/lib/syncManager";
 export default function LoginForm({ signupUrl = "/signup" }: { signupUrl?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [demoLoading, setDemoLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -57,48 +56,6 @@ export default function LoginForm({ signupUrl = "/signup" }: { signupUrl?: strin
       }
     } catch {}
   }, []);
-
-  async function handleDemoLogin() {
-    setError(null);
-    setDemoLoading(true);
-
-    try {
-      const res = await fetch(apiUrl("/api/auth/demo-login"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-
-      const data = await res.json();
-
-      if (!res.ok || data.error) {
-        setError(data.error || "ডেমো অ্যাকাউন্টে প্রবেশ করতে সমস্যা হয়েছে।");
-        setDemoLoading(false);
-        return;
-      }
-
-      if (data.session) {
-        try {
-          const supabase = createClient();
-          await supabase.auth.setSession({
-            access_token: data.session.access_token,
-            refresh_token: data.session.refresh_token,
-          });
-        } catch (sessionErr) {
-          console.warn("Client session sync warning:", sessionErr);
-        }
-      }
-
-      try {
-        localStorage.setItem("qawmi_remember_login", "true");
-      } catch {}
-
-      window.location.href = data.redirectUrl || "/dashboard";
-    } catch (err: any) {
-      console.error("Demo login submission error:", err);
-      setError(err?.message || "ডেমো অ্যাকাউন্টে প্রবেশ করতে সমস্যা হয়েছে।");
-      setDemoLoading(false);
-    }
-  }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -286,7 +243,7 @@ export default function LoginForm({ signupUrl = "/signup" }: { signupUrl?: strin
 
       <button
         type="submit"
-        disabled={loading || demoLoading}
+        disabled={loading}
         className="w-full bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl transition duration-200 disabled:opacity-50 text-sm cursor-pointer shadow-md active:scale-[0.99] flex items-center justify-center gap-2"
       >
         {loading ? (
@@ -317,49 +274,6 @@ export default function LoginForm({ signupUrl = "/signup" }: { signupUrl?: strin
             মাদ্রাসা নিবন্ধন আবেদন করুন
           </Link>
         )}
-      </div>
-
-      {/* 1-Click Interactive Live Demo Profile Card */}
-      <div className="pt-2.5 sm:pt-3 border-t border-slate-200 dark:border-slate-800 mt-1 sm:mt-2">
-        <div className="demo-card-box p-2.5 sm:p-3.5 rounded-2xl border text-xs space-y-2 sm:space-y-2.5 shadow-sm">
-          <div className="hidden sm:flex items-center justify-between">
-            <div className="flex items-center gap-1.5 font-bold text-indigo-950 dark:text-indigo-300">
-              <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span>সফটওয়্যারটির লাইভ ডেমো দেখতে চান?</span>
-            </div>
-            <span className="text-[10px] bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded-full font-bold">
-              ১-ক্লিক ডেমো
-            </span>
-          </div>
-
-          <p className="hidden sm:block text-[11px] leading-relaxed font-medium">
-            <strong className="font-bold">মাদ্রাসাতুল মুসলিমিন</strong>-এর বাস্তবসম্মত শিক্ষার্থী, শিক্ষক, জামাত, আয়-ব্যয়, ক্যাশবুক, ইনভেন্টরি ও পরীক্ষার পূর্ণাঙ্গ ডাটাবেজসহ সরাসরি সিস্টেমটি ঘুরে দেখুন।
-          </p>
-
-          <button
-            type="button"
-            onClick={handleDemoLogin}
-            disabled={demoLoading || loading}
-            className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm transition active:scale-[0.99] cursor-pointer disabled:opacity-50"
-          >
-            {demoLoading ? (
-              <>
-                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>ডেমো প্রোফাইল প্রস্তুত হচ্ছে...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                <span>🚀 ডেমো প্রোফাইল এক্সপ্লোর করুন (Live Demo)</span>
-              </>
-            )}
-          </button>
-
-          <div className="hidden sm:flex items-center justify-between text-[11px] pt-2 border-t border-slate-200 dark:border-slate-700 font-mono font-medium">
-            <span>ইউজার: <strong>demo@qawmierp.com</strong></span>
-            <span>পাসওয়ার্ড: <strong>demo@qawmierp.com</strong></span>
-          </div>
-        </div>
       </div>
     </form>
   );
