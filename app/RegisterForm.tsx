@@ -26,6 +26,10 @@ import {
   BookOpen,
   Globe,
   Loader2,
+  Clock,
+  MessageCircle,
+  Send,
+  Mail,
 } from "lucide-react";
 
 interface RegisterFormProps {
@@ -290,20 +294,73 @@ export default function RegisterForm({
   if (submittedMessage) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 px-4 py-10">
-        <div className="w-full max-w-md rounded-2xl border border-emerald-200 bg-white p-8 shadow-sm text-center space-y-4">
+        <div className="w-full max-w-md rounded-2xl border border-emerald-200 bg-white p-6 sm:p-8 shadow-sm text-center space-y-5">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200">
             <CheckCircle2 className="h-6 w-6" />
           </div>
-          <h1 className="text-xl font-bold text-slate-900">
-            আবেদন সফলভাবে গৃহীত হয়েছে
-          </h1>
-          <p className="text-sm font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3">
-            {submittedMessage}
-          </p>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            প্ল্যাটফর্ম কর্তৃপক্ষ আপনার প্রতিষ্ঠানের তথ্য যাচাই ও অনুমোদন করার পর
-            আপনার মাদরাসার নিজস্ব সাবডোমেইন ও লগইন তথ্য সরবরাহ করা হবে।
-          </p>
+
+          <div className="space-y-2">
+            <h1 className="text-xl font-bold text-slate-900">
+              আবেদন সফলভাবে গৃহীত হয়েছে
+            </h1>
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-bold text-amber-800">
+              <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+              <span>অ্যাডমিন অনুমোদনের জন্য অপেক্ষমাণ</span>
+            </div>
+          </div>
+
+          <div
+            role="status"
+            className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3.5 text-left space-y-1.5"
+          >
+            <p className="text-sm font-bold text-slate-900 leading-relaxed">
+              আপনার আবেদন জমা হয়েছে — অ্যাডমিন অনুমোদনের জন্য অপেক্ষমাণ। অনুমোদনের পর আপনার মাদ্রাসার সাবডোমেইন ও লগইন জানিয়ে দেওয়া হবে।
+            </p>
+            <p className="text-xs font-medium text-emerald-800">
+              {submittedMessage}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-left space-y-3">
+            <div className="text-center space-y-0.5">
+              <h2 className="text-sm font-bold text-slate-900">
+                দ্রুত সেবা পেতে যোগাযোগ করুন
+              </h2>
+              <p className="text-xs text-slate-600">
+                দ্রুত অনুমোদন বা ডেমো সেটআপের জন্য নিচের যেকোনো মাধ্যমে যোগাযোগ করতে পারেন:
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <a
+                href="https://wa.me/8801600989555"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 w-full rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2.5 text-xs sm:text-sm font-semibold transition shadow-xs"
+              >
+                <MessageCircle className="h-4 w-4 shrink-0" />
+                <span>WhatsApp-এ মেসেজ করুন — 01600-989555</span>
+              </a>
+
+              <a
+                href="https://m.me/MuslimsLibrary"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 w-full rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 text-xs sm:text-sm font-semibold transition shadow-xs"
+              >
+                <Send className="h-4 w-4 shrink-0" />
+                <span>Messenger-এ মেসেজ করুন</span>
+              </a>
+
+              <a
+                href="mailto:MuslimsLibrary@proton.me"
+                className="flex items-center justify-center gap-2 w-full rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 px-4 py-2.5 text-xs sm:text-sm font-semibold transition break-all"
+              >
+                <Mail className="h-4 w-4 shrink-0 text-slate-600" />
+                <span>ইমেইল করুন — MuslimsLibrary@proton.me</span>
+              </a>
+            </div>
+          </div>
         </div>
       </div>
     );

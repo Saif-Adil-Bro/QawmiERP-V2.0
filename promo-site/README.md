@@ -4,7 +4,7 @@ This folder contains the standalone, zero-build static promotional site for the 
 
 - It is **not** wired into the Next.js build (`app/` or `next.config.*`).
 - It has **zero** npm dependencies and requires **no** build command.
-- Its primary registration CTA points to `https://signup.qawmierp.shop` and its live demo link points to `https://demo.qawmierp.shop`.
+- Its registration and demo-request CTAs point to `https://signup.qawmierp.shop` (demo access is gated behind signup and admin approval).
 
 ## Files
 
@@ -48,4 +48,3 @@ This folder contains the standalone, zero-build static promotional site for the 
 - `https://qawmierp.shop` → loads this static promotional site (Cloudflare Pages).
 - `https://signup.qawmierp.shop` → loads the QawmiERP registration application form (Railway).
 - `https://platform.qawmierp.shop` → loads the standalone QawmiERP Platform Admin login (Railway).
-- `https://demo.qawmierp.shop` → loads the demo madrasa's public website (`মাদ্রাসাতুল মুসলিমিন`, Railway).
