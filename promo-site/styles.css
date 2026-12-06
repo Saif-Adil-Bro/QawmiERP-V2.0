@@ -830,7 +830,7 @@ code,
 @media (max-width: 960px) {
   .hero-grid,
   .subdomain-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .bento-grid {
