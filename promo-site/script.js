@@ -2,24 +2,10 @@
   "use strict";
 
   var RESERVED_SLUGS = {
-    www: true,
-    api: true,
-    app: true,
-    admin: true,
-    platform: true,
-    signup: true,
-    register: true,
-    login: true,
-    dashboard: true,
-    portal: true,
-    mail: true,
-    ftp: true,
-    static: true,
-    assets: true,
-    donate: true,
-    admission: true,
-    verify: true,
-    pay: true,
+    www: true, api: true, app: true, admin: true, platform: true,
+    signup: true, register: true, login: true, dashboard: true, portal: true,
+    mail: true, ftp: true, static: true, assets: true, donate: true,
+    admission: true, verify: true, pay: true
   };
 
   var BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
@@ -33,21 +19,51 @@
     prefersReducedMotion = false;
   }
 
+  function toBengaliDigits(val) {
+    return String(val).replace(/\d/g, function (d) {
+      return BN_DIGITS[Number(d)] || d;
+    });
+  }
+
   function formatBengaliInteger(num) {
     var n = Math.max(0, Math.round(Number(num) || 0));
     try {
       return new Intl.NumberFormat("bn-BD").format(n);
     } catch (e) {
-      return String(n).replace(/\d/g, function (d) {
-        return BN_DIGITS[Number(d)] || d;
-      });
+      return toBengaliDigits(n);
     }
   }
 
-  // Mobile navigation toggle
+  // Desktop cursor glow
+  var cursorGlow = document.getElementById("cursorGlow");
+  if (
+    cursorGlow &&
+    !prefersReducedMotion &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(hover: hover) and (pointer: fine)").matches
+  ) {
+    document.addEventListener("mousemove", function (ev) {
+      cursorGlow.style.left = ev.clientX + "px";
+      cursorGlow.style.top = ev.clientY + "px";
+      if (!cursorGlow.classList.contains("is-active")) {
+        cursorGlow.classList.add("is-active");
+      }
+    }, { passive: true });
+
+    document.addEventListener("mouseleave", function () {
+      cursorGlow.classList.remove("is-active");
+    });
+  }
+
+  // Mobile navigation toggle + resize & Escape close
   var menuToggle = document.getElementById("menuToggle");
   var mobileNav = document.getElementById("mobileNav");
   if (menuToggle && mobileNav) {
+    function closeMobileNav() {
+      menuToggle.setAttribute("aria-expanded", "false");
+      mobileNav.hidden = true;
+    }
+
     menuToggle.addEventListener("click", function () {
       var isOpen = menuToggle.getAttribute("aria-expanded") === "true";
       menuToggle.setAttribute("aria-expanded", String(!isOpen));
@@ -56,14 +72,24 @@
 
     var mobileLinks = mobileNav.querySelectorAll("a");
     for (var i = 0; i < mobileLinks.length; i++) {
-      mobileLinks[i].addEventListener("click", function () {
-        menuToggle.setAttribute("aria-expanded", "false");
-        mobileNav.hidden = true;
-      });
+      mobileLinks[i].addEventListener("click", closeMobileNav);
     }
+
+    window.addEventListener("resize", function () {
+      if (window.innerWidth > 960 && !mobileNav.hidden) {
+        closeMobileNav();
+      }
+    });
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !mobileNav.hidden) {
+        closeMobileNav();
+        menuToggle.focus();
+      }
+    });
   }
 
-  // Interactive workspace preview tabs (Hero)
+  // Hero workspace preview tabs
   var tabButtons = document.querySelectorAll(".tab-btn[data-tab]");
   var tabPanels = document.querySelectorAll(".tab-panel[data-panel]");
   var previewUrlText = document.getElementById("previewUrlText");
@@ -71,7 +97,7 @@
   var tabUrls = {
     website: "https://jamia-example.qawmierp.shop",
     admin: "https://jamia-example.qawmierp.shop/dashboard",
-    portal: "https://jamia-example.qawmierp.shop/portal",
+    portal: "https://jamia-example.qawmierp.shop/portal"
   };
 
   function activateTab(tabKey) {
@@ -99,39 +125,65 @@
     });
   }
 
-  // Part A: Dashboard Preview Role Tabs & Mock Card Highlighting
+  // Dashboard Role Tabs & Dynamic Bar Chart
   var roleTabs = document.querySelectorAll(".role-tab[data-role]");
   var rolePanels = document.querySelectorAll(".role-panel[data-role-panel]");
   var mockRoleBadge = document.getElementById("mockRoleBadge");
   var mockHighlightLabel = document.getElementById("mockHighlightLabel");
   var mockHighlightValue = document.getElementById("mockHighlightValue");
   var mockKpiItems = document.querySelectorAll(".mock-kpi-item[data-kpi-card]");
+  var chartTitleEl = document.getElementById("mockChartTitle");
+  var legendPrimaryEl = document.getElementById("legendPrimary");
+  var legendSecondaryEl = document.getElementById("legendSecondary");
+  var barCols = document.querySelectorAll(".mock-bars-grid .mock-bar-col");
+  var barIncomeEls = document.querySelectorAll(".mock-bars-grid .bar-income");
+  var barExpenseEls = document.querySelectorAll(".mock-bars-grid .bar-expense");
 
   var ROLE_MOCK_CONFIG = {
     muhtamim: {
       badge: "দৃশ্যপট: মুহতামিম ড্যাশবোর্ড",
       label: "পুরো প্রতিষ্ঠানের মাসিক উদ্বৃত্ত (নমুনা)",
       value: "৳ ১,৪৫,০০০ · উপস্থিতি ৯৪%",
-      highlightKpis: { income: true, students: true },
+      highlightKpis: { income: true, students: true, attendance: true },
+      chartTitle: "মাসিক আয় ও ব্যয়ের তুলনা (নমুনা চিত্র)",
+      legend1: "আয়",
+      legend2: "ব্যয়",
+      series1: [68, 74, 64, 82, 78, 92],
+      series2: [50, 54, 48, 58, 55, 64]
     },
     accountant: {
       badge: "দৃশ্যপট: হিসাবরক্ষক প্যানেল",
       label: "চলতি মাসে ফি ও অনুদান আদায় (নমুনা)",
       value: "৳ ৪,৮৫,০০০ · আদায় হার ৯১%",
       highlightKpis: { income: true, expense: true },
+      chartTitle: "মাসিক ফি আদায় বনাম ব্যয় (নমুনা চিত্র)",
+      legend1: "আদায়",
+      legend2: "ব্যয়",
+      series1: [76, 84, 72, 88, 90, 95],
+      series2: [46, 52, 49, 54, 53, 59]
     },
     teacher: {
       badge: "দৃশ্যপট: শিক্ষক পোর্টাল",
       label: "আজকের উপস্থিত শিক্ষার্থী (নমুনা)",
       value: "৩০১ / ৩২০ জন · উপস্থিতি ৯৪%",
       highlightKpis: { attendance: true, students: true },
+      chartTitle: "মাসভিত্তিক গড় উপস্থিতি ও মূল্যায়ন (নমুনা চিত্র)",
+      legend1: "উপস্থিতি",
+      legend2: "মূল্যায়ন",
+      series1: [88, 91, 86, 94, 92, 96],
+      series2: [72, 75, 70, 80, 78, 84]
     },
     guardian: {
       badge: "দৃশ্যপট: অভিভাবক পোর্টাল",
       label: "শিক্ষার্থীর মাসিক হাজিরা ও ফলাফল (নমুনা)",
       value: "উপস্থিতি ৯৬% · বকেয়া ৳ ০",
       highlightKpis: { attendance: true },
-    },
+      chartTitle: "শিক্ষার্থীর হাজিরা ও সবক অগ্রগতি (নমুনা চিত্র)",
+      legend1: "হাজিরা",
+      legend2: "সবক",
+      series1: [92, 95, 90, 96, 94, 98],
+      series2: [78, 82, 80, 86, 88, 91]
+    }
   };
 
   function activateRoleTab(roleKey, focusTab) {
@@ -142,9 +194,7 @@
       var isMatch = rBtn.getAttribute("data-role") === roleKey;
       rBtn.classList.toggle("is-active", isMatch);
       rBtn.setAttribute("aria-selected", String(isMatch));
-      if (isMatch && focusTab) {
-        rBtn.focus();
-      }
+      if (isMatch && focusTab) rBtn.focus();
     }
 
     for (var p = 0; p < rolePanels.length; p++) {
@@ -157,14 +207,24 @@
     if (mockRoleBadge) mockRoleBadge.textContent = config.badge;
     if (mockHighlightLabel) mockHighlightLabel.textContent = config.label;
     if (mockHighlightValue) mockHighlightValue.textContent = config.value;
+    if (chartTitleEl) chartTitleEl.textContent = config.chartTitle;
+    if (legendPrimaryEl) legendPrimaryEl.textContent = config.legend1;
+    if (legendSecondaryEl) legendSecondaryEl.textContent = config.legend2;
 
     for (var m = 0; m < mockKpiItems.length; m++) {
       var kpiEl = mockKpiItems[m];
       var kpiKey = kpiEl.getAttribute("data-kpi-card");
-      kpiEl.classList.toggle(
-        "is-highlighted",
-        Boolean(kpiKey && config.highlightKpis[kpiKey])
-      );
+      kpiEl.classList.toggle("is-highlighted", Boolean(kpiKey && config.highlightKpis[kpiKey]));
+    }
+
+    for (var b = 0; b < barIncomeEls.length; b++) {
+      var v1 = config.series1[b];
+      var v2 = config.series2[b];
+      if (v1 !== undefined) barIncomeEls[b].style.height = v1 + "%";
+      if (barExpenseEls[b] && v2 !== undefined) barExpenseEls[b].style.height = v2 + "%";
+      if (barCols[b] && v1 !== undefined && v2 !== undefined) {
+        barCols[b].setAttribute("data-tip", toBengaliDigits(v1) + "% / " + toBengaliDigits(v2) + "%");
+      }
     }
   }
 
@@ -186,79 +246,73 @@
     });
   }
 
-  // Part A: Count-Up Animation in Bengali Numerals for Mock Dashboard Numbers
-  var countNodes = document.querySelectorAll(".mock-kpi-value[data-count-target]");
-  var hasAnimatedCounts = false;
+  // Generic Bengali Count-Up helper
+  function animateCountGroup(nodes) {
+    if (!nodes || nodes.length === 0) return;
 
-  function renderFinalCountValues() {
-    for (var c = 0; c < countNodes.length; c++) {
-      var node = countNodes[c];
-      var target = Number(node.getAttribute("data-count-target") || 0);
-      var prefix = node.getAttribute("data-count-prefix") || "";
-      var suffix = node.getAttribute("data-count-suffix") || "";
-      node.textContent = prefix + formatBengaliInteger(target) + suffix;
+    function setFinal() {
+      for (var c = 0; c < nodes.length; c++) {
+        var node = nodes[c];
+        var target = Number(node.getAttribute("data-count-target") || 0);
+        var prefix = node.getAttribute("data-count-prefix") || "";
+        var suffix = node.getAttribute("data-count-suffix") || "";
+        node.textContent = prefix + formatBengaliInteger(target) + suffix;
+      }
     }
-  }
-
-  function runCountUpAnimation() {
-    if (hasAnimatedCounts) return;
-    hasAnimatedCounts = true;
 
     if (prefersReducedMotion || typeof window.requestAnimationFrame !== "function") {
-      renderFinalCountValues();
+      setFinal();
       return;
     }
 
     var durationMs = 1100;
     var startTime = null;
-
     function step(timestamp) {
       if (!startTime) startTime = timestamp;
-      var elapsed = timestamp - startTime;
-      var progress = Math.min(1, elapsed / durationMs);
+      var progress = Math.min(1, (timestamp - startTime) / durationMs);
       var eased = 1 - Math.pow(1 - progress, 3);
-
-      for (var c = 0; c < countNodes.length; c++) {
-        var node = countNodes[c];
+      for (var c = 0; c < nodes.length; c++) {
+        var node = nodes[c];
         var target = Number(node.getAttribute("data-count-target") || 0);
         var prefix = node.getAttribute("data-count-prefix") || "";
         var suffix = node.getAttribute("data-count-suffix") || "";
-        var currentVal = Math.round(target * eased);
-        node.textContent = prefix + formatBengaliInteger(currentVal) + suffix;
+        node.textContent = prefix + formatBengaliInteger(Math.round(target * eased)) + suffix;
       }
-
       if (progress < 1) {
         window.requestAnimationFrame(step);
       } else {
-        renderFinalCountValues();
+        setFinal();
       }
     }
-
     window.requestAnimationFrame(step);
   }
 
-  var mockDashboardCard = document.getElementById("mockDashboardCard");
-  if (mockDashboardCard && countNodes.length > 0) {
+  function observeCountSection(containerEl, selector) {
+    if (!containerEl) return;
+    var nodes = containerEl.querySelectorAll(selector);
+    if (nodes.length === 0) return;
+    var done = false;
     if (prefersReducedMotion || typeof window.IntersectionObserver !== "function") {
-      renderFinalCountValues();
-    } else {
-      var countObserver = new IntersectionObserver(
-        function (entries) {
-          for (var e = 0; e < entries.length; e++) {
-            if (entries[e].isIntersecting) {
-              runCountUpAnimation();
-              countObserver.disconnect();
-              break;
-            }
-          }
-        },
-        { threshold: 0.25 }
-      );
-      countObserver.observe(mockDashboardCard);
+      animateCountGroup(nodes);
+      return;
     }
+    var obs = new IntersectionObserver(function (entries) {
+      for (var e = 0; e < entries.length; e++) {
+        if (entries[e].isIntersecting && !done) {
+          done = true;
+          animateCountGroup(nodes);
+          obs.disconnect();
+          break;
+        }
+      }
+    }, { threshold: 0.15 });
+    obs.observe(containerEl);
   }
 
-  // Part B: Accessible FAQ Accordion
+  observeCountSection(document.getElementById("mockDashboardCard"), ".mock-kpi-value[data-count-target]");
+  observeCountSection(document.querySelector(".stats-marquee"), ".stat-num[data-count-target]");
+
+  // Accessible FAQ Accordion
   var faqTriggers = document.querySelectorAll(".faq-trigger[aria-controls]");
   for (var fq = 0; fq < faqTriggers.length; fq++) {
     faqTriggers[fq].addEventListener("click", function (ev) {
@@ -270,16 +324,12 @@
       var item = trigger.closest ? trigger.closest(".faq-item") : null;
 
       trigger.setAttribute("aria-expanded", String(nextExpanded));
-      if (panel) {
-        panel.hidden = !nextExpanded;
-      }
-      if (item) {
-        item.classList.toggle("is-open", nextExpanded);
-      }
+      if (panel) panel.hidden = !nextExpanded;
+      if (item) item.classList.toggle("is-open", nextExpanded);
     });
   }
 
-  // Part C: Progressive-Enhancement Scroll-Reveal
+  // Scroll-Reveal (mobile-friendly threshold)
   var revealElements = document.querySelectorAll(".reveal-on-scroll");
   if (
     !prefersReducedMotion &&
@@ -287,41 +337,45 @@
     revealElements.length > 0
   ) {
     document.documentElement.classList.add("js-reveal-ready");
-    var revealObserver = new IntersectionObserver(
-      function (entries) {
-        for (var re = 0; re < entries.length; re++) {
-          if (entries[re].isIntersecting) {
-            entries[re].target.classList.add("is-visible");
-            revealObserver.unobserve(entries[re].target);
-          }
+    var revealObserver = new IntersectionObserver(function (entries) {
+      for (var re = 0; re < entries.length; re++) {
+        if (entries[re].isIntersecting) {
+          entries[re].target.classList.add("is-visible");
+          revealObserver.unobserve(entries[re].target);
         }
-      },
-      { threshold: 0.12, rootMargin: "0px 0px -40px 0px" }
-    );
+      }
+    }, { threshold: 0.02, rootMargin: "0px 0px -10px 0px" });
 
     for (var rv = 0; rv < revealElements.length; rv++) {
       revealObserver.observe(revealElements[rv]);
     }
   }
 
-  // Part C: Sticky Header Elevation & Scrollspy Navigation
+  // Sticky Header Elevation, Scroll Progress & Back-to-Top
   var siteHeader = document.getElementById("siteHeader");
-  function updateHeaderScrolledState() {
-    if (!siteHeader) return;
-    siteHeader.classList.toggle("is-scrolled", window.scrollY > 12);
-  }
-  window.addEventListener("scroll", updateHeaderScrolledState, { passive: true });
-  updateHeaderScrolledState();
+  var backToTop = document.getElementById("backToTop");
 
+  function handleScrollEffects() {
+    var scrollY = window.scrollY || window.pageYOffset || 0;
+    if (siteHeader) siteHeader.classList.toggle("is-scrolled", scrollY > 12);
+    var docHeight = document.documentElement.scrollHeight - window.innerHeight;
+    var pct = docHeight > 0 ? Math.min(100, (scrollY / docHeight) * 100) : 0;
+    document.documentElement.style.setProperty("--scroll-progress", pct.toFixed(2) + "%");
+    if (backToTop) backToTop.hidden = scrollY < 420;
+  }
+
+  window.addEventListener("scroll", handleScrollEffects, { passive: true });
+  handleScrollEffects();
+
+  if (backToTop) {
+    backToTop.addEventListener("click", function () {
+      window.scrollTo({ top: 0, behavior: prefersReducedMotion ? "auto" : "smooth" });
+    });
+  }
+
+  // Scrollspy Navigation
   var navLinks = document.querySelectorAll("[data-nav-link]");
-  var spySectionIds = [
-    "features",
-    "dashboard-preview",
-    "website",
-    "security",
-    "process",
-    "faq",
-  ];
+  var spySectionIds = ["features", "dashboard-preview", "website", "security", "process", "faq"];
   var spySections = [];
   for (var s = 0; s < spySectionIds.length; s++) {
     var secEl = document.getElementById(spySectionIds[s]);
@@ -333,38 +387,50 @@
       var link = navLinks[n];
       var match = link.getAttribute("data-nav-link") === activeId;
       link.classList.toggle("is-active", match);
-      if (match) {
-        link.setAttribute("aria-current", "true");
-      } else {
-        link.removeAttribute("aria-current");
-      }
+      if (match) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
     }
   }
 
   if (typeof window.IntersectionObserver === "function" && spySections.length > 0) {
-    var spyObserver = new IntersectionObserver(
-      function (entries) {
-        for (var sp = 0; sp < entries.length; sp++) {
-          if (entries[sp].isIntersecting && entries[sp].target.id) {
-            setActiveNavSection(entries[sp].target.id);
-          }
+    var spyObserver = new IntersectionObserver(function (entries) {
+      for (var sp = 0; sp < entries.length; sp++) {
+        if (entries[sp].isIntersecting && entries[sp].target.id) {
+          setActiveNavSection(entries[sp].target.id);
         }
-      },
-      { rootMargin: "-28% 0px -60% 0px", threshold: 0 }
-    );
+      }
+    }, { rootMargin: "-28% 0px -60% 0px", threshold: 0 });
 
     for (var sc = 0; sc < spySections.length; sc++) {
       spyObserver.observe(spySections[sc]);
     }
   }
 
-  // Live subdomain URL previewer (preserved intact)
+  // Mouse-follow spotlight on desktop cards
+  if (
+    !prefersReducedMotion &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(hover: hover) and (pointer: fine)").matches
+  ) {
+    var glowCards = document.querySelectorAll(".bento-card, .timeline-content, .security-item");
+    for (var g = 0; g < glowCards.length; g++) {
+      glowCards[g].addEventListener("mousemove", function (ev) {
+        var rect = ev.currentTarget.getBoundingClientRect();
+        ev.currentTarget.style.setProperty("--mx", ev.clientX - rect.left + "px");
+        ev.currentTarget.style.setProperty("--my", ev.clientY - rect.top + "px");
+      });
+    }
+  }
+
+  // Subdomain Live Preview + Browser Mockup URL + Theme Switcher + Copy
   var slugInput = document.getElementById("slugTryInput");
   var slugHint = document.getElementById("slugTryHint");
+  var browserMockupUrl = document.getElementById("browserMockupUrl");
   var routeHome = document.getElementById("routeHome");
   var routeAdmission = document.getElementById("routeAdmission");
   var routeDonate = document.getElementById("routeDonate");
   var routeLogin = document.getElementById("routeLogin");
+  var subdomainCard = document.getElementById("subdomainCard");
 
   function sanitizeSlug(raw) {
     return String(raw || "")
@@ -379,9 +445,10 @@
     if (!slugInput) return;
     var raw = String(slugInput.value || "").trim().toLowerCase();
     var clean = sanitizeSlug(raw);
-    var displaySlug = clean || "your-madrasa";
+    var displaySlug = clean || "jamia-madania";
     var base = "https://" + displaySlug + ".qawmierp.shop";
 
+    if (browserMockupUrl) browserMockupUrl.textContent = base;
     if (routeHome) routeHome.textContent = base;
     if (routeAdmission) routeAdmission.textContent = base + "/admission";
     if (routeDonate) routeDonate.textContent = base + "/donate";
@@ -395,8 +462,7 @@
       slugHint.textContent = "‘" + clean + "’ সিস্টেমের জন্য সংরক্ষিত — অনুগ্রহ করে অন্য নাম বেছে নিন।";
       slugHint.classList.add("is-error");
     } else {
-      slugHint.textContent =
-        "চূড়ান্ত স্লাগটি নিবন্ধন আবেদনের সময় যাচাই করা হবে (ইংরেজি a–z, 0–9 ও হাইফেন)।";
+      slugHint.textContent = "চূড়ান্ত স্লাগটি নিবন্ধন আবেদনের সময় যাচাই করা হবে (ইংরেজি a–z, 0–9 ও হাইফেন)।";
       slugHint.classList.remove("is-error");
     }
   }
@@ -404,6 +470,74 @@
   if (slugInput) {
     slugInput.addEventListener("input", updateSubdomainPreview);
     updateSubdomainPreview();
+  }
+
+  var themeDots = document.querySelectorAll(".theme-dot");
+  for (var td = 0; td < themeDots.length; td++) {
+    themeDots[td].addEventListener("click", function (ev) {
+      var btn = ev.currentTarget;
+      var accent = btn.getAttribute("data-theme-color");
+      var soft = btn.getAttribute("data-theme-soft");
+      var border = btn.getAttribute("data-theme-border");
+      for (var x = 0; x < themeDots.length; x++) {
+        themeDots[x].classList.toggle("is-active", themeDots[x] === btn);
+      }
+      if (subdomainCard && accent && soft && border) {
+        subdomainCard.style.setProperty("--preview-accent", accent);
+        subdomainCard.style.setProperty("--preview-soft", soft);
+        subdomainCard.style.setProperty("--preview-border", border);
+      }
+    });
+  }
+
+  function copyTextToClipboard(text, onDone) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(onDone).catch(function () { fallbackCopy(text, onDone); });
+    } else {
+      fallbackCopy(text, onDone);
+    }
+  }
+
+  function fallbackCopy(text, onDone) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      onDone();
+    } catch (e) {}
+  }
+
+  var routeCodes = document.querySelectorAll(".mock-route-row code");
+  for (var rc = 0; rc < routeCodes.length; rc++) {
+    routeCodes[rc].setAttribute("title", "কপি করতে ক্লিক করুন");
+    (function (el) {
+      function triggerCopy() {
+        var text = el.textContent || "";
+        if (!text || el.classList.contains("is-copied")) return;
+        copyTextToClipboard(text, function () {
+          var original = text;
+          el.classList.add("is-copied");
+          el.textContent = "কপি হয়েছে ✓";
+          window.setTimeout(function () {
+            el.classList.remove("is-copied");
+            el.textContent = original;
+          }, 1200);
+        });
+      }
+      el.addEventListener("click", triggerCopy);
+      el.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          triggerCopy();
+        }
+      });
+    })(routeCodes[rc]);
   }
 
   // Footer year
