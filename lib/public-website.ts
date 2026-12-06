@@ -119,22 +119,29 @@ export const MAX_GALLERY_ITEMS = 24;
 
 export const RESERVED_WEBSITE_SLUGS = new Set([
   "api",
+  "app",
   "admin",
   "admission",
   "admissions",
+  "assets",
   "auth",
   "dashboard",
   "donate",
+  "ftp",
   "login",
   "logout",
+  "mail",
   "pay",
+  "platform",
   "portal",
   "register",
   "s",
   "settings",
   "signup",
+  "static",
   "teacher-portal",
   "verify",
+  "www",
 ]);
 
 export interface PublicWebsitePageItem {
@@ -272,6 +279,35 @@ export function validateWebsiteSlug(slug: string): {
     };
   }
   return { valid: true, normalized };
+}
+
+/**
+ * Generates deterministic WordPress-style alternative website slug candidates
+ * when a requested slug is already taken or reserved.
+ */
+export function buildSlugSuggestionCandidates(
+  rawSlug: string,
+  takenSlugs?: ReadonlySet<string>,
+  maxCount = 3
+): string[] {
+  const base = normalizeWebsiteSlug(rawSlug) || "madrasa";
+  const trimmedBase = base.slice(0, 54).replace(/-+$/g, "") || "madrasa";
+  const suffixes = ["-bd", "-edu", "-2", "-3", "-madrasa", "-online", "-4", "-5"];
+  const results: string[] = [];
+  const seen = new Set<string>([base]);
+
+  for (const suffix of suffixes) {
+    if (results.length >= maxCount) break;
+    const candidate = normalizeWebsiteSlug(`${trimmedBase}${suffix}`);
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    const check = validateWebsiteSlug(candidate);
+    if (!check.valid) continue;
+    if (takenSlugs && takenSlugs.has(check.normalized)) continue;
+    results.push(check.normalized);
+  }
+
+  return results;
 }
 
 /**

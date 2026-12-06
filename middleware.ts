@@ -1,11 +1,16 @@
 import { currentAppSession } from "./lib/current-app-session";
 import {
+  classifySubdomainHost,
+  evaluateSpecialHostRequest,
   evaluateSubdomainRequest,
   extractHostFromHeaders,
   getSubdomainBaseDomain,
+  HOST_ROLE_HEADER_NAME,
   isSubdomainTenantGuardedPath,
-  parseTenantSubdomain,
+  PLATFORM_LOGIN_INTERNAL_PATH,
+  PLATFORM_NOT_FOUND_INTERNAL_PATH,
   resolveSubdomainPublicRewrite,
+  SIGNUP_PORTAL_INTERNAL_PATH,
   SUBDOMAIN_HEADER_NAME,
 } from "./lib/subdomain";
 import { resolveTenantByWebsiteSlug } from "./lib/public-website-server";
@@ -36,6 +41,9 @@ const PUBLIC_ROUTE_PREFIXES = [
   "/signup",
   "/register",
   "/auth",
+  SIGNUP_PORTAL_INTERNAL_PATH,
+  PLATFORM_LOGIN_INTERNAL_PATH,
+  PLATFORM_NOT_FOUND_INTERNAL_PATH,
 ];
 
 function copySetCookies(from: NextResponse, to: NextResponse): NextResponse {
@@ -52,14 +60,52 @@ export async function middleware(request: NextRequest) {
 
   const baseDomain = getSubdomainBaseDomain();
   const host = extractHostFromHeaders(request.headers);
-  const subdomainSlug = parseTenantSubdomain(host, baseDomain);
+  const hostInfo = classifySubdomainHost(host, baseDomain);
+  const subdomainSlug = hostInfo.role === "tenant" ? hostInfo.slug : null;
 
-  // Forward resolved tenant subdomain slug to downstream Server Components
+  // Forward verified host role & resolved tenant subdomain slug to downstream Server Components
   const requestHeaders = new Headers(request.headers);
+  requestHeaders.set(HOST_ROLE_HEADER_NAME, hostInfo.role);
   if (subdomainSlug) {
     requestHeaders.set(SUBDOMAIN_HEADER_NAME, subdomainSlug);
   } else {
     requestHeaders.delete(SUBDOMAIN_HEADER_NAME);
+  }
+
+  // Dedicated host isolation for `signup.<baseDomain>` and `platform.<baseDomain>` (FOLLOWUP85)
+  const specialHostDecision = evaluateSpecialHostRequest({
+    host,
+    baseDomain,
+    pathname,
+  });
+
+  if (specialHostDecision.action === "not-found-api") {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+  if (specialHostDecision.action === "not-found-page") {
+    const rewriteUrl = request.nextUrl.clone();
+    rewriteUrl.pathname = specialHostDecision.rewritePath;
+    return NextResponse.rewrite(rewriteUrl, {
+      request: { headers: requestHeaders },
+    });
+  }
+  if (specialHostDecision.action === "redirect-root") {
+    const redirectUrl = request.nextUrl.clone();
+    redirectUrl.pathname = specialHostDecision.redirectPath;
+    redirectUrl.search = "";
+    return NextResponse.redirect(redirectUrl);
+  }
+  if (specialHostDecision.action === "rewrite") {
+    const rewriteUrl = request.nextUrl.clone();
+    rewriteUrl.pathname = specialHostDecision.rewritePath;
+    return NextResponse.rewrite(rewriteUrl, {
+      request: { headers: requestHeaders },
+    });
+  }
+  if (specialHostDecision.role === "signup" && specialHostDecision.action === "pass") {
+    return NextResponse.next({
+      request: { headers: requestHeaders },
+    });
   }
 
   // On a tenant subdomain, rewrite `/` and public-website paths directly to `/s/<slug>...`
@@ -188,7 +234,8 @@ export async function middleware(request: NextRequest) {
 
   if (!user && !isAuthRoute && !isApiRoute && !isPublicRoute) {
     const url = request.nextUrl.clone();
-    url.pathname = "/login";
+    url.pathname = hostInfo.role === "platform" ? "/" : "/login";
+    url.search = "";
     const redirectResponse = NextResponse.redirect(url);
     return copySetCookies(supabaseResponse, redirectResponse);
   }

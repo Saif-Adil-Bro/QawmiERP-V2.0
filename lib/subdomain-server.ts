@@ -1,10 +1,13 @@
 import { cache } from "react";
 import { headers } from "next/headers";
 import {
+  classifySubdomainHost,
   extractHostFromHeaders,
   getSubdomainBaseDomain,
+  HOST_ROLE_HEADER_NAME,
   parseTenantSubdomain,
   SUBDOMAIN_HEADER_NAME,
+  type SubdomainHostRole,
 } from "@/lib/subdomain";
 import {
   resolveTenantByWebsiteSlug,
@@ -17,9 +20,45 @@ export interface RequestSubdomainContext {
 }
 
 /**
+ * Per-request server helper that returns the classified host role
+ * (`"platform" | "signup" | "tenant" | "default"`).
+ * Always returns `"default"` when `SUBDOMAIN_BASE_DOMAIN` is unset.
+ */
+export const getRequestHostRole = cache(async (): Promise<SubdomainHostRole> => {
+  const baseDomain = getSubdomainBaseDomain();
+  if (!baseDomain) {
+    return "default";
+  }
+
+  try {
+    const reqHeaders = await headers();
+    const host = extractHostFromHeaders(reqHeaders);
+    const classified = classifySubdomainHost(host, baseDomain);
+    if (classified.role !== "default") {
+      return classified.role;
+    }
+    const forwardedRole = reqHeaders.get(HOST_ROLE_HEADER_NAME);
+    if (
+      forwardedRole === "platform" ||
+      forwardedRole === "signup" ||
+      forwardedRole === "tenant"
+    ) {
+      return forwardedRole;
+    }
+  } catch {
+    return "default";
+  }
+
+  return "default";
+});
+
+/**
  * Per-request server helper that resolves the current request's tenant subdomain
  * (if `SUBDOMAIN_BASE_DOMAIN` is configured and the request host is `<slug>.<baseDomain>`)
  * and looks up the corresponding madrasa via `resolveTenantByWebsiteSlug`.
+ *
+ * On `platform.<baseDomain>` and `signup.<baseDomain>`, `parseTenantSubdomain`
+ * returns `null`, so tenant resolution is skipped completely with zero DB queries.
  */
 export const getRequestSubdomainContext = cache(
   async (dbClient?: any): Promise<RequestSubdomainContext> => {

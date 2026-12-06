@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { getPlatformMadrasaDetail } from "@/lib/platform-admin-server";
 import { PLATFORM_STATUS_LABEL_BN } from "@/lib/platform-admin";
+import { getRequestHostRole } from "@/lib/subdomain-server";
+import { getSubdomainBaseDomain } from "@/lib/subdomain";
 import PlatformStatusToggle from "./PlatformStatusToggle";
 
 function formatDateBn(iso: string | null): string {
@@ -39,10 +41,15 @@ export default async function PlatformMadrasaDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const detail = await getPlatformMadrasaDetail(id);
+  const [hostRole, detail] = await Promise.all([
+    getRequestHostRole(),
+    getPlatformMadrasaDetail(id),
+  ]);
   if (!detail) {
     notFound();
   }
+  const isPlatformHost = hostRole === "platform";
+  const baseDomain = getSubdomainBaseDomain();
 
   const { madrasa, counts, admins, branches, website, backup, schemaReady } =
     detail;
@@ -197,18 +204,30 @@ export default async function PlatformMadrasaDetailPage({
               স্লাগ:{" "}
               {website.slug ? (
                 website.enabled && !isNonActive ? (
-                  <Link
-                    href={`/s/${website.slug}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline"
-                  >
-                    /s/{website.slug}
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Link>
+                  isPlatformHost ? (
+                    <span className="font-mono text-xs font-semibold text-emerald-800">
+                      {baseDomain
+                        ? `${website.slug}.${baseDomain}`
+                        : website.slug}
+                    </span>
+                  ) : (
+                    <Link
+                      href={`/s/${website.slug}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline"
+                    >
+                      {baseDomain
+                        ? `${website.slug}.${baseDomain}`
+                        : `/s/${website.slug}`}
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Link>
+                  )
                 ) : (
                   <span className="font-mono text-xs text-slate-600">
-                    /s/{website.slug}
+                    {baseDomain
+                      ? `${website.slug}.${baseDomain}`
+                      : `/s/${website.slug}`}
                     {isNonActive
                       ? ` (${PLATFORM_STATUS_LABEL_BN[madrasa.platform_status]} থাকায় ৪০৪)`
                       : ""}

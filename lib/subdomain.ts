@@ -6,6 +6,9 @@
  * completely inert (`getSubdomainBaseDomain()` returns `null`).
  */
 
+export const PLATFORM_SUBDOMAIN_LABEL = "platform";
+export const SIGNUP_SUBDOMAIN_LABEL = "signup";
+
 export const RESERVED_SUBDOMAIN_LABELS = new Set<string>([
   "www",
   "mail",
@@ -15,10 +18,18 @@ export const RESERVED_SUBDOMAIN_LABELS = new Set<string>([
   "admin",
   "static",
   "assets",
+  PLATFORM_SUBDOMAIN_LABEL,
+  SIGNUP_SUBDOMAIN_LABEL,
 ]);
 
 export const SUBDOMAIN_HEADER_NAME = "x-tenant-subdomain";
+export const HOST_ROLE_HEADER_NAME = "x-qawmi-host-role";
 export const SUBDOMAIN_MISMATCH_REWRITE_PATH = "/auth/tenant-mismatch";
+export const PLATFORM_LOGIN_INTERNAL_PATH = "/platform-login";
+export const PLATFORM_NOT_FOUND_INTERNAL_PATH = "/platform-not-found";
+export const SIGNUP_PORTAL_INTERNAL_PATH = "/signup-portal";
+
+export type SubdomainHostRole = "default" | "platform" | "signup" | "tenant";
 
 const PUBLIC_SUBDOMAIN_EXACT_PATHS = new Set<string>([
   "/notices",
@@ -121,17 +132,7 @@ export function extractHostFromHeaders(
   return null;
 }
 
-/**
- * Resolves the tenant slug from a `Host` header against `baseDomain`, or returns `null`.
- *
- * Rules:
- * - Lowercase, strip `:port`
- * - Must have exactly ONE label before `baseDomain` (`<slug>.<baseDomain>`)
- * - Reserved labels (`www`, `mail`, `ftp`, `api`, `app`, `admin`, `static`, `assets`) return `null`
- * - Apex (`qawmierp.shop`), multi-label (`a.b.qawmierp.shop`), IP, `localhost`,
- *   other domains, or malformed hosts return `null`.
- */
-export function parseTenantSubdomain(
+function extractSingleBaseDomainLabel(
   host: string | null | undefined,
   baseDomain: string | null | undefined
 ): string | null {
@@ -170,7 +171,7 @@ export function parseTenantSubdomain(
     return null;
   }
 
-  // Apex domain does not resolve to a tenant
+  // Apex domain does not match a subdomain label
   if (hostname === normalizedBase) {
     return null;
   }
@@ -190,11 +191,102 @@ export function parseTenantSubdomain(
     return null;
   }
 
+  return label;
+}
+
+export interface SubdomainHostClassification {
+  role: SubdomainHostRole;
+  slug: string | null;
+}
+
+/**
+ * Classifies a request host against `baseDomain`:
+ * - `platform.<baseDomain>` -> `{ role: "platform", slug: null }`
+ * - `signup.<baseDomain>`   -> `{ role: "signup", slug: null }`
+ * - `<tenant>.<baseDomain>` (non-reserved) -> `{ role: "tenant", slug: "<tenant>" }`
+ * - Everything else (or when `baseDomain` is unset) -> `{ role: "default", slug: null }`
+ */
+export function classifySubdomainHost(
+  host: string | null | undefined,
+  baseDomain: string | null | undefined
+): SubdomainHostClassification {
+  const label = extractSingleBaseDomainLabel(host, baseDomain);
+  if (!label) {
+    return { role: "default", slug: null };
+  }
+  if (label === PLATFORM_SUBDOMAIN_LABEL) {
+    return { role: "platform", slug: null };
+  }
+  if (label === SIGNUP_SUBDOMAIN_LABEL) {
+    return { role: "signup", slug: null };
+  }
   if (RESERVED_SUBDOMAIN_LABELS.has(label)) {
+    return { role: "default", slug: null };
+  }
+  return { role: "tenant", slug: label };
+}
+
+/**
+ * Resolves the tenant slug from a `Host` header against `baseDomain`, or returns `null`.
+ *
+ * Rules:
+ * - Lowercase, strip `:port`
+ * - Must have exactly ONE label before `baseDomain` (`<slug>.<baseDomain>`)
+ * - Reserved labels (`www`, `mail`, `ftp`, `api`, `app`, `admin`, `static`, `assets`, `platform`, `signup`) return `null`
+ * - Apex (`qawmierp.shop`), multi-label (`a.b.qawmierp.shop`), IP, `localhost`,
+ *   other domains, or malformed hosts return `null`.
+ */
+export function parseTenantSubdomain(
+  host: string | null | undefined,
+  baseDomain: string | null | undefined
+): string | null {
+  const classified = classifySubdomainHost(host, baseDomain);
+  return classified.role === "tenant" ? classified.slug : null;
+}
+
+/** Returns `https://signup.<baseDomain>` when `baseDomain` is configured, else `null`. */
+export function getSignupHostUrl(
+  baseDomain: string | null | undefined = getSubdomainBaseDomain()
+): string | null {
+  const norm = normalizeBaseDomain(baseDomain);
+  return norm ? `https://${SIGNUP_SUBDOMAIN_LABEL}.${norm}` : null;
+}
+
+/** Returns `https://platform.<baseDomain>` when `baseDomain` is configured, else `null`. */
+export function getPlatformHostUrl(
+  baseDomain: string | null | undefined = getSubdomainBaseDomain()
+): string | null {
+  const norm = normalizeBaseDomain(baseDomain);
+  return norm ? `https://${PLATFORM_SUBDOMAIN_LABEL}.${norm}` : null;
+}
+
+/** Returns `https://<slug>.<baseDomain>` when both `slug` and `baseDomain` are valid, else `null`. */
+export function getTenantSubdomainUrl(
+  slug: string | null | undefined,
+  baseDomain: string | null | undefined = getSubdomainBaseDomain()
+): string | null {
+  const normBase = normalizeBaseDomain(baseDomain);
+  const cleanSlug = typeof slug === "string" ? slug.trim().toLowerCase() : "";
+  if (
+    !normBase ||
+    !cleanSlug ||
+    !isValidDnsLabel(cleanSlug) ||
+    RESERVED_SUBDOMAIN_LABELS.has(cleanSlug)
+  ) {
     return null;
   }
+  return `https://${cleanSlug}.${normBase}`;
+}
 
-  return label;
+/**
+ * Resolves the canonical redirect destination for legacy `/signup` and `/register` routes:
+ * - When `SUBDOMAIN_BASE_DOMAIN` is configured: `https://signup.<baseDomain>`
+ * - When unset (local dev): `/signup-portal`
+ */
+export function resolveSignupRedirectTarget(
+  baseDomain: string | null | undefined = getSubdomainBaseDomain()
+): string {
+  return getSignupHostUrl(baseDomain) || SIGNUP_PORTAL_INTERNAL_PATH;
 }
 
 function normalizePathname(pathname: string): string {
@@ -405,6 +497,130 @@ export function resolveSubdomainTenantPrecedence(
     effectiveIdentifier: cleanParam,
     isSubdomainLocked: false,
     overrodeParam: false,
+  };
+}
+
+export type SpecialHostDecision =
+  | {
+      role: "default" | "tenant";
+      action: "continue";
+    }
+  | {
+      role: "signup";
+      action: "rewrite";
+      rewritePath: string;
+    }
+  | {
+      role: "signup";
+      action: "pass";
+    }
+  | {
+      role: "signup";
+      action: "redirect-root";
+      redirectPath: "/";
+    }
+  | {
+      role: "signup";
+      action: "not-found-api";
+    }
+  | {
+      role: "platform";
+      action: "rewrite";
+      rewritePath: string;
+    }
+  | {
+      role: "platform";
+      action: "pass";
+    }
+  | {
+      role: "platform";
+      action: "redirect-root";
+      redirectPath: "/";
+    }
+  | {
+      role: "platform";
+      action: "not-found-page";
+      rewritePath: string;
+    }
+  | {
+      role: "platform";
+      action: "not-found-api";
+    };
+
+/**
+ * Pure middleware host-scoping helper for dedicated hosts:
+ *
+ * 1. `signup.<baseDomain>` (FOLLOWUP85 Part A):
+ *    - `/` -> rewrite to `/signup-portal` (registration application form only)
+ *    - `/signup-portal` -> pass
+ *    - `/api/*` -> 404 (never serve tenant APIs on the signup host)
+ *    - Every other path -> redirect to `/` (the application form)
+ *
+ * 2. `platform.<baseDomain>` (FOLLOWUP85 Part B):
+ *    - `/` -> rewrite to `/platform-login` (standalone platform admin login)
+ *    - `/platform-login`, `/platform`, `/platform/*` -> pass
+ *    - `/login` -> redirect to `/` (platform login)
+ *    - `/api/*` -> 404 (no tenant APIs reachable from platform host)
+ *    - Every other path (`/dashboard`, `/portal`, `/teacher-portal`, `/s/*`,
+ *      `/donate`, `/admission`, `/pay`, `/verify`, `/signup`, `/register`, etc.)
+ *      -> neutral 404 (`/platform-not-found`)
+ *
+ * Completely inert (`action: "continue"`) when `baseDomain` is unset or host is
+ * neither `signup.<baseDomain>` nor `platform.<baseDomain>`.
+ */
+export function evaluateSpecialHostRequest(params: {
+  host: string | null | undefined;
+  baseDomain: string | null | undefined;
+  pathname: string;
+}): SpecialHostDecision {
+  const classified = classifySubdomainHost(params.host, params.baseDomain);
+  if (classified.role === "default" || classified.role === "tenant") {
+    return { role: classified.role, action: "continue" };
+  }
+
+  const normPath = normalizePathname(params.pathname);
+
+  if (classified.role === "signup") {
+    if (isApiPath(normPath)) {
+      return { role: "signup", action: "not-found-api" };
+    }
+    if (normPath === "/") {
+      return {
+        role: "signup",
+        action: "rewrite",
+        rewritePath: SIGNUP_PORTAL_INTERNAL_PATH,
+      };
+    }
+    if (normPath === SIGNUP_PORTAL_INTERNAL_PATH) {
+      return { role: "signup", action: "pass" };
+    }
+    return { role: "signup", action: "redirect-root", redirectPath: "/" };
+  }
+
+  // classified.role === "platform"
+  if (isApiPath(normPath)) {
+    return { role: "platform", action: "not-found-api" };
+  }
+  if (normPath === "/") {
+    return {
+      role: "platform",
+      action: "rewrite",
+      rewritePath: PLATFORM_LOGIN_INTERNAL_PATH,
+    };
+  }
+  if (
+    normPath === PLATFORM_LOGIN_INTERNAL_PATH ||
+    isSameOrChildPath(normPath, "/platform")
+  ) {
+    return { role: "platform", action: "pass" };
+  }
+  if (isSameOrChildPath(normPath, "/login")) {
+    return { role: "platform", action: "redirect-root", redirectPath: "/" };
+  }
+  return {
+    role: "platform",
+    action: "not-found-page",
+    rewritePath: PLATFORM_NOT_FOUND_INTERNAL_PATH,
   };
 }
 

@@ -1,13 +1,8 @@
 export const dynamic = "force-dynamic";
 
-import RegisterForm from "../RegisterForm";
-import { webIdentity } from "@/lib/portal/identity";
 import { redirect } from "next/navigation";
-import { getPortalRedirectUrl } from "@/lib/role-redirect";
+import { resolveSignupRedirectTarget } from "@/lib/subdomain";
 
 export default async function RegisterPage() {
-  const identity = await webIdentity();
-  if (identity) redirect(getPortalRedirectUrl(identity.userRow.role, identity.perms.roles));
-
-  return <RegisterForm />;
+  redirect(resolveSignupRedirectTarget());
 }

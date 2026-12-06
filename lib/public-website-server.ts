@@ -4,9 +4,11 @@ import {
   saveStructuredMadrasaSetting,
 } from "@/lib/structured-config";
 import {
+  buildSlugSuggestionCandidates,
   defaultPublicWebsiteConfig,
   projectPublicWebsiteData,
   projectSinglePublicNotice,
+  RESERVED_WEBSITE_SLUGS,
   resolveWebsiteTheme,
   sanitizeGalleryItems,
   validateAndNormalizeCustomPages,
@@ -146,15 +148,28 @@ export async function getMadrasaWebsiteConfig(
 /**
  * Checks whether a website slug is unique across all madrasas.
  * Reads all tenant website configs from `madrasa_settings` (`website / public_website_config`).
+ * When taken, also returns up to 3 verified-free alternative slug suggestions.
  */
 export async function isWebsiteSlugAvailable(
   rawSlug: string,
   excludeMadrasaId?: string,
   dbClient?: any
-): Promise<{ available: boolean; normalized: string; error?: string }> {
+): Promise<{
+  available: boolean;
+  normalized: string;
+  error?: string;
+  reason?: "invalid" | "reserved" | "taken";
+  suggestions?: string[];
+}> {
   const check = validateWebsiteSlug(rawSlug);
   if (!check.valid) {
-    return { available: false, normalized: check.normalized, error: check.error };
+    const isReserved = RESERVED_WEBSITE_SLUGS.has(check.normalized);
+    return {
+      available: false,
+      normalized: check.normalized,
+      error: check.error,
+      reason: isReserved ? "reserved" : "invalid",
+    };
   }
 
   const db = dbClient || (await createAdminClient());
@@ -165,18 +180,28 @@ export async function isWebsiteSlugAvailable(
     .eq("setting_key", WEBSITE_SETTING_KEY);
 
   if (!error && Array.isArray(data)) {
-    const conflict = data.find((row: any) => {
-      if (excludeMadrasaId && String(row.madrasa_id) === String(excludeMadrasaId)) {
-        return false;
-      }
+    const takenSlugs = new Set<string>();
+    let conflictFound = false;
+
+    for (const row of data as any[]) {
       const existingSlug = String(row?.setting_value?.slug || "").trim().toLowerCase();
-      return existingSlug === check.normalized;
-    });
-    if (conflict) {
+      if (!existingSlug) continue;
+      if (excludeMadrasaId && String(row.madrasa_id) === String(excludeMadrasaId)) {
+        continue;
+      }
+      takenSlugs.add(existingSlug);
+      if (existingSlug === check.normalized) {
+        conflictFound = true;
+      }
+    }
+
+    if (conflictFound) {
       return {
         available: false,
         normalized: check.normalized,
+        reason: "taken",
         error: "এই স্লাগটি অন্য একটি মাদরাসা ইতিমধ্যে ব্যবহার করছে।",
+        suggestions: buildSlugSuggestionCandidates(check.normalized, takenSlugs, 3),
       };
     }
   }

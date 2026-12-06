@@ -15,6 +15,7 @@ import {
 import { logAuditEvent } from "@/lib/audit-log";
 
 import {recordFailedLogin} from "@/lib/failed-login-audit";
+import { getRequestHostRole } from "@/lib/subdomain-server";
 
 export async function login(prevState: any, formData: FormData) {
   let isSuccess = false;
@@ -315,6 +316,10 @@ export async function logout() {
     /* ক্যাশ রিভ্যালিডেশন ব্যর্থ হলেও লগআউট চলবে */
   }
 
+  const hostRole = await getRequestHostRole();
+  if (hostRole === "platform") {
+    redirect("/");
+  }
   redirect(confirmed ? "/login" : "/login?logout=unconfirmed");
 }
 

@@ -14,6 +14,8 @@ import {
   PLATFORM_STATUS_LABEL_BN,
   type PlatformMadrasaStatus,
 } from "@/lib/platform-admin";
+import { getRequestHostRole } from "@/lib/subdomain-server";
+import { getSubdomainBaseDomain } from "@/lib/subdomain";
 
 function formatDateBn(iso: string | null): string {
   if (!iso) return "—";
@@ -59,10 +61,12 @@ export default async function PlatformMadrasasPage({
   const q = typeof sp.q === "string" ? sp.q.trim() : "";
   const statusFilter = normalizeStatusFilter(sp.status);
 
-  // Load unfiltered list for tab counts, then filter in memory
-  const { schemaReady, rows: allRows } = await getPlatformMadrasasList(
-    q || undefined
-  );
+  const [hostRole, { schemaReady, rows: allRows }] = await Promise.all([
+    getRequestHostRole(),
+    getPlatformMadrasasList(q || undefined),
+  ]);
+  const isPlatformHost = hostRole === "platform";
+  const baseDomain = getSubdomainBaseDomain();
 
   const counts = {
     all: allRows.length,
@@ -258,8 +262,17 @@ export default async function PlatformMadrasasPage({
                         m.platform_status !== "active" ? (
                           <span className="inline-flex items-center gap-1 text-xs text-slate-400">
                             <Globe className="h-3.5 w-3.5" />
-                            /s/{m.website.slug} (
-                            {PLATFORM_STATUS_LABEL_BN[m.platform_status]})
+                            {baseDomain
+                              ? `${m.website.slug}.${baseDomain}`
+                              : `/s/${m.website.slug}`}{" "}
+                            ({PLATFORM_STATUS_LABEL_BN[m.platform_status]})
+                          </span>
+                        ) : isPlatformHost ? (
+                          <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-700">
+                            <Globe className="h-3.5 w-3.5 text-emerald-700" />
+                            {baseDomain
+                              ? `${m.website.slug}.${baseDomain}`
+                              : m.website.slug}
                           </span>
                         ) : (
                           <Link
@@ -269,7 +282,9 @@ export default async function PlatformMadrasasPage({
                             className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline"
                           >
                             <Globe className="h-3.5 w-3.5" />
-                            /s/{m.website.slug}
+                            {baseDomain
+                              ? `${m.website.slug}.${baseDomain}`
+                              : `/s/${m.website.slug}`}
                             <ExternalLink className="h-3 w-3" />
                           </Link>
                         )

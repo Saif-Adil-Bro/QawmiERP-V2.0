@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Globe,
@@ -17,12 +17,14 @@ import {
   FileText,
   Image as ImageIcon,
   Edit3,
+  Loader2,
 } from "lucide-react";
 import {
   FEATURED_WEBSITE_THEME_KEYS,
   deriveCustomPageSlug,
   normalizeWebsiteSlug,
   validateGalleryImageUrl,
+  validateWebsiteSlug,
   WEBSITE_THEME_PRESETS,
   type PublicWebsiteConfig,
   type PublicWebsiteGalleryItem,
@@ -37,11 +39,25 @@ import {
 interface WebsiteSettingsPanelProps {
   madrasaName: string;
   initialConfig: PublicWebsiteConfig;
+  baseDomain?: string | null;
 }
+
+type SlugLiveStatus =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "available"; normalized: string; message: string }
+  | {
+      state: "taken";
+      normalized: string;
+      message: string;
+      suggestions: string[];
+    }
+  | { state: "invalid"; message: string };
 
 export default function WebsiteSettingsPanel({
   madrasaName,
   initialConfig,
+  baseDomain = null,
 }: WebsiteSettingsPanelProps) {
   const [enabled, setEnabled] = useState(initialConfig.enabled);
   const [slug, setSlug] = useState(initialConfig.slug);
@@ -91,11 +107,9 @@ export default function WebsiteSettingsPanel({
   const [galleryError, setGalleryError] = useState<string | null>(null);
 
   const [checkingSlug, setCheckingSlug] = useState(false);
-  const [slugStatus, setSlugStatus] = useState<{
-    checked: boolean;
-    available: boolean;
-    message: string;
-  } | null>(null);
+  const [slugStatus, setSlugStatus] = useState<SlugLiveStatus>({ state: "idle" });
+  const slugRequestSeqRef = useRef(0);
+  const slugMountedRef = useRef(false);
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
@@ -208,26 +222,117 @@ export default function WebsiteSettingsPanel({
     setNewImgCaption("");
   };
 
-  const handleCheckSlug = async (candidate: string) => {
-    const clean = normalizeWebsiteSlug(candidate);
-    setSlug(clean);
-    if (!clean) {
-      setSlugStatus({ checked: true, available: false, message: "স্লাগ খালি রাখা যাবে না।" });
+  const formatPrimaryUrl = useCallback(
+    (cleanSlug: string) =>
+      baseDomain ? `https://${cleanSlug}.${baseDomain}` : `/s/${cleanSlug}`,
+    [baseDomain]
+  );
+
+  const formatPrimaryHostLabel = useCallback(
+    (cleanSlug: string) =>
+      baseDomain ? `${cleanSlug}.${baseDomain}` : `/s/${cleanSlug}`,
+    [baseDomain]
+  );
+
+  const runSlugCheck = useCallback(
+    async (candidate: string, options?: { syncInput?: boolean }) => {
+      const trimmed = String(candidate || "").trim().toLowerCase();
+      const clean = normalizeWebsiteSlug(trimmed);
+      if (options?.syncInput) {
+        setSlug(clean);
+      }
+
+      const seq = ++slugRequestSeqRef.current;
+
+      if (!trimmed) {
+        setCheckingSlug(false);
+        setSlugStatus({ state: "invalid", message: "স্লাগ খালি রাখা যাবে না।" });
+        return;
+      }
+
+      const localCheck = validateWebsiteSlug(trimmed);
+      if (!localCheck.valid) {
+        setCheckingSlug(false);
+        setSlugStatus({
+          state: "invalid",
+          message:
+            localCheck.error ||
+            "স্লাগে শুধু ইংরেজি ছোট হাতের অক্ষর, সংখ্যা ও হাইফেন (-) ব্যবহার করা যাবে।",
+        });
+        return;
+      }
+
+      setCheckingSlug(true);
+      setSlugStatus({ state: "checking" });
+      try {
+        const res = await checkWebsiteSlugAvailabilityAction(localCheck.normalized);
+        if (seq !== slugRequestSeqRef.current) return;
+
+        if (res.available) {
+          setSlugStatus({
+            state: "available",
+            normalized: res.normalized,
+            message: `${formatPrimaryHostLabel(res.normalized)} ঠিকানাটি ব্যবহারযোগ্য।`,
+          });
+        } else if (res.reason === "taken") {
+          setSlugStatus({
+            state: "taken",
+            normalized: res.normalized,
+            message: res.error || "এই স্লাগটি ইতিমধ্যে অন্য একটি মাদরাসা ব্যবহার করছে।",
+            suggestions: Array.isArray(res.suggestions) ? res.suggestions : [],
+          });
+        } else {
+          setSlugStatus({
+            state: "invalid",
+            message: res.error || "এই স্লাগটি ব্যবহারযোগ্য নয়।",
+          });
+        }
+      } catch {
+        if (seq !== slugRequestSeqRef.current) return;
+        setSlugStatus({ state: "idle" });
+      } finally {
+        if (seq === slugRequestSeqRef.current) {
+          setCheckingSlug(false);
+        }
+      }
+    },
+    [formatPrimaryHostLabel]
+  );
+
+  // Live debounced availability check (~500ms) while typing
+  useEffect(() => {
+    if (!slugMountedRef.current) {
+      slugMountedRef.current = true;
       return;
     }
-    setCheckingSlug(true);
-    try {
-      const res = await checkWebsiteSlugAvailabilityAction(clean);
-      setSlugStatus({
-        checked: true,
-        available: res.available,
-        message: res.available
-          ? `/s/${res.normalized} ঠিকানাটি ব্যবহারযোগ্য।`
-          : res.error || "এই স্লাগটি ব্যবহারযোগ্য নয়।",
-      });
-    } finally {
+    const trimmed = slug.trim();
+    if (!trimmed) {
+      setSlugStatus({ state: "invalid", message: "স্লাগ খালি রাখা যাবে না।" });
       setCheckingSlug(false);
+      return;
     }
+    const localCheck = validateWebsiteSlug(trimmed);
+    if (!localCheck.valid) {
+      setSlugStatus({
+        state: "invalid",
+        message:
+          localCheck.error ||
+          "স্লাগে শুধু ইংরেজি ছোট হাতের অক্ষর, সংখ্যা ও হাইফেন (-) ব্যবহার করা যাবে।",
+      });
+      setCheckingSlug(false);
+      return;
+    }
+
+    setSlugStatus({ state: "checking" });
+    const timer = setTimeout(() => {
+      void runSlugCheck(trimmed, { syncInput: false });
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [slug, runSlugCheck]);
+
+  const handleCheckSlug = async (candidate: string) => {
+    await runSlugCheck(candidate, { syncInput: true });
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -270,15 +375,16 @@ export default function WebsiteSettingsPanel({
       setSlug(res.config.slug);
       setPages(res.config.pages || []);
       setGallery(res.config.gallery || []);
+      const savedAddress = formatPrimaryHostLabel(res.config.slug);
       setSlugStatus({
-        checked: true,
-        available: true,
-        message: `/s/${res.config.slug} সংরক্ষিত হয়েছে।`,
+        state: "available",
+        normalized: res.config.slug,
+        message: `${savedAddress} সংরক্ষিত হয়েছে।`,
       });
       setFeedback({
         type: "success",
         text: res.config.enabled
-          ? `পাবলিক ওয়েবসাইট চালু ও সংরক্ষিত হয়েছে: /s/${res.config.slug}`
+          ? `পাবলিক ওয়েবসাইট চালু ও সংরক্ষিত হয়েছে: ${formatPrimaryUrl(res.config.slug)}`
           : "ওয়েবসাইট সেটিংস সংরক্ষিত হয়েছে (বর্তমানে বন্ধ আছে)।",
       });
     } catch (err: any) {
@@ -288,7 +394,9 @@ export default function WebsiteSettingsPanel({
     }
   };
 
-  const livePath = slug ? `/s/${normalizeWebsiteSlug(slug)}` : "";
+  const normalizedSlug = slug ? normalizeWebsiteSlug(slug) : "";
+  const liveHref = normalizedSlug ? formatPrimaryUrl(normalizedSlug) : "";
+  const isExternalLiveHref = Boolean(baseDomain && normalizedSlug);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -316,15 +424,27 @@ export default function WebsiteSettingsPanel({
           </p>
         </div>
 
-        {enabled && livePath && (
-          <Link
-            href={livePath}
-            target="_blank"
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shrink-0 transition"
-          >
-            <span>লাইভ ওয়েবসাইট দেখুন</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </Link>
+        {enabled && liveHref && (
+          isExternalLiveHref ? (
+            <a
+              href={liveHref}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shrink-0 transition"
+            >
+              <span>লাইভ ওয়েবসাইট দেখুন</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          ) : (
+            <Link
+              href={liveHref}
+              target="_blank"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shrink-0 transition"
+            >
+              <span>লাইভ ওয়েবসাইট দেখুন</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          )
         )}
       </div>
 
@@ -361,56 +481,153 @@ export default function WebsiteSettingsPanel({
               </span>
             </label>
             <p className="text-[11px] text-slate-500">
-              বন্ধ থাকলে /s/{slug || "..."} ঠিকানায় নিরপেক্ষ ৪০৪ দেখাবে।
+              বন্ধ থাকলে{" "}
+              <span className="font-mono">
+                {baseDomain
+                  ? `${normalizedSlug || "your-slug"}.${baseDomain}`
+                  : `/s/${normalizedSlug || "..."}`}
+              </span>{" "}
+              ঠিকানায় নিরপেক্ষ ৪০৪ দেখাবে।
             </p>
           </div>
 
-          <div className="md:col-span-8 space-y-1.5">
+          <div className="md:col-span-8 space-y-2">
             <label className="font-bold text-slate-700 block">
-              ওয়েবসাইট স্লাগ (ঠিকানা: /s/আপনার-স্লাগ) *
+              {baseDomain
+                ? `ওয়েবসাইট ঠিকানা (সাবডোমেইন: আপনার-স্লাগ.${baseDomain}) *`
+                : "ওয়েবসাইট স্লাগ (ঠিকানা: /s/আপনার-স্লাগ) *"}
             </label>
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-2 rounded-xl bg-slate-200/80 text-slate-700 font-mono font-bold">
-                /s/
-              </span>
-              <input
-                type="text"
-                required
-                value={slug}
-                onChange={(e) => {
-                  setSlug(e.target.value.toLowerCase());
-                  setSlugStatus(null);
-                }}
-                onBlur={() => void handleCheckSlug(slug)}
-                placeholder="যেমন: muse-test"
-                className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono"
-              />
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              {baseDomain ? (
+                <div className="flex flex-1 min-w-0 items-center rounded-xl border border-slate-300 bg-white focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/20 overflow-hidden">
+                  <span className="hidden sm:inline-block px-2.5 py-2 bg-slate-100 text-slate-500 font-mono text-[11px] border-r border-slate-200 select-none">
+                    https://
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={slug}
+                    onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                    onBlur={() => void handleCheckSlug(slug)}
+                    placeholder="যেমন: jamia-dhaka"
+                    className="flex-1 min-w-0 px-3 py-2 bg-transparent font-mono text-slate-900 focus:outline-none"
+                  />
+                  <span className="px-2.5 py-2 bg-slate-100 text-slate-700 font-mono font-bold border-l border-slate-200 shrink-0 select-none">
+                    .{baseDomain}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-1 min-w-0 items-center gap-2">
+                  <span className="px-3 py-2 rounded-xl bg-slate-200/80 text-slate-700 font-mono font-bold">
+                    /s/
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={slug}
+                    onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                    onBlur={() => void handleCheckSlug(slug)}
+                    placeholder="যেমন: muse-test"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono"
+                  />
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void handleCheckSlug(slug)}
                 disabled={checkingSlug}
-                className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 font-bold text-slate-700 cursor-pointer"
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 font-bold text-slate-700 shrink-0 cursor-pointer disabled:opacity-60"
               >
                 {checkingSlug ? "যাচাই..." : "যাচাই করুন"}
               </button>
             </div>
-            {slugStatus && (
-              <p
-                className={`text-[11px] font-bold flex items-center gap-1 ${
-                  slugStatus.available ? "text-emerald-700" : "text-rose-700"
-                }`}
-              >
-                {slugStatus.available ? (
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                ) : (
-                  <AlertTriangle className="w-3.5 h-3.5" />
+
+            {/* 4-state live availability indicator */}
+            {slugStatus.state === "checking" && (
+              <p className="text-[11px] font-semibold text-slate-600 flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />
+                <span>স্লাগ যাচাই করা হচ্ছে...</span>
+              </p>
+            )}
+
+            {slugStatus.state === "available" && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 space-y-1">
+                <p className="text-[11px] font-bold text-emerald-800 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                  <span>{slugStatus.message}</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-700">
+                  <span>লাইভ প্রিভিউ:</span>
+                  {baseDomain ? (
+                    <a
+                      href={`https://${slugStatus.normalized}.${baseDomain}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-mono font-bold underline hover:text-emerald-900"
+                    >
+                      https://{slugStatus.normalized}.{baseDomain}
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <Link
+                      href={`/s/${slugStatus.normalized}`}
+                      target="_blank"
+                      className="inline-flex items-center gap-1 font-mono font-bold underline hover:text-emerald-900"
+                    >
+                      /s/{slugStatus.normalized}
+                      <ExternalLink className="w-3 h-3" />
+                    </Link>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {slugStatus.state === "taken" && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 space-y-2">
+                <p className="text-[11px] font-bold text-rose-800 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                  <span>{slugStatus.message}</span>
+                </p>
+                {slugStatus.suggestions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-700">
+                      ফাঁকা বিকল্প বেছে নিন:
+                    </span>
+                    {slugStatus.suggestions.map((alt) => (
+                      <button
+                        key={alt}
+                        type="button"
+                        onClick={() => {
+                          setSlug(alt);
+                          void runSlugCheck(alt, { syncInput: true });
+                        }}
+                        className="px-2 py-0.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 font-mono text-[11px] font-bold text-emerald-800 transition cursor-pointer"
+                      >
+                        {baseDomain ? `${alt}.${baseDomain}` : alt}
+                      </button>
+                    ))}
+                  </div>
                 )}
+              </div>
+            )}
+
+            {slugStatus.state === "invalid" && (
+              <p className="text-[11px] font-bold text-rose-700 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>{slugStatus.message}</span>
               </p>
             )}
-            <p className="text-[11px] text-slate-500">
-              স্লাগ পরিবর্তন করলে শিক্ষার্থী আইডি প্রিফিক্স বা অন্যান্য ডাটায় কোনো প্রভাব পড়ে না।
-            </p>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                স্লাগ পরিবর্তন করলে শিক্ষার্থী আইডি প্রিফিক্স বা অন্যান্য ডাটায় কোনো প্রভাব পড়ে না।
+              </span>
+              {baseDomain && (
+                <span className="font-mono text-[10px] text-slate-400">
+                  বিকল্প পাথ: /s/{normalizedSlug || "slug"}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -635,7 +852,13 @@ export default function WebsiteSettingsPanel({
           <div className="flex items-center justify-between gap-2">
             <div className="font-bold text-slate-800 flex items-center gap-1.5">
               <FileText className="w-4 h-4 text-emerald-600" />
-              <span>পেজসমূহ (কাস্টম পেজ — /s/{slug || "slug"}/p/...)</span>
+              <span>
+                পেজসমূহ (কাস্টম পেজ —{" "}
+                {baseDomain
+                  ? `${normalizedSlug || "slug"}.${baseDomain}/p/...`
+                  : `/s/${normalizedSlug || "slug"}/p/...`}
+                )
+              </span>
             </div>
             <button
               type="button"

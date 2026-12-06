@@ -9,10 +9,13 @@ import {
 } from "@/lib/public-website-server";
 import type { PublicWebsiteConfig } from "@/lib/public-website";
 
+import { getSubdomainBaseDomain } from "@/lib/subdomain";
+
 export async function getWebsiteSettingsAction(): Promise<{
   success: boolean;
   madrasaName?: string;
   config?: PublicWebsiteConfig;
+  baseDomain?: string | null;
   error?: string;
 }> {
   const authz = await writeGuard("sessions");
@@ -21,7 +24,12 @@ export async function getWebsiteSettingsAction(): Promise<{
 
   try {
     const res = await getMadrasaWebsiteConfig(authz.madrasaId);
-    return { success: true, madrasaName: res.madrasaName, config: res.config };
+    return {
+      success: true,
+      madrasaName: res.madrasaName,
+      config: res.config,
+      baseDomain: getSubdomainBaseDomain(),
+    };
   } catch (err: any) {
     return {
       success: false,
@@ -34,6 +42,8 @@ export async function checkWebsiteSlugAvailabilityAction(slug: string): Promise<
   available: boolean;
   normalized: string;
   error?: string;
+  reason?: "invalid" | "reserved" | "taken";
+  suggestions?: string[];
 }> {
   const authz = await writeGuard("sessions");
   if (!authz.allowed || !authz.madrasaId) {

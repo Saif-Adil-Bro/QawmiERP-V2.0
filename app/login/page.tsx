@@ -4,6 +4,7 @@ import { webIdentity } from "@/lib/portal/identity";
 import { redirect } from "next/navigation";
 import { getPortalRedirectUrl } from "@/lib/role-redirect";
 import { getRequestSubdomainContext } from "@/lib/subdomain-server";
+import { resolveSignupRedirectTarget } from "@/lib/subdomain";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,7 @@ export default async function LoginPage({searchParams}: {searchParams:Promise<{l
   }
   const headingTitle =
     subdomainCtx.tenant?.madrasaName || "কওমি মাদ্রাসা ম্যানেজমেন্ট";
+  const signupUrl = resolveSignupRedirectTarget();
   return (
     <div className="h-dvh overflow-hidden sm:h-auto sm:min-h-screen sm:overflow-auto bg-white dark:bg-slate-900 sm:bg-gradient-to-br sm:from-emerald-950 sm:via-slate-900 sm:to-slate-950 flex flex-col justify-between sm:justify-center sm:py-12 sm:px-6 lg:px-8">
       <div className="bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 sm:bg-none px-5 pt-6 pb-5 sm:p-0 sm:mx-auto sm:w-full sm:max-w-md text-center shrink-0">
@@ -44,7 +46,7 @@ export default async function LoginPage({searchParams}: {searchParams:Promise<{l
           {logoutUnconfirmed && <p role="status" className="mb-3 text-sm text-amber-800 dark:text-amber-300">
             সার্ভারে সেশন বন্ধ হওয়া নিশ্চিত করা যায়নি। সংযোগ ফিরলে অন্য ডিভাইস থেকে সক্রিয় সেশনের তালিকা দেখুন বা প্রশাসনের সঙ্গে যোগাযোগ করুন।
           </p>}
-          <LoginForm />
+          <LoginForm signupUrl={signupUrl} />
         </div>
       </div>
     </div>

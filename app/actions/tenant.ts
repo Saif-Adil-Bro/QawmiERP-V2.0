@@ -18,39 +18,42 @@ import {
 import { invalidateMadrasaMetadataCache } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
 
-import { provisionMadrasaTenant } from "@/lib/madrasa-provisioning";
+import { submitMadrasaSignupApplication } from "@/lib/signup-applications-server";
+import { suggestWebsiteSlug } from "@/lib/public-website";
 import { REGISTRATION_PENDING_NOTICE_BN } from "@/lib/platform-admin";
 
 export async function registerMadrasa(formData: FormData) {
   const madrasaName = (formData.get("madrasaName") as string) || "";
   const contactEmail = (formData.get("contactEmail") as string) || "";
+  const contactPhone = (formData.get("contactPhone") as string) || "";
+  const address = (formData.get("address") as string) || "";
   const adminName = (formData.get("adminName") as string) || "";
   const adminEmail = (formData.get("adminEmail") as string) || "";
-  const adminPassword = (formData.get("adminPassword") as string) || "";
   const rawPrefix = (formData.get("prefix") as string)?.trim().toUpperCase() || "";
+  const proposedSlug =
+    ((formData.get("proposedSlug") as string) || "").trim() ||
+    suggestWebsiteSlug(madrasaName);
 
-  const res = await provisionMadrasaTenant({
+  const res = await submitMadrasaSignupApplication({
     madrasaName,
+    proposedSlug,
+    prefix: rawPrefix,
     contactEmail,
+    contactPhone,
+    address,
     adminName,
     adminEmail,
-    adminPassword,
-    rawPrefix,
-    initialStatus: "pending",
   });
 
   if (!res.ok) {
-    return { error: res.error || "মাদরাসা তৈরিতে সমস্যা হয়েছে।" };
+    return { error: res.error || "আবেদন জমা দেওয়া যায়নি।" };
   }
 
-  const isPending = res.platformStatus === "pending";
   return {
     success: true,
-    pending: isPending,
-    message: isPending
-      ? REGISTRATION_PENDING_NOTICE_BN
-      : `মাদরাসা সফলভাবে রেজিস্টার হয়েছে! ইউনিক প্রিফিক্স কোড: ${res.prefix}`,
-    prefix: res.prefix,
+    pending: true,
+    message: res.message || REGISTRATION_PENDING_NOTICE_BN,
+    prefix: rawPrefix,
   };
 }
 

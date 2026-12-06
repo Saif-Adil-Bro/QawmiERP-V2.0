@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { webIdentity } from "@/lib/portal/identity";
 import { isAdminBranchRole } from "@/lib/branches";
 import { getMadrasaWebsiteConfig } from "@/lib/public-website-server";
+import { getSubdomainBaseDomain } from "@/lib/subdomain";
 import WebsiteSettingsPanel from "@/components/settings/WebsiteSettingsPanel";
 
 export const dynamic = "force-dynamic";
@@ -30,5 +31,13 @@ export default async function WebsiteSettingsPage() {
     identity.db
   );
 
-  return <WebsiteSettingsPanel madrasaName={madrasaName} initialConfig={config} />;
+  const baseDomain = getSubdomainBaseDomain();
+
+  return (
+    <WebsiteSettingsPanel
+      madrasaName={madrasaName}
+      initialConfig={config}
+      baseDomain={baseDomain}
+    />
+  );
 }

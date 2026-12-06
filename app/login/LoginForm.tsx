@@ -13,7 +13,7 @@ import {
 import { initialFullSync } from "@/lib/portal-sync";
 import { checkIsOnline } from "@/lib/syncManager";
 
-export default function LoginForm() {
+export default function LoginForm({ signupUrl = "/signup" }: { signupUrl?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
@@ -299,15 +299,24 @@ export default function LoginForm() {
         )}
       </button>
 
-      {/* Link to Registration / Setup */}
+      {/* Link to Registration / Application */}
       <div className="text-center pt-1 text-xs text-slate-500 dark:text-slate-400">
         নতুন মাদ্রাসার অ্যাকাউন্ট প্রয়োজন?{" "}
-        <Link
-          href="/"
-          className="font-bold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 underline decoration-emerald-500/30 hover:decoration-emerald-500 transition-colors"
-        >
-          মাদ্রাসা রেজিস্টার করুন
-        </Link>
+        {signupUrl.startsWith("http://") || signupUrl.startsWith("https://") ? (
+          <a
+            href={signupUrl}
+            className="font-bold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 underline decoration-emerald-500/30 hover:decoration-emerald-500 transition-colors"
+          >
+            মাদ্রাসা নিবন্ধন আবেদন করুন
+          </a>
+        ) : (
+          <Link
+            href={signupUrl}
+            className="font-bold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 underline decoration-emerald-500/30 hover:decoration-emerald-500 transition-colors"
+          >
+            মাদ্রাসা নিবন্ধন আবেদন করুন
+          </Link>
+        )}
       </div>
 
       {/* 1-Click Interactive Live Demo Profile Card */}

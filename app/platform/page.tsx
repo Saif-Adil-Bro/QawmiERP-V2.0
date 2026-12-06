@@ -9,10 +9,12 @@ import {
   CalendarPlus,
   Clock,
   GraduationCap,
+  Inbox,
   Plus,
   Users,
 } from "lucide-react";
 import { getPlatformOverviewData } from "@/lib/platform-admin-server";
+import { listSignupApplications } from "@/lib/signup-applications-server";
 import {
   PLATFORM_STATUS_LABEL_BN,
   type PlatformMadrasaStatus,
@@ -46,8 +48,12 @@ function statusBadgeClass(status: PlatformMadrasaStatus): string {
 }
 
 export default async function PlatformOverviewPage() {
-  const data = await getPlatformOverviewData();
+  const [data, appQueue] = await Promise.all([
+    getPlatformOverviewData(),
+    listSignupApplications({ status: "pending" }),
+  ]);
   const { totals, recent_madrasas, schemaReady } = data;
+  const pendingApplicationsCount = appQueue.counts.pending;
 
   return (
     <div className="space-y-6">
@@ -61,6 +67,18 @@ export default async function PlatformOverviewPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/platform/applications"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-900 transition hover:bg-emerald-100"
+          >
+            <Inbox className="h-4 w-4" />
+            আবেদনসমূহ
+            {pendingApplicationsCount > 0 && (
+              <span className="rounded-full bg-amber-600 px-2 py-0.5 text-xs font-bold text-white">
+                {pendingApplicationsCount.toLocaleString("bn-BD")}
+              </span>
+            )}
+          </Link>
           <Link
             href="/platform/madrasas/new"
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
@@ -94,13 +112,34 @@ export default async function PlatformOverviewPage() {
         </div>
       )}
 
+      {pendingApplicationsCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-3.5 text-sm text-emerald-950">
+          <div className="flex items-center gap-2.5">
+            <Inbox className="h-5 w-5 shrink-0 text-emerald-700" />
+            <p>
+              <span className="font-bold">
+                {pendingApplicationsCount.toLocaleString("bn-BD")}টি নতুন নিবন্ধন আবেদন
+              </span>{" "}
+              পর্যালোচনার অপেক্ষায় আছে।
+            </p>
+          </div>
+          <Link
+            href="/platform/applications"
+            className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-800"
+          >
+            আবেদন পর্যালোচনা করুন
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
+
       {totals.pending_madrasas > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-3.5 text-sm text-amber-950">
           <div className="flex items-center gap-2.5">
             <Clock className="h-5 w-5 shrink-0 text-amber-700" />
             <p>
               <span className="font-bold">
-                {totals.pending_madrasas.toLocaleString("bn-BD")}টি নতুন নিবন্ধন
+                {totals.pending_madrasas.toLocaleString("bn-BD")}টি অপেক্ষমাণ মাদরাসা
               </span>{" "}
               অনুমোদনের অপেক্ষায় আছে।
             </p>
