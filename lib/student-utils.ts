@@ -2,6 +2,7 @@ import {
   extractMadrasaPrefix,
   formatStudentIdWithPrefix,
   normalizeStudentIdWithPrefix,
+  resolveShowStudentIdPrefix,
 } from "./madrasa-prefix";
 
 /**
@@ -12,6 +13,7 @@ import {
 export type IdYearFormat = "hijri" | "gregorian" | "auto";
 
 let cachedClientMadrasaPrefix: string = "";
+let cachedClientShowStudentIdPrefix: boolean = true;
 let cachedClientIdYearFormat: IdYearFormat = "hijri";
 
 /**
@@ -20,15 +22,49 @@ let cachedClientIdYearFormat: IdYearFormat = "hijri";
  */
 export function setActiveMadrasaPrefix(prefix: string | null | undefined) {
   if (typeof window === "undefined") return;
-  if (prefix && typeof prefix === "string") {
+  if (typeof prefix === "string") {
     const clean = prefix.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-    if (clean) {
-      cachedClientMadrasaPrefix = clean;
-      try {
+    cachedClientMadrasaPrefix = clean;
+    try {
+      if (clean) {
         localStorage.setItem("active_madrasa_prefix", clean);
-      } catch {}
-    }
+      } else {
+        localStorage.removeItem("active_madrasa_prefix");
+      }
+    } catch {}
   }
+}
+
+/**
+ * Register or update whether student IDs should display the madrasa prefix (client-only).
+ */
+export function setActiveShowStudentIdPrefix(show: boolean | null | undefined) {
+  if (typeof window === "undefined") return;
+  if (typeof show === "boolean") {
+    cachedClientShowStudentIdPrefix = show;
+    try {
+      localStorage.setItem("active_show_student_id_prefix", show ? "true" : "false");
+    } catch {}
+  }
+}
+
+/**
+ * Retrieve whether student IDs should display the madrasa prefix (client-only, default `true`).
+ */
+export function getActiveShowStudentIdPrefix(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const stored = localStorage.getItem("active_show_student_id_prefix");
+    if (stored === "false" || stored === "0") {
+      cachedClientShowStudentIdPrefix = false;
+      return false;
+    }
+    if (stored === "true" || stored === "1") {
+      cachedClientShowStudentIdPrefix = true;
+      return true;
+    }
+  } catch {}
+  return cachedClientShowStudentIdPrefix;
 }
 
 /**
@@ -36,6 +72,7 @@ export function setActiveMadrasaPrefix(prefix: string | null | undefined) {
  */
 export function getActiveMadrasaPrefix(): string {
   if (typeof window === "undefined") return "";
+  if (!getActiveShowStudentIdPrefix()) return "";
   if (cachedClientMadrasaPrefix) return cachedClientMadrasaPrefix;
   try {
     const stored =
@@ -95,25 +132,39 @@ export function isUuid(val: any): boolean {
 
 /**
  * Resolves the student ID number prioritizing original/custom ID, admission number, or generated standard ID.
- * Always formats with the unified Madrasa prefix and hyphen (e.g. "AH-480001" or "AHH-260001").
+ * Formats with the unified Madrasa prefix and hyphen (e.g. "AH-480001") when enabled, or bare digits ("480001")
+ * when `madrasaPrefix` is explicitly `""` or `show_student_id_prefix` is disabled.
  */
 export function getStudentIdNumber(
   student: any,
   allStudents?: any[],
   madrasaPrefix?: string,
-  options?: { idYearFormat?: IdYearFormat | string }
+  options?: { idYearFormat?: IdYearFormat | string; showPrefix?: boolean }
 ): string {
   if (!student) return "";
 
-  const prefix = (
-    madrasaPrefix ||
-    student.madrasa_prefix ||
-    student.prefix ||
-    (student.madrasas ? extractMadrasaPrefix(student.madrasas) : "") ||
-    (student.madrasa ? extractMadrasaPrefix(student.madrasa) : "") ||
-    getActiveMadrasaPrefix() ||
-    ""
-  ).trim().toUpperCase();
+  const isPrefixDisabledOnStudent =
+    options?.showPrefix === false ||
+    (options?.showPrefix !== true && (
+      student.show_student_id_prefix === false ||
+      (student.madrasas && !resolveShowStudentIdPrefix(student.madrasas)) ||
+      (student.madrasa && !resolveShowStudentIdPrefix(student.madrasa))
+    ));
+
+  const prefix = isPrefixDisabledOnStudent
+    ? ""
+    : typeof madrasaPrefix === "string"
+      ? madrasaPrefix.trim().toUpperCase()
+      : (
+          student.madrasa_prefix ||
+          student.prefix ||
+          (student.madrasas ? extractMadrasaPrefix(student.madrasas) : "") ||
+          (student.madrasa ? extractMadrasaPrefix(student.madrasa) : "") ||
+          getActiveMadrasaPrefix() ||
+          ""
+        )
+          .trim()
+          .toUpperCase();
 
   // Keep cache up to date if a prefix is found
   if (prefix && typeof window !== "undefined") {
@@ -124,6 +175,7 @@ export function getStudentIdNumber(
   const candidateIds = [
     student.student_id_code,
     student.student_code,
+    student.student_id_formatted,
     student.admission_no,
     student.admission_number,
     student.student_id_number,
@@ -157,6 +209,7 @@ export function getStudentIdNumber(
       const otherCand = [
         other?.student_id_code,
         other?.student_code,
+        other?.student_id_formatted,
         other?.admission_no,
         other?.admission_number,
         other?.student_id_number,

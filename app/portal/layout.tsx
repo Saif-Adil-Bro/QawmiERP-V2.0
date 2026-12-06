@@ -25,6 +25,8 @@ export default async function Layout({
     );
   }
   if (!hasRole(identity, [...studentRoles, "super_admin", "admin", "muhtamim"])) redirect("/dashboard");
+  const { getMadrasaShowStudentIdPrefixById } = await import("@/lib/madrasa-prefix-server");
+  const showStudentIdPrefix = await getMadrasaShowStudentIdPrefixById(identity.tenant, undefined, identity.db);
   return (
     <PortalOwnerProvider
       owner={`${identity.tenant}:${identity.user.id}:student`}
@@ -38,6 +40,7 @@ export default async function Layout({
               studentRoles.includes(r),
             ) || "student",
         }}
+        showStudentIdPrefix={showStudentIdPrefix}
       >
         {health}
         {children}

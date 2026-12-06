@@ -10,6 +10,7 @@ import { revalidatePath } from "next/cache";
 import {
   generateSuggestedPrefix,
   findUniquePrefix,
+  resolveShowStudentIdPrefix,
 } from "@/lib/madrasa-prefix";
 import {
   getAllMadrasasWithPrefixes,
@@ -147,6 +148,7 @@ export async function getMadrasaDetails() {
   }
 
   const prefix = meta.prefix || meta.short_code || generateSuggestedPrefix(data.name || "");
+  const showStudentIdPrefix = resolveShowStudentIdPrefix({ ...data, metadata: meta });
 
   // Even a settings administrator only needs display fields here. The whole
   // metadata/security documents may contain ledger entries or gateway secrets.
@@ -155,6 +157,7 @@ export async function getMadrasaDetails() {
     phone:data.phone || data.contact_phone, contact_phone:data.phone || data.contact_phone,
     prefix,
     short_code: prefix,
+    show_student_id_prefix: showStudentIdPrefix,
     registration_no: meta.reg_no || (typeof data.registration_no === "string" && !data.registration_no.startsWith("{") ? data.registration_no : ""),
     reg_no: meta.reg_no || "",
     established_year: meta.established_year || "",
@@ -550,11 +553,18 @@ export async function updateMadrasaDetails(formData: FormData) {
       String(formData.get("boardingDefaultFundName") || "").trim() ||
       existingMeta.boarding_default_fund_name ||
       "সাধারণ ফান্ড (General Fund)";
+    const rawShowStudentIdPrefix = formData.get("showStudentIdPrefix");
+    const showStudentIdPrefix =
+      rawShowStudentIdPrefix !== null
+        ? String(rawShowStudentIdPrefix).trim().toLowerCase() !== "false" &&
+          String(rawShowStudentIdPrefix).trim() !== "0"
+        : resolveShowStudentIdPrefix(existingMeta);
 
     const metadataPayload = {
       ...existingMeta,
       prefix: cleanPrefix,
       short_code: cleanPrefix,
+      show_student_id_prefix: showStudentIdPrefix,
       reg_no: registrationNo,
       established_year: establishedYear,
       principal_name: principalName,

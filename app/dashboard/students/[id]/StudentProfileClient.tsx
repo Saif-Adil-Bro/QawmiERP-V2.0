@@ -28,7 +28,8 @@ import {
   Loader2,
 } from "lucide-react";
 import { StudentEnrollment } from "@/lib/sessions";
-import { convertToBanglaNumber, getStudentIdNumber, setActiveMadrasaPrefix } from "@/lib/student-utils";
+import { convertToBanglaNumber, getStudentIdNumber, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
+import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import { getStudentDigitalId, issueStudentIdCard } from "@/app/actions/id-card-management";
 import { getStudentCertificates } from "@/app/actions/certificates";
 import { getNextClassRoll, transferStudentClass } from "@/app/actions/students";
@@ -147,20 +148,26 @@ export default function StudentProfileClient({
     }
   };
 
-  const madrasaPrefix = (
-    madrasaInfo?.prefix ||
-    madrasaInfo?.short_code ||
-    madrasaInfo?.metadata?.prefix ||
-    student?.madrasa_prefix ||
-    student?.prefix ||
-    ""
-  ).trim().toUpperCase();
+  const showStudentIdPrefix = resolveShowStudentIdPrefix(madrasaInfo ?? student);
+  const madrasaPrefix = showStudentIdPrefix
+    ? (
+        madrasaInfo?.prefix ||
+        madrasaInfo?.short_code ||
+        madrasaInfo?.metadata?.prefix ||
+        student?.madrasa_prefix ||
+        student?.prefix ||
+        ""
+      ).trim().toUpperCase()
+    : "";
 
-  if (madrasaPrefix) {
+  useEffect(() => {
+    setActiveShowStudentIdPrefix(showStudentIdPrefix);
     setActiveMadrasaPrefix(madrasaPrefix);
-  }
+  }, [showStudentIdPrefix, madrasaPrefix]);
 
-  const studentIdNumber = getStudentIdNumber(student, allStudents, madrasaPrefix);
+  const studentIdNumber = getStudentIdNumber(student, allStudents, madrasaPrefix, {
+    showPrefix: showStudentIdPrefix,
+  });
 
   useEffect(() => {
     if (activeTab === "idcard" && !digitalIdData) {
@@ -976,7 +983,10 @@ export default function StudentProfileClient({
             <div className="flex flex-col md:flex-row items-center justify-center gap-8 py-4">
               <DigitalIdCardView
                 card={digitalIdData.card}
-                madrasaInfo={digitalIdData.madrasaInfo}
+                madrasaInfo={{
+                  ...(digitalIdData.madrasaInfo || {}),
+                  show_student_id_prefix: showStudentIdPrefix,
+                }}
                 studentPhotoUrl={student.photo_url || digitalIdData.card.photo_url}
                 showActions={true}
               />
@@ -1028,7 +1038,14 @@ export default function StudentProfileClient({
             <div className="space-y-6">
               {studentCertificates.map((cert) => (
                 <div key={cert.id} className="border border-slate-200 p-4 rounded-2xl space-y-3">
-                  <CertificateDocumentView certificate={cert} showActions={true} />
+                  <CertificateDocumentView
+                    certificate={cert}
+                    madrasaInfo={{
+                      ...(madrasaInfo || {}),
+                      show_student_id_prefix: showStudentIdPrefix,
+                    }}
+                    showActions={true}
+                  />
                 </div>
               ))}
             </div>

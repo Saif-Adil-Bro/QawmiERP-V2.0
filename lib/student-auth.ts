@@ -68,6 +68,24 @@ export interface ResolvedStudentTarget {
   madrasaName: string;
 }
 
+export interface FindStudentByIdentifierOptions {
+  subdomainMadrasaId?: string | null;
+  isTenantSubdomain?: boolean;
+}
+
+export function extractStudentPortalEmailCode(identifier: string): string | null {
+  const enStr = banglaToEnglishDigits((identifier || "").trim());
+  const portalEmailMatch =
+    enStr.match(/^student_([0-9a-zA-Z_-]+)@qawmi\.app$/i) ||
+    enStr.match(/^([a-zA-Z]{2,6}[-_]?48\d{3,6})@qawmi\.app$/i) ||
+    enStr.match(/^(48\d{3,6})@qawmi\.app$/i);
+  return portalEmailMatch ? portalEmailMatch[1] : null;
+}
+
+export function isStudentPortalEmailFormat(identifier: string): boolean {
+  return Boolean(extractStudentPortalEmailCode(identifier));
+}
+
 /**
  * Searches for a student by any identifier with multi-tenant prefix support:
  * - 6-digit sequential ID (e.g., "480001", "480034", "৪৮০০০১")
@@ -75,19 +93,29 @@ export interface ResolvedStudentTarget {
  * - Prefixed ID with hyphen (e.g., "AHM-480001", "AHH-480001", "MUSE-480004")
  * - Direct student email (e.g., "muse-480004@qawmi.app", "student_muse480004@qawmi.app")
  * - Parent phone number (e.g., "01600989555", "+8801600989555")
+ *
+ * When `options.subdomainMadrasaId` is provided (tenant subdomain login),
+ * lookup is strictly scoped to that madrasa with NO cross-tenant fallback,
+ * and explicit prefixes owned by another madrasa are rejected immediately.
  */
-export async function findStudentByIdentifier(identifier: string): Promise<ResolvedStudentTarget | null> {
+export async function findStudentByIdentifier(
+  identifier: string,
+  options?: FindStudentByIdentifierOptions
+): Promise<ResolvedStudentTarget | null> {
   if (!identifier) return null;
+
+  const scopedMadrasaId = options?.subdomainMadrasaId
+    ? String(options.subdomainMadrasaId).trim()
+    : null;
+  if (options?.isTenantSubdomain && !scopedMadrasaId) {
+    return null;
+  }
 
   const raw = identifier.trim();
   const enStr = banglaToEnglishDigits(raw);
 
   // Check if it's already a portal email format (with or without `student_` prefix)
-  const portalEmailMatch =
-    enStr.match(/^student_([0-9a-zA-Z_-]+)@qawmi\.app$/i) ||
-    enStr.match(/^([a-zA-Z]{2,6}[-_]?48\d{3,6})@qawmi\.app$/i) ||
-    enStr.match(/^(48\d{3,6})@qawmi\.app$/i);
-  const targetCodeFromEmail = portalEmailMatch ? portalEmailMatch[1] : null;
+  const targetCodeFromEmail = extractStudentPortalEmailCode(enStr);
 
   const adminClient = await createAdminClient();
 
@@ -107,16 +135,26 @@ export async function findStudentByIdentifier(identifier: string): Promise<Resol
   const parsed = parseStudentIdentifier(targetCodeFromEmail || enStr.replace(/@qawmi\.app$/i, ""));
   const explicitPrefix = parsed.prefix;
 
-  // If explicit prefix matches a specific madrasa
+  // Determine tenant scope: subdomain host locks strictly to `scopedMadrasaId`;
+  // otherwise explicit prefix narrows to the matching madrasa (or all tenants for bare ID).
   let targetMadrasaId: string | null = null;
   let targetMadrasaInfo: { id: string; name: string; prefix: string } | null = null;
 
-  if (explicitPrefix && prefixToMadrasaMap.has(explicitPrefix)) {
+  if (scopedMadrasaId) {
+    if (explicitPrefix && prefixToMadrasaMap.has(explicitPrefix)) {
+      const prefixOwner = prefixToMadrasaMap.get(explicitPrefix)!;
+      if (prefixOwner.id !== scopedMadrasaId) {
+        return null;
+      }
+    }
+    targetMadrasaId = scopedMadrasaId;
+    targetMadrasaInfo = madrasaMap.get(scopedMadrasaId) || null;
+  } else if (explicitPrefix && prefixToMadrasaMap.has(explicitPrefix)) {
     targetMadrasaInfo = prefixToMadrasaMap.get(explicitPrefix)!;
     targetMadrasaId = targetMadrasaInfo.id;
   }
 
-  // Query all students deterministically sorted
+  // Query students deterministically sorted
   let studentQuery = adminClient
     .from("students")
     .select("*, classes(id, name)")
@@ -128,8 +166,8 @@ export async function findStudentByIdentifier(identifier: string): Promise<Resol
 
   let { data: matchedStudents, error } = await studentQuery;
 
-  // Fallback if prefix didn't match a stored prefix (e.g. only 1 madrasa or custom prefix)
-  if ((!matchedStudents || matchedStudents.length === 0) && targetMadrasaId) {
+  // Fallback ONLY on unscoped main-domain logins (never when scoped to a tenant subdomain)
+  if ((!matchedStudents || matchedStudents.length === 0) && targetMadrasaId && !scopedMadrasaId) {
     const fallbackRes = await adminClient
       .from("students")
       .select("*, classes(id, name)")

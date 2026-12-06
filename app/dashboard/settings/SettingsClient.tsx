@@ -9,7 +9,8 @@ import {
   checkPrefixAvailabilityAction 
 } from "@/app/actions/tenant";
 import { uploadImageAuto } from "@/lib/uploadHelper";
-import { resolveMadrasaPrefix } from "@/lib/madrasa-prefix";
+import { resolveMadrasaPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
+import { setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { 
   Building2, MapPin, Phone, Mail, Upload, Loader2, CheckCircle, 
@@ -23,6 +24,7 @@ interface Madrasa {
   name: string;
   prefix?: string;
   short_code?: string;
+  show_student_id_prefix?: boolean;
   address?: string;
   contact_phone?: string;
   contact_email?: string;
@@ -68,6 +70,9 @@ export default function SettingsClient({
   const [name, setName] = useState(madrasa.name || "");
   const initialPrefix = resolveMadrasaPrefix(madrasa);
   const [prefix, setPrefix] = useState(initialPrefix);
+  const [showStudentIdPrefix, setShowStudentIdPrefix] = useState<boolean>(
+    resolveShowStudentIdPrefix(madrasa)
+  );
   const [prefixStatus, setPrefixStatus] = useState<{ available?: boolean; message?: string; suggested?: string } | null>(null);
   const [isSuggestingPrefix, setIsSuggestingPrefix] = useState(false);
   const [establishedYear, setEstablishedYear] = useState(madrasa.established_year || "");
@@ -372,6 +377,7 @@ export default function SettingsClient({
       const formData = new FormData();
       formData.append("name", name);
       formData.append("prefix", prefix);
+      formData.append("showStudentIdPrefix", showStudentIdPrefix ? "true" : "false");
       formData.append("establishedYear", establishedYear);
       formData.append("principalName", principalName);
       formData.append("registrationNo", registrationNo);
@@ -419,6 +425,8 @@ export default function SettingsClient({
         setError(response.error);
       } else if (response?.success) {
         setIsDirty(false);
+        setActiveShowStudentIdPrefix(showStudentIdPrefix);
+        setActiveMadrasaPrefix(showStudentIdPrefix ? (response.prefix || prefix) : "");
         setMessage(response.message || "মাদরাসার তথ্য ও স্বাক্ষর সফলভাবে আপডেট করা হয়েছে।");
         setSelectedLogoFile(null);
         setSelectedSigFile(null);
@@ -776,9 +784,45 @@ export default function SettingsClient({
                     <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/90 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
                       <span className="text-slate-500 dark:text-slate-400">আইডি ফরম্যাট প্রিভিউ:</span>
                       <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/60 px-2 py-0.5 rounded">
-                        {prefix || "QM"}-480001
+                        {showStudentIdPrefix ? `${prefix || "QM"}-480001` : "480001"}
                       </span>
                     </div>
+                  </div>
+
+                  {/* Display toggle: ছাত্র আইডিতে মাদ্রাসার prefix দেখাবে */}
+                  <div className="bg-white/90 dark:bg-slate-900/90 border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl p-3 space-y-1.5">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                      <div className="space-y-0.5">
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block">
+                          ছাত্র আইডিতে মাদ্রাসার prefix দেখাবে
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block leading-snug">
+                          চালু থাকলে <strong className="font-mono text-emerald-700 dark:text-emerald-300">{prefix || "QM"}-480001</strong> এবং বন্ধ থাকলে শুধু নম্বর <strong className="font-mono text-slate-700 dark:text-slate-200">480001</strong> দেখাবে।
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={showStudentIdPrefix}
+                        aria-label="ছাত্র আইডিতে মাদ্রাসার prefix দেখাবে"
+                        onClick={() => {
+                          setShowStudentIdPrefix((prev) => !prev);
+                          setIsDirty(true);
+                        }}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500 ${
+                          showStudentIdPrefix ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-700"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                            showStudentIdPrefix ? "translate-x-5" : "translate-x-0.5"
+                          }`}
+                        />
+                      </button>
+                    </label>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1 border-t border-slate-100 dark:border-slate-800">
+                      নোট: এটি বন্ধ করলে শুধুমাত্র প্রদর্শনে শুধু নম্বর দেখানো হবে — সংরক্ষিত prefix কোড কখনো মোছা বা বদলানো হবে না এবং পুরনো আইডি কার্ড, সার্টিফিকেট, রসিদ বা পোর্টাল লগইন আগের মতোই কার্যকর থাকবে।
+                    </p>
                   </div>
 
                   {prefixStatus && (
@@ -807,7 +851,7 @@ export default function SettingsClient({
                       <span>স্বতন্ত্র প্রাতিষ্ঠানিক প্রিফিক্স কোড</span>
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      এটি আপনার মাদরাসার প্রতিটি শিক্ষার্থীর স্বয়ংক্রিয় পরিচিতি কোড (ID) তৈরিতে ব্যবহৃত হয়। শিক্ষার্থী ও অভিভাবকগণ সরাসরি আইডি নম্বর (যেমন: <strong className="font-mono text-emerald-800 dark:text-emerald-300">{prefix || "QM"}-{idYearFormat === "gregorian" ? "26" : "48"}0001</strong>) কিংবা হাইফেন ব্যতীতও পোর্টালে অনায়াসে লগইন করতে পারবেন।
+                      এটি আপনার মাদরাসার প্রতিটি শিক্ষার্থীর স্বয়ংক্রিয় পরিচিতি কোড (ID) তৈরিতে ব্যবহৃত হয়। শিক্ষার্থী ও অভিভাবকগণ সরাসরি আইডি নম্বর (যেমন: <strong className="font-mono text-emerald-800 dark:text-emerald-300">{showStudentIdPrefix ? `${prefix || "QM"}-${idYearFormat === "gregorian" ? "26" : "48"}0001` : `${idYearFormat === "gregorian" ? "26" : "48"}0001`}</strong>) কিংবা হাইফেন ব্যতীতও পোর্টালে অনায়াসে লগইন করতে পারবেন।
                     </p>
                   </div>
                 </div>
@@ -822,7 +866,7 @@ export default function SettingsClient({
                       </label>
                     </div>
                     <div className="text-[11px] font-mono font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-950/70 px-2.5 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800 shrink-0">
-                      লাইভ প্রিভিউ: {prefix || "QM"}-{idYearFormat === "gregorian" ? "26" : "48"}0001
+                      লাইভ প্রিভিউ: {showStudentIdPrefix ? `${prefix || "QM"}-${idYearFormat === "gregorian" ? "26" : "48"}0001` : `${idYearFormat === "gregorian" ? "26" : "48"}0001`}
                     </div>
                   </div>
 

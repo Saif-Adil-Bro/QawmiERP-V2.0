@@ -95,6 +95,59 @@ export const getRequestSubdomainContext = cache(
   }
 );
 
+export interface RequestSubdomainScope {
+  isTenantSubdomain: boolean;
+  slug: string | null;
+  madrasaId: string | null;
+}
+
+/**
+ * Resolves tenant-subdomain scope from explicit request headers (for API routes)
+ * or Next.js async request headers (for Server Actions).
+ * Returns `{ isTenantSubdomain: false, slug: null, madrasaId: null }` on main/apex/platform/signup hosts
+ * or when `SUBDOMAIN_BASE_DOMAIN` is unset.
+ */
+export async function resolveRequestSubdomainScope(
+  reqHeaders?: { get(name: string): string | null } | null,
+  dbClient?: any
+): Promise<RequestSubdomainScope> {
+  const baseDomain = getSubdomainBaseDomain();
+  if (!baseDomain) {
+    return { isTenantSubdomain: false, slug: null, madrasaId: null };
+  }
+
+  if (reqHeaders) {
+    const host = extractHostFromHeaders(reqHeaders);
+    let slug = parseTenantSubdomain(host, baseDomain);
+    if (!slug) {
+      const forwardedSlug = reqHeaders.get(SUBDOMAIN_HEADER_NAME);
+      if (forwardedSlug) {
+        slug = parseTenantSubdomain(`${forwardedSlug}.${baseDomain}`, baseDomain);
+      }
+    }
+    if (!slug) {
+      return { isTenantSubdomain: false, slug: null, madrasaId: null };
+    }
+    try {
+      const tenant = await resolveTenantByWebsiteSlug(slug, dbClient);
+      return {
+        isTenantSubdomain: true,
+        slug,
+        madrasaId: tenant?.madrasaId || null,
+      };
+    } catch {
+      return { isTenantSubdomain: true, slug, madrasaId: null };
+    }
+  }
+
+  const ctx = await getRequestSubdomainContext(dbClient);
+  return {
+    isTenantSubdomain: Boolean(ctx.slug),
+    slug: ctx.slug,
+    madrasaId: ctx.tenant?.madrasaId || null,
+  };
+}
+
 export interface SubdomainTenantMatchResult {
   isSubdomain: boolean;
   matched: boolean;

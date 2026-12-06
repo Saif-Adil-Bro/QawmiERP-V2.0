@@ -20,7 +20,11 @@ import {
   findRollConflict,
   normalizeRollForComparison,
 } from "@/lib/student-utils";
-import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
+import {
+  getMadrasaPrefixById,
+  getDisplayMadrasaPrefixById,
+  getMadrasaShowStudentIdPrefixById,
+} from "@/lib/madrasa-prefix-server";
 import {
   getStudentNonCurrentSessionBadge,
   resolveAdmissionSession,
@@ -96,7 +100,10 @@ export async function getStudents() {
           maskingPromise,
           getMadrasaMetadata(madrasaId),
         ]);
-        const prefix = await getMadrasaPrefixById(madrasaId, meta);
+        const [prefix, showPrefix] = await Promise.all([
+          getDisplayMadrasaPrefixById(madrasaId, meta),
+          getMadrasaShowStudentIdPrefixById(madrasaId, meta),
+        ]);
         const hydrated = rawStudents.map((std: any) => hydrateStudentWithMetadata(std, meta));
         return hydrated.map((st: any) => {
           const formattedId = getStudentIdNumber(st, hydrated, prefix);
@@ -104,6 +111,7 @@ export async function getStudents() {
           return maskStudentSensitiveFields(
             {
               ...st,
+              show_student_id_prefix: showPrefix,
               madrasa_prefix: prefix,
               prefix,
               student_id: formattedId,
@@ -126,15 +134,17 @@ export async function getStudents() {
       console.warn("Hydrate students metadata warning:", hydrateErr);
     }
 
-    const [maskingCtx, fallbackPrefix] = await Promise.all([
+    const [maskingCtx, fallbackPrefix, fallbackShowPrefix] = await Promise.all([
       maskingPromise,
-      getMadrasaPrefixById(rawStudents[0]?.madrasa_id),
+      getDisplayMadrasaPrefixById(rawStudents[0]?.madrasa_id),
+      getMadrasaShowStudentIdPrefixById(rawStudents[0]?.madrasa_id),
     ]);
     return rawStudents.map((st: any) => {
       const formattedId = getStudentIdNumber(st, rawStudents, fallbackPrefix);
       return maskStudentSensitiveFields(
         {
           ...st,
+          show_student_id_prefix: fallbackShowPrefix,
           madrasa_prefix: fallbackPrefix,
           prefix: fallbackPrefix,
           student_id: (!st.student_id || isUuid(st.student_id)) ? formattedId : formattedId,
@@ -199,11 +209,15 @@ export async function getStudentById(id: string) {
         const mId = student.madrasa_id || (await getAuthMadrasaId(supabase));
         if (mId) {
           const meta = await getMadrasaMetadata(mId);
-          const prefix = await getMadrasaPrefixById(mId, meta);
+          const [prefix, showPrefix] = await Promise.all([
+            getDisplayMadrasaPrefixById(mId, meta),
+            getMadrasaShowStudentIdPrefixById(mId, meta),
+          ]);
           student = hydrateStudentWithMetadata(student, meta);
           const formattedId = getStudentIdNumber(student, undefined, prefix);
           student = {
             ...student,
+            show_student_id_prefix: showPrefix,
             madrasa_prefix: prefix,
             prefix,
             student_id: formattedId,

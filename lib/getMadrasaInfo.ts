@@ -1,6 +1,6 @@
 import { getDefaultMadrasaId } from "@/lib/madrasa-default";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
-import { resolveMadrasaPrefix } from "@/lib/madrasa-prefix";
+import { resolveMadrasaPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 
 /**
  * মাদ্রাসার সম্পূর্ণ তথ্য — `metadata` সহ।
@@ -15,6 +15,7 @@ export interface MadrasaInfoPayload {
   name: string;
   prefix: string;
   short_code: string;
+  show_student_id_prefix?: boolean;
   address: string;
   phone: string;
   email: string;
@@ -52,11 +53,13 @@ function registrationLabel(v:unknown){
 }
 function pickPublicMadrasaFields(info: Record<string, any>): PublicMadrasaInfo {
   const idYearFormat = info.id_year_format;
+  const showPrefix = resolveShowStudentIdPrefix(info);
   return {
     id: asString(info.id),
     name: asString(info.name, "মাদরাসা"),
     prefix: asString(info.prefix),
     short_code: asString(info.short_code),
+    show_student_id_prefix: showPrefix,
     address: asString(info.address),
     phone: asString(info.phone),
     email: asString(info.email),
@@ -108,6 +111,7 @@ export async function getMadrasaInfo(specificMadrasaId?: string): Promise<Madras
     name: "মাদরাসা", 
     prefix: "",
     short_code: "",
+    show_student_id_prefix: true,
     address: "", 
     phone: "", 
     email: "",
@@ -182,12 +186,17 @@ export async function getMadrasaInfo(specificMadrasaId?: string): Promise<Madras
           },
           meta.name || fullMadrasa.name || ""
         );
+        const showStudentIdPrefix = resolveShowStudentIdPrefix({
+          ...fullMadrasa,
+          metadata: meta,
+        });
 
         madrasaInfo = {
           id: fullMadrasa.id || targetMadrasaId,
           name: meta.name || fullMadrasa.name || madrasaInfo.name || "মাদরাসা",
           prefix: resolvedPrefix,
           short_code: resolvedPrefix,
+          show_student_id_prefix: showStudentIdPrefix,
           address: meta.address || fullMadrasa.address || "",
           phone: meta.phone || meta.contact_phone || fullMadrasa.phone || fullMadrasa.contact_phone || (fullMadrasa as any).phone || "",
           email: meta.email || meta.contact_email || fullMadrasa.email || fullMadrasa.contact_email || (fullMadrasa as any).email || "",

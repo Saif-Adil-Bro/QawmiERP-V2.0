@@ -237,7 +237,7 @@ export function normalizeStudentIdWithPrefix(
   const compactMatch = raw.match(/^([A-Z]{2,6})(\d{4,})$/);
   if (compactMatch) {
     const numericPart = compactMatch[2];
-    return cleanPrefix ? `${cleanPrefix}-${numericPart}` : `${compactMatch[1]}-${numericPart}`;
+    return cleanPrefix ? `${cleanPrefix}-${numericPart}` : numericPart;
   }
 
   // Case 3: Pure digits (e.g. "480025")
@@ -261,6 +261,65 @@ export function normalizeStudentIdWithPrefix(
   }
 
   return raw;
+}
+
+/**
+ * Resolves whether a madrasa displays its prefix on student IDs (`show_student_id_prefix`).
+ * Default is `true` (ON) when not explicitly set to `false`.
+ */
+export function resolveShowStudentIdPrefix(madrasaOrMeta: any): boolean {
+  if (!madrasaOrMeta || typeof madrasaOrMeta !== "object") return true;
+
+  const parseBool = (val: unknown): boolean | null => {
+    if (typeof val === "boolean") return val;
+    if (val === "false" || val === "0" || val === 0) return false;
+    if (val === "true" || val === "1" || val === 1) return true;
+    return null;
+  };
+
+  const direct = parseBool(madrasaOrMeta.show_student_id_prefix);
+  if (direct !== null) return direct;
+
+  const infoDirect = parseBool(madrasaOrMeta.madrasa_info?.show_student_id_prefix);
+  if (infoDirect !== null) return infoDirect;
+
+  const meta = madrasaOrMeta.metadata;
+  if (meta && typeof meta === "object") {
+    const fromMeta = parseBool(meta.show_student_id_prefix);
+    if (fromMeta !== null) return fromMeta;
+    const fromMetaInfo = parseBool(meta.madrasa_info?.show_student_id_prefix);
+    if (fromMetaInfo !== null) return fromMetaInfo;
+  }
+
+  const regNo = madrasaOrMeta.registration_no;
+  if (typeof regNo === "string" && regNo.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(regNo);
+      const fromReg = parseBool(parsed?.show_student_id_prefix);
+      if (fromReg !== null) return fromReg;
+      const fromRegInfo = parseBool(parsed?.madrasa_info?.show_student_id_prefix);
+      if (fromRegInfo !== null) return fromRegInfo;
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Resolves the display prefix for student ID rendering:
+ * - Returns `""` when `show_student_id_prefix` is `false` (OFF).
+ * - Otherwise returns the resolved madrasa prefix (`resolveMadrasaPrefix`).
+ */
+export function resolveDisplayMadrasaPrefix(
+  madrasaOrMeta: any,
+  fallbackName?: string
+): string {
+  if (!resolveShowStudentIdPrefix(madrasaOrMeta)) {
+    return "";
+  }
+  return resolveMadrasaPrefix(madrasaOrMeta, fallbackName);
 }
 
 /**

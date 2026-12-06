@@ -3,6 +3,7 @@ import { getAuthMadrasaId } from "@/app/actions/students";
 import { writeGuard } from "@/lib/action-authorization";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMadrasaMetadata, hydrateStudentWithMetadata } from "@/lib/sessions";
+import { normalizeStudentIdWithPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import { rows } from "@/lib/portal/queries";
 import {
   type HealthStudent,
@@ -50,8 +51,11 @@ export async function roster(
   const scopedList = allowedClassIds
     ? list.filter((raw: any) => raw.class_id && allowedClassIds.has(raw.class_id))
     : list;
+  const showPrefix = resolveShowStudentIdPrefix(meta);
   return scopedList.map((raw) => {
     const s = hydrateStudentWithMetadata(raw, meta);
+    const rawCode = String(s.student_id_code || s.student_id_formatted || "");
+    const displayCode = rawCode && !showPrefix ? normalizeStudentIdWithPrefix(rawCode, "") : rawCode;
     return {
       id: s.id,
       name:
@@ -60,9 +64,7 @@ export async function roster(
       class_id: s.class_id || null,
       class_name: s.class_name || "",
       roll_number: String(s.roll_number || ""),
-      student_id_code: String(
-        s.student_id_code || s.student_id_formatted || "",
-      ),
+      student_id_code: displayCode,
       photo_url: s.photo_url || "",
       guardian_name: s.guardian_name || s.father_name || "",
       parent_phone: s.parent_phone || "",

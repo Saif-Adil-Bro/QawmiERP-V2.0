@@ -16,8 +16,8 @@ import {
 import { AmalSheetA4 } from "@/components/amal-tracker/AmalSheetA4";
 import TarbiyahBadgeModal from "@/components/amal-tracker/TarbiyahBadgeModal";
 import { toBanglaNumber } from "@/lib/numberToBangla";
-import { extractMadrasaPrefix } from "@/lib/madrasa-prefix";
-import { getActiveMadrasaPrefix } from "@/lib/student-utils";
+import { extractMadrasaPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
+import { getActiveMadrasaPrefix, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
 import {
   Printer,
   FileText,
@@ -179,7 +179,9 @@ export default function AmalTrackerClient({
   }, [students, classes, selectedClassId]);
 
   // Resolved Madrasa Prefix for Student IDs
+  const showStudentIdPrefix = resolveShowStudentIdPrefix(madrasaInfo);
   const madrasaPrefix = useMemo(() => {
+    if (!showStudentIdPrefix) return "";
     return (
       madrasaInfo?.prefix ||
       madrasaInfo?.short_code ||
@@ -188,7 +190,12 @@ export default function AmalTrackerClient({
       getActiveMadrasaPrefix() ||
       ""
     ).trim().toUpperCase();
-  }, [madrasaInfo]);
+  }, [madrasaInfo, showStudentIdPrefix]);
+
+  useEffect(() => {
+    setActiveShowStudentIdPrefix(showStudentIdPrefix);
+    setActiveMadrasaPrefix(madrasaPrefix);
+  }, [showStudentIdPrefix, madrasaPrefix]);
 
   // Prepared Student Snapshots for Generation
   const studentSnapshots: AmalStudentSnapshot[] = useMemo(() => {

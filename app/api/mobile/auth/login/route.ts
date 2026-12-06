@@ -10,7 +10,9 @@ import {
 import {
   findStudentByIdentifier,
   banglaToEnglishDigits,
+  isStudentPortalEmailFormat,
 } from "@/lib/student-auth";
+import { resolveRequestSubdomainScope } from "@/lib/subdomain-server";
 import { DEMO_ADMIN_EMAIL } from "@/lib/demo-data";
 import { ensureDemoMadrasaExists } from "@/app/actions/demo-seed";
 
@@ -42,16 +44,30 @@ export async function POST(req: NextRequest) {
     let canonicalEmail = "";
     let legacyEmail = "";
 
+    let candidateEmails: string[] = [];
+
     if (!rawIdentifier.includes("@") || rawIdentifier.endsWith("@qawmi.app")) {
-      const resolved = await findStudentByIdentifier(rawIdentifier);
+      const subdomainScope = await resolveRequestSubdomainScope(req.headers);
+      const resolved = await findStudentByIdentifier(rawIdentifier, {
+        subdomainMadrasaId: subdomainScope.madrasaId,
+        isTenantSubdomain: subdomainScope.isTenantSubdomain,
+      });
       if (resolved) {
         tenant=resolved.madrasaId;
         isStudentLogin = true;
         studentIdCode = resolved.canonicalStudentId;
         canonicalEmail = resolved.portalEmail;
         legacyEmail = resolved.legacyPortalEmail;
-        targetEmail = canonicalEmail;
-      } else if (!rawIdentifier.includes("@")) {
+        candidateEmails = resolved.candidateEmails?.length
+          ? resolved.candidateEmails
+          : [canonicalEmail, legacyEmail];
+        targetEmail = rawIdentifier.includes("@")
+          ? rawIdentifier.toLowerCase()
+          : candidateEmails[0] || canonicalEmail;
+      } else if (
+        !rawIdentifier.includes("@") ||
+        (subdomainScope.isTenantSubdomain && isStudentPortalEmailFormat(rawIdentifier))
+      ) {
         await recordFailedLogin(rawIdentifier,"mobile");
         return mobileError(
           `প্রদত্ত আইডি বা রোল (${rawIdentifier}) অনুযায়ী কোনো শিক্ষার্থী খুঁজে পাওয়া যায়নি।`,
@@ -85,7 +101,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (error && isStudentLogin) {
-      const altEmails = [canonicalEmail, legacyEmail].filter(
+      const altEmails = (candidateEmails.length ? candidateEmails : [canonicalEmail, legacyEmail]).filter(
         (e) => e && e.toLowerCase() !== targetEmail.toLowerCase()
       );
       for (const alt of altEmails) {

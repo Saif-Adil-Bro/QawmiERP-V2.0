@@ -37,8 +37,8 @@ import {
   Save,
   Image as ImageIcon,
 } from "lucide-react";
-import { convertToBanglaNumber, getStudentIdNumber, getActiveMadrasaPrefix } from "@/lib/student-utils";
-import { extractMadrasaPrefix } from "@/lib/madrasa-prefix";
+import { convertToBanglaNumber, getStudentIdNumber, getActiveMadrasaPrefix, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
+import { extractMadrasaPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import {
   StudentIDCard,
   IDCardStatus,
@@ -105,6 +105,9 @@ interface IdCardClientProps {
     principal_name?: string;
     signature_url?: string;
     principal_signature_url?: string;
+    prefix?: string;
+    short_code?: string;
+    show_student_id_prefix?: boolean;
   };
 }
 
@@ -118,13 +121,21 @@ export default function IdCardClient({
 }: IdCardClientProps) {
   const cfg = initialData?.builderConfig;
 
-  const madrasaPrefix = (
-    (madrasaInfo as any)?.prefix ||
-    (madrasaInfo as any)?.short_code ||
-    (madrasaInfo ? extractMadrasaPrefix(madrasaInfo) : "") ||
-    getActiveMadrasaPrefix() ||
-    ""
-  ).trim().toUpperCase();
+  const showStudentIdPrefix = resolveShowStudentIdPrefix(madrasaInfo);
+  const madrasaPrefix = showStudentIdPrefix
+    ? (
+        (madrasaInfo as any)?.prefix ||
+        (madrasaInfo as any)?.short_code ||
+        (madrasaInfo ? extractMadrasaPrefix(madrasaInfo) : "") ||
+        getActiveMadrasaPrefix() ||
+        ""
+      ).trim().toUpperCase()
+    : "";
+
+  useEffect(() => {
+    setActiveShowStudentIdPrefix(showStudentIdPrefix);
+    setActiveMadrasaPrefix(madrasaPrefix);
+  }, [showStudentIdPrefix, madrasaPrefix]);
 
   const [activeTab, setActiveTab] = useState<"cards" | "generator" | "builder" | "audit">("cards");
   const [cards, setCards] = useState<StudentIDCard[]>(initialData.cards || []);
@@ -531,7 +542,9 @@ export default function IdCardClient({
   const selectedSampleUser =
     (users || []).find((u) => u.id === builderSampleStudentId) || users?.[0] || allStudents?.[0];
 
-  const sampleStudentCode = getStudentIdNumber(selectedSampleUser, users || allStudents, madrasaPrefix);
+  const sampleStudentCode = getStudentIdNumber(selectedSampleUser, users || allStudents, madrasaPrefix, {
+    showPrefix: showStudentIdPrefix,
+  });
   const sampleCardNum = sampleStudentCode;
 
   const builderSampleCard: StudentIDCard = {
@@ -569,7 +582,9 @@ export default function IdCardClient({
 
   // Printable A4 Cards Generator List
   const allCardsList = (users || []).flatMap((user, idx) => {
-    const uCode = getStudentIdNumber(user, users || allStudents, madrasaPrefix);
+    const uCode = getStudentIdNumber(user, users || allStudents, madrasaPrefix, {
+      showPrefix: showStudentIdPrefix,
+    });
     const uCardNum = uCode;
 
     const cardObj: StudentIDCard = {
@@ -820,7 +835,8 @@ export default function IdCardClient({
                           student_id: card.snapshot?.student_id_code || card.student_number,
                         },
                         allStudents,
-                        madrasaPrefix
+                        madrasaPrefix,
+                        { showPrefix: showStudentIdPrefix }
                       );
 
                       return (
@@ -2143,7 +2159,9 @@ export default function IdCardClient({
             <div className="flex-1 overflow-y-auto min-h-[160px] max-h-[240px] pr-1 space-y-1.5 border border-slate-100 rounded-2xl p-1 bg-slate-50/50">
               {filteredStudentsForIssue.length > 0 ? (
                 filteredStudentsForIssue.map((s, idx) => {
-                  const sId = getStudentIdNumber(s, allStudents, madrasaPrefix);
+                  const sId = getStudentIdNumber(s, allStudents, madrasaPrefix, {
+                    showPrefix: showStudentIdPrefix,
+                  });
                   const isSelected = selectedStudentForIssue === s.id;
                   const hasActiveCard = activeCardStudentIds.has(s.id);
                   const photoUrl = getDirectPhotoUrl(s.photo_url);

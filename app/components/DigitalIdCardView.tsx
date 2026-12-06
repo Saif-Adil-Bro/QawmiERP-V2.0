@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { StudentIDCard, IDCardFieldVisibility } from "@/lib/id-card-management";
 import StudentIdCardTemplate, { IDCardTemplateType } from "@/app/components/StudentIdCardTemplate";
+import { normalizeStudentIdWithPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
+import { getActiveShowStudentIdPrefix } from "@/lib/student-utils";
 import {
   IdCard,
   Share2,
@@ -22,6 +24,9 @@ interface DigitalIdCardViewProps {
     phone?: string;
     logo_url?: string;
     website?: string;
+    prefix?: string;
+    short_code?: string;
+    show_student_id_prefix?: boolean;
   };
   studentPhotoUrl?: string;
   onPrint?: () => void;
@@ -79,6 +84,16 @@ export default function DigitalIdCardView({
     }
   }, [card?.verification_id]);
 
+  const showPrefix =
+    madrasaInfo?.show_student_id_prefix !== undefined
+      ? resolveShowStudentIdPrefix(madrasaInfo)
+      : typeof window === "undefined"
+        ? true
+        : getActiveShowStudentIdPrefix();
+  const displayCardNumber = showPrefix
+    ? card.card_number
+    : normalizeStudentIdWithPrefix(card.snapshot?.student_id_code || card.card_number, "");
+
   const handleShare = async () => {
     const origin = typeof window !== "undefined" ? window.location.origin : "https://qawmierp.app";
     const shareUrl = `${origin}/verify/${card.verification_id}`;
@@ -87,7 +102,7 @@ export default function DigitalIdCardView({
       try {
         await navigator.share({
           title: `${card.snapshot.student_name} - Digital Student ID`,
-          text: `শিক্ষার্থী: ${card.snapshot.student_name}, আইডি: ${card.card_number}, মাদরাসা: ${madrasaInfo?.name || "QawmiERP"}`,
+          text: `শিক্ষার্থী: ${card.snapshot.student_name}, আইডি: ${displayCardNumber}, মাদরাসা: ${madrasaInfo?.name || "QawmiERP"}`,
           url: shareUrl,
         });
       } catch {}
@@ -292,7 +307,7 @@ export default function DigitalIdCardView({
         <div className="p-8 flex flex-col items-center justify-center min-h-screen bg-white">
           <div className="text-center mb-4">
             <h2 className="font-bold text-base text-slate-900">{madrasaInfo?.name || "মাদরাসা আইডি কার্ড"}</h2>
-            <p className="text-xs text-slate-600">শিক্ষার্থী: {card.snapshot?.student_name} • আইডি: {card.card_number}</p>
+            <p className="text-xs text-slate-600">শিক্ষার্থী: {card.snapshot?.student_name} • আইডি: {displayCardNumber}</p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-6">
             <div className="border border-dashed border-slate-300 p-1 rounded-xl inline-block bg-white shadow-2xs">

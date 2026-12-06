@@ -3,8 +3,8 @@
 import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { StudentIDCard, normalizeStudentIdCode, IDCardFieldVisibility } from "@/lib/id-card-management";
-import { getActiveMadrasaPrefix } from "@/lib/student-utils";
-import { extractMadrasaPrefix, normalizeStudentIdWithPrefix } from "@/lib/madrasa-prefix";
+import { getActiveMadrasaPrefix, getActiveShowStudentIdPrefix } from "@/lib/student-utils";
+import { extractMadrasaPrefix, normalizeStudentIdWithPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import { IdCard, Phone } from "lucide-react";
 
 export type IDCardTemplateType =
@@ -33,6 +33,9 @@ export interface StudentIdCardTemplateProps {
     website?: string;
     principal_name?: string;
     signature_url?: string;
+    prefix?: string;
+    short_code?: string;
+    show_student_id_prefix?: boolean;
   };
   customInstructions?: string[];
   signatureTitle?: string;
@@ -311,13 +314,22 @@ export default function StudentIdCardTemplate({
   const snapshot = card.snapshot || {};
   const studentName = snapshot.student_name || "শিক্ষার্থীর নাম";
 
-  const madrasaPrefix = (
-    (madrasaInfo as any)?.prefix ||
-    (madrasaInfo as any)?.short_code ||
-    (madrasaInfo ? extractMadrasaPrefix(madrasaInfo) : "") ||
-    getActiveMadrasaPrefix() ||
-    ""
-  ).trim().toUpperCase();
+  const showPrefix =
+    madrasaInfo?.show_student_id_prefix !== undefined
+      ? resolveShowStudentIdPrefix(madrasaInfo)
+      : typeof window === "undefined"
+        ? true
+        : getActiveShowStudentIdPrefix();
+
+  const madrasaPrefix = showPrefix
+    ? (
+        (madrasaInfo as any)?.prefix ||
+        (madrasaInfo as any)?.short_code ||
+        (madrasaInfo ? extractMadrasaPrefix(madrasaInfo) : "") ||
+        getActiveMadrasaPrefix() ||
+        ""
+      ).trim().toUpperCase()
+    : "";
 
   let studentIdCode = "";
   if (snapshot.student_id_code && typeof snapshot.student_id_code === "string" && snapshot.student_id_code.trim()) {

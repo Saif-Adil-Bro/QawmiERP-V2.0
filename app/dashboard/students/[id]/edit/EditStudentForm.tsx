@@ -3,7 +3,8 @@
 import { useActionState, useEffect, useState, useMemo } from "react";
 import { updateStudent, getNextClassRoll, checkRollAvailability } from "@/app/actions/students";
 import { useRouter } from "next/navigation";
-import { getStudentIdNumber, convertToBanglaNumber } from "@/lib/student-utils";
+import { getStudentIdNumber, convertToBanglaNumber, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
+import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import ImageUploader from "@/components/ImageUploader";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { 
@@ -48,14 +49,22 @@ export default function EditStudentForm({
   );
   const [isDirty, setIsDirty] = useState(false);
 
-  const madrasaPrefix = (
-    madrasaInfo?.prefix ||
-    madrasaInfo?.short_code ||
-    madrasaInfo?.metadata?.prefix ||
-    student?.madrasa_prefix ||
-    student?.prefix ||
-    ""
-  ).trim().toUpperCase();
+  const showStudentIdPrefix = resolveShowStudentIdPrefix(madrasaInfo ?? student);
+  const madrasaPrefix = showStudentIdPrefix
+    ? (
+        madrasaInfo?.prefix ||
+        madrasaInfo?.short_code ||
+        madrasaInfo?.metadata?.prefix ||
+        student?.madrasa_prefix ||
+        student?.prefix ||
+        ""
+      ).trim().toUpperCase()
+    : "";
+
+  useEffect(() => {
+    setActiveShowStudentIdPrefix(showStudentIdPrefix);
+    setActiveMadrasaPrefix(madrasaPrefix);
+  }, [showStudentIdPrefix, madrasaPrefix]);
   const router = useRouter();
 
   // Class & Roll tracking states
@@ -239,7 +248,9 @@ export default function EditStudentForm({
           <div className="text-right">
             <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">আইডি নম্বর</p>
             <p className="text-base font-bold text-blue-700 font-mono">
-              {getStudentIdNumber(student, allStudents, madrasaPrefix)}
+              {getStudentIdNumber(student, allStudents, madrasaPrefix, {
+                showPrefix: showStudentIdPrefix,
+              })}
             </p>
           </div>
           <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-100">

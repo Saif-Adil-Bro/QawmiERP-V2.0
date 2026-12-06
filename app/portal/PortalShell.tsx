@@ -27,14 +27,16 @@ import {
   saveOfflineAuthSession,
 } from "@/lib/offline-auth";
 import { useOfflinePortalSnapshot } from "@/hooks/useOfflinePortalData";
+import { normalizeStudentIdWithPrefix } from "@/lib/madrasa-prefix";
 
 interface PortalShellProps {
   user: any;
   userData: any;
+  showStudentIdPrefix?: boolean;
   children: React.ReactNode;
 }
 
-export default function PortalShell({ user, userData, children }: PortalShellProps) {
+export default function PortalShell({ user, userData, showStudentIdPrefix = true, children }: PortalShellProps) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
@@ -100,10 +102,13 @@ export default function PortalShell({ user, userData, children }: PortalShellPro
     cachedProfile?.role ||
     "student";
 
-  const studentIdCode =
+  const rawStudentIdCode =
     user?.user_metadata?.student_id_code ||
     effectiveEmail?.match(/student_([0-9a-zA-Z_-]+)@/)?.[1] ||
     null;
+  const studentIdCode = rawStudentIdCode
+    ? (showStudentIdPrefix ? rawStudentIdCode : normalizeStudentIdWithPrefix(rawStudentIdCode, ""))
+    : null;
 
   const isDefaultPassword =
     user?.user_metadata?.is_default_password !== false &&

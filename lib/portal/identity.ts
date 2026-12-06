@@ -126,10 +126,11 @@ export async function linkedStudents(i: Identity, requested?: string | null) {
     ids = previewRows.map((r: any) => r.id).filter(Boolean);
   }
   const meta = await getMadrasaMetadata(i.tenant, true);
-  const { getMadrasaPrefixById } = await import("@/lib/madrasa-prefix-server");
+  const { getDisplayMadrasaPrefixById, getMadrasaShowStudentIdPrefixById } = await import("@/lib/madrasa-prefix-server");
   const { getStudentIdNumber } = await import("@/lib/student-utils");
-  const [prefix, allTenantStudents, rawLinkedStudents] = await Promise.all([
-    getMadrasaPrefixById(i.tenant, meta, i.db),
+  const [prefix, showPrefix, allTenantStudents, rawLinkedStudents] = await Promise.all([
+    getDisplayMadrasaPrefixById(i.tenant, meta, i.db),
+    getMadrasaShowStudentIdPrefixById(i.tenant, meta, i.db),
     ids.length
       ? rows(() =>
           i.db
@@ -159,16 +160,18 @@ export async function linkedStudents(i: Identity, requested?: string | null) {
             s,
             allTenantStudents.length ? allTenantStudents : [s],
             prefix,
+            { showPrefix },
           );
           return {
             ...s,
+            show_student_id_prefix: showPrefix,
             madrasa_prefix: prefix,
             prefix,
             student_id: computedId,
             student_id_formatted: computedId,
           };
         });
-  return { students, child: selected(students, requested), meta, madrasaPrefix: prefix };
+  return { students, child: selected(students, requested), meta, madrasaPrefix: prefix, showStudentIdPrefix: showPrefix };
 }
 
 // Authenticated identity and administrator-maintained links only. A name, partial phone, or
@@ -434,9 +437,9 @@ export async function teacherStudents(
   const ids = classIds.filter((id) => scope.classes.some((c) => c.id === id));
   if (!ids.length) return [];
   const { getStudentIdNumber } = await import("@/lib/student-utils");
-  const { getMadrasaPrefixById } = await import("@/lib/madrasa-prefix-server");
+  const { getDisplayMadrasaPrefixById, getMadrasaShowStudentIdPrefixById } = await import("@/lib/madrasa-prefix-server");
   const { isAdminBranchRole } = await import("@/lib/branches");
-  const [allTenantStudents, prefix, rawClassStudents] = await Promise.all([
+  const [allTenantStudents, prefix, showPrefix, rawClassStudents] = await Promise.all([
     rows(() =>
       i.db
         .from("students")
@@ -444,7 +447,8 @@ export async function teacherStudents(
         .eq("madrasa_id", i.tenant)
         .order("created_at", { ascending: true }),
     ),
-    getMadrasaPrefixById(i.tenant, scope.meta, i.db),
+    getDisplayMadrasaPrefixById(i.tenant, scope.meta, i.db),
+    getMadrasaShowStudentIdPrefixById(i.tenant, scope.meta, i.db),
     rows(() =>
       i.db
         .from("students")
@@ -480,6 +484,7 @@ export async function teacherStudents(
         s,
         allTenantStudents.length ? allTenantStudents : [s],
         prefix,
+        { showPrefix },
       );
       const resolvedClassName =
         (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||

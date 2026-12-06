@@ -9,13 +9,14 @@ import { revalidatePath } from "next/cache";
 import { getPortalRedirectUrl } from "@/lib/role-redirect";
 import {
   findStudentByIdentifier,
+  isStudentPortalEmailFormat,
   syncAllStudentsDefaultLogins,
   SyncStudentLoginsResult,
 } from "@/lib/student-auth";
 import { logAuditEvent } from "@/lib/audit-log";
 
 import {recordFailedLogin} from "@/lib/failed-login-audit";
-import { getRequestHostRole } from "@/lib/subdomain-server";
+import { getRequestHostRole, resolveRequestSubdomainScope } from "@/lib/subdomain-server";
 
 export async function login(prevState: any, formData: FormData) {
   let isSuccess = false;
@@ -40,7 +41,11 @@ export async function login(prevState: any, formData: FormData) {
 
     // If identifier doesn't have '@' or is a student ID / roll / phone / @qawmi.app
     if (!rawIdentifier.includes("@") || rawIdentifier.endsWith("@qawmi.app")) {
-      const resolved = await findStudentByIdentifier(rawIdentifier);
+      const subdomainScope = await resolveRequestSubdomainScope();
+      const resolved = await findStudentByIdentifier(rawIdentifier, {
+        subdomainMadrasaId: subdomainScope.madrasaId,
+        isTenantSubdomain: subdomainScope.isTenantSubdomain,
+      });
       if (resolved) {
         isStudentLogin = true;
         resolvedStudentMadrasaId = resolved.madrasaId || null;
@@ -50,7 +55,10 @@ export async function login(prevState: any, formData: FormData) {
         targetEmail = rawIdentifier.includes("@")
           ? rawIdentifier.trim().toLowerCase()
           : candidateEmails[0] || resolved.portalEmail;
-      } else if (!rawIdentifier.includes("@")) {
+      } else if (
+        !rawIdentifier.includes("@") ||
+        (subdomainScope.isTenantSubdomain && isStudentPortalEmailFormat(rawIdentifier))
+      ) {
         await recordFailedLogin(rawIdentifier, "web_action");
         return {
           error: `প্রদত্ত আইডি বা রোল (${rawIdentifier}) অনুযায়ী কোনো শিক্ষার্থী খুঁজে পাওয়া যায়নি। আপনার সঠিক শিক্ষার্থী আইডি (যেমন: QM-480001 বা 480001) প্রদান করুন।`,

@@ -47,7 +47,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { toBanglaNumber } from "@/lib/numberToBangla";
-import { getStudentIdNumber, isUuid } from "@/lib/student-utils";
+import { getStudentIdNumber, isUuid, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
+import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 
 interface CertificateClientProps {
   selectedStudent: any;
@@ -83,6 +84,21 @@ export default function CertificateClient({
   const canCreate = hasPermission("certificate.create") || hasPermission("certificate.issue") || isSuperAdminOrMuhtamim || roles.includes("admin") || roles.includes("exam_manager") || roles.includes("office_staff");
   const canApprove = hasPermission("certificate.issue") || isSuperAdminOrMuhtamim || roles.includes("exam_manager");
   const canRevoke = hasPermission("certificate.revoke") || isSuperAdminOrMuhtamim;
+
+  const showStudentIdPrefix = resolveShowStudentIdPrefix(madrasaInfo);
+  const madrasaPrefix = showStudentIdPrefix
+    ? (
+        madrasaInfo?.prefix ||
+        madrasaInfo?.short_code ||
+        madrasaInfo?.metadata?.prefix ||
+        ""
+      ).trim().toUpperCase()
+    : "";
+
+  useEffect(() => {
+    setActiveShowStudentIdPrefix(showStudentIdPrefix);
+    setActiveMadrasaPrefix(madrasaPrefix);
+  }, [showStudentIdPrefix, madrasaPrefix]);
 
   const [activeTab, setActiveTab] = useState<"list" | "create" | "bulk" | "audit" | "verification_logs">("list");
   const [selectedCertHistory, setSelectedCertHistory] = useState<StudentCertificate | null>(null);
@@ -693,11 +709,11 @@ export default function CertificateClient({
                     const roll = (s.roll_number || "").toString().toLowerCase();
                     const father = (s.father_name || "").toLowerCase();
                     const className = (s.classes?.name || "").toLowerCase();
-                    const officialId = getStudentIdNumber(s, students).toLowerCase();
+                    const officialId = getStudentIdNumber(s, students, madrasaPrefix, { showPrefix: showStudentIdPrefix }).toLowerCase();
                     return name.includes(q) || roll.includes(q) || father.includes(q) || className.includes(q) || officialId.includes(q);
                   })
                   .map((s) => {
-                    const stuId = getStudentIdNumber(s, students);
+                    const stuId = getStudentIdNumber(s, students, madrasaPrefix, { showPrefix: showStudentIdPrefix });
                     return (
                       <option key={s.id} value={s.id}>
                         [আইডি: {stuId}] {s.first_name} {s.last_name || ""} {s.classes?.name ? `(${s.classes.name})` : ""} - রোল: {s.roll_number || "—"} - পিতা: {s.father_name || "—"}
@@ -711,7 +727,7 @@ export default function CertificateClient({
                   <p>
                     <strong>নির্বাচিত শিক্ষার্থী:</strong> {currentStudentObj.first_name} {currentStudentObj.last_name || ""}{" "}
                     <span className="font-mono bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded text-[11px] font-bold ml-1">
-                      আইডি: {getStudentIdNumber(currentStudentObj, students)}
+                      আইডি: {getStudentIdNumber(currentStudentObj, students, madrasaPrefix, { showPrefix: showStudentIdPrefix })}
                     </span>
                   </p>
                   <p>

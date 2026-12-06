@@ -34,7 +34,8 @@ import {
   FileSpreadsheet,
   AlertTriangle,
 } from "lucide-react";
-import { getStudentIdNumber, convertToBanglaNumber } from "@/lib/student-utils";
+import { getStudentIdNumber, convertToBanglaNumber, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
+import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import { normalizeStudentFeeFilterParam } from "@/lib/search-normalize";
 import { deleteStudent } from "@/app/actions/students";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
@@ -64,6 +65,7 @@ interface MadrasaInfo {
   established_year?: string;
   reg_no?: string;
   registration_no?: string;
+  show_student_id_prefix?: boolean;
   metadata?: any;
 }
 
@@ -87,13 +89,21 @@ export default function StudentsListClient({
   const searchParams = useSearchParams();
   const { runWithStepUp, stepUpModal } = useStepUpAction();
 
-  // Resolved madrasa prefix
-  const madrasaPrefix = (
-    madrasaInfo?.prefix ||
-    (madrasaInfo as any)?.short_code ||
-    (madrasaInfo as any)?.metadata?.prefix ||
-    ""
-  ).trim().toUpperCase();
+  // Resolved madrasa prefix (honouring show_student_id_prefix display toggle)
+  const showStudentIdPrefix = resolveShowStudentIdPrefix(madrasaInfo);
+  const madrasaPrefix = showStudentIdPrefix
+    ? (
+        madrasaInfo?.prefix ||
+        (madrasaInfo as any)?.short_code ||
+        (madrasaInfo as any)?.metadata?.prefix ||
+        ""
+      ).trim().toUpperCase()
+    : "";
+
+  useEffect(() => {
+    setActiveShowStudentIdPrefix(showStudentIdPrefix);
+    setActiveMadrasaPrefix(madrasaPrefix);
+  }, [showStudentIdPrefix, madrasaPrefix]);
 
   // Local state for students list (to support instant optimistic deletion)
   const [students, setStudents] = useState<any[]>(initialStudents || []);

@@ -6,6 +6,7 @@ import {
   generateSuggestedPrefix,
   findUniquePrefix,
   resolveMadrasaPrefix,
+  resolveShowStudentIdPrefix,
 } from "./madrasa-prefix";
 
 const getRequestMadrasaRowCache = cache(
@@ -70,6 +71,56 @@ export async function getMadrasaPrefixById(
   }
 
   return resolveMadrasaPrefix(meta);
+}
+
+/**
+ * Resolves whether a tenant's `show_student_id_prefix` setting is enabled (default `true`).
+ * Checks both `meta` and the tenant's `madrasas` row (`registration_no` / `metadata`).
+ */
+export async function getMadrasaShowStudentIdPrefixById(
+  madrasaId?: string | null,
+  meta?: any,
+  dbClient?: any
+): Promise<boolean> {
+  if (meta && typeof meta === "object") {
+    if (
+      meta.show_student_id_prefix !== undefined ||
+      meta.madrasa_info?.show_student_id_prefix !== undefined
+    ) {
+      return resolveShowStudentIdPrefix(meta);
+    }
+  }
+
+  if (madrasaId) {
+    try {
+      const madrasaRow = await fetchMadrasaRowById(madrasaId, dbClient);
+      if (madrasaRow) {
+        return resolveShowStudentIdPrefix({
+          ...madrasaRow,
+          metadata: meta || (madrasaRow as any).metadata,
+        });
+      }
+    } catch {
+      // Fall through to default true
+    }
+  }
+
+  return resolveShowStudentIdPrefix(meta);
+}
+
+/**
+ * Resolves the display prefix for a tenant on the server:
+ * - Returns `""` when `show_student_id_prefix` is `false`.
+ * - Otherwise returns `getMadrasaPrefixById(madrasaId, meta, dbClient)`.
+ */
+export async function getDisplayMadrasaPrefixById(
+  madrasaId?: string | null,
+  meta?: any,
+  dbClient?: any
+): Promise<string> {
+  const showPrefix = await getMadrasaShowStudentIdPrefixById(madrasaId, meta, dbClient);
+  if (!showPrefix) return "";
+  return getMadrasaPrefixById(madrasaId, meta, dbClient);
 }
 
 export const PREFIX_DIRECTORY_TTL_MS = 30_000;

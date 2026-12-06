@@ -6,7 +6,9 @@ import { getPortalRedirectUrl } from "@/lib/role-redirect";
 import {
   findStudentByIdentifier,
   banglaToEnglishDigits,
+  isStudentPortalEmailFormat,
 } from "@/lib/student-auth";
+import { resolveRequestSubdomainScope } from "@/lib/subdomain-server";
 import { DEMO_ADMIN_EMAIL } from "@/lib/demo-data";
 import { ensureDemoMadrasaExists } from "@/app/actions/demo-seed";
 import { logAuditEvent } from "@/lib/audit-log";
@@ -38,7 +40,11 @@ export async function POST(req: NextRequest) {
 
     // If identifier is not a standard external email (or matches student ID/roll/phone/qawmi format)
     if (!rawIdentifier.includes("@") || rawIdentifier.endsWith("@qawmi.app")) {
-      const resolved = await findStudentByIdentifier(rawIdentifier);
+      const subdomainScope = await resolveRequestSubdomainScope(req.headers);
+      const resolved = await findStudentByIdentifier(rawIdentifier, {
+        subdomainMadrasaId: subdomainScope.madrasaId,
+        isTenantSubdomain: subdomainScope.isTenantSubdomain,
+      });
       if (resolved) {
         isStudentLogin = true;
         matchedStudent = resolved.student;
@@ -51,7 +57,10 @@ export async function POST(req: NextRequest) {
         targetEmail = rawIdentifier.includes("@")
           ? rawIdentifier.toLowerCase()
           : candidateEmails[0] || resolved.portalEmail;
-      } else if (!rawIdentifier.includes("@")) {
+      } else if (
+        !rawIdentifier.includes("@") ||
+        (subdomainScope.isTenantSubdomain && isStudentPortalEmailFormat(rawIdentifier))
+      ) {
         await recordFailedLogin(rawIdentifier,"web");
         return NextResponse.json(
           {

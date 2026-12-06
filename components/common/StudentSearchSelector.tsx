@@ -60,18 +60,6 @@ function normalizeSearchText(text: string | number | null | undefined): string {
 
 export function resolveStudentOfficialId(s: StudentItem, allStudents?: StudentItem[]): string {
   if (!s) return "";
-  if (s.student_id_formatted && !isUuid(s.student_id_formatted)) {
-    return String(s.student_id_formatted).trim();
-  }
-  if (s.student_code && !isUuid(s.student_code)) {
-    return String(s.student_code).trim();
-  }
-  if (s.student_id && !isUuid(s.student_id)) {
-    return String(s.student_id).trim();
-  }
-  if (s.admission_no && !isUuid(s.admission_no)) {
-    return String(s.admission_no).trim();
-  }
   return getStudentIdNumber(s, allStudents);
 }
 

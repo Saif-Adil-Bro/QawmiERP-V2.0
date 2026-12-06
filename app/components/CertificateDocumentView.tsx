@@ -2,6 +2,8 @@
 
 import { useRef } from "react";
 import { StudentCertificate, CertificateTemplateConfig, interpolateCertificateBody, normalizeStudentIdCode } from "@/lib/certificates";
+import { normalizeStudentIdWithPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
+import { getActiveShowStudentIdPrefix } from "@/lib/student-utils";
 import { Award, ShieldCheck, Printer, Download, Share2, CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 
 interface CertificateDocumentViewProps {
@@ -14,6 +16,9 @@ interface CertificateDocumentViewProps {
     signature_url?: string;
     principal_signature_url?: string;
     logo_url?: string;
+    prefix?: string;
+    short_code?: string;
+    show_student_id_prefix?: boolean;
   };
   templateConfig?: CertificateTemplateConfig;
   showActions?: boolean;
@@ -44,11 +49,26 @@ export default function CertificateDocumentView({
   const arabicFont = templateConfig?.arabic_font || "font-amiri";
   const isLandscape = templateConfig?.orientation === "landscape";
 
+  const showPrefix =
+    madrasaInfo?.show_student_id_prefix !== undefined
+      ? resolveShowStudentIdPrefix(madrasaInfo)
+      : typeof window === "undefined"
+        ? true
+        : getActiveShowStudentIdPrefix();
+
+  const displaySnapshot =
+    !showPrefix && snapshot?.student_id_code
+      ? {
+          ...snapshot,
+          student_id_code: normalizeStudentIdWithPrefix(snapshot.student_id_code, ""),
+        }
+      : snapshot;
+
   // Interpolate body content
   const bodyText = interpolateCertificateBody(
     certificate.additional_statement ||
       "এই মর্মে প্রত্যয়ন করা যাচ্ছে যে, {{student_name}}, পিতা: {{father_name}}, মাতা: {{mother_name}}, জামাত: {{class_name}}, রোল: {{roll}}, সেশন: {{session_name}}। আমাদের মাদরাসায় অবস্থানকালে তার চাল-চলন ও চরিত্র অত্যন্ত প্রশংসনীয় ছিল।",
-    snapshot,
+    displaySnapshot,
     certificate
   );
 
