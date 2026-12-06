@@ -11,7 +11,6 @@ import {
   FolderOpen,
   FolderPlus,
   Sparkles,
-  Layers,
   Search,
   Eye,
   EyeOff,
@@ -20,19 +19,18 @@ import {
   Edit2,
   Trash2,
   SlidersHorizontal,
-  LayoutGrid,
   CheckCircle2,
   AlertCircle,
-  HelpCircle,
   ChevronUp,
 } from "lucide-react";
 import {
-  INITIAL_NAV_GROUPS,
-  SerializedNavGroup,
+  INITIAL_NAV_BLOCKS,
+  SerializedNavBlock,
+  SerializedNavGroupBlock,
   SerializedNavItem,
   sanitizeNavGroups,
 } from "./defaultNavData";
-import { getIconComponent, ICON_MAP } from "./iconRegistry";
+import { getIconComponent } from "./iconRegistry";
 import { useAppMode } from "./ModeContext";
 
 interface AdvancedMenuCustomizerModalProps {
@@ -124,6 +122,8 @@ const AVAILABLE_GROUP_ICONS = [
   "Sparkles",
 ];
 
+const STANDALONE_OPTION_VALUE = "__standalone__";
+
 export function AdvancedMenuCustomizerModal({
   isOpen,
   onClose,
@@ -131,15 +131,15 @@ export function AdvancedMenuCustomizerModal({
   const { customNavGroups, saveCustomNavGroups, resetCustomNavGroups } =
     useAppMode();
 
-  // Local state initialized with sanitized custom groups or default groups
-  const [groups, setGroups] = useState<SerializedNavGroup[]>(() => {
+  // Local state initialized with sanitized custom blocks or default blocks
+  const [blocks, setBlocks] = useState<SerializedNavBlock[]>(() => {
     return sanitizeNavGroups(customNavGroups);
   });
 
-  // Keep local groups synchronized with customNavGroups when modal opens or customNavGroups changes
+  // Keep local blocks synchronized with customNavGroups when modal opens or customNavGroups changes
   useEffect(() => {
     if (isOpen) {
-      setGroups(sanitizeNavGroups(customNavGroups));
+      setBlocks(sanitizeNavGroups(customNavGroups));
     }
   }, [isOpen, customNavGroups]);
 
@@ -150,24 +150,33 @@ export function AdvancedMenuCustomizerModal({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
     const source = sanitizeNavGroups(customNavGroups);
-    source.forEach((g: SerializedNavGroup) => {
-      if (g && g.id) initial[g.id] = true;
+    source.forEach((b) => {
+      if (b && b.kind === "group" && b.id) initial[b.id] = true;
     });
     return initial;
   });
 
-  // Sync expanded groups when groups change
+  // Sync expanded groups when blocks change
   useEffect(() => {
     setExpandedGroups((prev) => {
       const next = { ...prev };
-      groups.forEach((g) => {
-        if (g?.id && next[g.id] === undefined) {
-          next[g.id] = true;
+      blocks.forEach((b) => {
+        if (b?.kind === "group" && b.id && next[b.id] === undefined) {
+          next[b.id] = true;
         }
       });
       return next;
     });
-  }, [groups]);
+  }, [blocks]);
+
+  // All group blocks for dropdown selectors
+  const groupBlocks = useMemo(
+    () =>
+      blocks.filter(
+        (b): b is SerializedNavGroupBlock => Boolean(b && b.kind === "group")
+      ),
+    [blocks]
+  );
 
   // New Group Form state
   const [showAddGroup, setShowAddGroup] = useState(false);
@@ -179,12 +188,12 @@ export function AdvancedMenuCustomizerModal({
   const [editingGroupTitle, setEditingGroupTitle] = useState("");
 
   // Drag states
-  const [draggedGroupIndex, setDraggedGroupIndex] = useState<number | null>(null);
+  const [draggedBlockIndex, setDraggedBlockIndex] = useState<number | null>(null);
   const [draggedItem, setDraggedItem] = useState<{
     groupIndex: number;
     itemIndex: number;
   } | null>(null);
-  const [dragOverGroupIndex, setDragOverGroupIndex] = useState<number | null>(null);
+  const [dragOverBlockIndex, setDragOverBlockIndex] = useState<number | null>(null);
 
   // Success toast state
   const [savedToast, setSavedToast] = useState(false);
@@ -196,43 +205,42 @@ export function AdvancedMenuCustomizerModal({
 
   const expandAll = () => {
     const next: Record<string, boolean> = {};
-    groups.forEach((g) => {
-      if (g?.id) next[g.id] = true;
+    blocks.forEach((b) => {
+      if (b?.kind === "group" && b.id) next[b.id] = true;
     });
     setExpandedGroups(next);
   };
 
   const collapseAll = () => {
     const next: Record<string, boolean> = {};
-    groups.forEach((g) => {
-      if (g?.id) next[g.id] = false;
+    blocks.forEach((b) => {
+      if (b?.kind === "group" && b.id) next[b.id] = false;
     });
     setExpandedGroups(next);
   };
 
-
-  // Group Drag Handlers
-  const handleGroupDragStart = (index: number) => {
-    setDraggedGroupIndex(index);
+  // Top-level Block Drag Handlers (Group or Standalone Item)
+  const handleBlockDragStart = (index: number) => {
+    setDraggedBlockIndex(index);
   };
 
-  const handleGroupDragOver = (e: React.DragEvent, index: number) => {
+  const handleBlockDragOver = (e: React.DragEvent, index: number) => {
     e.preventDefault();
   };
 
-  const handleGroupDrop = (dropIndex: number) => {
-    if (draggedGroupIndex === null || draggedGroupIndex === dropIndex) {
-      setDraggedGroupIndex(null);
+  const handleBlockDrop = (dropIndex: number) => {
+    if (draggedBlockIndex === null || draggedBlockIndex === dropIndex) {
+      setDraggedBlockIndex(null);
       return;
     }
-    const updated = [...groups];
-    const [moved] = updated.splice(draggedGroupIndex, 1);
+    const updated = [...blocks];
+    const [moved] = updated.splice(draggedBlockIndex, 1);
     updated.splice(dropIndex, 0, moved);
-    setGroups(updated);
-    setDraggedGroupIndex(null);
+    setBlocks(updated);
+    setDraggedBlockIndex(null);
   };
 
-  // Item Drag Handlers (Within group or to another group)
+  // Sub-item Drag Handlers (Within group or to another group)
   const handleItemDragStart = (
     e: React.DragEvent,
     groupIndex: number,
@@ -242,52 +250,69 @@ export function AdvancedMenuCustomizerModal({
     setDraggedItem({ groupIndex, itemIndex });
   };
 
-  const handleItemDragOver = (e: React.DragEvent, targetGroupIdx?: number) => {
+  const handleItemDragOver = (e: React.DragEvent, targetBlockIdx?: number) => {
     e.preventDefault();
     e.stopPropagation();
-    if (typeof targetGroupIdx === "number") {
-      setDragOverGroupIndex(targetGroupIdx);
+    if (typeof targetBlockIdx === "number") {
+      setDragOverBlockIndex(targetBlockIdx);
     }
   };
 
-  const handleItemDrop = (
+  const handleItemDropOnGroup = (
     e: React.DragEvent,
-    targetGroupIndex: number,
+    targetBlockIndex: number,
     targetItemIndex?: number
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    setDragOverGroupIndex(null);
+    setDragOverBlockIndex(null);
 
-    if (!draggedItem) return;
+    if (draggedItem) {
+      const { groupIndex: sourceGroupIdx, itemIndex: sourceItemIdx } = draggedItem;
+      if (sourceGroupIdx === targetBlockIndex && sourceItemIdx === targetItemIndex) {
+        setDraggedItem(null);
+        return;
+      }
 
-    const { groupIndex: sourceGroupIdx, itemIndex: sourceItemIdx } = draggedItem;
-    if (sourceGroupIdx === targetGroupIndex && sourceItemIdx === targetItemIndex) {
+      const updated = JSON.parse(JSON.stringify(blocks)) as SerializedNavBlock[];
+      const sourceBlock = updated[sourceGroupIdx];
+      const targetBlock = updated[targetBlockIndex];
+      if (!sourceBlock || sourceBlock.kind !== "group" || !targetBlock || targetBlock.kind !== "group") {
+        setDraggedItem(null);
+        return;
+      }
+
+      const [movedItem] = sourceBlock.items.splice(sourceItemIdx, 1);
+      if (!movedItem) {
+        setDraggedItem(null);
+        return;
+      }
+
+      if (typeof targetItemIndex === "number") {
+        targetBlock.items.splice(targetItemIndex, 0, movedItem);
+      } else {
+        targetBlock.items.push(movedItem);
+      }
+
+      setBlocks(updated);
       setDraggedItem(null);
       return;
     }
 
-    const updated = JSON.parse(JSON.stringify(groups)) as SerializedNavGroup[];
-    const [movedItem] = updated[sourceGroupIdx].items.splice(sourceItemIdx, 1);
-
-    if (typeof targetItemIndex === "number") {
-      updated[targetGroupIndex].items.splice(targetItemIndex, 0, movedItem);
-    } else {
-      updated[targetGroupIndex].items.push(movedItem);
+    // If a top-level block was dragged onto a group header/area, reorder the top-level blocks
+    if (draggedBlockIndex !== null) {
+      handleBlockDrop(targetBlockIndex);
     }
-
-    setGroups(updated);
-    setDraggedItem(null);
   };
 
-  // Move Group Up/Down
-  const moveGroup = (index: number, direction: "up" | "down") => {
+  // Move top-level Block (Group or Standalone Item) Up/Down
+  const moveBlock = (index: number, direction: "up" | "down") => {
     const targetIndex = direction === "up" ? index - 1 : index + 1;
-    if (targetIndex < 0 || targetIndex >= groups.length) return;
-    const updated = [...groups];
+    if (targetIndex < 0 || targetIndex >= blocks.length) return;
+    const updated = [...blocks];
     const [moved] = updated.splice(index, 1);
     updated.splice(targetIndex, 0, moved);
-    setGroups(updated);
+    setBlocks(updated);
   };
 
   // Move Item Up/Down within group
@@ -296,47 +321,94 @@ export function AdvancedMenuCustomizerModal({
     itemIdx: number,
     direction: "up" | "down"
   ) => {
-    const updated = JSON.parse(JSON.stringify(groups)) as SerializedNavGroup[];
-    const items = updated[groupIdx].items;
+    const updated = JSON.parse(JSON.stringify(blocks)) as SerializedNavBlock[];
+    const groupBlock = updated[groupIdx];
+    if (!groupBlock || groupBlock.kind !== "group") return;
+    const items = groupBlock.items;
     const targetIdx = direction === "up" ? itemIdx - 1 : itemIdx + 1;
     if (targetIdx < 0 || targetIdx >= items.length) return;
     const [moved] = items.splice(itemIdx, 1);
     items.splice(targetIdx, 0, moved);
-    setGroups(updated);
+    setBlocks(updated);
   };
 
-  // Move Item to another group via selector
-  const handleMoveItemToGroup = (
+  // Move group sub-item to another group OR promote to standalone top-level block
+  const handleMoveItemToDestination = (
     sourceGroupIdx: number,
     itemIdx: number,
+    destinationId: string
+  ) => {
+    const updated = JSON.parse(JSON.stringify(blocks)) as SerializedNavBlock[];
+    const sourceBlock = updated[sourceGroupIdx];
+    if (!sourceBlock || sourceBlock.kind !== "group") return;
+
+    if (destinationId === STANDALONE_OPTION_VALUE) {
+      const [movedItem] = sourceBlock.items.splice(itemIdx, 1);
+      if (!movedItem) return;
+      updated.splice(sourceGroupIdx + 1, 0, {
+        kind: "item",
+        ...movedItem,
+      });
+      setBlocks(updated);
+      return;
+    }
+
+    const targetGroupIdx = updated.findIndex(
+      (b) => b.kind === "group" && b.id === destinationId
+    );
+    if (targetGroupIdx === -1 || targetGroupIdx === sourceGroupIdx) return;
+    const targetGroup = updated[targetGroupIdx];
+    if (targetGroup.kind !== "group") return;
+
+    const [movedItem] = sourceBlock.items.splice(itemIdx, 1);
+    if (!movedItem) return;
+    targetGroup.items.push(movedItem);
+    setBlocks(updated);
+  };
+
+  // Move a standalone item into a group via selector
+  const handleMoveStandaloneToGroup = (
+    sourceBlockIdx: number,
     targetGroupId: string
   ) => {
-    const targetGroupIdx = groups.findIndex((g) => g.id === targetGroupId);
-    if (targetGroupIdx === -1 || targetGroupIdx === sourceGroupIdx) return;
+    if (!targetGroupId || targetGroupId === STANDALONE_OPTION_VALUE) return;
+    const updated = JSON.parse(JSON.stringify(blocks)) as SerializedNavBlock[];
+    const sourceBlock = updated[sourceBlockIdx];
+    if (!sourceBlock || sourceBlock.kind !== "item") return;
 
-    const updated = JSON.parse(JSON.stringify(groups)) as SerializedNavGroup[];
-    const [movedItem] = updated[sourceGroupIdx].items.splice(itemIdx, 1);
-    updated[targetGroupIdx].items.push(movedItem);
-    setGroups(updated);
+    const targetGroup = updated.find(
+      (b): b is SerializedNavGroupBlock =>
+        b.kind === "group" && b.id === targetGroupId
+    );
+    if (!targetGroup) return;
+
+    const { kind: _kind, ...itemData } = sourceBlock;
+    targetGroup.items.push(itemData);
+    updated.splice(sourceBlockIdx, 1);
+    setBlocks(updated);
   };
 
-  // Toggle Item Visibility (Hide / Show)
+  // Toggle Group Sub-Item Visibility (Hide / Show)
   const toggleItemVisibility = (groupIdx: number, itemIdx: number) => {
-    const updated = JSON.parse(JSON.stringify(groups)) as SerializedNavGroup[];
-    const current = updated[groupIdx].items[itemIdx];
+    const updated = JSON.parse(JSON.stringify(blocks)) as SerializedNavBlock[];
+    const groupBlock = updated[groupIdx];
+    if (!groupBlock || groupBlock.kind !== "group") return;
+    const current = groupBlock.items[itemIdx];
+    if (!current) return;
     current.hidden = !current.hidden;
-    setGroups(updated);
+    setBlocks(updated);
   };
 
-  // Toggle Group Visibility
-  const toggleGroupVisibility = (groupIdx: number) => {
-    const updated = JSON.parse(JSON.stringify(groups)) as SerializedNavGroup[];
-    updated[groupIdx].hidden = !updated[groupIdx].hidden;
-    setGroups(updated);
+  // Toggle Top-Level Block Visibility (Group or Standalone Item)
+  const toggleBlockVisibility = (blockIdx: number) => {
+    const updated = JSON.parse(JSON.stringify(blocks)) as SerializedNavBlock[];
+    if (!updated[blockIdx]) return;
+    updated[blockIdx].hidden = !updated[blockIdx].hidden;
+    setBlocks(updated);
   };
 
   // Start Editing Group Title
-  const startEditingGroup = (group: SerializedNavGroup) => {
+  const startEditingGroup = (group: SerializedNavGroupBlock) => {
     setEditingGroupId(group.id);
     setEditingGroupTitle(group.title);
   };
@@ -347,15 +419,21 @@ export function AdvancedMenuCustomizerModal({
       setEditingGroupId(null);
       return;
     }
-    setGroups((prev) =>
-      prev.map((g) => (g.id === groupId ? { ...g, title: editingGroupTitle.trim() } : g))
+    setBlocks((prev) =>
+      prev.map((b) =>
+        b.kind === "group" && b.id === groupId
+          ? { ...b, title: editingGroupTitle.trim() }
+          : b
+      )
     );
     setEditingGroupId(null);
   };
 
   // Delete Group (allowed if empty or custom)
   const handleDeleteGroup = (groupId: string) => {
-    const group = groups.find((g) => g.id === groupId);
+    const group = blocks.find(
+      (b): b is SerializedNavGroupBlock => b.kind === "group" && b.id === groupId
+    );
     if (!group) return;
 
     const groupItems = Array.isArray(group.items) ? group.items : [];
@@ -369,20 +447,23 @@ export function AdvancedMenuCustomizerModal({
       }
     }
 
-    setGroups((prev) => prev.filter((g) => g.id !== groupId));
+    setBlocks((prev) =>
+      prev.filter((b) => !(b.kind === "group" && b.id === groupId))
+    );
   };
 
   // Add a new custom group
   const handleCreateGroup = () => {
     if (!newGroupTitle.trim()) return;
     const newGroupId = "custom_" + Date.now();
-    const newGroup: SerializedNavGroup = {
+    const newGroup: SerializedNavGroupBlock = {
+      kind: "group",
       id: newGroupId,
       title: newGroupTitle.trim(),
       iconName: newGroupIcon,
       items: [],
     };
-    setGroups((prev) => [...prev, newGroup]);
+    setBlocks((prev) => [...prev, newGroup]);
     setExpandedGroups((prev) => ({ ...prev, [newGroupId]: true }));
     setNewGroupTitle("");
     setShowAddGroup(false);
@@ -390,7 +471,7 @@ export function AdvancedMenuCustomizerModal({
 
   // Save changes
   const handleSave = () => {
-    saveCustomNavGroups(groups);
+    saveCustomNavGroups(blocks);
     setSavedToast(true);
     setTimeout(() => {
       setSavedToast(false);
@@ -398,23 +479,50 @@ export function AdvancedMenuCustomizerModal({
     }, 600);
   };
 
-  // Reset to default
+  // Reset to default 31-block layout
   const handleReset = () => {
     if (confirm("আপনি কি নিশ্চিত যে মেনুগুলো আগের মূল ডিফল্ট রূপে ফিরিয়ে নিতে চান?")) {
       resetCustomNavGroups();
-      setGroups(JSON.parse(JSON.stringify(INITIAL_NAV_GROUPS)));
+      setBlocks(JSON.parse(JSON.stringify(INITIAL_NAV_BLOCKS)));
       onClose();
     }
   };
 
-  // Filter groups & items based on search and visibility
-  const filteredGroups = useMemo(() => {
+  // Filter blocks & items based on search and visibility
+  const filteredBlocks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    return groups
-      .map((g, gIdx) => {
-        const rawItems = Array.isArray(g?.items) ? g.items : [];
-        let items = rawItems;
+    return blocks
+      .map((block, bIdx) => {
+        if (block.kind === "item") {
+          const matchesVisibility =
+            filterVisibility === "all"
+              ? true
+              : filterVisibility === "visible"
+              ? !block.hidden
+              : Boolean(block.hidden);
+
+          const matchesSearch =
+            !q ||
+            Boolean(
+              (block.name && block.name.toLowerCase().includes(q)) ||
+                (block.badge && block.badge.toLowerCase().includes(q)) ||
+                (Array.isArray(block.keywords) &&
+                  block.keywords.some(
+                    (k) => typeof k === "string" && k.toLowerCase().includes(q)
+                  ))
+            );
+
+          return {
+            kind: "item" as const,
+            itemBlock: block,
+            blockIdx: bIdx,
+            include: matchesVisibility && matchesSearch,
+          };
+        }
+
+        const rawItems = Array.isArray(block?.items) ? block.items : [];
+        let items: SerializedNavItem[] = rawItems;
 
         if (filterVisibility === "visible") {
           items = items.filter((it) => it && !it.hidden);
@@ -426,35 +534,55 @@ export function AdvancedMenuCustomizerModal({
           items = items.filter(
             (it) =>
               (it?.name && it.name.toLowerCase().includes(q)) ||
-              (g?.title && g.title.toLowerCase().includes(q)) ||
+              (it?.badge && it.badge.toLowerCase().includes(q)) ||
+              (block?.title && block.title.toLowerCase().includes(q)) ||
               (Array.isArray(it?.keywords) &&
-                it.keywords.some((k) => typeof k === "string" && k.toLowerCase().includes(q)))
+                it.keywords.some(
+                  (k) => typeof k === "string" && k.toLowerCase().includes(q)
+                ))
           );
         }
 
+        const matchesGroupTitle = Boolean(
+          q && block?.title && block.title.toLowerCase().includes(q)
+        );
+        const include =
+          (!searchQuery && filterVisibility === "all") ||
+          items.length > 0 ||
+          matchesGroupTitle;
+
         return {
-          group: g,
-          groupIdx: gIdx,
+          kind: "group" as const,
+          group: block,
+          blockIdx: bIdx,
           items,
-          matchesGroupTitle: Boolean(q && g?.title && g.title.toLowerCase().includes(q)),
+          matchesGroupTitle,
+          include,
         };
       })
-      .filter((entry) => {
-        if (!searchQuery && filterVisibility === "all") return true;
-        return entry.items.length > 0 || entry.matchesGroupTitle;
-      });
-  }, [groups, searchQuery, filterVisibility]);
+      .filter((entry) => entry.include);
+  }, [blocks, searchQuery, filterVisibility]);
 
   const totalItemsCount = useMemo(() => {
-    return groups.reduce((acc, g) => acc + (Array.isArray(g?.items) ? g.items.length : 0), 0);
-  }, [groups]);
+    return blocks.reduce((acc, b) => {
+      if (!b) return acc;
+      if (b.kind === "item") return acc + 1;
+      return acc + (Array.isArray(b.items) ? b.items.length : 0);
+    }, 0);
+  }, [blocks]);
 
   const visibleItemsCount = useMemo(() => {
-    return groups.reduce(
-      (acc, g) => acc + (Array.isArray(g?.items) ? g.items.filter((it) => it && !it.hidden).length : 0),
-      0
-    );
-  }, [groups]);
+    return blocks.reduce((acc, b) => {
+      if (!b || b.hidden) return acc;
+      if (b.kind === "item") return acc + 1;
+      return (
+        acc +
+        (Array.isArray(b.items)
+          ? b.items.filter((it) => it && !it.hidden).length
+          : 0)
+      );
+    }, 0);
+  }, [blocks]);
 
   if (!isOpen) return null;
 
@@ -637,20 +765,40 @@ export function AdvancedMenuCustomizerModal({
                 </span>
               </div>
 
-              <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-3">
-                {groups
-                  .filter((g) => g && !g.hidden)
-                  .map((group) => {
-                    const GroupIcon = getIconComponent(group?.iconName, FolderOpen);
-                    const groupItems = Array.isArray(group?.items) ? group.items : [];
+              <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-2.5">
+                {blocks
+                  .filter((b) => b && !b.hidden)
+                  .map((block) => {
+                    if (block.kind === "item") {
+                      const ItemIcon = getIconComponent(block.iconName);
+                      return (
+                        <div
+                          key={block.id || block.href}
+                          className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium text-slate-200 bg-slate-900/60 hover:bg-slate-900 border border-slate-800/80 transition"
+                        >
+                          <div className="flex items-center gap-2.5 truncate">
+                            <ItemIcon className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span className="truncate">{block.name}</span>
+                          </div>
+                          {block.badge && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30 shrink-0 ml-2">
+                              {block.badge}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const GroupIcon = getIconComponent(block?.iconName, FolderOpen);
+                    const groupItems = Array.isArray(block?.items) ? block.items : [];
                     const visibleItems = groupItems.filter((it) => it && !it.hidden);
 
                     return (
-                      <div key={group.id} className="space-y-1">
+                      <div key={block.id} className="space-y-1">
                         <div className="flex items-center justify-between px-3 py-2 text-slate-400 hover:text-slate-200 text-xs font-bold uppercase tracking-wider rounded-lg">
                           <span className="flex items-center gap-2">
                             <GroupIcon className="w-4 h-4 text-emerald-400" />
-                            <span>{group.title}</span>
+                            <span>{block.title}</span>
                           </span>
                           <span className="text-[10px] text-slate-500 font-mono">
                             {visibleItems.length}
@@ -687,29 +835,147 @@ export function AdvancedMenuCustomizerModal({
         ) : (
           /* Organize & Drag-and-Drop View */
           <div className="flex-1 overflow-y-auto p-3 sm:p-5 md:p-6 space-y-3.5 overscroll-contain bg-slate-100/50 dark:bg-slate-950/40">
-            {filteredGroups.length === 0 ? (
+            {filteredBlocks.length === 0 ? (
               <div className="p-12 text-center text-slate-400 space-y-2">
                 <Search className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
                 <p className="text-sm font-semibold">কোনো মেনু বা গ্রুপ খুঁজে পাওয়া যায়নি</p>
                 <p className="text-xs text-slate-500">অন্য শব্দ দিয়ে অনুসন্ধান করুন অথবা ফিল্টার পরিবর্তন করুন</p>
               </div>
             ) : (
-              filteredGroups.map(({ group, groupIdx, items }) => {
+              filteredBlocks.map((entry) => {
+                if (entry.kind === "item") {
+                  const { itemBlock, blockIdx } = entry;
+                  const ItemIcon = getIconComponent(itemBlock?.iconName);
+
+                  return (
+                    <div
+                      key={itemBlock.id || itemBlock.href || `standalone_${blockIdx}`}
+                      draggable
+                      onDragStart={() => handleBlockDragStart(blockIdx)}
+                      onDragOver={(e) => handleBlockDragOver(e, blockIdx)}
+                      onDrop={() => handleBlockDrop(blockIdx)}
+                      className={`p-3 sm:p-3.5 rounded-2xl border flex items-center justify-between gap-3 transition-all duration-200 ${
+                        draggedBlockIndex === blockIdx
+                          ? "opacity-30 border-dashed border-emerald-500 bg-emerald-50/20"
+                          : itemBlock.hidden
+                          ? "bg-slate-100/60 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-60"
+                          : "bg-white dark:bg-slate-800/90 border-emerald-200/80 dark:border-emerald-800/50 shadow-2xs hover:border-emerald-400 dark:hover:border-emerald-600"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div
+                          className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-700 transition"
+                          title="টেনে স্বতন্ত্র মেনু আগে-পিছে নিন"
+                        >
+                          <GripVertical className="w-4 h-4" />
+                        </div>
+
+                        <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-500/20">
+                          <ItemIcon className="w-4 h-4" />
+                        </div>
+
+                        <span
+                          className={`font-bold text-xs sm:text-sm truncate ${
+                            itemBlock.hidden
+                              ? "line-through text-slate-400"
+                              : "text-slate-900 dark:text-white"
+                          }`}
+                        >
+                          {itemBlock.name}
+                        </span>
+
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200/70 dark:border-emerald-800/60 shrink-0">
+                          স্বতন্ত্র
+                        </span>
+
+                        {itemBlock.badge && (
+                          <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400 font-semibold border border-emerald-200 dark:border-emerald-800 shrink-0">
+                            {itemBlock.badge}
+                          </span>
+                        )}
+
+                        {itemBlock.hidden && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold shrink-0">
+                            লুকানো
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={blockIdx === 0}
+                          onClick={() => moveBlock(blockIdx, "up")}
+                          className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition disabled:opacity-30 disabled:pointer-events-none"
+                          title="উপরে নিন"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={blockIdx === blocks.length - 1}
+                          onClick={() => moveBlock(blockIdx, "down")}
+                          className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition disabled:opacity-30 disabled:pointer-events-none"
+                          title="নিচে নিন"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleBlockVisibility(blockIdx)}
+                          className={`p-1.5 rounded-lg transition ${
+                            itemBlock.hidden
+                              ? "text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              : "text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                          }`}
+                          title={itemBlock.hidden ? "মেনু প্রদর্শন করুন" : "মেনু সাইডবার থেকে লুকান"}
+                        >
+                          {itemBlock.hidden ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        <select
+                          value={STANDALONE_OPTION_VALUE}
+                          onChange={(e) =>
+                            handleMoveStandaloneToGroup(blockIdx, e.target.value)
+                          }
+                          className="text-[11px] font-medium py-1 px-2 bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-hidden focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                          title="স্বতন্ত্র রাখুন অথবা কোনো গ্রুপে পাঠান"
+                        >
+                          <option value={STANDALONE_OPTION_VALUE}>
+                            ★ স্বতন্ত্র মেনু
+                          </option>
+                          {groupBlocks.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const { group, blockIdx: groupIdx, items } = entry;
                 const GroupIcon = getIconComponent(group?.iconName, FolderOpen);
                 const isExpanded = group?.id ? (expandedGroups[group.id] ?? true) : true;
                 const isCustomGroup = typeof group?.id === "string" && group.id.startsWith("custom_");
-                const isDragOver = dragOverGroupIndex === groupIdx;
+                const isDragOver = dragOverBlockIndex === groupIdx;
                 const groupItems = Array.isArray(group?.items) ? group.items : [];
 
                 return (
                   <div
                     key={group.id}
                     draggable
-                    onDragStart={() => handleGroupDragStart(groupIdx)}
-                    onDragOver={(e) => handleGroupDragOver(e, groupIdx)}
-                    onDrop={() => handleGroupDrop(groupIdx)}
+                    onDragStart={() => handleBlockDragStart(groupIdx)}
+                    onDragOver={(e) => handleBlockDragOver(e, groupIdx)}
+                    onDrop={() => handleBlockDrop(groupIdx)}
                     className={`rounded-2xl border transition-all duration-200 overflow-hidden ${
-                      draggedGroupIndex === groupIdx
+                      draggedBlockIndex === groupIdx
                         ? "opacity-30 border-dashed border-emerald-500 bg-emerald-50/20"
                         : group.hidden
                         ? "bg-slate-100/60 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-60"
@@ -721,7 +987,7 @@ export function AdvancedMenuCustomizerModal({
                     {/* Group Header Banner */}
                     <div
                       onDragOver={(e) => handleItemDragOver(e, groupIdx)}
-                      onDrop={(e) => handleItemDrop(e, groupIdx)}
+                      onDrop={(e) => handleItemDropOnGroup(e, groupIdx)}
                       className="p-3 sm:p-3.5 flex items-center justify-between cursor-pointer select-none bg-slate-50/90 dark:bg-slate-800 border-b border-slate-200/60 dark:border-slate-700/60"
                       onClick={() => toggleGroupExpand(group.id)}
                     >
@@ -783,7 +1049,7 @@ export function AdvancedMenuCustomizerModal({
 
                         {/* Count Badge */}
                         <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold shrink-0">
-                          {group.items.length} টি মেনু
+                          {groupItems.length} টি মেনু
                         </span>
 
                         {group.hidden && (
@@ -802,7 +1068,7 @@ export function AdvancedMenuCustomizerModal({
                         <button
                           type="button"
                           disabled={groupIdx === 0}
-                          onClick={() => moveGroup(groupIdx, "up")}
+                          onClick={() => moveBlock(groupIdx, "up")}
                           className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition disabled:opacity-30 disabled:pointer-events-none"
                           title="গ্রুপ উপরে নিন"
                         >
@@ -810,8 +1076,8 @@ export function AdvancedMenuCustomizerModal({
                         </button>
                         <button
                           type="button"
-                          disabled={groupIdx === groups.length - 1}
-                          onClick={() => moveGroup(groupIdx, "down")}
+                          disabled={groupIdx === blocks.length - 1}
+                          onClick={() => moveBlock(groupIdx, "down")}
                           className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition disabled:opacity-30 disabled:pointer-events-none"
                           title="গ্রুপ নিচে নিন"
                         >
@@ -821,7 +1087,7 @@ export function AdvancedMenuCustomizerModal({
                         {/* Hide / Show Group Toggle */}
                         <button
                           type="button"
-                          onClick={() => toggleGroupVisibility(groupIdx)}
+                          onClick={() => toggleBlockVisibility(groupIdx)}
                           className={`p-1.5 rounded-lg transition ${
                             group.hidden
                               ? "text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
@@ -862,7 +1128,7 @@ export function AdvancedMenuCustomizerModal({
                     {isExpanded && (
                       <div
                         onDragOver={(e) => handleItemDragOver(e, groupIdx)}
-                        onDrop={(e) => handleItemDrop(e, groupIdx)}
+                        onDrop={(e) => handleItemDropOnGroup(e, groupIdx)}
                         className="p-2.5 sm:p-3 space-y-2 min-h-[60px] bg-slate-50/40 dark:bg-slate-900/50"
                       >
                         {items.length === 0 ? (
@@ -893,7 +1159,7 @@ export function AdvancedMenuCustomizerModal({
                                 }
                                 onDragOver={(e) => handleItemDragOver(e, groupIdx)}
                                 onDrop={(e) =>
-                                  handleItemDrop(e, groupIdx, safeIdx)
+                                  handleItemDropOnGroup(e, groupIdx, safeIdx)
                                 }
                                 className={`p-2 sm:p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-all ${
                                   isDraggingThis
@@ -931,7 +1197,7 @@ export function AdvancedMenuCustomizerModal({
                                   )}
                                 </div>
 
-                                {/* Right Section: 1-Click Move, Visibility, Group Selector */}
+                                {/* Right Section: 1-Click Move, Visibility, Group/Standalone Selector */}
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   {/* Item Move Up / Down */}
                                   <button
@@ -967,21 +1233,24 @@ export function AdvancedMenuCustomizerModal({
                                     {item.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                                   </button>
 
-                                  {/* Move to another group selector */}
+                                  {/* Move to another group or promote to standalone */}
                                   <div className="flex items-center gap-1 shrink-0 ml-1">
                                     <select
                                       value={group.id}
                                       onChange={(e) =>
-                                        handleMoveItemToGroup(
+                                        handleMoveItemToDestination(
                                           groupIdx,
                                           safeIdx,
                                           e.target.value
                                         )
                                       }
                                       className="text-[11px] font-medium py-1 px-2 bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-hidden focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                                      title="গ্রুপ বদলান"
+                                      title="গ্রুপ বদলান অথবা স্বতন্ত্র করুন"
                                     >
-                                      {groups.map((g) => (
+                                      <option value={STANDALONE_OPTION_VALUE}>
+                                        ★ স্বতন্ত্র মেনু করুন
+                                      </option>
+                                      {groupBlocks.map((g) => (
                                         <option key={g.id} value={g.id}>
                                           {g.title}
                                         </option>
@@ -1051,4 +1320,3 @@ export function AdvancedMenuCustomizerModal({
     </MenuCustomizerErrorBoundary>
   );
 }
-

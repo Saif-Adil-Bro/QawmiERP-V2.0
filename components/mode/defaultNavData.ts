@@ -1,4 +1,5 @@
 import { HEALTH_ROLES } from "@/lib/student-health/model";
+
 export interface SerializedNavItem {
   id: string;
   name: string;
@@ -21,8 +22,35 @@ export interface SerializedNavGroup {
   items: SerializedNavItem[];
 }
 
-export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
+export interface SerializedNavItemBlock extends SerializedNavItem {
+  kind: "item";
+}
+
+export interface SerializedNavGroupBlock extends SerializedNavGroup {
+  kind: "group";
+}
+
+export type SerializedNavBlock = SerializedNavItemBlock | SerializedNavGroupBlock;
+
+/**
+ * Single ordered sidebar block model (31 blocks: 15 standalone items + 16 groups with 62 items = 77 entries).
+ * Kept strictly in sync with app/dashboard/DashboardNav.tsx.
+ */
+export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
+  // 1. [standalone] ড্যাশবোর্ড (Dashboard)
   {
+    kind: "item",
+    id: "dashboard",
+    name: "ড্যাশবোর্ড (Dashboard)",
+    href: "/dashboard",
+    iconName: "LayoutDashboard",
+    exact: true,
+    permission: "dashboard.view",
+    keywords: ["dashboard", "home", "ড্যাশবোর্ড", "হোম"],
+  },
+  // 2. [group] শিক্ষার্থী ব্যবস্থাপনা (7)
+  {
+    kind: "group",
     id: "students",
     title: "শিক্ষার্থী ব্যবস্থাপনা",
     iconName: "Users",
@@ -70,11 +98,6 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["admission", "vorti", "abedon", "ভর্তি", "আবেদন", "অনলাইন ভর্তি"],
       },
       {
-        id: "student_health", iconName: "Stethoscope", name: "অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা", href: "/dashboard/students/health",
-        roles: HEALTH_ROLES, badge: "স্বাস্থ্য", badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
-        keywords: ["health", "sick", "medical", "অসুস্থ", "স্বাস্থ্য", "চিকিৎসা"],
-      },
-      {
         id: "promotion",
         name: "শিক্ষার্থী প্রমোশন ও জামাত পরিবর্তন",
         href: "/dashboard/students/promotion",
@@ -103,7 +126,21 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 3. [standalone] অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা
   {
+    kind: "item",
+    id: "student_health",
+    iconName: "Stethoscope",
+    name: "অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা",
+    href: "/dashboard/students/health",
+    roles: HEALTH_ROLES,
+    badge: "স্বাস্থ্য",
+    badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+    keywords: ["health", "sick", "medical", "অসুস্থ", "স্বাস্থ্য", "চিকিৎসা"],
+  },
+  // 4. [group] শিক্ষক ও স্টাফ (HR) (2)
+  {
+    kind: "group",
     id: "staff",
     title: "শিক্ষক ও স্টাফ (HR)",
     iconName: "Users",
@@ -128,7 +165,9 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 5. [group] একাডেমিক ও পাঠদান (8)
   {
+    kind: "group",
     id: "academic",
     title: "একাডেমিক ও পাঠদান",
     iconName: "BookOpen",
@@ -158,7 +197,7 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         iconName: "BookOpen",
         permission: "academic.manage",
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary"],
-        keywords: ["subject", "kitab", "bishoy", "কিতাব", "বিষয়"],
+        keywords: ["subject", "subjects", "kitab", "bishoy", "কিতাব", "বিষয়", "বিষয়", "বিষয়সমূহ", "বিষয়সমূহ"],
       },
       {
         id: "routine",
@@ -167,18 +206,7 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         iconName: "CalendarDays",
         permission: "routine.view",
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "teacher", "admin", "education_secretary"],
-        keywords: ["routine", "schedule", "ক্লাস রুটিন", "সময়সূচি"],
-      },
-      {
-        id: "routine_live",
-        name: "লাইভ ক্লাস (Live Links)",
-        href: "/dashboard/academic/routine/live",
-        iconName: "CalendarDays",
-        permission: "routine.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "teacher", "admin", "education_secretary"],
-        badge: "লাইভ",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["live", "online class", "zoom", "meet", "youtube", "লাইভ ক্লাস", "অনলাইন ক্লাস"],
+        keywords: ["routine", "schedule", "ক্লাস রুটিন", "সময়সূচি", "সময়সূচি", "বিষয়", "বিষয়"],
       },
       {
         id: "assignments",
@@ -189,17 +217,6 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badge: "অ্যাসাইনমেন্ট",
         badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
         keywords: ["assignment", "assignments", "homework", "হোমওয়ার্ক", "অ্যাসাইনমেন্ট", "পড়া", "দৈনিক পড়া", "work", "task"],
-      },
-      {
-        id: "darul_ifta",
-        name: "দারুল ইফতা (ফতোয়া)",
-        href: "/dashboard/ifta",
-        iconName: "BookOpen",
-        permission: "academic.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary", "teacher", "office_staff"],
-        badge: "ফতোয়া",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["ifta", "darul ifta", "fatwa", "mufti", "মাসআলা", "ফতোয়া", "দারুল ইফতা", "মুফতি", "দলিল"],
       },
       {
         id: "kitab",
@@ -234,7 +251,35 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 6. [standalone] দারুল ইফতা (ফতোয়া)
   {
+    kind: "item",
+    id: "darul_ifta",
+    name: "দারুল ইফতা (ফতোয়া)",
+    href: "/dashboard/ifta",
+    iconName: "BookOpen",
+    permission: "academic.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary", "teacher", "office_staff"],
+    badge: "ফতোয়া",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["ifta", "darul ifta", "fatwa", "mufti", "মাসআলা", "ফতোয়া", "দারুল ইফতা", "মুফতি", "দলিল"],
+  },
+  // 7. [standalone] লাইভ ক্লাস (Live Links)
+  {
+    kind: "item",
+    id: "routine_live",
+    name: "লাইভ ক্লাস (Live Links)",
+    href: "/dashboard/academic/routine/live",
+    iconName: "CalendarDays",
+    permission: "routine.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "teacher", "admin", "education_secretary"],
+    badge: "লাইভ",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["live", "online class", "zoom", "meet", "youtube", "লাইভ ক্লাস", "অনলাইন ক্লাস"],
+  },
+  // 8. [group] হিফজুল কুরআন বিভাগ (1)
+  {
+    kind: "group",
     id: "hifz",
     title: "হিফজুল কুরআন বিভাগ",
     iconName: "BookOpen",
@@ -252,7 +297,9 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 9. [group] হাজিরা ও ছুটি (4)
   {
+    kind: "group",
     id: "attendance",
     title: "হাজিরা ও ছুটি",
     iconName: "CheckSquare",
@@ -276,16 +323,6 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["attendance report", "sheet", "হাজিরা রিপোর্ট"],
       },
       {
-        id: "amal_tracker",
-        name: "বাড়ির কর্মসূচি ও আমল ট্র্যাকার",
-        href: "/dashboard/academic/amal-tracker",
-        iconName: "ShieldCheck",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
-        badge: "আমলনামা A4",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["amal", "amal tracker", "home routine", "ছুটির আমল", "আমলনামা", "আমল ট্র্যাকার", "নামাজ ট্র্যাকার", "কর্মসূচি", "রোজা"],
-      },
-      {
         id: "attendance_leaves",
         name: "ছুটি অনুমোদন ও দরখাস্ত (Leaves)",
         href: "/dashboard/attendance/leaves",
@@ -293,17 +330,6 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         permission: "attendance.view",
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary", "teacher", "office_staff"],
         keywords: ["leave", "chuti", "ছুটি", "দরখাস্ত"],
-      },
-      {
-        id: "attendance_gate",
-        name: "গেট পাস ও ভিজিটর",
-        href: "/dashboard/attendance/gate",
-        iconName: "ShieldCheck",
-        permission: "attendance.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "attendance_manager"],
-        badge: "গেট রেজিস্টার",
-        badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
-        keywords: ["gate pass", "visitor", "guest", "গেট পাস", "ভিজিটর", "অতিথি", "রেজিস্টার", "প্রবেশ", "প্রস্থান"],
       },
       {
         id: "attendance_holidays",
@@ -316,7 +342,34 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 10. [standalone] গেট পাস ও ভিজিটর
   {
+    kind: "item",
+    id: "attendance_gate",
+    name: "গেট পাস ও ভিজিটর",
+    href: "/dashboard/attendance/gate",
+    iconName: "ShieldCheck",
+    permission: "attendance.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "attendance_manager"],
+    badge: "গেট রেজিস্টার",
+    badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+    keywords: ["gate pass", "visitor", "guest", "গেট পাস", "ভিজিটর", "অতিথি", "রেজিস্টার", "প্রবেশ", "প্রস্থান"],
+  },
+  // 11. [standalone] বাড়ির কর্মসূচি ও আমল ট্র্যাকার
+  {
+    kind: "item",
+    id: "amal_tracker",
+    name: "বাড়ির কর্মসূচি ও আমল ট্র্যাকার",
+    href: "/dashboard/academic/amal-tracker",
+    iconName: "ShieldCheck",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
+    badge: "আমলনামা A4",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["amal", "amal tracker", "home routine", "ছুটির আমল", "আমলনামা", "আমল ট্র্যাকার", "নামাজ ট্র্যাকার", "কর্মসূচি", "রোজা"],
+  },
+  // 12. [group] পরীক্ষা ও মূল্যায়ন (3)
+  {
+    kind: "group",
     id: "exams",
     title: "পরীক্ষা ও মূল্যায়ন",
     iconName: "Award",
@@ -352,29 +405,35 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badgeColor: "bg-purple-500/20 text-purple-300 border-purple-500/30",
         keywords: ["question", "question bank", "builder", "proshno", "প্রশ্নব্যাংক", "প্রশ্নপত্র", "ইবারত", "তাহকীক"],
       },
-      {
-        id: "certificates",
-        name: "সনদ ও মার্কশিট প্রিন্ট",
-        href: "/dashboard/academic/certificates",
-        iconName: "Award",
-        permission: "certificate.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
-        keywords: ["certificate", "marksheet", "সনদ", "নম্বরপত্র", "মার্কশিট"],
-      },
-      {
-        id: "verification",
-        name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
-        href: "/dashboard/academic/verification",
-        iconName: "ShieldCheck",
-        permission: "certificate.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
-        badge: "সিকিউরিটি",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
-      },
     ],
   },
+  // 13. [standalone] সনদ ও মার্কশিট প্রিন্ট
   {
+    kind: "item",
+    id: "certificates",
+    name: "সনদ ও মার্কশিট প্রিন্ট",
+    href: "/dashboard/academic/certificates",
+    iconName: "Award",
+    permission: "certificate.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
+    keywords: ["certificate", "marksheet", "সনদ", "নম্বরপত্র", "মার্কশিট"],
+  },
+  // 14. [standalone] অনলাইন যাচাইকরণ ও সিকিউরিটি লগ
+  {
+    kind: "item",
+    id: "verification",
+    name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
+    href: "/dashboard/academic/verification",
+    iconName: "ShieldCheck",
+    permission: "certificate.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
+    badge: "সিকিউরিটি",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
+  },
+  // 15. [group] হিসাব ও তহবিল ব্যবস্থাপনা (9)
+  {
+    kind: "group",
     id: "finance",
     title: "হিসাব ও তহবিল ব্যবস্থাপনা",
     iconName: "Wallet",
@@ -388,7 +447,6 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
         keywords: ["finance", "fee", "collection", "হিসাব", "ফি"],
       },
-      ...[['cashbook','আমার ক্যাশবই'],['daybook','সকল ফান্ডের ডেবুক'],['journals','ফান্ড জার্নাল'],['expense-heads','ব্যয়ের খাত']].map(([path,name])=>({id:'finance_'+path,name,href:'/dashboard/accounting/'+path,iconName:'Wallet',permission:'finance.view',roles:['super_admin','admin','muhtamim','naib_muhtamim','accountant']})),
       {
         id: "finance_due",
         name: "বকেয়া ফি ও তাগাদা",
@@ -464,11 +522,13 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
         badge: "AI স্ক্যান",
         badgeColor: "bg-rose-500/20 text-rose-300 border-rose-500/30",
-        keywords: ["anomaly", "anomalies", "fraud", "duplicate", "অসঙ্গতি", "অ্যানোমালি", "বাজার খরচ"],
+        keywords: ["anomaly", "anomalies", "fraud", "duplicate", "অসঙ্গতি", "অ্যানোমালি"],
       },
     ],
   },
+  // 16. [group] কালেকশন, দাতা ও মাহফিল (8)
   {
+    kind: "group",
     id: "fundraising",
     title: "কালেকশন, দাতা ও মাহফিল",
     iconName: "HeartHandshake",
@@ -561,7 +621,20 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 17. [standalone] বোর্ডিং ও মিল ব্যবস্থাপনা
   {
+    kind: "item",
+    id: "boarding",
+    name: "বোর্ডিং ও মিল ব্যবস্থাপনা",
+    href: "/dashboard/boarding",
+    iconName: "Utensils",
+    permission: "staff.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "hostel_manager", "admin"],
+    keywords: ["boarding", "meal", "hostel", "বোর্ডিং", "খাবার", "মিল"],
+  },
+  // 18. [group] হোস্টেল, পরিবহন ও সম্পত্তি (3)
+  {
+    kind: "group",
     id: "admin_assets",
     title: "হোস্টেল, পরিবহন ও সম্পত্তি",
     iconName: "Briefcase",
@@ -575,15 +648,6 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badge: "পরিবহন",
         badgeColor: "bg-blue-500/20 text-blue-300 border-blue-500/30",
         keywords: ["transport", "van", "bus", "gari", "driver", "যানবাহন", "ভ্যান", "বাস", "পরিবহন", "ড্রাইভার"],
-      },
-      {
-        id: "boarding",
-        name: "বোর্ডিং ও মিল ব্যবস্থাপনা",
-        href: "/dashboard/boarding",
-        iconName: "Utensils",
-        permission: "staff.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "hostel_manager", "admin"],
-        keywords: ["boarding", "meal", "hostel", "বোর্ডিং", "খাবার", "মিল"],
       },
       {
         id: "library",
@@ -602,17 +666,21 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
         keywords: ["inventory", "asset", "সম্পত্তি", "মালামাল"],
       },
-      {
-        id: "inventory_shop",
-        name: "দোকান / ক্যান্টিন (POS)",
-        href: "/dashboard/inventory/shop",
-        iconName: "Store",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
-        keywords: ["shop", "canteen", "pos", "দোকান", "ক্যান্টিন", "বিক্রয়"],
-      },
     ],
   },
+  // 19. [standalone] দোকান / ক্যান্টিন (POS)
   {
+    kind: "item",
+    id: "inventory_shop",
+    name: "দোকান / ক্যান্টিন (POS)",
+    href: "/dashboard/inventory/shop",
+    iconName: "Store",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
+    keywords: ["shop", "canteen", "pos", "দোকান", "ক্যান্টিন", "বিক্রয়"],
+  },
+  // 20. [group] যোগাযোগ ও এসএমএস (5)
+  {
+    kind: "group",
     id: "communication",
     title: "যোগাযোগ ও এসএমএস",
     iconName: "Bell",
@@ -662,11 +730,13 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff"],
         badge: "WhatsApp/SMS",
         badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
-        keywords: ["orchestrator", "whatsapp", "push", "sms", "template", "অর্কেস্ট্রেটর", "নোটিফিকেশন"],
+        keywords: ["orchestrator", "whatsapp", "push", "sms", "অর্কেস্ট্রেটর", "নোটিফিকেশন"],
       },
     ],
   },
+  // 21. [group] প্রিন্ট ও ফরম হাব (1)
   {
+    kind: "group",
     id: "print_hub",
     title: "প্রিন্ট ও ফরম হাব",
     iconName: "Printer",
@@ -693,7 +763,33 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 22. [standalone] কমিটি ও সভা
   {
+    kind: "item",
+    id: "system_committees",
+    name: "কমিটি ও সভা",
+    href: "/dashboard/committees",
+    iconName: "Users",
+    permission: "approval.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary"],
+    badge: "শুরা",
+    badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+    keywords: ["committee", "shura", "meeting", "minutes", "কমিটি", "শুরা", "সভা", "কার্যবিবরণী"],
+  },
+  // 23. [standalone] ইউজার আইডি ও একাউন্ট
+  {
+    kind: "item",
+    id: "system_users",
+    name: "ইউজার আইডি ও একাউন্ট",
+    href: "/dashboard/users",
+    iconName: "ShieldCheck",
+    permission: "user.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin"],
+    keywords: ["user", "role", "permission", "ইউজার", "পারমিশন"],
+  },
+  // 24. [group] পোর্টাল ও অনুমোদন (2)
+  {
+    kind: "group",
     id: "portals",
     title: "পোর্টাল ও অনুমোদন",
     iconName: "GraduationCap",
@@ -716,31 +812,11 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "parent", "muhtamim", "naib_muhtamim"],
         keywords: ["parent portal", "অভিভাবক পোর্টাল"],
       },
-      {
-        id: "system_approvals",
-        name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
-        href: "/dashboard/approvals",
-        iconName: "CheckCircle2",
-        permission: "approval.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
-        badge: "ওয়ার্কফ্লো",
-        badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-        keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
-      },
-      {
-        id: "system_committees",
-        name: "কমিটি ও সভা",
-        href: "/dashboard/committees",
-        iconName: "Users",
-        permission: "approval.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary"],
-        badge: "শুরা",
-        badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
-        keywords: ["committee", "shura", "meeting", "minutes", "কমিটি", "শুরা", "সভা", "কার্যবিবরণী"],
-      },
     ],
   },
+  // 25. [group] সাধারণ সেটিংস (2)
   {
+    kind: "group",
     id: "settings_general",
     title: "সাধারণ সেটিংস",
     iconName: "Settings",
@@ -756,23 +832,6 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         keywords: ["settings", "setup", "মাদ্রাসা সেটিংস", "কনফিগ"],
       },
       {
-        id: "system_users",
-        name: "ইউজার আইডি ও একাউন্ট",
-        href: "/dashboard/users",
-        iconName: "ShieldCheck",
-        permission: "user.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin"],
-        keywords: ["user", "role", "permission", "ইউজার", "পারমিশন"],
-      },
-      {
-        id: "system_widgets",
-        name: "উইজেট ও প্লাগইন ম্যানেজার",
-        href: "/dashboard/settings/widgets",
-        iconName: "Puzzle",
-        roles: ["super_admin", "muhtamim", "admin"],
-        keywords: ["widget", "plugin", "zip", "উইজেট", "প্লাগইন"],
-      },
-      {
         id: "system_payment_gateway",
         name: "পেমেন্ট গেটওয়ে সেটিংস",
         href: "/dashboard/settings/payment-gateway",
@@ -781,20 +840,21 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "admin", "accountant"],
         keywords: ["payment gateway", "sslcommerz", "bkash", "nagad", "পেমেন্ট গেটওয়ে"],
       },
-      {
-        id: "system_backup",
-        name: "ডাটা ব্যাকআপ ও রিস্টোর",
-        href: "/dashboard/settings/backup",
-        iconName: "Database",
-        badge: "ক্লাউড ভল্ট",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        permission: "settings.view",
-        roles: ["super_admin", "muhtamim", "admin"],
-        keywords: ["backup", "restore", "export", "import", "ডাটা ব্যাকআপ", "রিস্টোর", "ক্লাউড ব্যাকআপ"],
-      },
     ],
   },
+  // 26. [standalone] উইজেট ও প্লাগইন ম্যানেজার
   {
+    kind: "item",
+    id: "system_widgets",
+    name: "উইজেট ও প্লাগইন ম্যানেজার",
+    href: "/dashboard/settings/widgets",
+    iconName: "Puzzle",
+    roles: ["super_admin", "muhtamim", "admin"],
+    keywords: ["widget", "plugin", "zip", "উইজেট", "প্লাগইন"],
+  },
+  // 27. [group] নিরাপত্তা ও অডিট (3)
+  {
+    kind: "group",
     id: "security_audit",
     title: "নিরাপত্তা ও অডিট",
     iconName: "Lock",
@@ -808,7 +868,7 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin"],
         badge: "2FA",
         badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
-        keywords: ["security", "session", "2fa", "mfa", "otp", "সিকিউরিটি", "সেশন", "নিরাপত্তা"],
+        keywords: ["security", "session", "2fa", "mfa", "otp", "সিকিউরিটি", "সেশন"],
       },
       {
         id: "system_audit_logs",
@@ -819,7 +879,7 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
         permission: "settings.view",
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
-        keywords: ["audit", "logs", "অডিট লগ"],
+        keywords: ["audit", "log", "activity", "history", "অডিট লগ", "অ্যাক্টিভিটি", "ইতিহাস", "নিরাপত্তা"],
       },
       {
         id: "system_data_governance",
@@ -830,11 +890,26 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badgeColor: "bg-rose-500/20 text-rose-300 border-rose-500/30",
         permission: "settings.view",
         roles: ["super_admin", "muhtamim", "admin"],
-        keywords: ["data governance", "retention", "lock", "ডাটা গভর্ন্যান্স", "ডাটা লক"],
+        keywords: ["lock", "freeze", "session lock", "period lock", "migration", "sql", "লক", "ফ্রিজ", "মাইগ্রেশন"],
       },
     ],
   },
+  // 28. [standalone] অনুমোদন ওয়ার্কফ্লো সেন্টার
   {
+    kind: "item",
+    id: "system_approvals",
+    name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
+    href: "/dashboard/approvals",
+    iconName: "CheckCircle2",
+    permission: "approval.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
+    badge: "ওয়ার্কফ্লো",
+    badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+    keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
+  },
+  // 29. [group] অটোমেশন ও ইন্টিগ্রেশন (2)
+  {
+    kind: "group",
     id: "automation_hub",
     title: "অটোমেশন ও ইন্টিগ্রেশন",
     iconName: "Webhook",
@@ -859,7 +934,9 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
       },
     ],
   },
+  // 30. [group] বিশ্লেষণ ও AI ইন্টেলিজেন্স (2)
   {
+    kind: "group",
     id: "analytics_bi",
     title: "বিশ্লেষণ ও AI ইন্টেলিজেন্স",
     iconName: "BarChart3",
@@ -873,7 +950,7 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant"],
         badge: "BI",
         badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["executive bi", "bi", "digest", "analytics", "বিশ্লেষণ", "ডাইজেস্ট", "রিপোর্ট"],
+        keywords: ["executive bi", "bi", "digest", "analytics", "বিশ্লেষণ", "ডাইজেস্ট"],
       },
       {
         id: "analytics_early_warning",
@@ -886,90 +963,218 @@ export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = [
         badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
         keywords: ["early warning", "dropout", "risk", "আর্লি ওয়ার্নিং", "ড্রপআউট", "ঝুঁকি"],
       },
-      {
-        id: "ai_assistant",
-        name: "এআই সহায়ক ও চ্যাট ইতিহাস",
-        href: "/dashboard/ai-assistant",
-        iconName: "Sparkles",
-        badge: "AI",
-        badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
-        keywords: ["ai", "assistant", "chat", "history", "এআই", "সহায়ক", "চ্যাট", "ইতিহাস"],
-      },
     ],
+  },
+  // 31. [standalone] ডাটা ব্যাকআপ ও রিস্টোর
+  {
+    kind: "item",
+    id: "system_backup",
+    name: "ডাটা ব্যাকআপ ও রিস্টোর",
+    href: "/dashboard/settings/backup",
+    iconName: "Database",
+    badge: "ক্লাউড ভল্ট",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    permission: "settings.view",
+    roles: ["super_admin", "muhtamim", "admin"],
+    keywords: ["backup", "restore", "export", "import", "ডাটা ব্যাকআপ", "রিস্টোর", "ক্লাউড ব্যাকআপ"],
   },
 ];
 
 /**
- * Robust sanitizer function that heals any missing, corrupt or legacy navigation group data.
- * Guarantees every group has valid id, title, iconName, hidden boolean and an array of valid items.
+ * Convenience view of the 16 group blocks in INITIAL_NAV_BLOCKS (preserves backwards compatibility for group-only readers).
  */
-export function sanitizeNavGroups(raw: any): SerializedNavGroup[] {
+export const INITIAL_NAV_GROUPS: SerializedNavGroup[] = INITIAL_NAV_BLOCKS.filter(
+  (block): block is SerializedNavGroupBlock => block.kind === "group"
+);
+
+function buildDefaultItemsMap(): Map<string, SerializedNavItem> {
+  const map = new Map<string, SerializedNavItem>();
+  for (const block of INITIAL_NAV_BLOCKS) {
+    if (block.kind === "item") {
+      if (block.id) map.set(block.id, block);
+      if (block.href) map.set(block.href, block);
+    } else {
+      for (const item of block.items) {
+        if (item.id) map.set(item.id, item);
+        if (item.href) map.set(item.href, item);
+      }
+    }
+  }
+  return map;
+}
+
+function sanitizeSingleItem(
+  rawItem: any,
+  fallbackIdPrefix: string,
+  idx: number,
+  defaultItemsMap: Map<string, SerializedNavItem>
+): SerializedNavItem {
+  const href = typeof rawItem.href === "string" && rawItem.href.trim() ? rawItem.href.trim() : "";
+  const id =
+    typeof rawItem.id === "string" && rawItem.id.trim()
+      ? rawItem.id.trim()
+      : href
+      ? href.replace(/\//g, "_").replace(/[^a-zA-Z0-9_]/g, "")
+      : `item_${fallbackIdPrefix}_${idx}`;
+
+  const fallbackDefaults = (id ? defaultItemsMap.get(id) : null) || (href ? defaultItemsMap.get(href) : null);
+
+  const name =
+    typeof rawItem.name === "string" && rawItem.name.trim()
+      ? rawItem.name.trim()
+      : fallbackDefaults?.name || `মেনু ${idx + 1}`;
+
+  const iconName =
+    typeof rawItem.iconName === "string" && rawItem.iconName.trim()
+      ? rawItem.iconName.trim()
+      : fallbackDefaults?.iconName || "FileText";
+
+  return {
+    id,
+    name,
+    href: href || fallbackDefaults?.href || "/dashboard",
+    iconName,
+    hidden: Boolean(rawItem.hidden),
+    permission: typeof rawItem.permission === "string" ? rawItem.permission : fallbackDefaults?.permission,
+    roles: Array.isArray(rawItem.roles) ? rawItem.roles : fallbackDefaults?.roles,
+    badge: typeof rawItem.badge === "string" ? rawItem.badge : fallbackDefaults?.badge,
+    badgeColor: typeof rawItem.badgeColor === "string" ? rawItem.badgeColor : fallbackDefaults?.badgeColor,
+    keywords: Array.isArray(rawItem.keywords)
+      ? rawItem.keywords.filter((k: any): k is string => typeof k === "string")
+      : fallbackDefaults?.keywords || [],
+    exact: Boolean(rawItem.exact ?? fallbackDefaults?.exact),
+  };
+}
+
+function findBlockIndexInSanitized(
+  sanitized: SerializedNavBlock[],
+  defBlock: SerializedNavBlock
+): number {
+  if (defBlock.kind === "group") {
+    return sanitized.findIndex((b) => b.kind === "group" && b.id === defBlock.id);
+  }
+  return sanitized.findIndex(
+    (b) => b.kind === "item" && (b.id === defBlock.id || b.href === defBlock.href)
+  );
+}
+
+function insertBlockAtDefaultPosition(
+  sanitized: SerializedNavBlock[],
+  blockToInsert: SerializedNavBlock,
+  defIdx: number
+) {
+  // 1. Prefer inserting right after the nearest preceding default block that exists
+  for (let i = defIdx - 1; i >= 0; i--) {
+    const prevIdx = findBlockIndexInSanitized(sanitized, INITIAL_NAV_BLOCKS[i]);
+    if (prevIdx !== -1) {
+      sanitized.splice(prevIdx + 1, 0, blockToInsert);
+      return;
+    }
+  }
+  // 2. Otherwise insert right before the nearest following default block that exists
+  for (let i = defIdx + 1; i < INITIAL_NAV_BLOCKS.length; i++) {
+    const nextIdx = findBlockIndexInSanitized(sanitized, INITIAL_NAV_BLOCKS[i]);
+    if (nextIdx !== -1) {
+      sanitized.splice(nextIdx, 0, blockToInsert);
+      return;
+    }
+  }
+  // 3. Fallback
+  if (defIdx === 0) {
+    sanitized.unshift(blockToInsert);
+  } else {
+    sanitized.push(blockToInsert);
+  }
+}
+
+/**
+ * Robust sanitizer that heals any missing, corrupt, or legacy (group-only / legacy 'system')
+ * navigation data into the ordered block model (SerializedNavBlock[]).
+ * Preserves saved order, renames, custom groups, and hidden flags, and inserts any absent
+ * default standalone items or group items at their specified default positions.
+ */
+export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    return JSON.parse(JSON.stringify(INITIAL_NAV_GROUPS));
+    return JSON.parse(JSON.stringify(INITIAL_NAV_BLOCKS));
   }
 
-  // Create a fallback dictionary of default items by href and id for recovering metadata
-  const defaultItemsMap = new Map<string, SerializedNavItem>();
-  for (const group of INITIAL_NAV_GROUPS) {
-    for (const item of group.items) {
-      if (item.id) defaultItemsMap.set(item.id, item);
-      if (item.href) defaultItemsMap.set(item.href, item);
+  const defaultItemsMap = buildDefaultItemsMap();
+  const isLegacyGroupOnly = !raw.some(
+    (entry: any) =>
+      entry &&
+      typeof entry === "object" &&
+      (entry.kind === "item" || entry.kind === "group")
+  );
+  const defaultStandaloneKeys = new Set<string>();
+  for (const block of INITIAL_NAV_BLOCKS) {
+    if (block.kind === "item") {
+      if (block.id) defaultStandaloneKeys.add(block.id);
+      if (block.href) defaultStandaloneKeys.add(block.href);
     }
   }
 
-  const sanitized: SerializedNavGroup[] = [];
+  const legacyHiddenByKey = new Map<string, boolean>();
+  const sanitized: SerializedNavBlock[] = [];
 
-  for (let gIdx = 0; gIdx < raw.length; gIdx++) {
-    const rawG = raw[gIdx];
-    if (!rawG || typeof rawG !== "object") continue;
+  for (let bIdx = 0; bIdx < raw.length; bIdx++) {
+    const rawEntry = raw[bIdx];
+    if (!rawEntry || typeof rawEntry !== "object") continue;
 
-    const groupId = typeof rawG.id === "string" && rawG.id.trim() ? rawG.id.trim() : `group_${gIdx}`;
-    const groupTitle = typeof rawG.title === "string" && rawG.title.trim() ? rawG.title.trim() : `গ্রুপ ${gIdx + 1}`;
-    const groupIconName = typeof rawG.iconName === "string" && rawG.iconName.trim() ? rawG.iconName.trim() : "FolderOpen";
-    const groupHidden = Boolean(rawG.hidden);
+    const isItemBlock =
+      rawEntry.kind === "item" ||
+      (rawEntry.kind !== "group" &&
+        typeof rawEntry.href === "string" &&
+        !Array.isArray(rawEntry.items));
 
-    const rawItems = Array.isArray(rawG.items) ? rawG.items : [];
+    if (isItemBlock) {
+      const item = sanitizeSingleItem(rawEntry, "standalone", bIdx, defaultItemsMap);
+      sanitized.push({
+        kind: "item",
+        ...item,
+      });
+      continue;
+    }
+
+    const groupId =
+      typeof rawEntry.id === "string" && rawEntry.id.trim()
+        ? rawEntry.id.trim()
+        : `group_${bIdx}`;
+    const groupTitle =
+      typeof rawEntry.title === "string" && rawEntry.title.trim()
+        ? rawEntry.title.trim()
+        : `গ্রুপ ${bIdx + 1}`;
+    const groupIconName =
+      typeof rawEntry.iconName === "string" && rawEntry.iconName.trim()
+        ? rawEntry.iconName.trim()
+        : "FolderOpen";
+    const groupHidden = Boolean(rawEntry.hidden);
+
+    const rawItems = Array.isArray(rawEntry.items) ? rawEntry.items : [];
     const sanitizedItems: SerializedNavItem[] = [];
 
     for (let itIdx = 0; itIdx < rawItems.length; itIdx++) {
       const rawItem = rawItems[itIdx];
       if (!rawItem || typeof rawItem !== "object") continue;
+      const sanitizedItem = sanitizeSingleItem(rawItem, groupId, itIdx, defaultItemsMap);
 
-      const href = typeof rawItem.href === "string" && rawItem.href.trim() ? rawItem.href.trim() : "";
-      const id = typeof rawItem.id === "string" && rawItem.id.trim()
-        ? rawItem.id.trim()
-        : href ? href.replace(/\//g, "_").replace(/[^a-zA-Z0-9_]/g, "") : `item_${groupId}_${itIdx}`;
+      // In legacy group-only saved navs, promote the 14 newly-standalone items out of their old groups
+      if (
+        isLegacyGroupOnly &&
+        (defaultStandaloneKeys.has(sanitizedItem.id) ||
+          defaultStandaloneKeys.has(sanitizedItem.href))
+      ) {
+        if (sanitizedItem.hidden) {
+          if (sanitizedItem.id) legacyHiddenByKey.set(sanitizedItem.id, true);
+          if (sanitizedItem.href) legacyHiddenByKey.set(sanitizedItem.href, true);
+        }
+        continue;
+      }
 
-      const fallbackDefaults = (id ? defaultItemsMap.get(id) : null) || (href ? defaultItemsMap.get(href) : null);
-
-      const name = typeof rawItem.name === "string" && rawItem.name.trim()
-        ? rawItem.name.trim()
-        : (fallbackDefaults?.name || `মেনু ${itIdx + 1}`);
-
-      const iconName = typeof rawItem.iconName === "string" && rawItem.iconName.trim()
-        ? rawItem.iconName.trim()
-        : (fallbackDefaults?.iconName || "FileText");
-
-      const item: SerializedNavItem = {
-        id,
-        name,
-        href: href || (fallbackDefaults?.href || "/dashboard"),
-        iconName,
-        hidden: Boolean(rawItem.hidden),
-        permission: typeof rawItem.permission === "string" ? rawItem.permission : fallbackDefaults?.permission,
-        roles: Array.isArray(rawItem.roles) ? rawItem.roles : fallbackDefaults?.roles,
-        badge: typeof rawItem.badge === "string" ? rawItem.badge : fallbackDefaults?.badge,
-        badgeColor: typeof rawItem.badgeColor === "string" ? rawItem.badgeColor : fallbackDefaults?.badgeColor,
-        keywords: Array.isArray(rawItem.keywords)
-          ? rawItem.keywords.filter((k: any): k is string => typeof k === "string")
-          : (fallbackDefaults?.keywords || []),
-        exact: Boolean(rawItem.exact ?? fallbackDefaults?.exact),
-      };
-
-      sanitizedItems.push(item);
+      sanitizedItems.push(sanitizedItem);
     }
 
     sanitized.push({
+      kind: "group",
       id: groupId,
       title: groupTitle,
       iconName: groupIconName,
@@ -978,58 +1183,88 @@ export function sanitizeNavGroups(raw: any): SerializedNavGroup[] {
     });
   }
 
-  // If after sanitization no valid groups remain, fallback to INITIAL_NAV_GROUPS
   if (sanitized.length === 0) {
-    return JSON.parse(JSON.stringify(INITIAL_NAV_GROUPS));
+    return JSON.parse(JSON.stringify(INITIAL_NAV_BLOCKS));
   }
 
-  // Auto-migrate legacy "system" group into the 4 organized groups (portals, settings_general, security_audit, automation_hub)
-  const legacyHiddenByKey = new Map<string, boolean>();
-  const legacySystemIndex = sanitized.findIndex((g) => g.id === "system");
+  // Auto-migrate legacy "system" group into the organized groups & standalone items while preserving hidden flags
+  const legacySystemIndex = sanitized.findIndex(
+    (b) => b.kind === "group" && b.id === "system"
+  );
   if (legacySystemIndex !== -1) {
     const legacySystem = sanitized[legacySystemIndex];
-    for (const it of legacySystem.items) {
-      if (it.hidden) {
-        if (it.id) legacyHiddenByKey.set(it.id, true);
-        if (it.href) legacyHiddenByKey.set(it.href, true);
+    if (legacySystem.kind === "group") {
+      for (const it of legacySystem.items) {
+        if (it.hidden) {
+          if (it.id) legacyHiddenByKey.set(it.id, true);
+          if (it.href) legacyHiddenByKey.set(it.href, true);
+        }
       }
     }
     sanitized.splice(legacySystemIndex, 1);
   }
 
-  // Auto-merge new default items/groups (e.g. Phase 1-3 routes) not yet present in saved user nav preferences
+  // Track all existing items (standalone or grouped) and groups to prevent duplication
   const existingHrefs = new Set<string>();
   const existingIds = new Set<string>();
-  const groupById = new Map<string, SerializedNavGroup>();
+  const groupById = new Map<string, SerializedNavGroupBlock>();
 
-  for (const g of sanitized) {
-    groupById.set(g.id, g);
-    for (const it of g.items) {
-      if (it.href) existingHrefs.add(it.href);
-      if (it.id) existingIds.add(it.id);
+  for (const block of sanitized) {
+    if (block.kind === "item") {
+      if (block.href) existingHrefs.add(block.href);
+      if (block.id) existingIds.add(block.id);
+    } else {
+      groupById.set(block.id, block);
+      for (const it of block.items) {
+        if (it.href) existingHrefs.add(it.href);
+        if (it.id) existingIds.add(it.id);
+      }
     }
   }
 
-  for (const defGroup of INITIAL_NAV_GROUPS) {
-    const targetGroup = groupById.get(defGroup.id);
+  // Auto-merge absent default standalone items and groups/group items at their specified default positions
+  for (let defIdx = 0; defIdx < INITIAL_NAV_BLOCKS.length; defIdx++) {
+    const defBlock = INITIAL_NAV_BLOCKS[defIdx];
+
+    if (defBlock.kind === "item") {
+      if (!existingHrefs.has(defBlock.href) && !existingIds.has(defBlock.id)) {
+        const clonedItem: SerializedNavItemBlock = {
+          ...defBlock,
+          roles: defBlock.roles ? [...defBlock.roles] : undefined,
+          keywords: defBlock.keywords ? [...defBlock.keywords] : undefined,
+          hidden: Boolean(
+            legacyHiddenByKey.get(defBlock.id) ||
+              legacyHiddenByKey.get(defBlock.href) ||
+              defBlock.hidden
+          ),
+        };
+        insertBlockAtDefaultPosition(sanitized, clonedItem, defIdx);
+        existingHrefs.add(clonedItem.href);
+        existingIds.add(clonedItem.id);
+      }
+      continue;
+    }
+
+    const targetGroup = groupById.get(defBlock.id);
     if (!targetGroup) {
-      const missingItems = defGroup.items
+      const missingItems = defBlock.items
         .filter((it) => !existingHrefs.has(it.href) && !existingIds.has(it.id))
         .map((it) => ({
           ...it,
-          hidden: Boolean(legacyHiddenByKey.get(it.id) || legacyHiddenByKey.get(it.href) || it.hidden),
+          roles: it.roles ? [...it.roles] : undefined,
+          keywords: it.keywords ? [...it.keywords] : undefined,
+          hidden: Boolean(
+            legacyHiddenByKey.get(it.id) ||
+              legacyHiddenByKey.get(it.href) ||
+              it.hidden
+          ),
         }));
       if (missingItems.length > 0) {
-        const clonedGroup: SerializedNavGroup = {
-          ...defGroup,
+        const clonedGroup: SerializedNavGroupBlock = {
+          ...defBlock,
           items: missingItems,
         };
-        const analyticsIdx = sanitized.findIndex((g) => g.id === "analytics_bi");
-        if (analyticsIdx !== -1) {
-          sanitized.splice(analyticsIdx, 0, clonedGroup);
-        } else {
-          sanitized.push(clonedGroup);
-        }
+        insertBlockAtDefaultPosition(sanitized, clonedGroup, defIdx);
         groupById.set(clonedGroup.id, clonedGroup);
         for (const it of missingItems) {
           existingHrefs.add(it.href);
@@ -1039,9 +1274,18 @@ export function sanitizeNavGroups(raw: any): SerializedNavGroup[] {
       continue;
     }
 
-    for (const defItem of defGroup.items) {
+    for (const defItem of defBlock.items) {
       if (!existingHrefs.has(defItem.href) && !existingIds.has(defItem.id)) {
-        targetGroup.items.push({ ...defItem });
+        targetGroup.items.push({
+          ...defItem,
+          roles: defItem.roles ? [...defItem.roles] : undefined,
+          keywords: defItem.keywords ? [...defItem.keywords] : undefined,
+          hidden: Boolean(
+            legacyHiddenByKey.get(defItem.id) ||
+              legacyHiddenByKey.get(defItem.href) ||
+              defItem.hidden
+          ),
+        });
         existingHrefs.add(defItem.href);
         existingIds.add(defItem.id);
       }
@@ -1051,3 +1295,9 @@ export function sanitizeNavGroups(raw: any): SerializedNavGroup[] {
   return sanitized;
 }
 
+/**
+ * Alias for sanitizeNavBlocks so existing callers (ModeContext, tests) adopt the unified block model.
+ */
+export function sanitizeNavGroups(raw: any): SerializedNavBlock[] {
+  return sanitizeNavBlocks(raw);
+}

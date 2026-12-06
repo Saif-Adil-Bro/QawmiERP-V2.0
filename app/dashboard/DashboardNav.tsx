@@ -63,6 +63,7 @@ import { AdvancedMenuCustomizerModal } from "@/components/mode/AdvancedMenuCusto
 import { getIconComponent } from "@/components/mode/iconRegistry";
 
 interface NavSubItem {
+  id: string;
   name: string;
   href: string;
   icon: any;
@@ -74,41 +75,45 @@ interface NavSubItem {
   keywords?: string[];
 }
 
-interface NavGroup {
+interface NavItemBlock extends NavSubItem {
+  kind: "item";
+}
+
+interface NavGroupBlock {
+  kind: "group";
   id: string;
   title: string;
   icon: any;
   items: NavSubItem[];
 }
 
-interface DirectNavItem {
-  name: string;
-  href: string;
-  icon: any;
-  exact?: boolean;
-  permission?: string;
-  roles?: string[];
-}
+type NavBlock = NavItemBlock | NavGroupBlock;
 
-// Direct top-level item (Dashboard)
-const directTopItems: DirectNavItem[] = [
+/**
+ * Single ordered sidebar block model (31 blocks: 15 standalone items + 16 groups with 62 items = 77 entries).
+ * Kept strictly in sync with components/mode/defaultNavData.ts (INITIAL_NAV_BLOCKS).
+ */
+const navBlocks: NavBlock[] = [
+  // 1. [standalone] ড্যাশবোর্ড (Dashboard)
   {
+    kind: "item",
+    id: "dashboard",
     name: "ড্যাশবোর্ড (Dashboard)",
     href: "/dashboard",
     icon: LayoutDashboard,
     exact: true,
     permission: "dashboard.view",
+    keywords: ["dashboard", "home", "ড্যাশবোর্ড", "হোম"],
   },
-];
-
-// Hierarchical Menu ↓ Sub-Menu Categories
-const navGroups: NavGroup[] = [
+  // 2. [group] শিক্ষার্থী ব্যবস্থাপনা (7)
   {
+    kind: "group",
     id: "students",
     title: "শিক্ষার্থী ব্যবস্থাপনা",
     icon: Users,
     items: [
       {
+        id: "student_list",
         name: "শিক্ষার্থী তালিকা ও প্রোফাইল",
         href: "/dashboard/students",
         icon: Users,
@@ -117,11 +122,7 @@ const navGroups: NavGroup[] = [
         keywords: ["student", "shikkharthi", "talika", "profile", "ছাত্র", "তালিকা"],
       },
       {
-        icon: Stethoscope, name: "অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা", href: "/dashboard/students/health",
-        roles: HEALTH_ROLES, badge: "স্বাস্থ্য", badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
-        keywords: ["health", "sick", "medical", "অসুস্থ", "স্বাস্থ্য", "চিকিৎসা"],
-      },
-      {
+        id: "student_new",
         name: "নতুন শিক্ষার্থী যোগ (Add Student)",
         href: "/dashboard/students/new",
         icon: UserPlus,
@@ -132,6 +133,7 @@ const navGroups: NavGroup[] = [
         keywords: ["add student", "new student", "notun shatro", "ছাত্র যোগ", "নতুন ছাত্র", "ভর্তি"],
       },
       {
+        id: "student_bulk",
         name: "বাল্ক শিক্ষার্থী যোগ (Excel/JSON)",
         href: "/dashboard/students/new?tab=bulk",
         icon: FileSpreadsheet,
@@ -142,6 +144,7 @@ const navGroups: NavGroup[] = [
         keywords: ["bulk student", "excel import", "json", "বাল্ক ভর্তি", "এক্সেল", "আমদানি", "অটো রোল"],
       },
       {
+        id: "admissions",
         name: "অনলাইন ভর্তি আবেদন ও যাচাই",
         href: "/dashboard/admissions",
         icon: GraduationCap,
@@ -152,6 +155,7 @@ const navGroups: NavGroup[] = [
         keywords: ["admission", "vorti", "abedon", "ভর্তি", "আবেদন", "অনলাইন ভর্তি"],
       },
       {
+        id: "promotion",
         name: "শিক্ষার্থী প্রমোশন ও জামাত পরিবর্তন",
         href: "/dashboard/students/promotion",
         icon: ArrowUpRight,
@@ -160,6 +164,7 @@ const navGroups: NavGroup[] = [
         keywords: ["promotion", "upgrade", "প্রমোশন", "জামাত পরিবর্তন"],
       },
       {
+        id: "id_cards",
         name: "আইডি কার্ড জেনারেটর",
         href: "/dashboard/academic/id-cards",
         icon: IdCard,
@@ -168,6 +173,7 @@ const navGroups: NavGroup[] = [
         keywords: ["id card", "card", "পরিচয়পত্র", "আইডি কার্ড"],
       },
       {
+        id: "alumni",
         name: "ফারিগীন ও অ্যালামনাই",
         href: "/dashboard/alumni",
         icon: UserCheck,
@@ -177,12 +183,27 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 3. [standalone] অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা
   {
+    kind: "item",
+    id: "student_health",
+    icon: Stethoscope,
+    name: "অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা",
+    href: "/dashboard/students/health",
+    roles: HEALTH_ROLES,
+    badge: "স্বাস্থ্য",
+    badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+    keywords: ["health", "sick", "medical", "অসুস্থ", "স্বাস্থ্য", "চিকিৎসা"],
+  },
+  // 4. [group] শিক্ষক ও স্টাফ (HR) (2)
+  {
+    kind: "group",
     id: "staff",
     title: "শিক্ষক ও স্টাফ (HR)",
     icon: Users,
     items: [
       {
+        id: "staff_list",
         name: "শিক্ষক ও স্টাফ তালিকা",
         href: "/dashboard/staff",
         icon: Users,
@@ -191,6 +212,7 @@ const navGroups: NavGroup[] = [
         keywords: ["staff", "teacher", "hr", "উস্তাদ", "শিক্ষক", "স্টাফ"],
       },
       {
+        id: "staff_new",
         name: "নতুন শিক্ষক ও স্টাফ যোগ",
         href: "/dashboard/staff?action=new",
         icon: UserCheck,
@@ -200,12 +222,15 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 5. [group] একাডেমিক ও পাঠদান (8)
   {
+    kind: "group",
     id: "academic",
     title: "একাডেমিক ও পাঠদান",
     icon: BookOpen,
     items: [
       {
+        id: "sessions",
         name: "শিক্ষাবর্ষ ও সেশন (Sessions)",
         href: "/dashboard/academic/sessions",
         icon: CalendarDays,
@@ -214,6 +239,7 @@ const navGroups: NavGroup[] = [
         keywords: ["session", "academic year", "শিক্ষাবর্ষ", "সেশন"],
       },
       {
+        id: "classes",
         name: "জামাত ও শাখা (Classes)",
         href: "/dashboard/classes",
         icon: BookOpen,
@@ -222,6 +248,7 @@ const navGroups: NavGroup[] = [
         keywords: ["class", "jamat", "shakha", "ক্লাস", "জামাত", "শাখা"],
       },
       {
+        id: "subjects",
         name: "কিতাব ও বিষয়সমূহ (Subjects)",
         href: "/dashboard/subjects",
         icon: BookOpen,
@@ -230,6 +257,7 @@ const navGroups: NavGroup[] = [
         keywords: ["subject", "subjects", "kitab", "bishoy", "কিতাব", "বিষয়", "বিষয়", "বিষয়সমূহ", "বিষয়সমূহ"],
       },
       {
+        id: "routine",
         name: "ক্লাস ও বিষয় রুটিন (Routine)",
         href: "/dashboard/academic/routine",
         icon: CalendarDays,
@@ -238,16 +266,7 @@ const navGroups: NavGroup[] = [
         keywords: ["routine", "schedule", "ক্লাস রুটিন", "সময়সূচি", "সময়সূচি", "বিষয়", "বিষয়"],
       },
       {
-        name: "লাইভ ক্লাস (Live Links)",
-        href: "/dashboard/academic/routine/live",
-        icon: CalendarDays,
-        permission: "routine.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "teacher", "admin", "education_secretary"],
-        badge: "লাইভ",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["live", "online class", "zoom", "meet", "youtube", "লাইভ ক্লাস", "অনলাইন ক্লাস"],
-      },
-      {
+        id: "assignments",
         name: "দৈনিক পড়া ও অ্যাসাইনমেন্ট (Assignments)",
         href: "/dashboard/assignments",
         icon: FileText,
@@ -257,16 +276,7 @@ const navGroups: NavGroup[] = [
         keywords: ["assignment", "assignments", "homework", "হোমওয়ার্ক", "অ্যাসাইনমেন্ট", "পড়া", "দৈনিক পড়া", "work", "task"],
       },
       {
-        name: "দারুল ইফতা (ফতোয়া)",
-        href: "/dashboard/ifta",
-        icon: BookOpen,
-        permission: "academic.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary", "teacher", "office_staff"],
-        badge: "ফতোয়া",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["ifta", "darul ifta", "fatwa", "mufti", "মাসআলা", "ফতোয়া", "দারুল ইফতা", "মুফতি", "দলিল"],
-      },
-      {
+        id: "kitab",
         name: "কিতাব ও দারস ট্র্যাকিং",
         href: "/dashboard/kitab",
         icon: Library,
@@ -275,6 +285,7 @@ const navGroups: NavGroup[] = [
         keywords: ["dars", "kitab tracking", "দরস", "দারস"],
       },
       {
+        id: "syllabus",
         name: "সিলেবাস ও অগ্রগতি গোয়েন্দা ট্র্যাকার",
         href: "/dashboard/academic/syllabus",
         icon: Sparkles,
@@ -285,6 +296,7 @@ const navGroups: NavGroup[] = [
         keywords: ["syllabus", "progress", "revision", "forecast", "সিলেবাস", "অগ্রগতি", "রিভিশন", "কর্মদিবস", "পড়া"],
       },
       {
+        id: "noorani_tracker",
         name: "নূরানী ও তাজবীদ ট্র্যাকার",
         href: "/dashboard/noorani",
         icon: BookOpen,
@@ -296,12 +308,41 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 6. [standalone] দারুল ইফতা (ফতোয়া)
   {
+    kind: "item",
+    id: "darul_ifta",
+    name: "দারুল ইফতা (ফতোয়া)",
+    href: "/dashboard/ifta",
+    icon: BookOpen,
+    permission: "academic.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary", "teacher", "office_staff"],
+    badge: "ফতোয়া",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["ifta", "darul ifta", "fatwa", "mufti", "মাসআলা", "ফতোয়া", "দারুল ইফতা", "মুফতি", "দলিল"],
+  },
+  // 7. [standalone] লাইভ ক্লাস (Live Links)
+  {
+    kind: "item",
+    id: "routine_live",
+    name: "লাইভ ক্লাস (Live Links)",
+    href: "/dashboard/academic/routine/live",
+    icon: CalendarDays,
+    permission: "routine.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "teacher", "admin", "education_secretary"],
+    badge: "লাইভ",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["live", "online class", "zoom", "meet", "youtube", "লাইভ ক্লাস", "অনলাইন ক্লাস"],
+  },
+  // 8. [group] হিফজুল কুরআন বিভাগ (1)
+  {
+    kind: "group",
     id: "hifz",
     title: "হিফজুল কুরআন বিভাগ",
     icon: BookOpen,
     items: [
       {
+        id: "hifz_dashboard",
         name: "হিফজ ড্যাশবোর্ড ও ট্র্যাকিং",
         href: "/dashboard/hifz",
         icon: BookOpen,
@@ -313,12 +354,15 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 9. [group] হাজিরা ও ছুটি (4)
   {
+    kind: "group",
     id: "attendance",
     title: "হাজিরা ও ছুটি",
     icon: CheckSquare,
     items: [
       {
+        id: "attendance_daily",
         name: "দৈনিক হাজিরা গ্রহণ",
         href: "/dashboard/attendance",
         icon: CheckSquare,
@@ -327,6 +371,7 @@ const navGroups: NavGroup[] = [
         keywords: ["attendance", "hazira", "হাজিরা", "উপস্থিতি"],
       },
       {
+        id: "attendance_reports",
         name: "হাজিরা রিপোর্ট ও শিট",
         href: "/dashboard/attendance/reports",
         icon: FileText,
@@ -335,15 +380,7 @@ const navGroups: NavGroup[] = [
         keywords: ["attendance report", "sheet", "হাজিরা রিপোর্ট"],
       },
       {
-        name: "বাড়ির কর্মসূচি ও আমল ট্র্যাকার",
-        href: "/dashboard/academic/amal-tracker",
-        icon: ShieldCheck,
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
-        badge: "আমলনামা A4",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["amal", "amal tracker", "home routine", "ছুটির আমল", "আমলনামা", "আমল ট্র্যাকার", "নামাজ ট্র্যাকার", "কর্মসূচি", "রোজা"],
-      },
-      {
+        id: "attendance_leaves",
         name: "ছুটি অনুমোদন ও দরখাস্ত (Leaves)",
         href: "/dashboard/attendance/leaves",
         icon: CalendarDays,
@@ -352,16 +389,7 @@ const navGroups: NavGroup[] = [
         keywords: ["leave", "chuti", "ছুটি", "দরখাস্ত"],
       },
       {
-        name: "গেট পাস ও ভিজিটর",
-        href: "/dashboard/attendance/gate",
-        icon: ShieldCheck,
-        permission: "attendance.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "attendance_manager"],
-        badge: "গেট রেজিস্টার",
-        badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
-        keywords: ["gate pass", "visitor", "guest", "গেট পাস", "ভিজিটর", "অতিথি", "রেজিস্টার", "প্রবেশ", "প্রস্থান"],
-      },
-      {
+        id: "attendance_holidays",
         name: "বার্ষিক ছুটি ও ক্যালেন্ডার (Holidays)",
         href: "/dashboard/attendance/holidays",
         icon: CalendarDays,
@@ -371,12 +399,40 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 10. [standalone] গেট পাস ও ভিজিটর
   {
+    kind: "item",
+    id: "attendance_gate",
+    name: "গেট পাস ও ভিজিটর",
+    href: "/dashboard/attendance/gate",
+    icon: ShieldCheck,
+    permission: "attendance.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "attendance_manager"],
+    badge: "গেট রেজিস্টার",
+    badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
+    keywords: ["gate pass", "visitor", "guest", "গেট পাস", "ভিজিটর", "অতিথি", "রেজিস্টার", "প্রবেশ", "প্রস্থান"],
+  },
+  // 11. [standalone] বাড়ির কর্মসূচি ও আমল ট্র্যাকার
+  {
+    kind: "item",
+    id: "amal_tracker",
+    name: "বাড়ির কর্মসূচি ও আমল ট্র্যাকার",
+    href: "/dashboard/academic/amal-tracker",
+    icon: ShieldCheck,
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
+    badge: "আমলনামা A4",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["amal", "amal tracker", "home routine", "ছুটির আমল", "আমলনামা", "আমল ট্র্যাকার", "নামাজ ট্র্যাকার", "কর্মসূচি", "রোজা"],
+  },
+  // 12. [group] পরীক্ষা ও মূল্যায়ন (3)
+  {
+    kind: "group",
     id: "exams",
     title: "পরীক্ষা ও মূল্যায়ন",
     icon: Award,
     items: [
       {
+        id: "exams_list",
         name: "পরীক্ষা ও ফলাফল তালিকা",
         href: "/dashboard/exams",
         icon: Award,
@@ -385,6 +441,7 @@ const navGroups: NavGroup[] = [
         keywords: ["exam", "porikkha", "result", "ফলাফল", "পরীক্ষা"],
       },
       {
+        id: "board_exam_befaq",
         name: "বোর্ড পরীক্ষা (বেফাক)",
         href: "/dashboard/exams/board",
         icon: Award,
@@ -395,6 +452,7 @@ const navGroups: NavGroup[] = [
         keywords: ["befaq", "wifaq", "board", "board exam", "ilhaq", "marhala", "markaz", "বেফাক", "বোর্ড পরীক্ষা", "ইলহাক", "মারহালা", "মারকায"],
       },
       {
+        id: "question_bank",
         name: "প্রশ্নব্যাংক ও প্রশ্নপত্র জেনারেটর",
         href: "/dashboard/exams/question-bank",
         icon: FileText,
@@ -404,32 +462,41 @@ const navGroups: NavGroup[] = [
         badgeColor: "bg-purple-500/20 text-purple-300 border-purple-500/30",
         keywords: ["question", "question bank", "builder", "proshno", "প্রশ্নব্যাংক", "প্রশ্নপত্র", "ইবারত", "তাহকীক"],
       },
-      {
-        name: "সনদ ও মার্কশিট প্রিন্ট",
-        href: "/dashboard/academic/certificates",
-        icon: Award,
-        permission: "certificate.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
-        keywords: ["certificate", "marksheet", "সনদ", "নম্বরপত্র", "মার্কশিট"],
-      },
-      {
-        name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
-        href: "/dashboard/academic/verification",
-        icon: ShieldCheck,
-        permission: "certificate.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
-        badge: "সিকিউরিটি",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
-      },
     ],
   },
+  // 13. [standalone] সনদ ও মার্কশিট প্রিন্ট
   {
+    kind: "item",
+    id: "certificates",
+    name: "সনদ ও মার্কশিট প্রিন্ট",
+    href: "/dashboard/academic/certificates",
+    icon: Award,
+    permission: "certificate.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
+    keywords: ["certificate", "marksheet", "সনদ", "নম্বরপত্র", "মার্কশিট"],
+  },
+  // 14. [standalone] অনলাইন যাচাইকরণ ও সিকিউরিটি লগ
+  {
+    kind: "item",
+    id: "verification",
+    name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
+    href: "/dashboard/academic/verification",
+    icon: ShieldCheck,
+    permission: "certificate.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
+    badge: "সিকিউরিটি",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
+  },
+  // 15. [group] হিসাব ও তহবিল ব্যবস্থাপনা (9)
+  {
+    kind: "group",
     id: "finance",
     title: "হিসাব ও তহবিল ব্যবস্থাপনা",
     icon: Wallet,
     items: [
       {
+        id: "finance_main",
         name: "অর্থ ও ফি কালেকশন (Finance)",
         href: "/dashboard/accounting",
         icon: Wallet,
@@ -438,6 +505,7 @@ const navGroups: NavGroup[] = [
         keywords: ["finance", "fee", "collection", "হিসাব", "ফি"],
       },
       {
+        id: "finance_due",
         name: "বকেয়া ফি ও তাগাদা",
         href: "/dashboard/accounting/due",
         icon: Wallet,
@@ -446,6 +514,7 @@ const navGroups: NavGroup[] = [
         keywords: ["due", "bokeya", "বকেয়া", "তাগাদা"],
       },
       {
+        id: "finance_expenses",
         name: "দৈনিক খরচ ও ভাউচার",
         href: "/dashboard/accounting/expenses",
         icon: Wallet,
@@ -454,6 +523,7 @@ const navGroups: NavGroup[] = [
         keywords: ["expense", "voucher", "খরচ", "ভাউচার"],
       },
       {
+        id: "finance_loans",
         name: "ঋণ ব্যবস্থাপনা",
         href: "/dashboard/accounting/loans",
         icon: HeartHandshake,
@@ -462,6 +532,7 @@ const navGroups: NavGroup[] = [
         keywords: ["loan", "qarz", "advance", "ঋণ", "কর্জে হাসানা", "অগ্রিম"],
       },
       {
+        id: "finance_reports",
         name: "আর্থিক রিপোর্ট ও লেজার",
         href: "/dashboard/accounting/reports",
         icon: Scale,
@@ -470,6 +541,7 @@ const navGroups: NavGroup[] = [
         keywords: ["report", "ledger", "আর্থিক রিপোর্ট", "খতিয়ান"],
       },
       {
+        id: "zakat_funds",
         name: "ফান্ড ক্যাটাগরি ও ব্যবস্থাপনা",
         href: "/dashboard/zakat/funds",
         icon: Layers,
@@ -480,6 +552,7 @@ const navGroups: NavGroup[] = [
         keywords: ["fund", "funds", "management", "ফান্ড", "তহবিল", "খাত ব্যবস্থাপনা", "জমা খরচ খাত"],
       },
       {
+        id: "zakat_reports",
         name: "তহবিল অডিট ও ব্যালেন্স রিপোর্ট",
         href: "/dashboard/zakat/reports",
         icon: FileText,
@@ -490,6 +563,7 @@ const navGroups: NavGroup[] = [
         keywords: ["fund report", "audit", "balance", "তহবিল অডিট", "ফান্ড রিপোর্ট", "ব্যালেন্স"],
       },
       {
+        id: "finance_audit",
         name: "বার্ষিক শুরা অডিট",
         href: "/dashboard/accounting/audit",
         icon: Scale,
@@ -497,6 +571,7 @@ const navGroups: NavGroup[] = [
         keywords: ["audit", "shura", "অডিট", "শুরা"],
       },
       {
+        id: "finance_anomalies",
         name: "আর্থিক ও বোর্ডিং অসঙ্গতি (Anomalies)",
         href: "/dashboard/accounting/anomalies",
         icon: ShieldAlert,
@@ -508,12 +583,15 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 16. [group] কালেকশন, দাতা ও মাহফিল (8)
   {
+    kind: "group",
     id: "fundraising",
     title: "কালেকশন, দাতা ও মাহফিল",
     icon: HeartHandshake,
     items: [
       {
+        id: "zakat_collect",
         name: "যাকাত ও অনুদান সংগ্রহ",
         href: "/dashboard/zakat/collection",
         icon: HeartHandshake,
@@ -524,6 +602,7 @@ const navGroups: NavGroup[] = [
         keywords: ["zakat collection", "donation", "দান", "যাকাত কালেকশন", "অনুদান সংগ্রহ", "রসিদ"],
       },
       {
+        id: "zakat_register",
         name: "যাকাত ও অনুদান রেজিস্টার",
         href: "/dashboard/zakat",
         icon: HeartHandshake,
@@ -534,6 +613,7 @@ const navGroups: NavGroup[] = [
         keywords: ["zakat register", "history", "যাকাত রেজিস্টার", "কালেকশন হিস্ট্রি"],
       },
       {
+        id: "zakat_calculator",
         name: "যাকাত ক্যালকুলেটর",
         href: "/dashboard/zakat/calculator",
         icon: Calculator,
@@ -544,6 +624,7 @@ const navGroups: NavGroup[] = [
         keywords: ["zakat calculator", "nisab", "gold", "silver", "যাকাত ক্যালকুলেটর", "নিসাব", "হিসাব"],
       },
       {
+        id: "donors_register",
         name: "কেন্দ্রীয় সম্মানিত দাতা রেজিস্টার",
         href: "/dashboard/fundraising/donors",
         icon: Users,
@@ -554,6 +635,7 @@ const navGroups: NavGroup[] = [
         keywords: ["donor", "master donor", "shuvosongkhi", "monthly donor", "life member", "দাতা", "আজীবন সদস্য", "মাসিক চাঁদা", "শুভাকাঙ্ক্ষী", "দাতা তালিকা"],
       },
       {
+        id: "orphan_sponsors",
         name: "এতিম স্পনসর (কাফিল)",
         href: "/dashboard/fundraising/sponsors",
         icon: HeartHandshake,
@@ -564,6 +646,7 @@ const navGroups: NavGroup[] = [
         keywords: ["orphan", "sponsor", "kafil", "sponsorship", "এতিম", "স্পনসর", "কাফিল", "লিল্লাহ"],
       },
       {
+        id: "mahfil",
         name: "বার্ষিক মাহফিল ও মহাসম্মেলন",
         href: "/dashboard/fundraising/mahfil",
         icon: CalendarDays,
@@ -574,6 +657,7 @@ const navGroups: NavGroup[] = [
         keywords: ["mahfil", "sommelon", "biddut", "roshid", "মাহফিল", "সম্মেলন", "রসিদ বই", "বক্তা", "বক্তা শিডিউল"],
       },
       {
+        id: "collections_qurbani",
         name: "কুরবানির চামড়া ও কালেকশন বক্স",
         href: "/dashboard/fundraising/collections",
         icon: Boxes,
@@ -582,6 +666,7 @@ const navGroups: NavGroup[] = [
         keywords: ["leather", "chamra", "box", "qurbani", "চামড়া", "কুরবানি", "কালেকশন বক্স", "দানবাক্স"],
       },
       {
+        id: "online_donations",
         name: "অনলাইন ডোনেশন ও ভেরিফিকেশন",
         href: "/dashboard/fundraising/online-donations",
         icon: Wallet,
@@ -593,12 +678,26 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 17. [standalone] বোর্ডিং ও মিল ব্যবস্থাপনা
   {
+    kind: "item",
+    id: "boarding",
+    name: "বোর্ডিং ও মিল ব্যবস্থাপনা",
+    href: "/dashboard/boarding",
+    icon: Utensils,
+    permission: "staff.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "hostel_manager", "admin"],
+    keywords: ["boarding", "meal", "hostel", "বোর্ডিং", "খাবার", "মিল"],
+  },
+  // 18. [group] হোস্টেল, পরিবহন ও সম্পত্তি (3)
+  {
+    kind: "group",
     id: "admin_assets",
     title: "হোস্টেল, পরিবহন ও সম্পত্তি",
     icon: Briefcase,
     items: [
       {
+        id: "transport",
         name: "যানবাহন ও পরিবহন বহর (Transport)",
         href: "/dashboard/transport",
         icon: Bus,
@@ -608,14 +707,7 @@ const navGroups: NavGroup[] = [
         keywords: ["transport", "van", "bus", "gari", "driver", "যানবাহন", "ভ্যান", "বাস", "পরিবহন", "ড্রাইভার"],
       },
       {
-        name: "বোর্ডিং ও মিল ব্যবস্থাপনা",
-        href: "/dashboard/boarding",
-        icon: Utensils,
-        permission: "staff.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "hostel_manager", "admin"],
-        keywords: ["boarding", "meal", "hostel", "বোর্ডিং", "খাবার", "মিল"],
-      },
-      {
+        id: "library",
         name: "কুতুবখানা (Library)",
         href: "/dashboard/library",
         icon: Library,
@@ -624,27 +716,34 @@ const navGroups: NavGroup[] = [
         keywords: ["library", "kutubkhana", "বই", "লাইব্রেরি", "কুতুবখানা"],
       },
       {
+        id: "inventory",
         name: "ইনভেন্টরি ও সম্পত্তি",
         href: "/dashboard/inventory",
         icon: Boxes,
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
         keywords: ["inventory", "asset", "সম্পত্তি", "মালামাল"],
       },
-      {
-        name: "দোকান / ক্যান্টিন (POS)",
-        href: "/dashboard/inventory/shop",
-        icon: Store,
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
-        keywords: ["shop", "canteen", "pos", "দোকান", "ক্যান্টিন", "বিক্রয়"],
-      },
     ],
   },
+  // 19. [standalone] দোকান / ক্যান্টিন (POS)
   {
+    kind: "item",
+    id: "inventory_shop",
+    name: "দোকান / ক্যান্টিন (POS)",
+    href: "/dashboard/inventory/shop",
+    icon: Store,
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
+    keywords: ["shop", "canteen", "pos", "দোকান", "ক্যান্টিন", "বিক্রয়"],
+  },
+  // 20. [group] যোগাযোগ ও এসএমএস (5)
+  {
+    kind: "group",
     id: "communication",
     title: "যোগাযোগ ও এসএমএস",
     icon: Bell,
     items: [
       {
+        id: "notifications",
         name: "বিজ্ঞপ্তি ও অ্যাক্টিভিটি লগ",
         href: "/dashboard/notifications",
         icon: Bell,
@@ -653,6 +752,7 @@ const navGroups: NavGroup[] = [
         keywords: ["notification", "notice", "নোটিশ", "বিজ্ঞপ্তি"],
       },
       {
+        id: "feedback",
         name: "অভিভাবক মতামত ও অভিযোগ",
         href: "/dashboard/communication/feedback",
         icon: MessageSquare,
@@ -661,6 +761,7 @@ const navGroups: NavGroup[] = [
         keywords: ["feedback", "complaint", "অভিযোগ", "পরামর্শ"],
       },
       {
+        id: "absence_alerts",
         name: "অনুপস্থিতির সতর্কতা এসএমএস",
         href: "/dashboard/communication/absence-alerts",
         icon: Bell,
@@ -669,6 +770,7 @@ const navGroups: NavGroup[] = [
         keywords: ["sms", "alert", "absence", "অনুপস্থিতি এসএমএস"],
       },
       {
+        id: "communication_center",
         name: "নোটিশ ও যোগাযোগ কেন্দ্র",
         href: "/dashboard/communication",
         icon: MessageSquare,
@@ -677,6 +779,7 @@ const navGroups: NavGroup[] = [
         keywords: ["communication", "sms", "বার্তা", "মেসেজ"],
       },
       {
+        id: "communication_orchestrator",
         name: "মাল্টি-চ্যানেল নোটিফিকেশন অর্কেস্ট্রেটর",
         href: "/dashboard/communication/orchestrator",
         icon: Send,
@@ -688,12 +791,15 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 21. [group] প্রিন্ট ও ফরম হাব (1)
   {
+    kind: "group",
     id: "print_hub",
     title: "প্রিন্ট ও ফরম হাব",
     icon: Printer,
     items: [
       {
+        id: "print_hub_main",
         name: "ভর্তি ফরম, মানি রিসিট ও শিট প্রিন্ট",
         href: "/dashboard/print-hub",
         icon: Printer,
@@ -725,12 +831,39 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 22. [standalone] কমিটি ও সভা
   {
+    kind: "item",
+    id: "system_committees",
+    name: "কমিটি ও সভা",
+    href: "/dashboard/committees",
+    icon: Users,
+    permission: "approval.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary"],
+    badge: "শুরা",
+    badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+    keywords: ["committee", "shura", "meeting", "minutes", "কমিটি", "শুরা", "সভা", "কার্যবিবরণী"],
+  },
+  // 23. [standalone] ইউজার আইডি ও একাউন্ট
+  {
+    kind: "item",
+    id: "system_users",
+    name: "ইউজার আইডি ও একাউন্ট",
+    href: "/dashboard/users",
+    icon: ShieldCheck,
+    permission: "user.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin"],
+    keywords: ["user", "role", "permission", "ইউজার", "পারমিশন"],
+  },
+  // 24. [group] পোর্টাল ও অনুমোদন (2)
+  {
+    kind: "group",
     id: "portals",
     title: "পোর্টাল ও অনুমোদন",
     icon: GraduationCap,
     items: [
       {
+        id: "portal_teacher",
         name: "শিক্ষক পোর্টাল (Teacher)",
         href: "/teacher-portal",
         icon: GraduationCap,
@@ -739,6 +872,7 @@ const navGroups: NavGroup[] = [
         keywords: ["teacher portal", "শিক্ষক পোর্টাল"],
       },
       {
+        id: "portal_parent",
         name: "প্যারেন্ট পোর্টাল (Parent)",
         href: "/portal",
         icon: Users,
@@ -746,34 +880,17 @@ const navGroups: NavGroup[] = [
         roles: ["super_admin", "parent", "muhtamim", "naib_muhtamim"],
         keywords: ["parent portal", "অভিভাবক পোর্টাল"],
       },
-      {
-        name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
-        href: "/dashboard/approvals",
-        icon: CheckCircle2,
-        permission: "approval.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
-        badge: "ওয়ার্কফ্লো",
-        badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-        keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
-      },
-      {
-        name: "কমিটি ও সভা",
-        href: "/dashboard/committees",
-        icon: Users,
-        permission: "approval.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "education_secretary"],
-        badge: "শুরা",
-        badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
-        keywords: ["committee", "shura", "meeting", "minutes", "কমিটি", "শুরা", "সভা", "কার্যবিবরণী"],
-      },
     ],
   },
+  // 25. [group] সাধারণ সেটিংস (2)
   {
+    kind: "group",
     id: "settings_general",
     title: "সাধারণ সেটিংস",
     icon: Settings,
     items: [
       {
+        id: "system_settings",
         name: "মাদ্রাসা সেটিংস",
         href: "/dashboard/settings",
         icon: Settings,
@@ -783,21 +900,7 @@ const navGroups: NavGroup[] = [
         keywords: ["settings", "setup", "মাদ্রাসা সেটিংস", "কনফিগ"],
       },
       {
-        name: "ইউজার আইডি ও একাউন্ট",
-        href: "/dashboard/users",
-        icon: ShieldCheck,
-        permission: "user.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin"],
-        keywords: ["user", "role", "permission", "ইউজার", "পারমিশন"],
-      },
-      {
-        name: "উইজেট ও প্লাগইন ম্যানেজার",
-        href: "/dashboard/settings/widgets",
-        icon: Puzzle,
-        roles: ["super_admin", "muhtamim", "admin"],
-        keywords: ["widget", "plugin", "zip", "উইজেট", "প্লাগইন"],
-      },
-      {
+        id: "system_payment_gateway",
         name: "পেমেন্ট গেটওয়ে সেটিংস",
         href: "/dashboard/settings/payment-gateway",
         icon: CreditCard,
@@ -805,24 +908,27 @@ const navGroups: NavGroup[] = [
         roles: ["super_admin", "muhtamim", "admin", "accountant"],
         keywords: ["payment gateway", "sslcommerz", "bkash", "nagad", "পেমেন্ট গেটওয়ে"],
       },
-      {
-        name: "ডাটা ব্যাকআপ ও রিস্টোর",
-        href: "/dashboard/settings/backup",
-        icon: Database,
-        badge: "ক্লাউড ভল্ট",
-        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-        permission: "settings.view",
-        roles: ["super_admin", "muhtamim", "admin"],
-        keywords: ["backup", "restore", "export", "import", "ডাটা ব্যাকআপ", "রিস্টোর", "ক্লাউড ব্যাকআপ"],
-      },
     ],
   },
+  // 26. [standalone] উইজেট ও প্লাগইন ম্যানেজার
   {
+    kind: "item",
+    id: "system_widgets",
+    name: "উইজেট ও প্লাগইন ম্যানেজার",
+    href: "/dashboard/settings/widgets",
+    icon: Puzzle,
+    roles: ["super_admin", "muhtamim", "admin"],
+    keywords: ["widget", "plugin", "zip", "উইজেট", "প্লাগইন"],
+  },
+  // 27. [group] নিরাপত্তা ও অডিট (3)
+  {
+    kind: "group",
     id: "security_audit",
     title: "নিরাপত্তা ও অডিট",
     icon: Lock,
     items: [
       {
+        id: "system_security",
         name: "সিকিউরিটি, সেশন ও 2FA",
         href: "/dashboard/settings/security",
         icon: Lock,
@@ -833,6 +939,7 @@ const navGroups: NavGroup[] = [
         keywords: ["security", "session", "2fa", "mfa", "otp", "সিকিউরিটি", "সেশন"],
       },
       {
+        id: "system_audit_logs",
         name: "সিস্টেম অডিট লগ",
         href: "/dashboard/settings/audit-logs",
         icon: FileSearch,
@@ -843,6 +950,7 @@ const navGroups: NavGroup[] = [
         keywords: ["audit", "log", "activity", "history", "অডিট লগ", "অ্যাক্টিভিটি", "ইতিহাস", "নিরাপত্তা"],
       },
       {
+        id: "system_data_governance",
         name: "ডাটা লক ও গভর্ন্যান্স",
         href: "/dashboard/settings/data-governance",
         icon: ShieldAlert,
@@ -854,12 +962,28 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 28. [standalone] অনুমোদন ওয়ার্কফ্লো সেন্টার
   {
+    kind: "item",
+    id: "system_approvals",
+    name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
+    href: "/dashboard/approvals",
+    icon: CheckCircle2,
+    permission: "approval.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
+    badge: "ওয়ার্কফ্লো",
+    badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+    keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
+  },
+  // 29. [group] অটোমেশন ও ইন্টিগ্রেশন (2)
+  {
+    kind: "group",
     id: "automation_hub",
     title: "অটোমেশন ও ইন্টিগ্রেশন",
     icon: Webhook,
     items: [
       {
+        id: "system_automation",
         name: "অটোমেশন ও শিডিউলড ক্রন",
         href: "/dashboard/settings/automation",
         icon: Clock,
@@ -868,6 +992,7 @@ const navGroups: NavGroup[] = [
         keywords: ["automation", "cron", "schedule", "অটোমেশন", "ক্রন"],
       },
       {
+        id: "system_webhooks",
         name: "ওয়েবহুক ও ইন্টিগ্রেশন হাব",
         href: "/dashboard/settings/webhooks",
         icon: Webhook,
@@ -877,12 +1002,15 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 30. [group] বিশ্লেষণ ও AI ইন্টেলিজেন্স (2)
   {
+    kind: "group",
     id: "analytics_bi",
     title: "বিশ্লেষণ ও AI ইন্টেলিজেন্স",
     icon: BarChart3,
     items: [
       {
+        id: "analytics_executive_bi",
         name: "এক্সিকিউটিভ BI ও ডাইজেস্ট রিপোর্ট",
         href: "/dashboard/analytics/executive-bi",
         icon: TrendingUp,
@@ -893,6 +1021,7 @@ const navGroups: NavGroup[] = [
         keywords: ["executive bi", "bi", "digest", "analytics", "বিশ্লেষণ", "ডাইজেস্ট"],
       },
       {
+        id: "analytics_early_warning",
         name: "AI আর্লি ওয়ার্নিং ও ড্রপআউট ঝুঁকি",
         href: "/dashboard/analytics/early-warning",
         icon: AlertTriangle,
@@ -904,6 +1033,19 @@ const navGroups: NavGroup[] = [
       },
     ],
   },
+  // 31. [standalone] ডাটা ব্যাকআপ ও রিস্টোর
+  {
+    kind: "item",
+    id: "system_backup",
+    name: "ডাটা ব্যাকআপ ও রিস্টোর",
+    href: "/dashboard/settings/backup",
+    icon: Database,
+    badge: "ক্লাউড ভল্ট",
+    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    permission: "settings.view",
+    roles: ["super_admin", "muhtamim", "admin"],
+    keywords: ["backup", "restore", "export", "import", "ডাটা ব্যাকআপ", "রিস্টোর", "ক্লাউড ব্যাকআপ"],
+  },
 ];
 
 interface DashboardNavProps {
@@ -913,30 +1055,46 @@ interface DashboardNavProps {
 export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
   const pathname = usePathname();
   const { hasPermission, summary, loading } = usePermissions();
-  const { customNavGroups, mode } = useAppMode();
+  const { customNavGroups } = useAppMode();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [customizerModalOpen, setCustomizerModalOpen] = useState(false);
 
-  // Compute active nav groups (either user-customized tree or default tree)
-  const activeNavGroups = useMemo(() => {
+  // Compute active nav blocks (either user-customized block list or default block list)
+  const activeNavBlocks = useMemo<NavBlock[]>(() => {
     if (customNavGroups && customNavGroups.length > 0) {
       return customNavGroups
-        .filter((g: any) => g && !g.hidden)
-        .map((g: any) => ({
-          id: g.id || `group_${Math.random()}`,
-          title: g.title || "",
-          icon: typeof g.iconName === "string" ? getIconComponent(g.iconName) : g.icon || FolderOpen,
-          items: (Array.isArray(g.items) ? g.items : [])
-            .filter((it: any) => it && !it.hidden)
-            .map((it: any) => ({
-              ...it,
-              icon: typeof it.iconName === "string" ? getIconComponent(it.iconName) : it.icon || FileText,
-            })),
-        }));
+        .filter((b: any) => b && !b.hidden)
+        .map((b: any, idx: number): NavBlock => {
+          if (b.kind === "item" || (b.kind !== "group" && typeof b.href === "string" && !Array.isArray(b.items))) {
+            return {
+              ...b,
+              kind: "item",
+              id: b.id || b.href || `item_${idx}`,
+              icon: typeof b.iconName === "string" ? getIconComponent(b.iconName) : b.icon || FileText,
+            };
+          }
+          return {
+            kind: "group",
+            id: b.id || `group_${idx}`,
+            title: b.title || "",
+            icon: typeof b.iconName === "string" ? getIconComponent(b.iconName) : b.icon || FolderOpen,
+            items: (Array.isArray(b.items) ? b.items : [])
+              .filter((it: any) => it && !it.hidden)
+              .map((it: any) => ({
+                ...it,
+                icon: typeof it.iconName === "string" ? getIconComponent(it.iconName) : it.icon || FileText,
+              })),
+          };
+        });
     }
-    return navGroups;
+    return navBlocks;
   }, [customNavGroups]);
+
+  const activeGroupBlocks = useMemo(
+    () => activeNavBlocks.filter((b): b is NavGroupBlock => b.kind === "group"),
+    [activeNavBlocks]
+  );
 
   const isItemActive = (item: { href: string; exact?: boolean }) => {
     if (!pathname || !item?.href) return false;
@@ -979,13 +1137,13 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
 
   // Automatically expand group that contains currently active route
   useEffect(() => {
-    activeNavGroups.forEach((group: any) => {
-      const hasActiveChild = group.items.some((item: any) => isItemActive(item));
+    activeGroupBlocks.forEach((group) => {
+      const hasActiveChild = group.items.some((item) => isItemActive(item));
       if (hasActiveChild) {
         setOpenGroups((prev) => ({ ...prev, [group.id]: true }));
       }
     });
-  }, [pathname, activeNavGroups]);
+  }, [pathname, activeGroupBlocks]);
 
   const toggleGroup = (groupId: string) => {
     setOpenGroups((prev) => ({
@@ -996,51 +1154,64 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
 
   const toggleAllGroups = (expand: boolean) => {
     const next: Record<string, boolean> = {};
-    activeNavGroups.forEach((g: any) => {
+    activeGroupBlocks.forEach((g) => {
       next[g.id] = expand;
     });
     setOpenGroups(next);
   };
 
-  // Filter items based on search query and permissions
-  const filteredData = useMemo(() => {
+  // Filter ordered blocks based on search query and permissions
+  const visibleBlocks = useMemo(() => {
     const q = normalizeBengaliSearchText(searchQuery);
 
-    const visibleDirectItems = directTopItems.filter(isItemAllowed).filter((item) => {
+    const matchesItemSearch = (item: NavSubItem, groupTitle?: string) => {
       if (!q) return true;
-      return normalizeBengaliSearchText(item.name).includes(q);
-    });
+      const matchName = normalizeBengaliSearchText(item.name).includes(q);
+      const matchGroup = groupTitle ? normalizeBengaliSearchText(groupTitle).includes(q) : false;
+      const matchBadge = item.badge
+        ? normalizeBengaliSearchText(item.badge).includes(q)
+        : false;
+      const matchKeywords = item.keywords?.some((k: string) =>
+        normalizeBengaliSearchText(k).includes(q)
+      );
+      return matchName || matchGroup || matchBadge || !!matchKeywords;
+    };
 
-    const visibleGroups = activeNavGroups
-      .map((group: any) => {
-        const allowedItems = group.items.filter(isItemAllowed);
-        const matchedItems = allowedItems.filter((item: any) => {
-          if (!q) return true;
-          const matchName = normalizeBengaliSearchText(item.name).includes(q);
-          const matchGroup = normalizeBengaliSearchText(group.title).includes(q);
-          const matchBadge = item.badge
-            ? normalizeBengaliSearchText(item.badge).includes(q)
-            : false;
-          const matchKeywords = item.keywords?.some((k: string) =>
-            normalizeBengaliSearchText(k).includes(q)
-          );
-          return matchName || matchGroup || matchBadge || !!matchKeywords;
-        });
+    const result: Array<
+      | NavItemBlock
+      | (NavGroupBlock & {
+          allowedItems: NavSubItem[];
+          matchedItems: NavSubItem[];
+          hasActiveChild: boolean;
+        })
+    > = [];
 
-        return {
-          ...group,
-          allowedItems,
-          matchedItems,
-          hasActiveChild: allowedItems.some((item: any) => isItemActive(item)),
-        };
-      })
-      .filter((group: any) => group.matchedItems.length > 0);
+    for (const block of activeNavBlocks) {
+      if (block.kind === "item") {
+        if (isItemAllowed(block) && matchesItemSearch(block)) {
+          result.push(block);
+        }
+      } else {
+        const allowedItems = block.items.filter(isItemAllowed);
+        const matchedItems = allowedItems.filter((item) => matchesItemSearch(item, block.title));
+        if (matchedItems.length > 0) {
+          result.push({
+            ...block,
+            allowedItems,
+            matchedItems,
+            hasActiveChild: allowedItems.some((item) => isItemActive(item)),
+          });
+        }
+      }
+    }
 
-    return { visibleDirectItems, visibleGroups };
-  }, [searchQuery, summary, loading, pathname, activeNavGroups]);
+    return result;
+  }, [searchQuery, summary, loading, pathname, activeNavBlocks]);
 
-  const isAllExpanded = Object.keys(openGroups).length > 0 && 
-    activeNavGroups.every((g: any) => openGroups[g.id]);
+  const isAllExpanded =
+    activeGroupBlocks.length > 0 &&
+    Object.keys(openGroups).length > 0 &&
+    activeGroupBlocks.every((g) => openGroups[g.id]);
 
   return (
     <nav className="p-3 space-y-2.5">
@@ -1116,41 +1287,57 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
         </div>
       )}
 
-      {/* Top Direct Items (Dashboard) */}
-      <div className="space-y-1">
-        {filteredData.visibleDirectItems.map((item) => {
-          const active = isItemActive(item);
-          const Icon = item.icon;
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={onItemClick}
-              className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-150 group ${
-                active
-                  ? "bg-emerald-600 text-white shadow-sm"
-                  : "text-slate-200 hover:bg-slate-800/80 hover:text-white"
-              }`}
-            >
-              <Icon
-                className={`w-4 h-4 shrink-0 transition-colors ${
-                  active ? "text-white" : "text-emerald-400 group-hover:text-emerald-300"
+      {/* Interleaved Ordered Blocks: Standalone Items & Collapsible Groups */}
+      <div className="space-y-1.5">
+        {visibleBlocks.map((block) => {
+          if (block.kind === "item") {
+            const active = isItemActive(block);
+            const Icon = block.icon;
+            return (
+              <Link
+                key={block.id || block.href}
+                href={block.href}
+                onClick={() => {
+                  if (onItemClick) onItemClick();
+                  if (block.href.includes("action=new")) {
+                    if (typeof window !== "undefined") {
+                      window.dispatchEvent(new CustomEvent("open-add-staff-modal"));
+                    }
+                  }
+                }}
+                className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-150 group ${
+                  active
+                    ? "bg-emerald-600 text-white shadow-sm"
+                    : "text-slate-200 hover:bg-slate-800/80 hover:text-white"
                 }`}
-              />
-              <span className="flex-1 truncate">{item.name}</span>
-              {active && (
-                <span className="w-2 h-2 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
-              )}
-            </Link>
-          );
-        })}
-      </div>
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 transition-colors ${
+                    active ? "text-white" : "text-emerald-400 group-hover:text-emerald-300"
+                  }`}
+                />
+                <span className="flex-1 truncate">{block.name}</span>
 
-      <div className="border-t border-slate-800" />
+                {block.badge && (
+                  <span
+                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded border leading-none shrink-0 ${
+                      active
+                        ? "bg-white/20 text-white border-white/30"
+                        : block.badgeColor || "bg-slate-700 text-slate-300 border-slate-600"
+                    }`}
+                  >
+                    {block.badge}
+                  </span>
+                )}
 
-      {/* Menu Categories with Sub-menus */}
-      <div className="space-y-2">
-        {filteredData.visibleGroups.map((group) => {
+                {active && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
+                )}
+              </Link>
+            );
+          }
+
+          const group = block;
           const isSearching = searchQuery.trim().length > 0;
           const isOpen = isSearching || !!openGroups[group.id];
           const hasActiveChild = group.hasActiveChild;
@@ -1201,13 +1388,13 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
               {/* Sub-menu items indented cleanly */}
               {isOpen && (
                 <div className="pl-3.5 pr-1.5 pb-2 pt-0.5 ml-3 border-l-2 border-slate-700/60 space-y-0.5">
-                  {group.matchedItems.map((item: any) => {
+                  {group.matchedItems.map((item: NavSubItem) => {
                     const active = isItemActive(item);
                     const SubIcon = item.icon;
 
                     return (
                       <Link
-                        key={item.href}
+                        key={item.id || item.href}
                         href={item.href}
                         onClick={() => {
                           if (onItemClick) onItemClick();

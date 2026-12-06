@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { ALL_BASIC_TILES, BasicTileItem } from "./menuCatalog";
-import { sanitizeNavGroups } from "./defaultNavData";
+import { sanitizeNavGroups, SerializedNavBlock } from "./defaultNavData";
 import { createClient } from "@/lib/supabase/client";
 import { apiUrl } from "@/lib/api-url";
 
@@ -27,8 +27,8 @@ interface ModeContextType {
   // Advanced Menu Customization state
   isCustomizingAdvanced: boolean;
   setIsCustomizingAdvanced: (customizing: boolean | ((prev: boolean) => boolean)) => void;
-  customNavGroups: any[] | null;
-  saveCustomNavGroups: (groups: any[]) => void;
+  customNavGroups: SerializedNavBlock[] | null;
+  saveCustomNavGroups: (groups: SerializedNavBlock[]) => void;
   resetCustomNavGroups: () => void;
 }
 
@@ -72,7 +72,7 @@ export function ModeProvider({
   const [mode, setModeState] = useState<AppMode>(initialMode);
   const [pinnedTileIds, setPinnedTileIds] = useState<string[]>(DEFAULT_PINNED_IDS);
   const [isCustomizingAdvanced, setIsCustomizingAdvanced] = useState<boolean>(false);
-  const [customNavGroups, setCustomNavGroups] = useState<any[] | null>(null);
+  const [customNavGroups, setCustomNavGroups] = useState<SerializedNavBlock[] | null>(null);
   const [isMounted, setIsMounted] = useState(false);
   const [isStartMenuOpen, setIsStartMenuOpen] = useState<boolean>(false);
   const isSyncingRef = useRef(false);
@@ -81,7 +81,7 @@ export function ModeProvider({
     async (patch: {
       mode?: AppMode;
       pinnedTileIds?: string[] | null;
-      customNavGroups?: any[] | null;
+      customNavGroups?: SerializedNavBlock[] | null;
       updatedAt?: number;
     }) => {
       const updatedAt = patch.updatedAt ?? Date.now();
@@ -369,7 +369,7 @@ export function ModeProvider({
   };
 
   // Advanced Menu Actions
-  const saveCustomNavGroups = (groups: any[]) => {
+  const saveCustomNavGroups = (groups: SerializedNavBlock[]) => {
     const sanitized = sanitizeNavGroups(groups);
     setCustomNavGroups(sanitized);
     try {

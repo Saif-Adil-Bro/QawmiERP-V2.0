@@ -123,12 +123,18 @@ describe("M6: AI Copilot & Global Integration", () => {
     ];
 
     const merged = sanitizeNavGroups(legacySaved);
-    assert.equal(merged[0].title, "আমার কাস্টম শিক্ষার্থী গ্রুপ");
-    assert.equal(merged[0].items[0].name, "ছাত্র তালিকা (কাস্টম)");
-    assert.equal(merged[0].items[0].hidden, true);
+    const studentsGroup = merged.find(
+      (b) => b.kind === "group" && b.id === "students"
+    );
+    assert.ok(studentsGroup && studentsGroup.kind === "group");
+    assert.equal(studentsGroup.title, "আমার কাস্টম শিক্ষার্থী গ্রুপ");
+    assert.equal(studentsGroup.items[0].name, "ছাত্র তালিকা (কাস্টম)");
+    assert.equal(studentsGroup.items[0].hidden, true);
 
     const allHrefs = new Set(
-      merged.flatMap((g) => g.items.map((it) => it.href))
+      merged.flatMap((b) =>
+        b.kind === "item" ? [b.href] : b.items.map((it) => it.href)
+      )
     );
     for (const route of PHASE_1_3_ROUTES) {
       assert.ok(allHrefs.has(route), `sanitizeNavGroups must auto-merge ${route}`);
