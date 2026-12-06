@@ -33,7 +33,7 @@ export interface SerializedNavGroupBlock extends SerializedNavGroup {
 export type SerializedNavBlock = SerializedNavItemBlock | SerializedNavGroupBlock;
 
 /**
- * Single ordered sidebar block model (31 blocks: 15 standalone items + 16 groups with 62 items = 77 entries).
+ * Single ordered sidebar block model (31 blocks: 15 standalone items + 16 groups with 63 items = 78 entries).
  * Kept strictly in sync with app/dashboard/DashboardNav.tsx.
  */
 export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
@@ -48,7 +48,7 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
     permission: "dashboard.view",
     keywords: ["dashboard", "home", "ড্যাশবোর্ড", "হোম"],
   },
-  // 2. [group] শিক্ষার্থী ব্যবস্থাপনা (7)
+  // 2. [group] শিক্ষার্থী ব্যবস্থাপনা (6)
   {
     kind: "group",
     id: "students",
@@ -115,15 +115,6 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "office_staff", "admin"],
         keywords: ["id card", "card", "পরিচয়পত্র", "আইডি কার্ড"],
       },
-      {
-        id: "alumni",
-        name: "ফারিগীন ও অ্যালামনাই",
-        href: "/dashboard/alumni",
-        iconName: "UserCheck",
-        permission: "student.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
-        keywords: ["alumni", "farigin", "সমাবর্তন", "ফারিগীন", "প্রাক্তন"],
-      },
     ],
   },
   // 3. [standalone] অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা
@@ -138,7 +129,18 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
     badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
     keywords: ["health", "sick", "medical", "অসুস্থ", "স্বাস্থ্য", "চিকিৎসা"],
   },
-  // 4. [group] শিক্ষক ও স্টাফ (HR) (2)
+  // 4. [standalone] ফারিগীন ও অ্যালামনাই
+  {
+    kind: "item",
+    id: "alumni",
+    name: "ফারিগীন ও অ্যালামনাই",
+    href: "/dashboard/alumni",
+    iconName: "UserCheck",
+    permission: "student.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
+    keywords: ["alumni", "farigin", "সমাবর্তন", "ফারিগীন", "প্রাক্তন"],
+  },
+  // 5. [group] শিক্ষক ও স্টাফ (HR) (2)
   {
     kind: "group",
     id: "staff",
@@ -407,7 +409,7 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
       },
     ],
   },
-  // 13. [standalone] সনদ ও মার্কশিট প্রিন্ট
+  // 14. [standalone] সনদ ও মার্কশিট প্রিন্ট
   {
     kind: "item",
     id: "certificates",
@@ -417,19 +419,6 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
     permission: "certificate.view",
     roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
     keywords: ["certificate", "marksheet", "সনদ", "নম্বরপত্র", "মার্কশিট"],
-  },
-  // 14. [standalone] অনলাইন যাচাইকরণ ও সিকিউরিটি লগ
-  {
-    kind: "item",
-    id: "verification",
-    name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
-    href: "/dashboard/academic/verification",
-    iconName: "ShieldCheck",
-    permission: "certificate.view",
-    roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
-    badge: "সিকিউরিটি",
-    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-    keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
   },
   // 15. [group] হিসাব ও তহবিল ব্যবস্থাপনা (9)
   {
@@ -842,7 +831,18 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
       },
     ],
   },
-  // 26. [standalone] উইজেট ও প্লাগইন ম্যানেজার
+  // 26. [standalone] ওয়েবসাইট
+  {
+    kind: "item",
+    id: "system_website",
+    name: "ওয়েবসাইট",
+    href: "/dashboard/settings/website",
+    iconName: "Globe",
+    permission: "settings.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin"],
+    keywords: ["website", "ওয়েবসাইট", "public site", "slug", "সাবডোমেইন"],
+  },
+  // 27. [standalone] উইজেট ও প্লাগইন ম্যানেজার
   {
     kind: "item",
     id: "system_widgets",
@@ -852,13 +852,35 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
     roles: ["super_admin", "muhtamim", "admin"],
     keywords: ["widget", "plugin", "zip", "উইজেট", "প্লাগইন"],
   },
-  // 27. [group] নিরাপত্তা ও অডিট (3)
+  // 28. [group] নিরাপত্তা ও অডিট (5)
   {
     kind: "group",
     id: "security_audit",
     title: "নিরাপত্তা ও অডিট",
     iconName: "Lock",
     items: [
+      {
+        id: "verification",
+        name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
+        href: "/dashboard/academic/verification",
+        iconName: "ShieldCheck",
+        permission: "certificate.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
+        badge: "সিকিউরিটি",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
+      },
+      {
+        id: "system_approvals",
+        name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
+        href: "/dashboard/approvals",
+        iconName: "CheckCircle2",
+        permission: "approval.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
+        badge: "ওয়ার্কফ্লো",
+        badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+        keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
+      },
       {
         id: "system_security",
         name: "সিকিউরিটি, সেশন ও 2FA",
@@ -893,19 +915,6 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
         keywords: ["lock", "freeze", "session lock", "period lock", "migration", "sql", "লক", "ফ্রিজ", "মাইগ্রেশন"],
       },
     ],
-  },
-  // 28. [standalone] অনুমোদন ওয়ার্কফ্লো সেন্টার
-  {
-    kind: "item",
-    id: "system_approvals",
-    name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
-    href: "/dashboard/approvals",
-    iconName: "CheckCircle2",
-    permission: "approval.view",
-    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
-    badge: "ওয়ার্কফ্লো",
-    badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-    keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
   },
   // 29. [group] অটোমেশন ও ইন্টিগ্রেশন (2)
   {
@@ -1087,11 +1096,64 @@ function insertBlockAtDefaultPosition(
   }
 }
 
+function insertItemAtDefaultPosition(
+  items: SerializedNavItem[],
+  itemToInsert: SerializedNavItem,
+  defItems: SerializedNavItem[],
+  defItemIdx: number
+) {
+  // 1. Prefer inserting right after the nearest preceding default item that exists
+  for (let i = defItemIdx - 1; i >= 0; i--) {
+    const prevDef = defItems[i];
+    const prevIdx = items.findIndex(
+      (it) => it.id === prevDef.id || it.href === prevDef.href
+    );
+    if (prevIdx !== -1) {
+      items.splice(prevIdx + 1, 0, itemToInsert);
+      return;
+    }
+  }
+  // 2. If this is the first default item (defItemIdx === 0), insert at the start of the group
+  if (defItemIdx === 0) {
+    items.unshift(itemToInsert);
+    return;
+  }
+  // 3. Otherwise insert right before the nearest following default item that exists
+  for (let i = defItemIdx + 1; i < defItems.length; i++) {
+    const nextDef = defItems[i];
+    const nextIdx = items.findIndex(
+      (it) => it.id === nextDef.id || it.href === nextDef.href
+    );
+    if (nextIdx !== -1) {
+      items.splice(nextIdx, 0, itemToInsert);
+      return;
+    }
+  }
+  // 4. Fallback
+  items.push(itemToInsert);
+}
+
+const F95_PROMOTED_FROM_STUDENTS_KEYS = new Set<string>([
+  "alumni",
+  "/dashboard/alumni",
+]);
+
+const F95_DEMOTED_TO_SECURITY_KEYS = new Set<string>([
+  "verification",
+  "/dashboard/academic/verification",
+  "system_approvals",
+  "/dashboard/approvals",
+]);
+
 /**
- * Robust sanitizer that heals any missing, corrupt, or legacy (group-only / legacy 'system')
- * navigation data into the ordered block model (SerializedNavBlock[]).
- * Preserves saved order, renames, custom groups, and hidden flags, and inserts any absent
- * default standalone items or group items at their specified default positions.
+ * Robust sanitizer that heals any missing, corrupt, pre-F92 (group-only / legacy 'system'),
+ * F92 (31-block), or pre-amendment F95 (30-block) navigation data into the F95 31-block ordered model (SerializedNavBlock[]).
+ * - Promotes `alumni` out of `students` into standalone position 4 (preserving hidden state & custom name).
+ * - Demotes `verification` and `system_approvals` from standalone (or legacy non-security groups) into
+ *   `security_audit` at positions 1 and 2 (preserving hidden states & custom names).
+ * - Inserts any absent default block/item (including standalone `system_website` right after `settings_general`)
+ *   at its specified default position, deduplicates by href/id, and preserves saved order, renames, custom groups,
+ *   and hidden flags everywhere else.
  */
 export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
   if (!Array.isArray(raw) || raw.length === 0) {
@@ -1113,7 +1175,27 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
     }
   }
 
-  const legacyHiddenByKey = new Map<string, boolean>();
+  const migratedOverridesByKey = new Map<
+    string,
+    { hidden?: boolean; name?: string }
+  >();
+  const recordMigratedOverride = (item: SerializedNavItem) => {
+    const def = defaultItemsMap.get(item.id) || defaultItemsMap.get(item.href);
+    const customName =
+      item.name && def?.name && item.name !== def.name ? item.name : undefined;
+    const prev =
+      migratedOverridesByKey.get(item.id) ||
+      migratedOverridesByKey.get(item.href);
+    const merged = {
+      hidden: Boolean(prev?.hidden || item.hidden),
+      name: customName ?? prev?.name,
+    };
+    if (item.id) migratedOverridesByKey.set(item.id, merged);
+    if (item.href) migratedOverridesByKey.set(item.href, merged);
+  };
+
+  const seenGlobalIds = new Set<string>();
+  const seenGlobalHrefs = new Set<string>();
   const sanitized: SerializedNavBlock[] = [];
 
   for (let bIdx = 0; bIdx < raw.length; bIdx++) {
@@ -1128,6 +1210,25 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
 
     if (isItemBlock) {
       const item = sanitizeSingleItem(rawEntry, "standalone", bIdx, defaultItemsMap);
+
+      // F95 demotion: move verification & system_approvals from standalone into security_audit (positions 1 & 2)
+      if (
+        F95_DEMOTED_TO_SECURITY_KEYS.has(item.id) ||
+        F95_DEMOTED_TO_SECURITY_KEYS.has(item.href)
+      ) {
+        recordMigratedOverride(item);
+        continue;
+      }
+
+      if (
+        (item.id && seenGlobalIds.has(item.id)) ||
+        (item.href && seenGlobalHrefs.has(item.href))
+      ) {
+        continue;
+      }
+      if (item.id) seenGlobalIds.add(item.id);
+      if (item.href) seenGlobalHrefs.add(item.href);
+
       sanitized.push({
         kind: "item",
         ...item,
@@ -1157,17 +1258,46 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
       if (!rawItem || typeof rawItem !== "object") continue;
       const sanitizedItem = sanitizeSingleItem(rawItem, groupId, itIdx, defaultItemsMap);
 
-      // In legacy group-only saved navs, promote the 14 newly-standalone items out of their old groups
+      // Promote default standalone items out of pre-F92 group-only navs
       if (
         isLegacyGroupOnly &&
         (defaultStandaloneKeys.has(sanitizedItem.id) ||
           defaultStandaloneKeys.has(sanitizedItem.href))
       ) {
-        if (sanitizedItem.hidden) {
-          if (sanitizedItem.id) legacyHiddenByKey.set(sanitizedItem.id, true);
-          if (sanitizedItem.href) legacyHiddenByKey.set(sanitizedItem.href, true);
-        }
+        recordMigratedOverride(sanitizedItem);
         continue;
+      }
+
+      // F95 promotion: promote alumni out of students group (both pre-F92 and F92 31-block navs)
+      if (
+        groupId === "students" &&
+        (F95_PROMOTED_FROM_STUDENTS_KEYS.has(sanitizedItem.id) ||
+          F95_PROMOTED_FROM_STUDENTS_KEYS.has(sanitizedItem.href))
+      ) {
+        recordMigratedOverride(sanitizedItem);
+        continue;
+      }
+
+      // In pre-F92 group-only navs, move verification / system_approvals out of their old non-security groups into security_audit
+      if (
+        isLegacyGroupOnly &&
+        groupId !== "security_audit" &&
+        (F95_DEMOTED_TO_SECURITY_KEYS.has(sanitizedItem.id) ||
+          F95_DEMOTED_TO_SECURITY_KEYS.has(sanitizedItem.href))
+      ) {
+        recordMigratedOverride(sanitizedItem);
+        continue;
+      }
+
+      if (groupId !== "system") {
+        if (
+          (sanitizedItem.id && seenGlobalIds.has(sanitizedItem.id)) ||
+          (sanitizedItem.href && seenGlobalHrefs.has(sanitizedItem.href))
+        ) {
+          continue;
+        }
+        if (sanitizedItem.id) seenGlobalIds.add(sanitizedItem.id);
+        if (sanitizedItem.href) seenGlobalHrefs.add(sanitizedItem.href);
       }
 
       sanitizedItems.push(sanitizedItem);
@@ -1195,10 +1325,7 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
     const legacySystem = sanitized[legacySystemIndex];
     if (legacySystem.kind === "group") {
       for (const it of legacySystem.items) {
-        if (it.hidden) {
-          if (it.id) legacyHiddenByKey.set(it.id, true);
-          if (it.href) legacyHiddenByKey.set(it.href, true);
-        }
+        recordMigratedOverride(it);
       }
     }
     sanitized.splice(legacySystemIndex, 1);
@@ -1222,6 +1349,28 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
     }
   }
 
+  const getOverride = (id: string, href: string) =>
+    migratedOverridesByKey.get(id) || migratedOverridesByKey.get(href);
+
+  const buildMergedItem = (
+    defItem: SerializedNavItem
+  ): SerializedNavItem => {
+    const override = getOverride(defItem.id, defItem.href);
+    return {
+      id: defItem.id,
+      name: override?.name || defItem.name,
+      href: defItem.href,
+      iconName: defItem.iconName,
+      hidden: Boolean(override?.hidden || defItem.hidden),
+      permission: defItem.permission,
+      roles: defItem.roles ? [...defItem.roles] : undefined,
+      badge: defItem.badge,
+      badgeColor: defItem.badgeColor,
+      keywords: defItem.keywords ? [...defItem.keywords] : [],
+      exact: Boolean(defItem.exact),
+    };
+  };
+
   // Auto-merge absent default standalone items and groups/group items at their specified default positions
   for (let defIdx = 0; defIdx < INITIAL_NAV_BLOCKS.length; defIdx++) {
     const defBlock = INITIAL_NAV_BLOCKS[defIdx];
@@ -1229,14 +1378,8 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
     if (defBlock.kind === "item") {
       if (!existingHrefs.has(defBlock.href) && !existingIds.has(defBlock.id)) {
         const clonedItem: SerializedNavItemBlock = {
-          ...defBlock,
-          roles: defBlock.roles ? [...defBlock.roles] : undefined,
-          keywords: defBlock.keywords ? [...defBlock.keywords] : undefined,
-          hidden: Boolean(
-            legacyHiddenByKey.get(defBlock.id) ||
-              legacyHiddenByKey.get(defBlock.href) ||
-              defBlock.hidden
-          ),
+          kind: "item",
+          ...buildMergedItem(defBlock),
         };
         insertBlockAtDefaultPosition(sanitized, clonedItem, defIdx);
         existingHrefs.add(clonedItem.href);
@@ -1249,16 +1392,7 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
     if (!targetGroup) {
       const missingItems = defBlock.items
         .filter((it) => !existingHrefs.has(it.href) && !existingIds.has(it.id))
-        .map((it) => ({
-          ...it,
-          roles: it.roles ? [...it.roles] : undefined,
-          keywords: it.keywords ? [...it.keywords] : undefined,
-          hidden: Boolean(
-            legacyHiddenByKey.get(it.id) ||
-              legacyHiddenByKey.get(it.href) ||
-              it.hidden
-          ),
-        }));
+        .map((it) => buildMergedItem(it));
       if (missingItems.length > 0) {
         const clonedGroup: SerializedNavGroupBlock = {
           ...defBlock,
@@ -1274,18 +1408,16 @@ export function sanitizeNavBlocks(raw: any): SerializedNavBlock[] {
       continue;
     }
 
-    for (const defItem of defBlock.items) {
+    for (let defItemIdx = 0; defItemIdx < defBlock.items.length; defItemIdx++) {
+      const defItem = defBlock.items[defItemIdx];
       if (!existingHrefs.has(defItem.href) && !existingIds.has(defItem.id)) {
-        targetGroup.items.push({
-          ...defItem,
-          roles: defItem.roles ? [...defItem.roles] : undefined,
-          keywords: defItem.keywords ? [...defItem.keywords] : undefined,
-          hidden: Boolean(
-            legacyHiddenByKey.get(defItem.id) ||
-              legacyHiddenByKey.get(defItem.href) ||
-              defItem.hidden
-          ),
-        });
+        const clonedSubItem = buildMergedItem(defItem);
+        insertItemAtDefaultPosition(
+          targetGroup.items,
+          clonedSubItem,
+          defBlock.items,
+          defItemIdx
+        );
         existingHrefs.add(defItem.href);
         existingIds.add(defItem.id);
       }

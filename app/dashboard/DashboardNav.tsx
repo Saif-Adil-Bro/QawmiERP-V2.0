@@ -2,7 +2,7 @@
 
 import { HEALTH_ROLES } from "@/lib/student-health/model";
 import { normalizeBengaliSearchText } from "@/lib/search-normalize";
-import { useState, useEffect, useMemo } from "react";
+import { Fragment, useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -56,6 +56,7 @@ import {
   TrendingUp,
   AlertTriangle,
   CreditCard,
+  Globe,
 } from "lucide-react";
 import { usePermissions } from "@/components/permissions/PermissionContext";
 import { useAppMode } from "@/components/mode/ModeContext";
@@ -90,7 +91,7 @@ interface NavGroupBlock {
 type NavBlock = NavItemBlock | NavGroupBlock;
 
 /**
- * Single ordered sidebar block model (31 blocks: 15 standalone items + 16 groups with 62 items = 77 entries).
+ * Single ordered sidebar block model (31 blocks: 15 standalone items + 16 groups with 63 items = 78 entries).
  * Kept strictly in sync with components/mode/defaultNavData.ts (INITIAL_NAV_BLOCKS).
  */
 const navBlocks: NavBlock[] = [
@@ -105,7 +106,7 @@ const navBlocks: NavBlock[] = [
     permission: "dashboard.view",
     keywords: ["dashboard", "home", "ড্যাশবোর্ড", "হোম"],
   },
-  // 2. [group] শিক্ষার্থী ব্যবস্থাপনা (7)
+  // 2. [group] শিক্ষার্থী ব্যবস্থাপনা (6)
   {
     kind: "group",
     id: "students",
@@ -172,15 +173,6 @@ const navBlocks: NavBlock[] = [
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "office_staff", "admin"],
         keywords: ["id card", "card", "পরিচয়পত্র", "আইডি কার্ড"],
       },
-      {
-        id: "alumni",
-        name: "ফারিগীন ও অ্যালামনাই",
-        href: "/dashboard/alumni",
-        icon: UserCheck,
-        permission: "student.view",
-        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
-        keywords: ["alumni", "farigin", "সমাবর্তন", "ফারিগীন", "প্রাক্তন"],
-      },
     ],
   },
   // 3. [standalone] অসুস্থ শিক্ষার্থী ও স্বাস্থ্যসেবা
@@ -195,7 +187,18 @@ const navBlocks: NavBlock[] = [
     badgeColor: "bg-teal-500/20 text-teal-300 border-teal-500/30",
     keywords: ["health", "sick", "medical", "অসুস্থ", "স্বাস্থ্য", "চিকিৎসা"],
   },
-  // 4. [group] শিক্ষক ও স্টাফ (HR) (2)
+  // 4. [standalone] ফারিগীন ও অ্যালামনাই
+  {
+    kind: "item",
+    id: "alumni",
+    name: "ফারিগীন ও অ্যালামনাই",
+    href: "/dashboard/alumni",
+    icon: UserCheck,
+    permission: "student.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
+    keywords: ["alumni", "farigin", "সমাবর্তন", "ফারিগীন", "প্রাক্তন"],
+  },
+  // 5. [group] শিক্ষক ও স্টাফ (HR) (2)
   {
     kind: "group",
     id: "staff",
@@ -464,7 +467,7 @@ const navBlocks: NavBlock[] = [
       },
     ],
   },
-  // 13. [standalone] সনদ ও মার্কশিট প্রিন্ট
+  // 14. [standalone] সনদ ও মার্কশিট প্রিন্ট
   {
     kind: "item",
     id: "certificates",
@@ -474,19 +477,6 @@ const navBlocks: NavBlock[] = [
     permission: "certificate.view",
     roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
     keywords: ["certificate", "marksheet", "সনদ", "নম্বরপত্র", "মার্কশিট"],
-  },
-  // 14. [standalone] অনলাইন যাচাইকরণ ও সিকিউরিটি লগ
-  {
-    kind: "item",
-    id: "verification",
-    name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
-    href: "/dashboard/academic/verification",
-    icon: ShieldCheck,
-    permission: "certificate.view",
-    roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
-    badge: "সিকিউরিটি",
-    badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-    keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
   },
   // 15. [group] হিসাব ও তহবিল ব্যবস্থাপনা (9)
   {
@@ -910,7 +900,18 @@ const navBlocks: NavBlock[] = [
       },
     ],
   },
-  // 26. [standalone] উইজেট ও প্লাগইন ম্যানেজার
+  // 26. [standalone] ওয়েবসাইট
+  {
+    kind: "item",
+    id: "system_website",
+    name: "ওয়েবসাইট",
+    href: "/dashboard/settings/website",
+    icon: Globe,
+    permission: "settings.view",
+    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin"],
+    keywords: ["website", "ওয়েবসাইট", "public site", "slug", "সাবডোমেইন"],
+  },
+  // 27. [standalone] উইজেট ও প্লাগইন ম্যানেজার
   {
     kind: "item",
     id: "system_widgets",
@@ -920,13 +921,35 @@ const navBlocks: NavBlock[] = [
     roles: ["super_admin", "muhtamim", "admin"],
     keywords: ["widget", "plugin", "zip", "উইজেট", "প্লাগইন"],
   },
-  // 27. [group] নিরাপত্তা ও অডিট (3)
+  // 28. [group] নিরাপত্তা ও অডিট (5)
   {
     kind: "group",
     id: "security_audit",
     title: "নিরাপত্তা ও অডিট",
     icon: Lock,
     items: [
+      {
+        id: "verification",
+        name: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ",
+        href: "/dashboard/academic/verification",
+        icon: ShieldCheck,
+        permission: "certificate.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "exam_manager", "admin", "office_staff"],
+        badge: "সিকিউরিটি",
+        badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+        keywords: ["verification", "verify", "audit", "log", "security", "যাচাইকরণ", "সনদ যাচাই", "আইডি যাচাই", "লগ", "নিরাপত্তা"],
+      },
+      {
+        id: "system_approvals",
+        name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
+        href: "/dashboard/approvals",
+        icon: CheckCircle2,
+        permission: "approval.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
+        badge: "ওয়ার্কফ্লো",
+        badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+        keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
+      },
       {
         id: "system_security",
         name: "সিকিউরিটি, সেশন ও 2FA",
@@ -961,19 +984,6 @@ const navBlocks: NavBlock[] = [
         keywords: ["lock", "freeze", "session lock", "period lock", "migration", "sql", "লক", "ফ্রিজ", "মাইগ্রেশন"],
       },
     ],
-  },
-  // 28. [standalone] অনুমোদন ওয়ার্কফ্লো সেন্টার
-  {
-    kind: "item",
-    id: "system_approvals",
-    name: "অনুমোদন ওয়ার্কফ্লো সেন্টার",
-    href: "/dashboard/approvals",
-    icon: CheckCircle2,
-    permission: "approval.view",
-    roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "education_secretary"],
-    badge: "ওয়ার্কফ্লো",
-    badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-    keywords: ["approval", "workflow", "অনুমোদন", "ওয়ার্কফ্লো"],
   },
   // 29. [group] অটোমেশন ও ইন্টিগ্রেশন (2)
   {
@@ -1288,52 +1298,63 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
       )}
 
       {/* Interleaved Ordered Blocks: Standalone Items & Collapsible Groups */}
-      <div className="space-y-1.5">
-        {visibleBlocks.map((block) => {
+      <div className="flex flex-col">
+        {visibleBlocks.map((block, index) => {
+          const divider =
+            index < visibleBlocks.length - 1 ? (
+              <div
+                data-nav-block-divider="true"
+                aria-hidden="true"
+                className="my-[2.5px] mx-2 h-px bg-slate-300/20 shadow-[0_1px_2px_rgba(226,232,240,0.12)]"
+              />
+            ) : null;
+
           if (block.kind === "item") {
             const active = isItemActive(block);
             const Icon = block.icon;
             return (
-              <Link
-                key={block.id || block.href}
-                href={block.href}
-                onClick={() => {
-                  if (onItemClick) onItemClick();
-                  if (block.href.includes("action=new")) {
-                    if (typeof window !== "undefined") {
-                      window.dispatchEvent(new CustomEvent("open-add-staff-modal"));
+              <Fragment key={block.id || block.href}>
+                <Link
+                  href={block.href}
+                  onClick={() => {
+                    if (onItemClick) onItemClick();
+                    if (block.href.includes("action=new")) {
+                      if (typeof window !== "undefined") {
+                        window.dispatchEvent(new CustomEvent("open-add-staff-modal"));
+                      }
                     }
-                  }
-                }}
-                className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-150 group ${
-                  active
-                    ? "bg-emerald-600 text-white shadow-sm"
-                    : "text-slate-200 hover:bg-slate-800/80 hover:text-white"
-                }`}
-              >
-                <Icon
-                  className={`w-4 h-4 shrink-0 transition-colors ${
-                    active ? "text-white" : "text-emerald-400 group-hover:text-emerald-300"
+                  }}
+                  className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all duration-150 group ${
+                    active
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-slate-200 hover:bg-slate-800/80 hover:text-white"
                   }`}
-                />
-                <span className="flex-1 truncate">{block.name}</span>
-
-                {block.badge && (
-                  <span
-                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded border leading-none shrink-0 ${
-                      active
-                        ? "bg-white/20 text-white border-white/30"
-                        : block.badgeColor || "bg-slate-700 text-slate-300 border-slate-600"
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 transition-colors ${
+                      active ? "text-white" : "text-emerald-400 group-hover:text-emerald-300"
                     }`}
-                  >
-                    {block.badge}
-                  </span>
-                )}
+                  />
+                  <span className="flex-1 truncate">{block.name}</span>
 
-                {active && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
-                )}
-              </Link>
+                  {block.badge && (
+                    <span
+                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded border leading-none shrink-0 ${
+                        active
+                          ? "bg-white/20 text-white border-white/30"
+                          : block.badgeColor || "bg-slate-700 text-slate-300 border-slate-600"
+                      }`}
+                    >
+                      {block.badge}
+                    </span>
+                  )}
+
+                  {active && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
+                  )}
+                </Link>
+                {divider}
+              </Fragment>
             );
           }
 
@@ -1344,102 +1365,104 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
           const GroupIcon = group.icon;
 
           return (
-            <div
-              key={group.id}
-              className={`rounded-xl transition-all duration-150 ${
-                hasActiveChild
-                  ? "bg-slate-800/50 border border-emerald-900/40"
-                  : "hover:bg-slate-800/30 border border-transparent"
-              }`}
-            >
-              {/* Parent Category Header Toggle Button */}
-              <button
-                type="button"
-                onClick={() => toggleGroup(group.id)}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-all cursor-pointer select-none ${
+            <Fragment key={group.id}>
+              <div
+                className={`rounded-xl transition-all duration-150 ${
                   hasActiveChild
-                    ? "text-emerald-400 font-bold"
-                    : "text-slate-200 hover:text-white font-semibold"
+                    ? "bg-slate-800/50 border border-emerald-900/40"
+                    : "hover:bg-slate-800/30 border border-transparent"
                 }`}
               >
-                <div className="flex items-center space-x-2.5 min-w-0">
-                  <div
-                    className={`p-1 rounded-md shrink-0 ${
-                      hasActiveChild ? "bg-emerald-500/20 text-emerald-400" : "bg-slate-800 text-slate-400"
-                    }`}
-                  >
-                    <GroupIcon className="w-3.5 h-3.5" />
+                {/* Parent Category Header Toggle Button */}
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(group.id)}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-all cursor-pointer select-none ${
+                    hasActiveChild
+                      ? "text-emerald-400 font-bold"
+                      : "text-slate-200 hover:text-white font-semibold"
+                  }`}
+                >
+                  <div className="flex items-center space-x-2.5 min-w-0">
+                    <div
+                      className={`p-1 rounded-md shrink-0 ${
+                        hasActiveChild ? "bg-emerald-500/20 text-emerald-400" : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      <GroupIcon className="w-3.5 h-3.5" />
+                    </div>
+                    <span className="truncate">{group.title}</span>
                   </div>
-                  <span className="truncate">{group.title}</span>
-                </div>
 
-                <div className="flex items-center space-x-1.5 shrink-0 ml-2">
-                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-slate-800/90 text-slate-400 border border-slate-700/60">
-                    {group.matchedItems.length}
-                  </span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
-                      isOpen ? "rotate-180 text-emerald-400" : ""
-                    }`}
-                  />
-                </div>
-              </button>
+                  <div className="flex items-center space-x-1.5 shrink-0 ml-2">
+                    <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-slate-800/90 text-slate-400 border border-slate-700/60">
+                      {group.matchedItems.length}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
+                        isOpen ? "rotate-180 text-emerald-400" : ""
+                      }`}
+                    />
+                  </div>
+                </button>
 
-              {/* Sub-menu items indented cleanly */}
-              {isOpen && (
-                <div className="pl-3.5 pr-1.5 pb-2 pt-0.5 ml-3 border-l-2 border-slate-700/60 space-y-0.5">
-                  {group.matchedItems.map((item: NavSubItem) => {
-                    const active = isItemActive(item);
-                    const SubIcon = item.icon;
+                {/* Sub-menu items indented cleanly */}
+                {isOpen && (
+                  <div className="pl-3.5 pr-1.5 pb-2 pt-0.5 ml-3 border-l-2 border-slate-700/60 space-y-0.5">
+                    {group.matchedItems.map((item: NavSubItem) => {
+                      const active = isItemActive(item);
+                      const SubIcon = item.icon;
 
-                    return (
-                      <Link
-                        key={item.id || item.href}
-                        href={item.href}
-                        onClick={() => {
-                          if (onItemClick) onItemClick();
-                          if (item.href.includes("action=new")) {
-                            if (typeof window !== "undefined") {
-                              window.dispatchEvent(new CustomEvent("open-add-staff-modal"));
+                      return (
+                        <Link
+                          key={item.id || item.href}
+                          href={item.href}
+                          onClick={() => {
+                            if (onItemClick) onItemClick();
+                            if (item.href.includes("action=new")) {
+                              if (typeof window !== "undefined") {
+                                window.dispatchEvent(new CustomEvent("open-add-staff-modal"));
+                              }
                             }
-                          }
-                        }}
-                        className={`flex items-center space-x-2.5 px-2.5 py-1.5 rounded-lg text-xs transition-all duration-150 group ${
-                          active
-                            ? "bg-emerald-600 text-white font-bold shadow-xs"
-                            : "text-slate-300 hover:bg-slate-800 hover:text-white font-medium"
-                        }`}
-                      >
-                        <SubIcon
-                          className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+                          }}
+                          className={`flex items-center space-x-2.5 px-2.5 py-1.5 rounded-lg text-xs transition-all duration-150 group ${
                             active
-                              ? "text-white"
-                              : "text-slate-400 group-hover:text-slate-200"
+                              ? "bg-emerald-600 text-white font-bold shadow-xs"
+                              : "text-slate-300 hover:bg-slate-800 hover:text-white font-medium"
                           }`}
-                        />
-                        <span className="flex-1 truncate">{item.name}</span>
-
-                        {item.badge && (
-                          <span
-                            className={`text-[9px] font-bold px-1.5 py-0.5 rounded border leading-none ${
+                        >
+                          <SubIcon
+                            className={`w-3.5 h-3.5 shrink-0 transition-colors ${
                               active
-                                ? "bg-white/20 text-white border-white/30"
-                                : item.badgeColor || "bg-slate-700 text-slate-300 border-slate-600"
+                                ? "text-white"
+                                : "text-slate-400 group-hover:text-slate-200"
                             }`}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
+                          />
+                          <span className="flex-1 truncate">{item.name}</span>
 
-                        {active && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
-                        )}
-                      </Link>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                          {item.badge && (
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded border leading-none ${
+                                active
+                                  ? "bg-white/20 text-white border-white/30"
+                                  : item.badgeColor || "bg-slate-700 text-slate-300 border-slate-600"
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+
+                          {active && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
+                          )}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              {divider}
+            </Fragment>
           );
         })}
       </div>

@@ -523,7 +523,7 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
             </div>
 
             {/* Dynamic Nav Menu with Independent Scroll */}
-            <div className="flex-1 overflow-y-auto overscroll-contain">
+            <div className="flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:w-0">
               <DashboardNav />
             </div>
 
