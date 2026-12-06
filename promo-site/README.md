@@ -1,18 +1,18 @@
 # QawmiERP Apex Promotional Site (`qawmierp.shop`)
 
-This folder contains the standalone, zero-build static promotional site for the apex domain `https://qawmierp.shop`.
+This folder contains the standalone, zero-build static promotional site for the apex domain `https://qawmierp.shop`. It is maintained as three files (`index.html`, `styles.css`, `script.js`) split from the director-supplied single-file v2 (`qawmierp-promo-v2-offline.html`).
 
 - It is **not** wired into the Next.js build (`app/` or `next.config.*`).
 - It has **zero** npm dependencies and requires **no** build command.
-- Its primary registration CTA points to `https://signup.qawmierp.shop`.
+- Its primary registration CTA points to `https://signup.qawmierp.shop` and its live demo link points to `https://demo.qawmierp.shop`.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `index.html` | Bengali-first official branding page for QawmiERP |
-| `styles.css` | Responsive editorial stylesheet |
-| `script.js` | Mobile menu, workspace tab switcher, and live `<slug>.qawmierp.shop` URL preview |
+| `index.html` | Bengali-first official branding page for QawmiERP (v2 split) |
+| `styles.css` | Responsive editorial stylesheet (v2 split) |
+| `script.js` | Mobile menu, hero & dashboard role tabs, count-up, FAQ accordion, scroll effects, and live `<slug>.qawmierp.shop` URL preview |
 | `_headers` | Cloudflare Pages security headers |
 
 ---
