@@ -23,16 +23,24 @@ import {
   Upload,
   SlidersHorizontal,
   X,
+  LayoutTemplate,
+  Quote,
+  Link2,
 } from "lucide-react";
 import {
   DEFAULT_HERO_CAROUSEL_EFFECT,
   DEFAULT_HERO_CAROUSEL_INTERVAL_SEC,
   FEATURED_WEBSITE_THEME_KEYS,
   MAX_HERO_SLIDES,
+  MAX_IMPORTANT_LINKS,
+  MAX_LEADER_MESSAGES,
   deriveCustomPageSlug,
   normalizeHeroCarouselEffect,
   normalizeHeroCarouselInterval,
+  normalizeWebsiteLayoutTheme,
   normalizeWebsiteSlug,
+  validateAndNormalizeImportantLinks,
+  validateAndNormalizeLeaderMessages,
   validateGalleryImageUrl,
   validateHeroCtaHref,
   validateWebsiteSlug,
@@ -42,7 +50,10 @@ import {
   type PublicWebsiteConfig,
   type PublicWebsiteGalleryItem,
   type PublicWebsiteHeroSlide,
+  type PublicWebsiteImportantLink,
+  type PublicWebsiteLeaderMessage,
   type PublicWebsitePageItem,
+  type WebsiteLayoutTheme,
   type WebsiteThemeKey,
 } from "@/lib/public-website";
 import {
@@ -87,6 +98,9 @@ export default function WebsiteSettingsPanel({
   const [themeColor, setThemeColor] = useState<WebsiteThemeKey>(
     initialConfig.theme ?? initialConfig.theme_color ?? "emerald"
   );
+  const [layoutTheme, setLayoutTheme] = useState<WebsiteLayoutTheme>(
+    normalizeWebsiteLayoutTheme(initialConfig.layout_theme)
+  );
   const [showDepartments, setShowDepartments] = useState(initialConfig.show_departments);
   const [showNotices, setShowNotices] = useState(initialConfig.show_notices);
   const [showTeachers, setShowTeachers] = useState(initialConfig.show_teachers);
@@ -98,9 +112,22 @@ export default function WebsiteSettingsPanel({
   const [showStudentList, setShowStudentList] = useState(
     Boolean(initialConfig.show_student_list)
   );
+  const [showResults, setShowResults] = useState(
+    Boolean(initialConfig.show_results)
+  );
   const [establishedYear, setEstablishedYear] = useState(
     initialConfig.established_year || ""
   );
+  const [leaderMessages, setLeaderMessages] = useState<PublicWebsiteLeaderMessage[]>(
+    initialConfig.leader_messages || []
+  );
+  const [uploadingLeaderIdx, setUploadingLeaderIdx] = useState<number | null>(null);
+  const [leaderMessageError, setLeaderMessageError] = useState<string | null>(null);
+
+  const [importantLinks, setImportantLinks] = useState<PublicWebsiteImportantLink[]>(
+    initialConfig.important_links || []
+  );
+  const [importantLinksError, setImportantLinksError] = useState<string | null>(null);
 
   // Hero Carousel state (Part D)
   const [heroSlides, setHeroSlides] = useState<PublicWebsiteHeroSlide[]>(
@@ -340,6 +367,112 @@ export default function WebsiteSettingsPanel({
     }
   };
 
+  // Leader Messages handlers (FOLLOWUP107 Part C — max 2)
+  const handleAddLeaderMessage = () => {
+    setLeaderMessageError(null);
+    if (leaderMessages.length >= MAX_LEADER_MESSAGES) {
+      setLeaderMessageError(
+        `সর্বোচ্চ ${MAX_LEADER_MESSAGES}টি পরিচালকের বাণী যোগ করা যাবে।`
+      );
+      return;
+    }
+    const defaultRoleLabel =
+      leaderMessages.length === 0 ? "মুহতামিমের বাণী" : "নায়েবে মুহতামিমের বাণী";
+    setLeaderMessages((prev) => [
+      ...prev,
+      {
+        role_label: defaultRoleLabel,
+        name: "",
+        photo_url: "",
+        message: "",
+      },
+    ]);
+  };
+
+  const handleUpdateLeaderMessage = (
+    idx: number,
+    patch: Partial<PublicWebsiteLeaderMessage>
+  ) => {
+    setLeaderMessageError(null);
+    setLeaderMessages((prev) =>
+      prev.map((entry, i) => (i === idx ? { ...entry, ...patch } : entry))
+    );
+  };
+
+  const handleDeleteLeaderMessage = (idx: number) => {
+    setLeaderMessageError(null);
+    setLeaderMessages((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleUploadLeaderPhoto = async (idx: number, file: File) => {
+    setLeaderMessageError(null);
+    if (!file.type.startsWith("image/")) {
+      setLeaderMessageError(
+        "অনুগ্রহ করে একটি বৈধ ইমেজ ফাইল (JPG/PNG/WebP) নির্বাচন করুন।"
+      );
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setLeaderMessageError("ছবির সাইজ ৮ MB-এর কম হতে হবে।");
+      return;
+    }
+    setUploadingLeaderIdx(idx);
+    try {
+      const res = await uploadImageAuto(file, "general");
+      if (res.success && res.url) {
+        const check = validateGalleryImageUrl(res.url);
+        if (!check.ok) {
+          setLeaderMessageError(
+            "ক্লাউড আপলোড থেকে নিরাপদ https:// লিংক পাওয়া যায়নি। অনুগ্রহ করে সরাসরি https:// ছবির লিংক বসান।"
+          );
+        } else {
+          handleUpdateLeaderMessage(idx, { photo_url: check.url });
+        }
+      } else {
+        setLeaderMessageError(res.error || "ছবি আপলোড করা যায়নি।");
+      }
+    } catch (err: any) {
+      setLeaderMessageError(err?.message || "ছবি আপলোডে ত্রুটি হয়েছে।");
+    } finally {
+      setUploadingLeaderIdx(null);
+    }
+  };
+
+  // Important Links handlers (FOLLOWUP107 Part E)
+  const handleAddImportantLink = () => {
+    setImportantLinksError(null);
+    if (importantLinks.length >= MAX_IMPORTANT_LINKS) {
+      setImportantLinksError(
+        `সর্বোচ্চ ${MAX_IMPORTANT_LINKS}টি গুরুত্বপূর্ণ লিঙ্ক যোগ করা যাবে।`
+      );
+      return;
+    }
+    setImportantLinks((prev) => [...prev, { label: "", href: "" }]);
+  };
+
+  const handleUpdateImportantLink = (
+    idx: number,
+    patch: Partial<PublicWebsiteImportantLink>
+  ) => {
+    setImportantLinksError(null);
+    setImportantLinks((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleMoveImportantLink = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= importantLinks.length) return;
+    const next = [...importantLinks];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    setImportantLinks(next);
+  };
+
+  const handleDeleteImportantLink = (idx: number) => {
+    setImportantLinksError(null);
+    setImportantLinks((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleAddGalleryItem = () => {
     setGalleryError(null);
     const check = validateGalleryImageUrl(newImgUrl);
@@ -510,6 +643,8 @@ export default function WebsiteSettingsPanel({
     setSaving(true);
     setFeedback(null);
     setHeroSlideError(null);
+    setLeaderMessageError(null);
+    setImportantLinksError(null);
 
     // Quick client-side check for hero slides before submitting
     for (let i = 0; i < heroSlides.length; i++) {
@@ -543,6 +678,24 @@ export default function WebsiteSettingsPanel({
       }
     }
 
+    // Validate leader_messages (max 2, plain text, https photo)
+    const leaderCheck = validateAndNormalizeLeaderMessages(leaderMessages);
+    if (!leaderCheck.ok) {
+      setLeaderMessageError(leaderCheck.error);
+      setFeedback({ type: "error", text: leaderCheck.error });
+      setSaving(false);
+      return;
+    }
+
+    // Validate important_links (strict validateHeroCtaHref rule)
+    const linksCheck = validateAndNormalizeImportantLinks(importantLinks);
+    if (!linksCheck.ok) {
+      setImportantLinksError(linksCheck.error);
+      setFeedback({ type: "error", text: linksCheck.error });
+      setSaving(false);
+      return;
+    }
+
     try {
       const cleanSlug = normalizeWebsiteSlug(slug);
       setSlug(cleanSlug);
@@ -559,6 +712,7 @@ export default function WebsiteSettingsPanel({
         address,
         theme_color: themeColor,
         theme: themeColor,
+        layout_theme: layoutTheme,
         show_departments: showDepartments,
         show_notices: showNotices,
         show_teachers: showTeachers,
@@ -566,6 +720,7 @@ export default function WebsiteSettingsPanel({
         show_stats: showStats,
         show_student_count: showStudentCount,
         show_student_list: showStudentList,
+        show_results: showResults,
         established_year: establishedYear,
         pages: pages.map((p, i) => ({ ...p, sort_order: i })),
         gallery,
@@ -573,6 +728,8 @@ export default function WebsiteSettingsPanel({
         hero_carousel_effect: heroEffect,
         hero_carousel_autoplay: heroAutoplay,
         hero_carousel_interval_sec: heroIntervalSec,
+        leader_messages: leaderCheck.messages,
+        important_links: linksCheck.links,
       });
 
       if (!res.success || !res.config) {
@@ -581,6 +738,7 @@ export default function WebsiteSettingsPanel({
       }
 
       setSlug(res.config.slug);
+      setLayoutTheme(normalizeWebsiteLayoutTheme(res.config.layout_theme));
       const savedPages = res.config.pages || [];
       setPages(savedPages);
       setSavedPagesSnapshot(JSON.stringify(savedPages));
@@ -592,6 +750,9 @@ export default function WebsiteSettingsPanel({
         normalizeHeroCarouselInterval(res.config.hero_carousel_interval_sec)
       );
       setShowCommittee(Boolean(res.config.show_committee));
+      setShowResults(Boolean(res.config.show_results));
+      setLeaderMessages(res.config.leader_messages || []);
+      setImportantLinks(res.config.important_links || []);
       const savedAddress = formatPrimaryHostLabel(res.config.slug);
       setSlugStatus({
         state: "available",
@@ -882,6 +1043,51 @@ export default function WebsiteSettingsPanel({
           </div>
         </div>
 
+        {/* Layout Theme Picker (FOLLOWUP107 Part A — layout_theme separate from theme_color) */}
+        <div className="space-y-2">
+          <label className="font-bold text-slate-700 flex items-center gap-1.5">
+            <LayoutTemplate className="w-4 h-4 text-emerald-600" />
+            <span>হোমপেজ লেআউট থিম নির্বাচন করুন</span>
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {[
+              {
+                key: "default" as WebsiteLayoutTheme,
+                label: "বর্তমান ডিজাইন",
+                desc: "ডিফল্ট আধুনিক মাদরাসা ওয়েবসাইট লেআউট",
+              },
+              {
+                key: "classic" as WebsiteLayoutTheme,
+                label: "ক্লাসিক (স্কুল টেমপ্লেট ধাঁচ)",
+                desc: "আপডেট টিকার, পরিচালকদের বাণী, জামাতভিত্তিক পরিসংখ্যান ও গুরুত্বপূর্ণ লিঙ্কসহ ক্লাসিক কাঠামো",
+              },
+            ].map((opt) => {
+              const active = layoutTheme === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setLayoutTheme(opt.key)}
+                  className={`flex flex-col items-start gap-1 px-4 py-3 rounded-xl border text-left transition cursor-pointer ${
+                    active
+                      ? "border-slate-900 bg-slate-900 text-white"
+                      : "border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800"
+                  }`}
+                >
+                  <span className="text-xs font-extrabold">{opt.label}</span>
+                  <span
+                    className={`text-[11px] leading-snug ${
+                      active ? "text-slate-300" : "text-slate-500"
+                    }`}
+                  >
+                    {opt.desc}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Content Fields */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1">
@@ -1065,6 +1271,21 @@ export default function WebsiteSettingsPanel({
                 </strong>
                 <span className="text-[11px] text-slate-500">
                   ডিফল্ট বন্ধ — শুধু নাম, ছবি (থাকলে) ও জামাত (রোল/ফোন/অভিভাবক নয়)
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-slate-200 cursor-pointer sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={showResults}
+                onChange={(e) => setShowResults(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 mt-0.5"
+              />
+              <span>
+                <strong className="block text-slate-900">পরীক্ষার ফলাফল সেকশন</strong>
+                <span className="text-[11px] text-slate-500">
+                  ON থাকলে ওয়েবসাইটে প্রকাশিত পরীক্ষার ফলাফল শিক্ষার্থীর আইডি দিয়ে খুঁজে দেখা যাবে।
                 </span>
               </span>
             </label>
@@ -1324,6 +1545,246 @@ export default function WebsiteSettingsPanel({
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
                       />
                     </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* পরিচালকদের বাণী (Leader Messages — FOLLOWUP107 Part C, max 2) */}
+        <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                <Quote className="w-4 h-4 text-emerald-600" />
+                <span>পরিচালকদের বাণী (মুহতামিম / নায়েবে মুহতামিম — সর্বোচ্চ ২টি)</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                ক্লাসিক লেআউটে হোমপেজে ছবি (বা নামের আদ্যক্ষর), পদবি ও বাণী প্রদর্শিত হবে। বাণী সাধারণ টেক্সট হিসেবে দেখানো হয়।
+              </p>
+            </div>
+            {leaderMessages.length < MAX_LEADER_MESSAGES && (
+              <button
+                type="button"
+                onClick={handleAddLeaderMessage}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>বাণী যোগ করুন</span>
+              </button>
+            )}
+          </div>
+
+          {leaderMessageError && (
+            <p className="text-xs font-semibold text-rose-600 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{leaderMessageError}</span>
+            </p>
+          )}
+
+          {leaderMessages.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              এখনো কোনো পরিচালকের বাণী যোগ করা হয়নি।
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {leaderMessages.map((entry, idx) => (
+                <div
+                  key={`leader-msg-${idx}`}
+                  className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-800">
+                      বাণী #{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLeaderMessage(idx)}
+                      className="p-1 rounded border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                      title="বাণী মুছুন"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        পদবি-লেবেল (আবশ্যক)
+                      </label>
+                      <input
+                        type="text"
+                        value={entry.role_label}
+                        onChange={(e) =>
+                          handleUpdateLeaderMessage(idx, { role_label: e.target.value })
+                        }
+                        placeholder="যেমন: মুহতামিমের বাণী"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        নাম (আবশ্যক)
+                      </label>
+                      <input
+                        type="text"
+                        value={entry.name}
+                        onChange={(e) =>
+                          handleUpdateLeaderMessage(idx, { name: e.target.value })
+                        }
+                        placeholder="যেমন: মাওলানা আব্দুল্লাহ"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      ছবি (ঐচ্ছিক — HTTPS লিংক দিন অথবা আপলোড করুন; না দিলে নামের আদ্যক্ষর দেখাবে)
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="url"
+                        value={entry.photo_url || ""}
+                        onChange={(e) =>
+                          handleUpdateLeaderMessage(idx, { photo_url: e.target.value })
+                        }
+                        placeholder="https://example.com/leader.jpg"
+                        className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
+                      />
+                      <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-xs cursor-pointer shrink-0">
+                        {uploadingLeaderIdx === idx ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>আপলোড হচ্ছে...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>ছবি আপলোড</span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={uploadingLeaderIdx === idx}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleUploadLeaderPhoto(idx, f);
+                            e.currentTarget.value = "";
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      বাণী / বক্তব্য (সাধারণ টেক্সট — HTML নয়)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={entry.message}
+                      onChange={(e) =>
+                        handleUpdateLeaderMessage(idx, { message: e.target.value })
+                      }
+                      placeholder="পরিচালকের সংক্ষিপ্ত বাণী লিখুন..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* গুরুত্বপূর্ণ লিঙ্ক সমূহ (Important Links — FOLLOWUP107 Part E) */}
+        <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                <Link2 className="w-4 h-4 text-emerald-600" />
+                <span>গুরুত্বপূর্ণ লিঙ্ক সমূহ (ঐচ্ছিক)</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                ক্লাসিক লেআউটে গুরুত্বপূর্ণ লিঙ্ক সেকশনে দেখাবে। শুধু নিরাপদ লিঙ্ক (https://, http://, /পাথ বা #সেকশন) গ্রহণযোগ্য।
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddImportantLink}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>নতুন লিঙ্ক</span>
+            </button>
+          </div>
+
+          {importantLinksError && (
+            <p className="text-xs font-semibold text-rose-600 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{importantLinksError}</span>
+            </p>
+          )}
+
+          {importantLinks.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              এখনো কোনো গুরুত্বপূর্ণ লিঙ্ক যোগ করা হয়নি।
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {importantLinks.map((item, idx) => (
+                <div
+                  key={`important-link-${idx}`}
+                  className="bg-white rounded-xl border border-slate-200 p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={item.label}
+                    onChange={(e) =>
+                      handleUpdateImportantLink(idx, { label: e.target.value })
+                    }
+                    placeholder="লিঙ্কের শিরোনাম (যেমন: বেফাকুল মাদারিসিল আরাবিয়া)"
+                    className="sm:flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={item.href}
+                    onChange={(e) =>
+                      handleUpdateImportantLink(idx, { href: e.target.value })
+                    }
+                    placeholder="https://... বা /admission"
+                    className="sm:flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
+                  />
+                  <div className="flex items-center justify-end gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => handleMoveImportantLink(idx, -1)}
+                      className="p-1.5 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                      title="উপরে তুলুন"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === importantLinks.length - 1}
+                      onClick={() => handleMoveImportantLink(idx, 1)}
+                      className="p-1.5 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                      title="নিচে নামান"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteImportantLink(idx)}
+                      className="p-1.5 rounded border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                      title="লিঙ্ক মুছুন"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               ))}

@@ -5,26 +5,43 @@ import {
 } from "@/lib/structured-config";
 import {
   buildSlugSuggestionCandidates,
+  canAccessPublicArchiveSection,
   defaultPublicWebsiteConfig,
+  extractPublicRegistrationNo,
+  matchTenantStudentByPublicId,
   normalizeHeroCarouselEffect,
   normalizeHeroCarouselInterval,
+  normalizeWebsiteLayoutTheme,
   projectPublicWebsiteData,
   projectSinglePublicNotice,
+  projectSingleStudentPublicExamResult,
+  PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
   RESERVED_WEBSITE_SLUGS,
   resolveWebsiteTheme,
   sanitizeGalleryItems,
   sanitizeHeroSlides,
+  sanitizeImportantLinks,
+  sanitizeLeaderMessages,
   validateAndNormalizeCustomPages,
   validateAndNormalizeHeroSlides,
+  validateAndNormalizeImportantLinks,
+  validateAndNormalizeLeaderMessages,
   validateCustomPageSlug,
   validateGalleryImageUrl,
   validateWebsiteSlug,
   type PublicNoticeItem,
+  type PublicPublishedExamItem,
+  type PublicSingleStudentExamResult,
   type PublicWebsiteConfig,
   type PublicWebsitePageItem,
   type ResolvedPublicWebsite,
 } from "@/lib/public-website";
 import { normalizeCommitteeStore } from "@/lib/committees";
+import {
+  resolveMadrasaPrefix,
+  resolveShowStudentIdPrefix,
+} from "@/lib/madrasa-prefix";
+import { portalExams, studentExam } from "@/lib/portal/exams";
 
 const WEBSITE_NAMESPACE = "website";
 const WEBSITE_SETTING_KEY = "public_website_config";
@@ -84,6 +101,16 @@ async function fetchMadrasaBaseProfile(madrasaId: string, dbClient?: any) {
     }
   }
 
+  const registrationNo = extractPublicRegistrationNo((data as any)?.registration_no);
+  const rawRow = (data || { name: "মাদরাসা" }) as Record<string, any>;
+  const rowWithNormalizedPrefix = {
+    ...rawRow,
+    id_prefix:
+      rawRow.id_prefix || rawRow.prefix || rawRow.madrasa_prefix || undefined,
+  };
+  const madrasaPrefix = resolveMadrasaPrefix(rowWithNormalizedPrefix);
+  const showStudentIdPrefix = resolveShowStudentIdPrefix(rowWithNormalizedPrefix);
+
   return {
     madrasaId,
     name: String((data as any)?.name || "মাদরাসা").trim(),
@@ -91,21 +118,52 @@ async function fetchMadrasaBaseProfile(madrasaId: string, dbClient?: any) {
     phone: String((data as any)?.phone || "").trim(),
     email: String((data as any)?.email || "").trim(),
     logo_url: logoUrl,
+    registration_no: registrationNo,
+    id_prefix: rowWithNormalizedPrefix.id_prefix,
+    show_student_id_prefix: rawRow.show_student_id_prefix,
+    madrasaPrefix,
+    showStudentIdPrefix,
   };
 }
 
 export async function getMadrasaWebsiteConfig(
   madrasaId: string,
   dbClient?: any
-): Promise<{ madrasaName: string; config: PublicWebsiteConfig }> {
+): Promise<{
+  madrasaName: string;
+  config: PublicWebsiteConfig;
+  registrationNo: string | null;
+  madrasaPrefix: string;
+  showStudentIdPrefix: boolean;
+}> {
   const [profile, stored] = await Promise.all([
     fetchMadrasaBaseProfile(madrasaId, dbClient),
-    getStructuredMadrasaSetting<Partial<PublicWebsiteConfig>>(
-      madrasaId,
-      WEBSITE_NAMESPACE,
-      WEBSITE_SETTING_KEY,
-      true
-    ),
+    dbClient
+      ? dbClient
+          .from("madrasa_settings")
+          .select("setting_value")
+          .eq("madrasa_id", madrasaId)
+          .eq("namespace", WEBSITE_NAMESPACE)
+          .eq("setting_key", WEBSITE_SETTING_KEY)
+          .maybeSingle()
+          .then(({ data }: { data?: { setting_value?: unknown } | null }) => {
+            if (!data) return { value: null };
+            const rawVal = data.setting_value;
+            if (typeof rawVal === "string") {
+              try {
+                return { value: JSON.parse(rawVal) };
+              } catch {
+                return { value: null };
+              }
+            }
+            return { value: rawVal ?? null };
+          })
+      : getStructuredMadrasaSetting<Partial<PublicWebsiteConfig>>(
+          madrasaId,
+          WEBSITE_NAMESPACE,
+          WEBSITE_SETTING_KEY,
+          true
+        ),
   ]);
 
   const base = defaultPublicWebsiteConfig(profile);
@@ -130,6 +188,7 @@ export async function getMadrasaWebsiteConfig(
     address: String(val.address !== undefined ? val.address : base.address).trim(),
     theme_color: resolvedThemeKey,
     theme: resolvedThemeKey,
+    layout_theme: normalizeWebsiteLayoutTheme(val.layout_theme),
     show_departments:
       val.show_departments !== undefined ? Boolean(val.show_departments) : true,
     show_notices:
@@ -143,6 +202,8 @@ export async function getMadrasaWebsiteConfig(
       val.show_student_count !== undefined ? Boolean(val.show_student_count) : false,
     show_student_list:
       val.show_student_list !== undefined ? Boolean(val.show_student_list) : false,
+    show_results:
+      val.show_results !== undefined ? Boolean(val.show_results) : false,
     established_year: String(val.established_year || "").trim().slice(0, 20),
     pages: parsedPages.ok ? parsedPages.pages : [],
     gallery: sanitizeGalleryItems(val.gallery),
@@ -155,10 +216,18 @@ export async function getMadrasaWebsiteConfig(
     hero_carousel_interval_sec: normalizeHeroCarouselInterval(
       val.hero_carousel_interval_sec
     ),
+    leader_messages: sanitizeLeaderMessages(val.leader_messages),
+    important_links: sanitizeImportantLinks(val.important_links),
     updated_at: val.updated_at,
   };
 
-  return { madrasaName: profile.name, config };
+  return {
+    madrasaName: profile.name,
+    config,
+    registrationNo: profile.registration_no,
+    madrasaPrefix: profile.madrasaPrefix,
+    showStudentIdPrefix: profile.showStudentIdPrefix,
+  };
 }
 
 /**
@@ -275,9 +344,39 @@ export async function saveMadrasaWebsiteConfig(
     nextHeroSlides = slidesCheck.slides;
   }
 
+  // Validate leader messages (max 2, plain text only, optional https:// photo)
+  let nextLeaderMessages = current.leader_messages || [];
+  if (input.leader_messages !== undefined) {
+    if (!Array.isArray(input.leader_messages)) {
+      throw new Error("পরিচালকদের বাণীর তথ্য সঠিক নয়।");
+    }
+    const leaderCheck = validateAndNormalizeLeaderMessages(input.leader_messages);
+    if (!leaderCheck.ok) {
+      throw new Error(leaderCheck.error);
+    }
+    nextLeaderMessages = leaderCheck.messages;
+  }
+
+  // Validate important links (strict href whitelist: https://, http://, /, # only)
+  let nextImportantLinks = current.important_links || [];
+  if (input.important_links !== undefined) {
+    if (!Array.isArray(input.important_links)) {
+      throw new Error("গুরুত্বপূর্ণ লিঙ্কের তথ্য সঠিক নয়।");
+    }
+    const linksCheck = validateAndNormalizeImportantLinks(input.important_links);
+    if (!linksCheck.ok) {
+      throw new Error(linksCheck.error);
+    }
+    nextImportantLinks = linksCheck.links;
+  }
+
   const nextThemeKey = resolveWebsiteTheme(
     input.theme ?? input.theme_color ?? current.theme ?? current.theme_color
   ).key;
+  const nextLayoutTheme =
+    input.layout_theme !== undefined
+      ? normalizeWebsiteLayoutTheme(input.layout_theme)
+      : normalizeWebsiteLayoutTheme(current.layout_theme);
 
   const next: PublicWebsiteConfig = {
     enabled: input.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
@@ -310,6 +409,7 @@ export async function saveMadrasaWebsiteConfig(
         : current.address,
     theme_color: nextThemeKey,
     theme: nextThemeKey,
+    layout_theme: nextLayoutTheme,
     show_departments:
       input.show_departments !== undefined
         ? Boolean(input.show_departments)
@@ -338,6 +438,10 @@ export async function saveMadrasaWebsiteConfig(
       input.show_student_list !== undefined
         ? Boolean(input.show_student_list)
         : Boolean(current.show_student_list),
+    show_results:
+      input.show_results !== undefined
+        ? Boolean(input.show_results)
+        : Boolean(current.show_results),
     established_year:
       input.established_year !== undefined
         ? String(input.established_year || "").trim().slice(0, 20)
@@ -359,6 +463,8 @@ export async function saveMadrasaWebsiteConfig(
       input.hero_carousel_interval_sec !== undefined
         ? normalizeHeroCarouselInterval(input.hero_carousel_interval_sec)
         : normalizeHeroCarouselInterval(current.hero_carousel_interval_sec),
+    leader_messages: nextLeaderMessages,
+    important_links: nextImportantLinks,
     updated_at: new Date().toISOString(),
   };
 
@@ -466,16 +572,18 @@ export async function resolvePublicWebsiteBySlug(
   const access = await checkMadrasaPlatformAccess(madrasaId, db);
   if (!access.allowed) return null;
 
-  const { madrasaName, config } = await getMadrasaWebsiteConfig(madrasaId, db);
+  const { madrasaName, config, registrationNo } = await getMadrasaWebsiteConfig(madrasaId, db);
   if (!config.enabled || config.slug !== check.normalized) return null;
 
   const needStudentList = Boolean(config.show_student_list);
   const needStudentCount = Boolean(config.show_student_count);
+  const needStats = Boolean(config.show_stats);
   const needCommittee = Boolean(config.show_committee);
+  const needResults = Boolean(config.show_results);
 
-  // Share a single metadata read when either student profiles or committees are enabled
+  // Share a single metadata read when student profiles, stats, committees, or published exams are enabled
   const loadSharedMetadata = async (): Promise<Record<string, any> | null> => {
-    if (!needStudentList && !needCommittee) return null;
+    if (!needStudentList && !needStats && !needCommittee && !needResults) return null;
     try {
       const { getMadrasaMetadata } = await import("@/lib/sessions");
       const meta = await getMadrasaMetadata(madrasaId);
@@ -491,16 +599,35 @@ export async function resolvePublicWebsiteBySlug(
     rows: Array<Record<string, any>>;
     count: number | null;
   }> => {
-    if (!needStudentList && !needStudentCount) {
+    if (!needStudentList && !needStudentCount && !needStats) {
       return { rows: [], count: null };
     }
-    if (!needStudentList && needStudentCount) {
+    if (!needStudentList && (needStudentCount || needStats)) {
+      // Minimal class_id-only projection for counts/classCounts (NEVER name/phone/guardian/address)
       const { data } = await db
         .from("students")
-        .select("id, madrasa_id")
+        .select("id, madrasa_id, class_id")
         .eq("madrasa_id", madrasaId);
-      const list = Array.isArray(data) ? data : [];
-      return { rows: [], count: list.length };
+      let list: Array<Record<string, any>> = Array.isArray(data) ? data : [];
+      if (needStats && list.length > 0) {
+        try {
+          const meta = await metaPromise;
+          const profiles = meta?.student_profiles || {};
+          list = list.map((s) => {
+            const profile = s?.id ? profiles[String(s.id)] : undefined;
+            if (!profile) return { id: s.id, madrasa_id: s.madrasa_id, class_id: s.class_id || null };
+            return {
+              id: s.id,
+              madrasa_id: s.madrasa_id,
+              class_id: profile.class_id || s.class_id || null,
+              class_name: profile.class_name || null,
+            };
+          });
+        } catch {
+          // Best-effort metadata hydration
+        }
+      }
+      return { rows: needStats ? list : [], count: list.length };
     }
 
     // List is ON: fetch whitelisted columns only (NEVER phone/guardian/address/dob/fees)
@@ -545,36 +672,53 @@ export async function resolvePublicWebsiteBySlug(
     return { rows: studentRows, count: studentRows.length };
   };
 
+  const fetchPublishedExams = async (
+    metaPromise: Promise<Record<string, any> | null>
+  ): Promise<Array<Record<string, any>>> => {
+    if (!needResults) return [];
+    try {
+      const meta = (await metaPromise) || {};
+      const allExams = await portalExams(db, madrasaId, meta);
+      return Array.isArray(allExams)
+        ? allExams.filter((e: any) => e && e.is_published === true)
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
   const metaPromise = loadSharedMetadata();
 
   // Fetch ONLY whitelisted public-safe columns, strictly scoped to this madrasa_id
-  const [classesRes, noticesRes, teachersRes, studentsRes, sharedMeta] = await Promise.all([
-    config.show_departments || config.show_stats || needStudentList
-      ? db
-          .from("classes")
-          .select("id, madrasa_id, name, description")
-          .eq("madrasa_id", madrasaId)
-          .order("name", { ascending: true })
-      : Promise.resolve({ data: [] }),
-    config.show_notices
-      ? db
-          .from("notices")
-          .select("id, madrasa_id, title, content, target_audience, created_at")
-          .eq("madrasa_id", madrasaId)
-          .eq("target_audience", "All")
-          .order("created_at", { ascending: false })
-          .limit(20)
-      : Promise.resolve({ data: [] }),
-    config.show_teachers || config.show_stats
-      ? db
-          .from("teachers")
-          .select("id, madrasa_id, first_name, last_name, designation")
-          .eq("madrasa_id", madrasaId)
-          .order("first_name", { ascending: true })
-      : Promise.resolve({ data: [] }),
-    fetchPublicStudents(metaPromise),
-    metaPromise,
-  ]);
+  const [classesRes, noticesRes, teachersRes, studentsRes, sharedMeta, publishedExamsRes] =
+    await Promise.all([
+      config.show_departments || config.show_stats || needStudentList
+        ? db
+            .from("classes")
+            .select("id, madrasa_id, name, description")
+            .eq("madrasa_id", madrasaId)
+            .order("name", { ascending: true })
+        : Promise.resolve({ data: [] }),
+      config.show_notices
+        ? db
+            .from("notices")
+            .select("id, madrasa_id, title, content, target_audience, created_at")
+            .eq("madrasa_id", madrasaId)
+            .eq("target_audience", "All")
+            .order("created_at", { ascending: false })
+            .limit(20)
+        : Promise.resolve({ data: [] }),
+      config.show_teachers || config.show_stats
+        ? db
+            .from("teachers")
+            .select("id, madrasa_id, first_name, last_name, designation")
+            .eq("madrasa_id", madrasaId)
+            .order("first_name", { ascending: true })
+        : Promise.resolve({ data: [] }),
+      fetchPublicStudents(metaPromise),
+      metaPromise,
+      fetchPublishedExams(metaPromise),
+    ]);
 
   const rawCommittees = needCommittee
     ? normalizeCommitteeStore(sharedMeta?.committees).committees
@@ -590,6 +734,8 @@ export async function resolvePublicWebsiteBySlug(
     rawCommittees,
     rawStudents: studentsRes.rows,
     rawStudentCount: studentsRes.count,
+    rawRegistrationNo: registrationNo,
+    rawPublishedExams: publishedExamsRes,
   });
 }
 
@@ -698,4 +844,264 @@ export async function resolvePublicNoticesArchiveBySlug(
     .filter((n): n is PublicNoticeItem => n !== null);
 
   return { site, notices };
+}
+
+export interface PublicExamResultLookupResponse {
+  allowed: boolean;
+  site: ResolvedPublicWebsite | null;
+  exams: PublicPublishedExamItem[];
+  selectedExamId: string;
+  studentIdQuery: string;
+  result: PublicSingleStudentExamResult | null;
+  notFoundMessage: string | null;
+}
+
+/**
+ * Resolves a single student's published exam result for `/s/[slug]/results` (FOLLOWUP108 Part B2).
+ *
+ * Security & privacy invariants:
+ * - Returns `{ allowed: false }` (caller renders neutral 404) when site is disabled or `show_results` is OFF.
+ * - Lists & queries ONLY exams where `is_published === true` (via `portalExams` + `published()`).
+ * - Resolves student strictly within `site.madrasaId` by Student ID (full prefixed ID or bare number),
+ *   reusing F86 prefix/sequence parsing; rejects foreign prefixes & phone-number lookups.
+ * - Calls `studentExam(...)` (which runs `examReport` + `computeStudentExamSummary` + `rankSummaries` server-side)
+ *   and projects ONLY the single queried student's DTO — ZERO classmate data, full merit list, phone, address, or guardian info ever returned.
+ * - Returns generic Bengali message on any miss so student existence or unpublished state is never leaked.
+ */
+export async function lookupPublicStudentExamResult(params: {
+  slug: string;
+  examId?: string | null;
+  studentIdentifier?: string | null;
+  dbClient?: any;
+  metaOverride?: Record<string, any> | null;
+}): Promise<PublicExamResultLookupResponse> {
+  const db = params.dbClient || (await createAdminClient());
+  const site = await resolvePublicWebsiteBySlug(params.slug, db);
+
+  if (!site || !canAccessPublicArchiveSection(site, "results")) {
+    return {
+      allowed: false,
+      site: null,
+      exams: [],
+      selectedExamId: "",
+      studentIdQuery: "",
+      result: null,
+      notFoundMessage: null,
+    };
+  }
+
+  let meta: Record<string, any> = params.metaOverride || {};
+  if (!params.metaOverride) {
+    try {
+      const { getMadrasaMetadata } = await import("@/lib/sessions");
+      const loaded = await getMadrasaMetadata(site.madrasaId);
+      if (loaded && typeof loaded === "object") {
+        meta = loaded;
+      }
+    } catch {
+      meta = {};
+    }
+  }
+
+  const allTenantExams = await portalExams(db, site.madrasaId, meta).catch(() => []);
+  const publishedRawExams = (Array.isArray(allTenantExams) ? allTenantExams : []).filter(
+    (e: any) => e && e.is_published === true && Boolean(String(e.id || "").trim())
+  );
+
+  const exams: PublicPublishedExamItem[] = publishedRawExams.map((e: any) => ({
+    id: String(e.id).trim(),
+    name: String(e.name || "").trim(),
+    start_date: e.start_date ? String(e.start_date) : null,
+    published_at: e.published_at ? String(e.published_at) : null,
+  }));
+
+  const selectedExamId = String(params.examId || "").trim();
+  const studentIdQuery = String(params.studentIdentifier || "").trim();
+
+  // Initial page load without a submitted search
+  if (!selectedExamId && !studentIdQuery) {
+    return {
+      allowed: true,
+      site,
+      exams,
+      selectedExamId: exams[0]?.id || "",
+      studentIdQuery: "",
+      result: null,
+      notFoundMessage: null,
+    };
+  }
+
+  // Partial search missing exam or student ID
+  if (!selectedExamId || !studentIdQuery) {
+    return {
+      allowed: true,
+      site,
+      exams,
+      selectedExamId: selectedExamId || exams[0]?.id || "",
+      studentIdQuery,
+      result: null,
+      notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
+    };
+  }
+
+  // Strictly require the selected exam to be in this tenant's published exams
+  const targetExam = publishedRawExams.find(
+    (e: any) => String(e.id) === selectedExamId && e.is_published === true
+  );
+  if (!targetExam) {
+    return {
+      allowed: true,
+      site,
+      exams,
+      selectedExamId,
+      studentIdQuery,
+      result: null,
+      notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
+    };
+  }
+
+  const profile = await fetchMadrasaBaseProfile(site.madrasaId, db);
+
+  // Fetch tenant students strictly scoped to this madrasa in canonical created_at asc order (F86 parity)
+  let studentRows: Array<Record<string, any>> = [];
+  const primaryStudents = await db
+    .from("students")
+    .select(
+      "id, madrasa_id, first_name, last_name, roll_number, class_id, student_id, admission_no, registration_no, created_at, classes(id, name)"
+    )
+    .eq("madrasa_id", site.madrasaId)
+    .order("created_at", { ascending: true });
+
+  if (!primaryStudents.error && Array.isArray(primaryStudents.data)) {
+    studentRows = primaryStudents.data;
+  } else {
+    const fallbackStudents = await db
+      .from("students")
+      .select("id, madrasa_id, first_name, last_name, roll_number, class_id, created_at, classes(id, name)")
+      .eq("madrasa_id", site.madrasaId)
+      .order("created_at", { ascending: true });
+    studentRows = Array.isArray(fallbackStudents.data) ? fallbackStudents.data : [];
+  }
+
+  // Hydrate optional student_profiles fields (whitelisted identity fields ONLY — never phone/guardian/address)
+  const profilesMap =
+    meta?.student_profiles && typeof meta.student_profiles === "object"
+      ? (meta.student_profiles as Record<string, any>)
+      : {};
+  const hydratedStudents = studentRows
+    .filter((s) => !s?.madrasa_id || String(s.madrasa_id) === String(site.madrasaId))
+    .map((s) => {
+      const p = s?.id ? profilesMap[String(s.id)] : undefined;
+      if (!p) return s;
+      return {
+        id: s.id,
+        madrasa_id: s.madrasa_id,
+        first_name: s.first_name || p.first_name || "",
+        last_name: s.last_name || p.last_name || "",
+        roll_number: p.roll_number ?? s.roll_number ?? null,
+        class_id: p.class_id || s.class_id || null,
+        class_name: p.class_name || s.class_name || null,
+        classes: s.classes || null,
+        student_id: s.student_id || p.student_id || null,
+        admission_no: s.admission_no || p.admission_no || null,
+        registration_no: s.registration_no || p.registration_no || null,
+      };
+    });
+
+  const effectivePrefix = resolveMadrasaPrefix(
+    { ...profile, metadata: meta },
+    profile.name
+  );
+  const effectiveShowPrefix = resolveShowStudentIdPrefix({
+    ...profile,
+    metadata: meta,
+  });
+
+  const matched = matchTenantStudentByPublicId({
+    rawIdentifier: studentIdQuery,
+    students: hydratedStudents,
+    tenantPrefix: effectivePrefix,
+    showPrefix: effectiveShowPrefix,
+  });
+
+  if (!matched?.student?.id) {
+    return {
+      allowed: true,
+      site,
+      exams,
+      selectedExamId,
+      studentIdQuery,
+      result: null,
+      notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
+    };
+  }
+
+  // Reuse existing portal/exam server computation: returns ONLY this single student's summary & merit
+  const { summary, merit } = await studentExam(
+    db,
+    site.madrasaId,
+    targetExam,
+    String(matched.student.id),
+    meta
+  );
+
+  // Resolve class name for the single student if not directly populated on student row
+  let resolvedClassName = String(
+    matched.student.class_name ||
+      (Array.isArray(matched.student.classes)
+        ? matched.student.classes[0]?.name
+        : matched.student.classes?.name) ||
+      ""
+  ).trim();
+  if (!resolvedClassName && matched.student.class_id) {
+    const classMatch = site.departments.find(
+      (d) => String(d.id) === String(matched.student.class_id)
+    );
+    if (classMatch?.name) {
+      resolvedClassName = classMatch.name;
+    } else {
+      const { data: clsRow } = await db
+        .from("classes")
+        .select("id, name")
+        .eq("madrasa_id", site.madrasaId)
+        .eq("id", matched.student.class_id)
+        .maybeSingle();
+      if (clsRow?.name) resolvedClassName = String(clsRow.name).trim();
+    }
+  }
+
+  const card = projectSingleStudentPublicExamResult({
+    exam: { id: String(targetExam.id), name: String(targetExam.name || "") },
+    student: {
+      first_name: matched.student.first_name,
+      last_name: matched.student.last_name,
+      roll_number: matched.student.roll_number,
+      class_name: resolvedClassName,
+    },
+    studentDisplayId: matched.displayId,
+    summary,
+    merit,
+  });
+
+  if (!card) {
+    return {
+      allowed: true,
+      site,
+      exams,
+      selectedExamId,
+      studentIdQuery,
+      result: null,
+      notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
+    };
+  }
+
+  return {
+    allowed: true,
+    site,
+    exams,
+    selectedExamId,
+    studentIdQuery,
+    result: card,
+    notFoundMessage: null,
+  };
 }

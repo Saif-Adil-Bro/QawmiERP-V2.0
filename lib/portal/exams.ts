@@ -82,7 +82,7 @@ export const examReport = cache(
               .eq("exam_id", exam.id),
           true,
         ),
-        getExamSettingsBundle(tenant, exam.id),
+        getExamSettingsBundle(tenant, exam.id, db, meta),
         examCohort(db, tenant, exam, meta),
         rows(() =>
           db.from("classes").select("id,name").eq("madrasa_id", tenant),

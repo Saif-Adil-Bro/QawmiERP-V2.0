@@ -38,7 +38,7 @@ export default async function NoticesPage() {
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">প্রাপক (কাদের জন্য)</label>
               <select name="target_audience" className="w-full p-2 border rounded-md">
-                <option value="All">সকলের জন্য</option>
+                <option value="All">সকলের জন্য (ওয়েবসাইটে প্রকাশিত হবে)</option>
                 <option value="Teachers">শুধু শিক্ষকদের জন্য</option>
                 <option value="Students">শুধু ছাত্রদের জন্য</option>
               </select>

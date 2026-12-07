@@ -22,6 +22,7 @@ export interface PublicSiteHeaderProps {
     | "show_teachers"
     | "show_committee"
     | "show_student_list"
+    | "show_results"
   >;
   hasGallery: boolean;
   hasCommittees?: boolean;
@@ -96,6 +97,15 @@ export function PublicSiteHeader({
             label: "নোটিশ",
             href: sectionHref("notices"),
             useAnchor: isHome,
+          },
+        ]
+      : []),
+    ...(config.show_results
+      ? [
+          {
+            key: "results",
+            label: "ফলাফল",
+            href: `${baseHref}/results`,
           },
         ]
       : []),

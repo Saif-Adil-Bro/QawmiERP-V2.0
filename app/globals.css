@@ -3678,6 +3678,29 @@ body {
   animation-delay: 360ms;
 }
 
+/* Public website Classic layout notice ticker (CSS animation, no <marquee>) */
+@keyframes publicNoticeTicker {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.public-notice-ticker-track {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  will-change: transform;
+  animation: publicNoticeTicker 28s linear infinite;
+}
+
+.public-notice-ticker-viewport:hover .public-notice-ticker-track,
+.public-notice-ticker-viewport:focus-within .public-notice-ticker-track {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton-shimmer::after {
     display: none;
@@ -3690,5 +3713,12 @@ body {
     animation: none;
     opacity: 0.75;
     transform: none;
+  }
+  .public-notice-ticker-track {
+    animation: none;
+    transform: none;
+    white-space: normal;
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
   }
 }

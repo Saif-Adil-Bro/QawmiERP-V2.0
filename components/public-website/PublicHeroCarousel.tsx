@@ -25,6 +25,7 @@ export interface PublicHeroCarouselProps {
   theme: WebsiteThemePreset;
   admissionHref: string;
   donateHref: string;
+  welcomeEyebrow?: string;
 }
 
 function SlideBackgroundImage({
@@ -95,6 +96,7 @@ export function PublicHeroCarousel({
   theme,
   admissionHref,
   donateHref,
+  welcomeEyebrow,
 }: PublicHeroCarouselProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
@@ -154,6 +156,11 @@ export function PublicHeroCarousel({
               alt={madrasaName}
               className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
             />
+          )}
+          {welcomeEyebrow && (
+            <p className="text-xs sm:text-sm font-bold tracking-wide text-white/90 uppercase">
+              {welcomeEyebrow}
+            </p>
           )}
           <HeadingTag className="text-3xl sm:text-5xl font-black tracking-tight leading-tight drop-shadow-xs">
             {slide.title}

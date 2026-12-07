@@ -37,6 +37,7 @@ const PUBLIC_SUBDOMAIN_EXACT_PATHS = new Set<string>([
   "/gallery",
   "/teachers",
   "/students",
+  "/results",
 ]);
 
 const GUARDED_TENANT_PAGE_PREFIXES = [

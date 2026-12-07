@@ -83,13 +83,17 @@ export async function saveWebsiteSettingsAction(
         enabled: saved.enabled,
         slug: saved.slug,
         theme_color: saved.theme_color,
+        layout_theme: saved.layout_theme || "default",
         show_departments: saved.show_departments,
         show_notices: saved.show_notices,
         show_teachers: saved.show_teachers,
         show_committee: Boolean(saved.show_committee),
         show_student_count: Boolean(saved.show_student_count),
         show_student_list: Boolean(saved.show_student_list),
+        show_results: Boolean(saved.show_results),
         hero_slides_count: Array.isArray(saved.hero_slides) ? saved.hero_slides.length : 0,
+        leader_messages_count: Array.isArray(saved.leader_messages) ? saved.leader_messages.length : 0,
+        important_links_count: Array.isArray(saved.important_links) ? saved.important_links.length : 0,
       },
     });
 

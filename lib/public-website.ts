@@ -10,6 +10,11 @@ import {
   sortClassesBySequence,
 } from "@/lib/class-description";
 import { sanitizePublicPageHtml } from "@/lib/public-website-sanitizer";
+import {
+  banglaToEnglishDigits,
+  formatStudentIdWithPrefix,
+  parseStudentIdentifier,
+} from "@/lib/madrasa-prefix";
 
 export type WebsiteThemeKey =
   | "emerald"
@@ -122,8 +127,13 @@ export const MAX_NAV_CUSTOM_PAGES = 6;
 export const MAX_CUSTOM_PAGES = 20;
 export const MAX_GALLERY_ITEMS = 24;
 export const MAX_HERO_SLIDES = 10;
+export const MAX_LEADER_MESSAGES = 2;
+export const MAX_IMPORTANT_LINKS = 20;
 export const DEFAULT_HERO_CAROUSEL_EFFECT: HeroCarouselEffect = "fade";
 export const DEFAULT_HERO_CAROUSEL_INTERVAL_SEC = 5;
+export const DEFAULT_WEBSITE_LAYOUT_THEME: WebsiteLayoutTheme = "default";
+export const PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE =
+  "এই আইডিতে কোনো ফলাফল পাওয়া যায়নি / ফলাফল এখনো প্রকাশিত হয়নি";
 
 export const RESERVED_WEBSITE_SLUGS = new Set([
   "api",
@@ -170,6 +180,12 @@ export interface PublicWebsiteGalleryItem {
 
 export type HeroCarouselEffect = "fade" | "slide";
 
+/**
+ * Homepage structural layout theme.
+ * Deliberately separate from `theme` / `theme_color` (WebsiteThemeKey colour presets).
+ */
+export type WebsiteLayoutTheme = "default" | "classic";
+
 export interface PublicWebsiteHeroSlide {
   image_url?: string; // optional validated https:// URL (omitted = text-only gradient slide)
   title: string;
@@ -178,10 +194,84 @@ export interface PublicWebsiteHeroSlide {
   cta_href?: string; // validated https://, http://, /, or #
 }
 
+/**
+ * Strictly whitelisted leader message (মুহতামিমের বাণী / নায়েবে মুহতামিমের বাণী).
+ * Plain text ONLY — never raw HTML.
+ */
+export interface PublicWebsiteLeaderMessage {
+  role_label: string;
+  name: string;
+  photo_url?: string;
+  message: string;
+}
+
+export interface PublicWebsiteImportantLink {
+  label: string;
+  href: string; // validated via validateHeroCtaHref (https://, http://, /, # only)
+}
+
+export interface PublicClassStudentCount {
+  className: string;
+  count: number;
+}
+
 export interface PublicWebsiteStats {
   establishedYear: string | null;
   departmentsCount: number;
   teachersCount: number;
+  /** Class-wise student counts (ordered by F102 sequence asc, 0-student classes excluded). */
+  classCounts?: PublicClassStudentCount[];
+}
+
+export interface PublicPublishedExamItem {
+  id: string;
+  name: string;
+  start_date: string | null;
+  published_at: string | null;
+}
+
+export interface PublicExamResultSubjectSubPart {
+  key: string;
+  name: string;
+  maxMarks: number;
+  obtainedMarks: string;
+}
+
+export interface PublicExamResultSubjectRow {
+  subjectName: string;
+  hasEntered: boolean;
+  marksObtained: number;
+  totalMarks: number;
+  percentage: number;
+  gpa: number;
+  gradeLabel: string;
+  gradeColor: string;
+  isFailed: boolean;
+  subParts?: PublicExamResultSubjectSubPart[];
+}
+
+/**
+ * Strictly whitelisted single-student exam result card for public `/s/[slug]/results`.
+ * NEVER includes phone, address, guardian info, or any classmate / full merit list data.
+ */
+export interface PublicSingleStudentExamResult {
+  examId: string;
+  examName: string;
+  studentDisplayId: string;
+  studentName: string;
+  className: string;
+  rollNumber: string | null;
+  totalObtained: number;
+  totalMax: number;
+  percentage: number;
+  gpa: number;
+  gradeLabel: string;
+  gradeColor: string;
+  isPassed: boolean;
+  statusLabel: string;
+  meritPosition: number | null;
+  formattedMeritPosition: string;
+  subjects: PublicExamResultSubjectRow[];
 }
 
 export interface PublicWebsiteConfig {
@@ -196,6 +286,7 @@ export interface PublicWebsiteConfig {
   address: string;
   theme_color: WebsiteThemeKey;
   theme?: WebsiteThemeKey; // FOLLOWUP50 alias synced with theme_color
+  layout_theme?: WebsiteLayoutTheme; // FOLLOWUP107 homepage layout preset (default "default")
   show_departments: boolean; // Default ON
   show_notices: boolean; // Default OFF
   show_teachers: boolean; // Default OFF
@@ -203,6 +294,7 @@ export interface PublicWebsiteConfig {
   show_stats?: boolean; // Default OFF
   show_student_count?: boolean; // Default OFF (opt-in exact count formatted as e.g. "১২+")
   show_student_list?: boolean; // Default OFF (opt-in whitelisted name + photo + class only)
+  show_results?: boolean; // Default OFF (FOLLOWUP108 opt-in public published exam results)
   established_year?: string; // Optional year string (e.g. "১৯৯৫")
   pages?: PublicWebsitePageItem[];
   gallery?: PublicWebsiteGalleryItem[];
@@ -210,6 +302,8 @@ export interface PublicWebsiteConfig {
   hero_carousel_effect?: HeroCarouselEffect;
   hero_carousel_autoplay?: boolean;
   hero_carousel_interval_sec?: number;
+  leader_messages?: PublicWebsiteLeaderMessage[]; // FOLLOWUP107 (max 2)
+  important_links?: PublicWebsiteImportantLink[]; // FOLLOWUP107
   updated_at?: string;
 }
 
@@ -285,6 +379,10 @@ export interface ResolvedPublicWebsite {
   studentCountLabel: string | null;
   /** Opt-in whitelisted student list: name + photo + class only (empty when show_student_list is OFF). */
   students: PublicStudentItem[];
+  /** Plain madrasa registration_no when present (never raw JSON metadata). */
+  registrationNo: string | null;
+  /** Published exams list (populated ONLY when show_results is ON and exam is_published === true). */
+  publishedExams: PublicPublishedExamItem[];
 }
 
 export function normalizeWebsiteSlug(raw: string): string {
@@ -502,6 +600,507 @@ export function sanitizeGalleryItems(raw: unknown): PublicWebsiteGalleryItem[] {
   return out;
 }
 
+export function normalizeWebsiteLayoutTheme(raw: unknown): WebsiteLayoutTheme {
+  return typeof raw === "string" && raw.trim().toLowerCase() === "classic"
+    ? "classic"
+    : "default";
+}
+
+/**
+ * Converts ASCII digits 0-9 into Bengali numerals ০-৯.
+ */
+export function toBanglaDigits(value: number | string | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const banglaDigits = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+  return String(value).replace(/[0-9]/g, (d) => banglaDigits[Number(d)]);
+}
+
+/**
+ * Extracts a clean plain-text `registration_no` for the Classic identity block.
+ * Legacy tenants sometimes store a JSON metadata blob inside `madrasas.registration_no`;
+ * never expose raw JSON.
+ */
+export function extractPublicRegistrationNo(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        typeof parsed.registration_no === "string"
+      ) {
+        const inner = parsed.registration_no.trim();
+        if (inner && !inner.startsWith("{")) {
+          return inner.slice(0, 80);
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  return trimmed.slice(0, 80);
+}
+
+/**
+ * Validates and normalizes `leader_messages` (max 2 entries, plain text only, optional https:// photo_url).
+ */
+export function validateAndNormalizeLeaderMessages(
+  raw: unknown
+):
+  | { ok: true; messages: PublicWebsiteLeaderMessage[] }
+  | { ok: false; error: string } {
+  if (!Array.isArray(raw)) return { ok: true, messages: [] };
+  if (raw.length > MAX_LEADER_MESSAGES) {
+    return {
+      ok: false,
+      error: `সর্বোচ্চ ${toBanglaDigits(MAX_LEADER_MESSAGES)}টি পরিচালকের বাণী যোগ করা যাবে।`,
+    };
+  }
+
+  const out: PublicWebsiteLeaderMessage[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const roleLabel = String(r.role_label || "").trim().slice(0, 80);
+    const name = String(r.name || "").trim().slice(0, 120);
+    const message = String(r.message || "").trim().slice(0, 2500);
+    const rawPhoto = String(r.photo_url || "").trim();
+
+    if (!roleLabel && !name && !message && !rawPhoto) continue;
+    if (!roleLabel) {
+      return { ok: false, error: `বাণী #${toBanglaDigits(i + 1)}-এর পদবি-লেবেল আবশ্যক।` };
+    }
+    if (!name) {
+      return { ok: false, error: `বাণী #${toBanglaDigits(i + 1)}-এর নাম আবশ্যক।` };
+    }
+    if (!message) {
+      return { ok: false, error: `বাণী #${toBanglaDigits(i + 1)}-এর মূল বক্তব্য আবশ্যক।` };
+    }
+
+    let photoUrl: string | undefined;
+    if (rawPhoto) {
+      const check = validateGalleryImageUrl(rawPhoto);
+      if (!check.ok) {
+        return {
+          ok: false,
+          error: `বাণী #${toBanglaDigits(i + 1)}-এর ছবি অবশ্যই নিরাপদ https:// লিংক হতে হবে।`,
+        };
+      }
+      photoUrl = check.url;
+    }
+
+    out.push({
+      role_label: roleLabel,
+      name,
+      ...(photoUrl ? { photo_url: photoUrl } : {}),
+      message,
+    });
+  }
+
+  return { ok: true, messages: out };
+}
+
+/**
+ * Defensive read-time sanitizer & whitelist projector for leader_messages.
+ * Strictly emits ONLY `{ role_label, name, photo_url?, message }`.
+ */
+export function sanitizeLeaderMessages(raw: unknown): PublicWebsiteLeaderMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PublicWebsiteLeaderMessage[] = [];
+  for (const item of raw.slice(0, MAX_LEADER_MESSAGES)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const roleLabel = String(r.role_label || "").trim().slice(0, 80);
+    const name = String(r.name || "").trim().slice(0, 120);
+    const message = String(r.message || "").trim().slice(0, 2500);
+    if (!roleLabel || !name || !message) continue;
+
+    let photoUrl: string | undefined;
+    const rawPhoto = String(r.photo_url || "").trim();
+    if (rawPhoto) {
+      const check = validateGalleryImageUrl(rawPhoto);
+      if (check.ok) photoUrl = check.url;
+    }
+
+    out.push({
+      role_label: roleLabel,
+      name,
+      ...(photoUrl ? { photo_url: photoUrl } : {}),
+      message,
+    });
+  }
+  return out;
+}
+
+/**
+ * Validates and normalizes `important_links` using the exact same href whitelist
+ * as hero CTA links (`https://`, `http://`, `/`, `#` only). Rejects invalid/unsafe hrefs.
+ */
+export function validateAndNormalizeImportantLinks(
+  raw: unknown
+):
+  | { ok: true; links: PublicWebsiteImportantLink[] }
+  | { ok: false; error: string } {
+  if (!Array.isArray(raw)) return { ok: true, links: [] };
+  const out: PublicWebsiteImportantLink[] = [];
+
+  for (let i = 0; i < Math.min(raw.length, MAX_IMPORTANT_LINKS); i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const label = String(r.label || "").trim().slice(0, 100);
+    const rawHref = String(r.href || "").trim();
+
+    if (!label && !rawHref) continue;
+    if (!label) {
+      return {
+        ok: false,
+        error: `গুরুত্বপূর্ণ লিঙ্ক #${toBanglaDigits(i + 1)}-এর শিরোনাম আবশ্যক।`,
+      };
+    }
+    if (!rawHref) {
+      return {
+        ok: false,
+        error: `গুরুত্বপূর্ণ লিঙ্ক #${toBanglaDigits(i + 1)}-এর ঠিকানা (URL) আবশ্যক।`,
+      };
+    }
+    const hrefCheck = validateHeroCtaHref(rawHref);
+    if (!hrefCheck.ok || !hrefCheck.href) {
+      return {
+        ok: false,
+        error: `গুরুত্বপূর্ণ লিঙ্ক #${toBanglaDigits(i + 1)}: ${
+          hrefCheck.ok ? "লিঙ্কটি সঠিক নয়।" : hrefCheck.error
+        }`,
+      };
+    }
+
+    out.push({ label, href: hrefCheck.href });
+  }
+
+  return { ok: true, links: out };
+}
+
+/**
+ * Defensive read-time sanitizer for important_links.
+ */
+export function sanitizeImportantLinks(raw: unknown): PublicWebsiteImportantLink[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PublicWebsiteImportantLink[] = [];
+  for (const item of raw.slice(0, MAX_IMPORTANT_LINKS)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const label = String(r.label || "").trim().slice(0, 100);
+    const rawHref = String(r.href || "").trim();
+    if (!label || !rawHref) continue;
+    const hrefCheck = validateHeroCtaHref(rawHref);
+    if (!hrefCheck.ok || !hrefCheck.href) continue;
+    out.push({ label, href: hrefCheck.href });
+  }
+  return out;
+}
+
+/**
+ * Computes class-wise student counts for public stats (FOLLOWUP107 Part D).
+ * - Counts students per class from existing student/class rows
+ * - Excludes classes with 0 students
+ * - Orders by F102 class sequence ascending, falling back to Bengali alphabetical order
+ */
+export function computePublicClassStudentCounts(
+  tenantClasses: Array<Record<string, any>>,
+  tenantStudents: Array<Record<string, any>>
+): PublicClassStudentCount[] {
+  if (!Array.isArray(tenantStudents) || tenantStudents.length === 0) {
+    return [];
+  }
+
+  const classById = new Map<string, Record<string, any>>();
+  const classByName = new Map<string, Record<string, any>>();
+  for (const c of tenantClasses) {
+    const cname = String(c?.name || "").trim();
+    if (!cname) continue;
+    if (c?.id) classById.set(String(c.id), c);
+    classByName.set(cname, c);
+  }
+
+  const counts = new Map<
+    string,
+    { id?: string; name: string; description?: string | null; sequence?: number; count: number }
+  >();
+
+  for (const s of tenantStudents) {
+    if (!s || typeof s !== "object") continue;
+    const classId = s.class_id ? String(s.class_id) : "";
+    const directClassName = String(s.class_name || s.classes?.name || "").trim();
+    const matchedClass =
+      (classId && classById.get(classId)) ||
+      (directClassName && classByName.get(directClassName)) ||
+      null;
+
+    const resolvedName = String(matchedClass?.name || directClassName || "").trim();
+    if (!resolvedName) continue;
+
+    const bucketKey = matchedClass?.id ? `id:${matchedClass.id}` : `name:${resolvedName}`;
+    const existing = counts.get(bucketKey);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      const explicitSeq =
+        typeof matchedClass?.sequence === "number" &&
+        Number.isFinite(matchedClass.sequence) &&
+        matchedClass.sequence > 0
+          ? Math.floor(matchedClass.sequence)
+          : undefined;
+      counts.set(bucketKey, {
+        id: matchedClass?.id ? String(matchedClass.id) : undefined,
+        name: resolvedName,
+        description:
+          typeof matchedClass?.description === "string" ? matchedClass.description : null,
+        ...(explicitSeq !== undefined ? { sequence: explicitSeq } : {}),
+        count: 1,
+      });
+    }
+  }
+
+  const nonEmpty = Array.from(counts.values()).filter((entry) => entry.count > 0);
+  const sorted = sortClassesBySequence(nonEmpty);
+  return sorted.map((entry) => ({
+    className: entry.name,
+    count: entry.count,
+  }));
+}
+
+/**
+ * Resolves a student strictly within a single tenant by public Student ID input (FOLLOWUP108 Part B2).
+ * Reuses F86 prefix/numeric-code parsing (`parseStudentIdentifier`, `banglaToEnglishDigits`):
+ * - Accepts full prefixed ID (`MUSE-480001`, `MUSE480001`, `muse-৪৮০০০১`)
+ * - Accepts bare numeric ID (`480001`, `৪৮০০০১`) scoped to this tenant
+ * - Rejects foreign or mismatched prefixes immediately
+ * - NEVER matches by phone number, email, or cross-tenant rows
+ */
+export function matchTenantStudentByPublicId(params: {
+  rawIdentifier: string;
+  students: Array<Record<string, any>>;
+  tenantPrefix: string;
+  showPrefix?: boolean;
+}): {
+  student: Record<string, any>;
+  numericCode: string;
+  displayId: string;
+} | null {
+  const raw = String(params.rawIdentifier || "").trim();
+  if (!raw || raw.length > 40) return null;
+
+  const enStr = banglaToEnglishDigits(raw).trim();
+  // Reject email addresses and phone-like inputs (leading + or 10+ pure digits)
+  if (enStr.includes("@") || enStr.startsWith("+")) return null;
+  const pureDigitsOnly = enStr.replace(/[\s-]/g, "");
+  if (/^\d{10,}$/.test(pureDigitsOnly)) return null;
+
+  const parsed = parseStudentIdentifier(enStr);
+  const cleanTenantPrefix = String(params.tenantPrefix || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+
+  // Reject any input that contains characters outside valid prefix + digits
+  if (!parsed.numericCode || !/^\d{1,8}$/.test(parsed.numericCode)) {
+    return null;
+  }
+
+  // If the user supplied an explicit prefix, it MUST match this tenant's prefix
+  if (parsed.prefix) {
+    if (!cleanTenantPrefix || parsed.prefix !== cleanTenantPrefix) {
+      return null;
+    }
+  }
+
+  const list = Array.isArray(params.students) ? params.students : [];
+  if (list.length === 0) return null;
+
+  const normDigits = (val: unknown) =>
+    banglaToEnglishDigits(String(val ?? "")).replace(/\D/g, "");
+
+  let found: Record<string, any> | null = null;
+  let foundIndex = 0;
+
+  // 1. Explicit student_id / admission_no / custom_id / registration_no match
+  if (parsed.numericCode.length >= 4) {
+    const idx = list.findIndex((s) => {
+      const explicitCode = normDigits(
+        s?.student_id || s?.admission_no || s?.custom_id || s?.registration_no || ""
+      );
+      return Boolean(explicitCode) && explicitCode === parsed.numericCode;
+    });
+    if (idx !== -1) {
+      found = list[idx];
+      foundIndex = idx + 1;
+    }
+  }
+
+  // 2. Canonical F86 6-digit sequential code (e.g. 480001 -> index 1 in created_at asc order)
+  if (!found && parsed.numericCode.startsWith("48") && parsed.numericCode.length >= 5) {
+    const seqNum = parseInt(parsed.numericCode.slice(2), 10);
+    if (Number.isFinite(seqNum) && seqNum >= 1 && seqNum <= list.length) {
+      found = list[seqNum - 1];
+      foundIndex = seqNum;
+    }
+  }
+
+  // 3. Bare sequential index (e.g. "1" -> index 1 when tenant has students)
+  if (!found && !parsed.prefix && /^\d{1,4}$/.test(parsed.numericCode)) {
+    const directNum = parseInt(parsed.numericCode, 10);
+    if (Number.isFinite(directNum) && directNum >= 1 && directNum <= list.length) {
+      found = list[directNum - 1];
+      foundIndex = directNum;
+    }
+  }
+
+  if (!found) return null;
+
+  // Compute canonical numeric code matching F86 resolveCanonicalStudentNumericCode
+  const explicitRaw =
+    found.student_id || found.admission_no || found.custom_id || found.registration_no;
+  let numericCode = `480${String(foundIndex).padStart(3, "0")}`;
+  if (
+    typeof explicitRaw === "string" &&
+    !explicitRaw.includes("-") &&
+    explicitRaw.length < 15
+  ) {
+    const cleanExplicit = normDigits(explicitRaw);
+    if (cleanExplicit.length >= 5 && cleanExplicit.startsWith("48")) {
+      numericCode = cleanExplicit;
+    }
+  }
+
+  const displayId =
+    params.showPrefix === false
+      ? numericCode
+      : formatStudentIdWithPrefix(cleanTenantPrefix, numericCode);
+
+  return {
+    student: found,
+    numericCode,
+    displayId,
+  };
+}
+
+/**
+ * Pure whitelist projector for a single student's public exam result card (FOLLOWUP108 Part B2).
+ * Takes ONLY the single student's summary + merit from `studentExam(...)` and emits a strict DTO
+ * with ZERO classmate data, ZERO full merit list, and ZERO phone/address/guardian info.
+ */
+export function projectSingleStudentPublicExamResult(params: {
+  exam: { id: string; name: string };
+  student: {
+    first_name?: string | null;
+    last_name?: string | null;
+    name?: string | null;
+    roll_number?: string | number | null;
+    class_name?: string | null;
+    classes?: { name?: string | null } | Array<{ name?: string | null }> | null;
+  };
+  studentDisplayId: string;
+  summary: {
+    hasMarks: boolean;
+    totalObtained: number;
+    totalMax: number;
+    percentage: number;
+    gpa: number;
+    gradeLabel: string;
+    gradeColor: string;
+    isPassed: boolean;
+    statusLabel: string;
+    subjects: Array<Record<string, any>>;
+  };
+  merit: {
+    meritPosition: number | null;
+    formattedPosition: string;
+  };
+}): PublicSingleStudentExamResult | null {
+  if (!params.summary?.hasMarks) return null;
+
+  const studentName =
+    `${params.student.first_name || ""} ${params.student.last_name || ""}`.trim() ||
+    String(params.student.name || "").trim();
+  if (!studentName) return null;
+
+  const nestedClassName = Array.isArray(params.student.classes)
+    ? params.student.classes[0]?.name
+    : params.student.classes?.name;
+  const className = String(params.student.class_name || nestedClassName || "").trim();
+  const rollRaw = params.student.roll_number;
+  const rollNumber =
+    rollRaw !== null && rollRaw !== undefined && String(rollRaw).trim()
+      ? String(rollRaw).trim()
+      : null;
+
+  const subjects: PublicExamResultSubjectRow[] = (params.summary.subjects || []).map(
+    (sub) => {
+      const rawSubParts = Array.isArray(sub.subParts) ? sub.subParts : [];
+      const subPartMarks =
+        sub.subPartMarks && typeof sub.subPartMarks === "object"
+          ? (sub.subPartMarks as Record<string, string | number>)
+          : null;
+
+      const subParts: PublicExamResultSubjectSubPart[] =
+        rawSubParts.length > 0 && subPartMarks
+          ? rawSubParts
+              .filter((p: any) => p && p.key && p.name)
+              .map((p: any) => ({
+                key: String(p.key),
+                name: String(p.name),
+                maxMarks: Number(p.max_marks) || 0,
+                obtainedMarks:
+                  subPartMarks[p.key] !== undefined && subPartMarks[p.key] !== null
+                    ? String(subPartMarks[p.key])
+                    : "",
+              }))
+          : [];
+
+      return {
+        subjectName: String(sub.subjectName || "").trim(),
+        hasEntered: Boolean(sub.hasEntered),
+        marksObtained: Number(sub.marksObtained) || 0,
+        totalMarks: Number(sub.totalMarks) || 0,
+        percentage: Number(sub.percentage) || 0,
+        gpa: Number(sub.gpa) || 0,
+        gradeLabel: String(sub.gradeLabel || "—"),
+        gradeColor: String(sub.gradeColor || "slate"),
+        isFailed: Boolean(sub.isFailed),
+        ...(subParts.length > 0 ? { subParts } : {}),
+      };
+    }
+  );
+
+  return {
+    examId: String(params.exam.id),
+    examName: String(params.exam.name || "").trim(),
+    studentDisplayId: String(params.studentDisplayId || "").trim(),
+    studentName,
+    className,
+    rollNumber,
+    totalObtained: Number(params.summary.totalObtained) || 0,
+    totalMax: Number(params.summary.totalMax) || 0,
+    percentage: Number(params.summary.percentage) || 0,
+    gpa: Number(params.summary.gpa) || 0,
+    gradeLabel: String(params.summary.gradeLabel || "—"),
+    gradeColor: String(params.summary.gradeColor || "slate"),
+    isPassed: Boolean(params.summary.isPassed),
+    statusLabel: String(params.summary.statusLabel || ""),
+    meritPosition:
+      typeof params.merit?.meritPosition === "number"
+        ? params.merit.meritPosition
+        : null,
+    formattedMeritPosition: String(params.merit?.formattedPosition || "প্রযোজ্য নয়"),
+    subjects,
+  };
+}
+
 /**
  * Validates an optional hero carousel CTA link (`https://`, `http://`, `/...`, or `#...`).
  * Rejects `javascript:`, `data:`, `vbscript:`, `file:`, and protocol-relative `//`.
@@ -717,6 +1316,7 @@ export function defaultPublicWebsiteConfig(profile?: {
     address: String(profile?.address || "").trim(),
     theme_color: "emerald",
     theme: "emerald",
+    layout_theme: DEFAULT_WEBSITE_LAYOUT_THEME,
     show_departments: true,
     show_notices: false,
     show_teachers: false,
@@ -724,6 +1324,7 @@ export function defaultPublicWebsiteConfig(profile?: {
     show_stats: false,
     show_student_count: false,
     show_student_list: false,
+    show_results: false,
     established_year: "",
     pages: [],
     gallery: [],
@@ -731,6 +1332,8 @@ export function defaultPublicWebsiteConfig(profile?: {
     hero_carousel_effect: DEFAULT_HERO_CAROUSEL_EFFECT,
     hero_carousel_autoplay: true,
     hero_carousel_interval_sec: DEFAULT_HERO_CAROUSEL_INTERVAL_SEC,
+    leader_messages: [],
+    important_links: [],
   };
 }
 
@@ -784,6 +1387,8 @@ export function projectPublicWebsiteData(params: {
   rawCommittees?: Array<Record<string, any>>;
   rawStudents?: Array<Record<string, any>>;
   rawStudentCount?: number | null;
+  rawRegistrationNo?: string | null;
+  rawPublishedExams?: Array<Record<string, any>>;
 }): ResolvedPublicWebsite {
   const {
     madrasaId,
@@ -795,6 +1400,8 @@ export function projectPublicWebsiteData(params: {
     rawCommittees = [],
     rawStudents = [],
     rawStudentCount = null,
+    rawRegistrationNo = null,
+    rawPublishedExams = [],
   } = params;
 
   // Enforce tenant scoping defensively on every array
@@ -987,6 +1594,14 @@ export function projectPublicWebsiteData(params: {
     config.hero_carousel_interval_sec
   );
   const resolvedTheme = resolveWebsiteTheme(config.theme ?? config.theme_color);
+  const layoutTheme = normalizeWebsiteLayoutTheme(config.layout_theme);
+  const leaderMessages = sanitizeLeaderMessages(config.leader_messages);
+  const importantLinks = sanitizeImportantLinks(config.important_links);
+  const showResults = Boolean(config.show_results);
+
+  const classCounts = config.show_stats
+    ? computePublicClassStudentCounts(tenantClasses, tenantStudents)
+    : [];
 
   const stats: PublicWebsiteStats | null = config.show_stats
     ? {
@@ -994,8 +1609,24 @@ export function projectPublicWebsiteData(params: {
           String(config.established_year || "").trim() || null,
         departmentsCount: tenantClasses.length,
         teachersCount: tenantTeachers.length,
+        ...(classCounts.length > 0 ? { classCounts } : {}),
       }
     : null;
+
+  const publishedExams: PublicPublishedExamItem[] = showResults
+    ? rawPublishedExams
+        .filter(belongsToTenant)
+        .filter((e) => e && e.is_published === true && Boolean(String(e.name || "").trim()))
+        .map((e) => ({
+          id: String(e.id || "").trim(),
+          name: String(e.name || "").trim(),
+          start_date: e.start_date ? String(e.start_date) : null,
+          published_at: e.published_at ? String(e.published_at) : null,
+        }))
+        .filter((e) => Boolean(e.id) && Boolean(e.name))
+    : [];
+
+  const registrationNo = extractPublicRegistrationNo(rawRegistrationNo);
 
   // Strip unpublished pages (and default-OFF opt-in student flags) from the projected config copy
   const {
@@ -1007,7 +1638,9 @@ export function projectPublicWebsiteData(params: {
     ...restConfig,
     theme_color: resolvedTheme.key,
     theme: resolvedTheme.key,
+    layout_theme: layoutTheme,
     show_committee: showCommittee,
+    show_results: showResults,
     ...(showStudentCount ? { show_student_count: true } : {}),
     ...(showStudentList ? { show_student_list: true } : {}),
     pages: publishedPages,
@@ -1016,6 +1649,8 @@ export function projectPublicWebsiteData(params: {
     hero_carousel_effect: heroCarouselEffect,
     hero_carousel_autoplay: heroCarouselAutoplay,
     hero_carousel_interval_sec: heroCarouselIntervalSec,
+    leader_messages: leaderMessages,
+    important_links: importantLinks,
   };
 
   return {
@@ -1033,6 +1668,8 @@ export function projectPublicWebsiteData(params: {
     studentCount,
     studentCountLabel,
     students,
+    registrationNo,
+    publishedExams,
   };
 }
 
@@ -1132,12 +1769,17 @@ export function slicePublicSectionPreview<T>(
   };
 }
 
-export type PublicArchiveSectionKey = "notices" | "gallery" | "teachers" | "students";
+export type PublicArchiveSectionKey =
+  | "notices"
+  | "gallery"
+  | "teachers"
+  | "students"
+  | "results";
 
 /**
- * Pure guard for public archive routes (`/notices`, `/gallery`, `/teachers`, `/students`).
- * Ensures hidden/disabled sections (especially `students` when `show_student_list` is OFF)
- * return false so the route renders a neutral 404.
+ * Pure guard for public archive routes (`/notices`, `/gallery`, `/teachers`, `/students`, `/results`).
+ * Ensures hidden/disabled sections (especially `students` when `show_student_list` is OFF,
+ * or `results` when `show_results` is OFF) return false so the route renders a neutral 404.
  */
 export function canAccessPublicArchiveSection(
   site: ResolvedPublicWebsite | null | undefined,
@@ -1151,6 +1793,8 @@ export function canAccessPublicArchiveSection(
       return Boolean(site.config.show_teachers);
     case "students":
       return Boolean(site.config.show_student_list);
+    case "results":
+      return Boolean(site.config.show_results);
     case "gallery":
       return true;
     default:

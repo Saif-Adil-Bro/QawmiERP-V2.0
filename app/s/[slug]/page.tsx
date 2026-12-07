@@ -13,6 +13,7 @@ import {
   Calendar,
   Image as ImageIcon,
   ArrowRight,
+  Award,
   ShieldCheck,
 } from "lucide-react";
 import {
@@ -30,6 +31,7 @@ import {
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 import { PublicHeroCarousel } from "@/components/public-website/PublicHeroCarousel";
+import { ClassicPublicHome } from "@/components/public-website/ClassicPublicHome";
 import { PublicReveal } from "@/components/public-website/PublicReveal";
 import { PublicCountUp } from "@/components/public-website/PublicCountUp";
 import {
@@ -88,6 +90,10 @@ export default async function PublicMadrasaWebsitePage({
     notFound();
   }
 
+  if (site.config.layout_theme === "classic") {
+    return <ClassicPublicHome slug={slug} site={site} />;
+  }
+
   const {
     madrasaId,
     madrasaName,
@@ -103,6 +109,7 @@ export default async function PublicMadrasaWebsitePage({
     studentCount,
     studentCountLabel,
     students,
+    publishedExams,
   } = site;
   const baseHref = `/s/${encodeURIComponent(slug)}`;
   const admissionHref = `/admission?madrasa=${encodeURIComponent(madrasaId)}`;
@@ -368,6 +375,63 @@ export default async function PublicMadrasaWebsitePage({
                   )}
                 </>
               )}
+            </section>
+          </PublicReveal>
+        )}
+
+        {/* পরীক্ষার ফলাফল (FOLLOWUP108 Part B3: Only when show_results is ON and >= 1 published exam exists) */}
+        {config.show_results && publishedExams.length > 0 && (
+          <PublicReveal>
+            <section id="results" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Award className={`w-5 h-5 ${theme.accentTextClass}`} />
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                    পরীক্ষার ফলাফল
+                  </h2>
+                </div>
+                <Link
+                  href={`${baseHref}/results`}
+                  className={`inline-flex items-center gap-1 text-xs sm:text-sm font-bold hover:underline ${theme.accentTextClass}`}
+                >
+                  <span>ফলাফল দেখুন</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {publishedExams.slice(0, 4).map((exam, idx) => (
+                  <PublicReveal
+                    key={exam.id}
+                    delayMs={computeStaggerDelayMs(idx)}
+                    className="h-full"
+                  >
+                    <Link
+                      href={`${baseHref}/results?exam=${encodeURIComponent(exam.id)}`}
+                      className="group block h-full bg-white rounded-2xl border border-slate-200 hover:border-slate-300 hover:-translate-y-0.5 hover:shadow-md transition duration-200 p-5 shadow-xs space-y-2.5 focus:outline-none focus:ring-2 focus:ring-slate-400"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h3 className="font-extrabold text-slate-900 text-base leading-snug group-hover:underline break-words">
+                          {exam.name}
+                        </h3>
+                        {exam.published_at && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${theme.accentBadgeClass}`}
+                          >
+                            <Calendar className="w-3 h-3" />
+                            {formatNoticeDate(exam.published_at)}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`inline-flex items-center gap-1 text-xs font-bold pt-1 ${theme.accentTextClass}`}
+                      >
+                        <span>ফলাফল দেখুন</span>
+                        <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                      </div>
+                    </Link>
+                  </PublicReveal>
+                ))}
+              </div>
             </section>
           </PublicReveal>
         )}

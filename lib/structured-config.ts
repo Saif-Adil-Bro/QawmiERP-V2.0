@@ -140,7 +140,9 @@ export async function saveStructuredExamGradingConfig(
 
 export async function getExamSettingsBundle(
   madrasaId: string,
-  examId: string
+  examId: string,
+  dbClient?: any,
+  metaOverride?: Record<string, any> | null
 ): Promise<{
   gradingConfig: ExamGradingConfig;
   evaluationRules: Record<string, any>;
@@ -162,7 +164,7 @@ export async function getExamSettingsBundle(
   let publishInfo: any = null;
 
   {
-    const adminClient = await createAdminClient();
+    const adminClient = dbClient || (await createAdminClient());
     const { data, error } = await adminClient
       .from("exam_settings")
       .select("scope_key, setting_key, setting_value")
@@ -187,7 +189,12 @@ export async function getExamSettingsBundle(
 
   // Only read metadata JSON if any core setting wasn't found in SQL
   if (!gradingConfig || !evaluationRules || !compulsorySubjects || !publishInfo) {
-    const meta = await getMadrasaMetadata(madrasaId,true);
+    const meta =
+      metaOverride && typeof metaOverride === "object"
+        ? metaOverride
+        : dbClient
+          ? {}
+          : await getMadrasaMetadata(madrasaId, true);
     if (!gradingConfig) {
       gradingConfig = normalizeGradingConfig(meta?.exam_grading_config || meta?.exam_grade_scale);
     }
