@@ -2,23 +2,31 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, BookOpen, Calendar, Edit3, Trash2, Printer, CheckCircle2, User, Award, Plus } from "lucide-react";
+import { ArrowLeft, BookOpen, Calendar, Edit3, Trash2, Printer, CheckCircle2, User, Award, Plus, ExternalLink } from "lucide-react";
 import { format } from "date-fns";
 import AddKitabLogForm from "@/app/dashboard/kitab/[studentId]/AddLogForm";
 import { KitabDeleteButton, EditKitabLogModal } from "@/components/kitab/kitab-actions";
 import { useRouter } from "next/navigation";
+import {
+  findActiveSyllabusForKitab,
+  KITAB_ROLE_SUBTITLE_BN,
+  type Syllabus,
+} from "@/lib/syllabus";
 
 interface StudentKitabLogsClientProps {
   student: any;
   logs: any[];
+  activeSyllabuses?: Syllabus[];
 }
 
 export default function StudentKitabLogsClient({
   student,
   logs,
+  activeSyllabuses = [],
 }: StudentKitabLogsClientProps) {
   const router = useRouter();
   const [editingLog, setEditingLog] = useState<any | null>(null);
+  const [syllabusNotice, setSyllabusNotice] = useState<string | null>(null);
 
   const handleRefresh = () => {
     router.refresh();
@@ -54,6 +62,9 @@ export default function StudentKitabLogsClient({
             <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
               রোল নম্বর: <span className="font-bold text-slate-700">{student.roll_number || 'N/A'}</span> | পিতা: <span className="text-slate-700">{student.father_name || 'N/A'}</span>
             </p>
+            <p className="text-slate-500 text-[11px] sm:text-xs mt-0.5">
+              {KITAB_ROLE_SUBTITLE_BN}
+            </p>
           </div>
         </div>
 
@@ -75,6 +86,12 @@ export default function StudentKitabLogsClient({
           </button>
         </div>
       </div>
+
+      {syllabusNotice && (
+        <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs sm:text-sm font-medium">
+          {syllabusNotice}
+        </div>
+      )}
 
       {/* Quick Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -104,7 +121,11 @@ export default function StudentKitabLogsClient({
               <Plus className="w-5 h-5 text-emerald-600" />
               <h2 className="text-base font-bold text-slate-800">নতুন কিতাব সবক / লগ এন্ট্রি</h2>
             </div>
-            <AddKitabLogForm studentId={student.id} />
+            <AddKitabLogForm
+              studentId={student.id}
+              classId={student.class_id}
+              activeSyllabuses={activeSyllabuses}
+            />
           </div>
         </div>
 
@@ -129,7 +150,11 @@ export default function StudentKitabLogsClient({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {logs.map((log) => (
+                {logs.map((log) => {
+                  const matchedSyllabus = student.class_id
+                    ? findActiveSyllabusForKitab(activeSyllabuses, student.class_id, log.kitab_name)
+                    : null;
+                  return (
                   <div key={log.id} className="p-5 hover:bg-slate-50/60 transition group">
                     <div className="flex justify-between items-start mb-3">
                       <div className="flex items-center gap-2">
@@ -174,7 +199,19 @@ export default function StudentKitabLogsClient({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50/80 p-3.5 rounded-lg border border-slate-200/60">
                       <div className="sm:col-span-1">
                         <div className="text-[11px] font-medium text-slate-500 mb-0.5">কিতাবের নাম</div>
-                        <div className="font-bold text-slate-900 text-sm">{log.kitab_name}</div>
+                        <div className="font-bold text-slate-900 text-sm flex items-center gap-1.5 flex-wrap">
+                          <span>{log.kitab_name}</span>
+                          {matchedSyllabus && (
+                            <Link
+                              href={`/dashboard/academic/syllabus?syllabus_id=${encodeURIComponent(matchedSyllabus.id)}`}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded"
+                              title="সংশ্লিষ্ট সিলেবাস দেখুন"
+                            >
+                              <span>সিলেবাস</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </Link>
+                          )}
+                        </div>
                       </div>
                       <div>
                         <div className="text-[11px] font-medium text-slate-500 mb-0.5">পৃষ্ঠা (শুরু)</div>
@@ -193,7 +230,8 @@ export default function StudentKitabLogsClient({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -203,9 +241,12 @@ export default function StudentKitabLogsClient({
       {/* Edit Log Modal */}
       <EditKitabLogModal
         log={editingLog}
+        classId={student.class_id}
+        activeSyllabuses={activeSyllabuses}
         isOpen={!!editingLog}
         onClose={() => setEditingLog(null)}
         onUpdated={handleRefresh}
+        onSyllabusNotice={setSyllabusNotice}
       />
     </div>
   );

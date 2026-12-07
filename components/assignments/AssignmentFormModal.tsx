@@ -558,7 +558,7 @@ export default function AssignmentFormModal({
                 <div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-xs sm:text-sm font-bold text-slate-900">
-                      সিলেবাস প্রোগ্রেসে অটো-সিঙ্ক (Auto-Sync)
+                      সিলেবাসে অটো-সিঙ্ক (পাঠ সম্পন্ন ধরে অগ্রগতি আপডেট হবে)
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px] border border-emerald-300">
                       অটোমেটেড সিঙ্ক

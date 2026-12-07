@@ -29,6 +29,7 @@ import { formatBanglaDate } from "@/lib/date-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
 interface Props {
+  initialSyllabusId?: string;
   initialData: {
     overallProgress: number;
     onTrackCount: number;
@@ -52,15 +53,21 @@ interface Props {
   };
 }
 
-export default function TeacherSyllabusClient({ initialData }: Props) {
+export default function TeacherSyllabusClient({ initialData, initialSyllabusId }: Props) {
   const [data, setData] = useState(initialData);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [actionError, setActionError] = useState("");
 
   // Selected syllabus for deep dive
-  const [selectedSyllabusId, setSelectedSyllabusId] = useState<string>(
-    data.syllabuses[0]?.id || ""
-  );
+  const [selectedSyllabusId, setSelectedSyllabusId] = useState<string>(() => {
+    if (
+      initialSyllabusId &&
+      data.syllabuses.some((s) => s.id === initialSyllabusId)
+    ) {
+      return initialSyllabusId;
+    }
+    return data.syllabuses[0]?.id || "";
+  });
 
   // Modals
   const [isDailyClassModalOpen, setIsDailyClassModalOpen] = useState(false);

@@ -3,6 +3,7 @@ import { HEALTH_ROLES } from "@/lib/student-health/model";
 export interface SerializedNavItem {
   id: string;
   name: string;
+  subtitle?: string;
   href: string;
   iconName: string;
   exact?: boolean;
@@ -213,6 +214,7 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
       {
         id: "assignments",
         name: "দৈনিক পড়া ও অ্যাসাইনমেন্ট (Assignments)",
+        subtitle: "কী পড়তে হবে — পরিকল্পনা ও কাজ দেওয়ার জায়গা।",
         href: "/dashboard/assignments",
         iconName: "FileText",
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
@@ -223,6 +225,7 @@ export const INITIAL_NAV_BLOCKS: SerializedNavBlock[] = [
       {
         id: "kitab",
         name: "কিতাব ও দারস ট্র্যাকিং",
+        subtitle: "কে কতটুকু পড়ল — দৈনিক পাঠের খাতা। এখানে entry দিলে সিলেবাসের অগ্রগতিও আপডেট হয়।",
         href: "/dashboard/kitab",
         iconName: "Library",
         permission: "library.view",

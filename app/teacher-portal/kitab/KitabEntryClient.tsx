@@ -19,6 +19,11 @@ import {
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import { resolveStudentIdBn } from "@/lib/student-utils";
 import { apiUrl } from "@/lib/api-url";
+import {
+  findActiveSyllabusForKitab,
+  KITAB_ROLE_SUBTITLE_BN,
+  type Syllabus,
+} from "@/lib/syllabus";
 
 interface Props {
   classes: any[];
@@ -28,6 +33,7 @@ interface Props {
   currentDate: string;
   teacherId?: string;
   madrasaId?: string;
+  activeSyllabuses?: Syllabus[];
 }
 
 export default function KitabEntryClient({
@@ -38,11 +44,13 @@ export default function KitabEntryClient({
   currentDate,
   teacherId,
   madrasaId,
+  activeSyllabuses = [],
 }: Props) {
   const router = useRouter();
   const syncOwner = usePortalOwner();
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [syllabusNotice, setSyllabusNotice] = useState<string | null>(null);
   const [isChangingClass, startClassTransition] = useTransition();
   const [selectedClassId, setSelectedClassId] = useState(currentClassId);
 
@@ -104,6 +112,30 @@ export default function KitabEntryClient({
     setKitabState(initialState);
   }, [students, existingLogs]);
 
+  const activeBookName = useMemo(() => {
+    if (subjectName.trim()) return subjectName.trim();
+    const firstEntered = Object.values(kitabState).find(
+      (st: any) => st?.subject_name && String(st.subject_name).trim()
+    );
+    if (firstEntered?.subject_name) return String(firstEntered.subject_name).trim();
+    const firstExisting = existingLogs.find((l) => l?.kitab_name);
+    return firstExisting?.kitab_name ? String(firstExisting.kitab_name).trim() : "";
+  }, [subjectName, kitabState, existingLogs]);
+
+  const matchedSyllabus = useMemo(
+    () =>
+      findActiveSyllabusForKitab(
+        activeSyllabuses,
+        selectedClassId || currentClassId,
+        activeBookName
+      ),
+    [activeSyllabuses, selectedClassId, currentClassId, activeBookName]
+  );
+
+  const syllabusHref = matchedSyllabus
+    ? `/teacher-portal/syllabus?syllabus_id=${encodeURIComponent(matchedSyllabus.id)}`
+    : "/teacher-portal/syllabus";
+
   const handleClassChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newClassId = e.target.value;
     setSelectedClassId(newClassId);
@@ -158,6 +190,7 @@ export default function KitabEntryClient({
   const saveKitabLogs = async () => {
     setLoading(true);
     setMessage("");
+    setSyllabusNotice(null);
 
     try {
       const recordsToSave = students.map((s) => {
@@ -194,6 +227,12 @@ export default function KitabEntryClient({
         throw new Error(result.error || "সংরক্ষণ ব্যর্থ হয়েছে");
       }
 
+      const notice =
+        !result.offlineQueued && typeof result.data?.syllabusNotice === "string"
+          ? result.data.syllabusNotice
+          : null;
+      setSyllabusNotice(notice);
+
       setMessage(
         result.offlineQueued
           ? "অফলাইনে কিতাব পাঠ সংরক্ষিত হয়েছে! ইন্টারনেট এলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে।"
@@ -223,16 +262,20 @@ export default function KitabEntryClient({
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900">কিতাবাত ও দরস পাঠ ডায়েরি</h1>
           </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            কিতাব বিভাগের শিক্ষার্থীদের দৈনিক পঠিত কিতাব, বাব ও পৃষ্ঠা নম্বর আপডেট করুন।
+            {KITAB_ROLE_SUBTITLE_BN}
           </p>
         </div>
 
         <a
-          href="/teacher-portal/syllabus"
+          href={syllabusHref}
           className="px-4 py-2 bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors self-start sm:self-auto shrink-0 shadow-2xs"
         >
           <BookOpen className="w-4 h-4 text-emerald-600" />
-          <span>সিলেবাস ও অগ্রগতি ট্র্যাকার</span>
+          <span>
+            {matchedSyllabus
+              ? `সিলেবাস দেখুন: ${matchedSyllabus.book_name || matchedSyllabus.subject_name}`
+              : "সিলেবাস ও অগ্রগতি ট্র্যাকার"}
+          </span>
         </a>
       </div>
 
@@ -280,15 +323,25 @@ export default function KitabEntryClient({
 
         {/* Quick Batch Lesson Set */}
         <div className="p-3.5 bg-indigo-50/70 border border-indigo-100 rounded-xl space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-bold text-indigo-900">একত্রে পুরো জামাতের পাঠ নির্ধারণ (Quick Batch Apply):</span>
-            <button
-              type="button"
-              onClick={applyLessonToAll}
-              className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs transition"
-            >
-              সবাইকে প্রযোজ্য করুন
-            </button>
+            <div className="flex items-center gap-2">
+              {matchedSyllabus && (
+                <a
+                  href={syllabusHref}
+                  className="px-2.5 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border border-emerald-300 rounded-lg text-[11px] font-bold transition"
+                >
+                  সংশ্লিষ্ট সিলেবাস দেখুন →
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={applyLessonToAll}
+                className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs transition"
+              >
+                সবাইকে প্রযোজ্য করুন
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -346,6 +399,13 @@ export default function KitabEntryClient({
         >
           <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
           <span>{message}</span>
+        </div>
+      )}
+
+      {syllabusNotice && (
+        <div className="p-3.5 rounded-2xl text-xs sm:text-sm font-medium bg-amber-50 text-amber-900 border border-amber-300 flex items-center gap-2 shadow-xs">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>{syllabusNotice}</span>
         </div>
       )}
 

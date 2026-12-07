@@ -57,6 +57,7 @@ import {
 } from "@/app/actions/syllabus";
 
 interface Props {
+  initialSyllabusId?: string;
   initialData: {
     overallProgress: number;
     onTrackCount: number;
@@ -91,16 +92,27 @@ interface Props {
   };
 }
 
-export default function SyllabusDashboardClient({ initialData }: Props) {
+export default function SyllabusDashboardClient({ initialData, initialSyllabusId }: Props) {
+  const matchedInitialSyllabus = initialSyllabusId
+    ? initialData.syllabuses.find((s) => s.id === initialSyllabusId) || null
+    : null;
   const [data, setData] = useState(initialData);
   const [activeTab, setActiveTab] = useState<
     "syllabuses" | "today" | "analytics" | "revisions" | "teachers" | "absents" | "reports"
   >("syllabuses");
 
   // Filters
-  const [selectedClassId, setSelectedClassId] = useState("");
-  const [selectedSubjectId, setSelectedSubjectId] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedClassId, setSelectedClassId] = useState(
+    matchedInitialSyllabus?.class_id || ""
+  );
+  const [selectedSubjectId, setSelectedSubjectId] = useState(
+    matchedInitialSyllabus?.subject_id || ""
+  );
+  const [searchQuery, setSearchQuery] = useState(
+    matchedInitialSyllabus
+      ? matchedInitialSyllabus.book_name || matchedInitialSyllabus.subject_name || ""
+      : ""
+  );
   const [statusFilter, setStatusFilter] = useState("");
 
   // Modals state

@@ -67,6 +67,7 @@ import { getIconComponent } from "@/components/mode/iconRegistry";
 interface NavSubItem {
   id: string;
   name: string;
+  subtitle?: string;
   href: string;
   icon: any;
   exact?: boolean;
@@ -272,6 +273,7 @@ const navBlocks: NavBlock[] = [
       {
         id: "assignments",
         name: "দৈনিক পড়া ও অ্যাসাইনমেন্ট (Assignments)",
+        subtitle: "কী পড়তে হবে — পরিকল্পনা ও কাজ দেওয়ার জায়গা।",
         href: "/dashboard/assignments",
         icon: FileText,
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher", "education_secretary"],
@@ -282,6 +284,7 @@ const navBlocks: NavBlock[] = [
       {
         id: "kitab",
         name: "কিতাব ও দারস ট্র্যাকিং",
+        subtitle: "কে কতটুকু পড়ল — দৈনিক পাঠের খাতা। এখানে entry দিলে সিলেবাসের অগ্রগতিও আপডেট হয়।",
         href: "/dashboard/kitab",
         icon: Library,
         permission: "library.view",
@@ -1179,6 +1182,9 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
     const matchesItemSearch = (item: NavSubItem, groupTitle?: string) => {
       if (!q) return true;
       const matchName = normalizeBengaliSearchText(item.name).includes(q);
+      const matchSubtitle = item.subtitle
+        ? normalizeBengaliSearchText(item.subtitle).includes(q)
+        : false;
       const matchGroup = groupTitle ? normalizeBengaliSearchText(groupTitle).includes(q) : false;
       const matchBadge = item.badge
         ? normalizeBengaliSearchText(item.badge).includes(q)
@@ -1186,7 +1192,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
       const matchKeywords = item.keywords?.some((k: string) =>
         normalizeBengaliSearchText(k).includes(q)
       );
-      return matchName || matchGroup || matchBadge || !!matchKeywords;
+      return matchName || matchSubtitle || matchGroup || matchBadge || !!matchKeywords;
     };
 
     const result: Array<
@@ -1429,6 +1435,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
                         <Link
                           key={item.id || item.href}
                           href={item.href}
+                          title={item.subtitle || item.name}
                           onClick={() => {
                             if (onItemClick) onItemClick();
                             if (item.href.includes("action=new")) {
@@ -1450,7 +1457,18 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
                                 : "text-slate-400 group-hover:text-slate-200"
                             }`}
                           />
-                          <span className="flex-1 truncate">{item.name}</span>
+                          <div className="flex-1 min-w-0">
+                            <span className="block truncate">{item.name}</span>
+                            {item.subtitle && (
+                              <span
+                                className={`block text-[10px] leading-snug line-clamp-2 font-normal mt-0.5 ${
+                                  active ? "text-emerald-100/90" : "text-slate-400 group-hover:text-slate-300"
+                                }`}
+                              >
+                                {item.subtitle}
+                              </span>
+                            )}
+                          </div>
 
                           {item.badge && (
                             <span

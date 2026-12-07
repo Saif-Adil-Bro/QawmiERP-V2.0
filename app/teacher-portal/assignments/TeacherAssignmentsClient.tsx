@@ -109,7 +109,7 @@ export default function TeacherAssignmentsClient({
             </h1>
           </div>
           <p className="text-xs sm:text-sm text-slate-500">
-            ক্লাসের পাঠদান শেষে আজকের পড়া, আগামীকালের সবক বা হোমওয়ার্ক বইয়ের ছবিসহ পাঠিয়ে দিন।
+            কী পড়তে হবে — পরিকল্পনা ও কাজ দেওয়ার জায়গা।
           </p>
         </div>
 

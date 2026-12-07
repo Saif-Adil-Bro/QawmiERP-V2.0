@@ -283,7 +283,7 @@ export async function postTeacherEntry(
       } catch {
         // non-fatal timestamp bump
       }
-      return { success: true, offlineQueued: false, error: "" };
+      return { success: true, offlineQueued: false, error: "", data: json as Record<string, any> };
     } catch (e) {
       if (!isNetworkOrTimeoutError(e)) throw e;
     }
@@ -316,10 +316,10 @@ export async function postTeacherEntry(
       } catch {
         // non-fatal
       }
-      return { success: true, offlineQueued: false, error: "" };
+      return { success: true, offlineQueued: false, error: "", data: undefined };
     }
   }
-  return { success: true, offlineQueued: true, error: "" };
+  return { success: true, offlineQueued: true, error: "", data: undefined };
 }
 const draining = new Set<string>();
 export async function processOfflineOutbox() {

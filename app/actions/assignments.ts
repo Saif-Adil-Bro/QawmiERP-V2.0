@@ -266,6 +266,7 @@ export async function saveAssignment(data: {
               page_from: data.page_from,
               page_to: data.page_to,
               notes: `[অ্যাসাইনমেন্ট হতে সিঙ্ক] ${data.title}${data.description ? `: ${data.description}` : ""}`,
+              source: "assignment",
             });
 
             if (syncRes && syncRes.success) {

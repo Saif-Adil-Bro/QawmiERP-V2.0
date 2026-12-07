@@ -122,7 +122,7 @@ export default function AssignmentsClient({
             </h1>
           </div>
           <p className="text-xs sm:text-sm text-slate-500">
-            ক্লাস ওয়ারি এবং নির্দিষ্ট ছাত্রের জন্য দৈনিক পড়া, বাড়ির কাজ এবং বইয়ের পৃষ্ঠা প্রেরণ করুন।
+            কী পড়তে হবে — পরিকল্পনা ও কাজ দেওয়ার জায়গা।
           </p>
         </div>
 

@@ -1,5 +1,6 @@
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { getKitabLogs } from "@/app/actions/kitab";
+import { getMadrasaSyllabuses } from "@/lib/syllabus-server";
 import StudentKitabLogsClient from "@/components/kitab/StudentKitabLogsClient";
 
 export default async function StudentKitabLogsPage({ params }: { params: Promise<{ studentId: string }> }) {
@@ -31,12 +32,20 @@ export default async function StudentKitabLogsPage({ params }: { params: Promise
     return <div className="p-8 text-center text-red-500 font-bold">শিক্ষার্থী পাওয়া যায়নি।</div>;
   }
 
-  const logs = await getKitabLogs(studentId, 50);
+  const [logs, allSyllabuses] = await Promise.all([
+    getKitabLogs(studentId, 50),
+    student.madrasa_id ? getMadrasaSyllabuses(student.madrasa_id).catch(() => []) : Promise.resolve([]),
+  ]);
+
+  const activeSyllabuses = (allSyllabuses || []).filter(
+    (s) => s.status === "ACTIVE" && (!student.class_id || s.class_id === student.class_id)
+  );
 
   return (
     <StudentKitabLogsClient
       student={student}
       logs={logs}
+      activeSyllabuses={activeSyllabuses}
     />
   );
 }

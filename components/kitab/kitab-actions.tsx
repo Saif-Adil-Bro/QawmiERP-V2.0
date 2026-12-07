@@ -2,9 +2,11 @@
 
 import { toDhakaDateString } from "@/lib/date-utils";
 import { deleteKitabLog, updateKitabLog, createKitabLog } from "@/app/actions/kitab";
-import { useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
+import Link from "next/link";
 import { Trash2, Edit3, Plus, X, BookOpen, Calendar, CheckCircle2, AlertCircle } from "lucide-react";
 import StudentSearchSelector from "@/components/common/StudentSearchSelector";
+import { findActiveSyllabusForKitab, type Syllabus } from "@/lib/syllabus";
 
 export function KitabDeleteButton({ 
   logId, 
@@ -85,18 +87,38 @@ export function KitabDeleteButton({
 
 export function EditKitabLogModal({
   log,
+  classId,
+  activeSyllabuses = [],
   isOpen,
   onClose,
   onUpdated,
+  onSyllabusNotice,
 }: {
   log: any;
+  classId?: string;
+  activeSyllabuses?: Syllabus[];
   isOpen: boolean;
   onClose: () => void;
   onUpdated?: () => void;
+  onSyllabusNotice?: (notice: string | null) => void;
 }) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
+  const [kitabNameInput, setKitabNameInput] = useState<string>(log?.kitab_name || "");
+
+  useEffect(() => {
+    setKitabNameInput(log?.kitab_name || "");
+  }, [log]);
+
+  const resolvedClassId = classId || log?.students?.class_id || "";
+  const matchedSyllabus = useMemo(
+    () =>
+      resolvedClassId
+        ? findActiveSyllabusForKitab(activeSyllabuses, resolvedClassId, kitabNameInput)
+        : null,
+    [activeSyllabuses, resolvedClassId, kitabNameInput]
+  );
 
   if (!isOpen || !log) return null;
 
@@ -107,10 +129,13 @@ export function EditKitabLogModal({
 
     startTransition(async () => {
       try {
-        const res = await updateKitabLog(null, formData);
+        const res: any = await updateKitabLog(null, formData);
         if (res?.error) {
           setError(res.error);
         } else {
+          if (onSyllabusNotice) {
+            onSyllabusNotice(res?.syllabusNotice || null);
+          }
           setSuccess(true);
           setTimeout(() => {
             setSuccess(false);
@@ -157,6 +182,7 @@ export function EditKitabLogModal({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <input type="hidden" name="log_id" value={log.id} />
+          {log.student_id && <input type="hidden" name="student_id" value={log.student_id} />}
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -180,11 +206,20 @@ export function EditKitabLogModal({
             <input
               type="text"
               name="kitab_name"
-              defaultValue={log.kitab_name || ""}
+              value={kitabNameInput}
+              onChange={(e) => setKitabNameInput(e.target.value)}
               required
               placeholder="যেমন: হেদায়াতুন্নাহু, মিজান, কানযুদ দাকায়িক"
               className="w-full px-3 py-2 border rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+            {matchedSyllabus && (
+              <Link
+                href={`/dashboard/academic/syllabus?syllabus_id=${encodeURIComponent(matchedSyllabus.id)}`}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 mt-1"
+              >
+                <span>সংশ্লিষ্ট সিলেবাস দেখুন: {matchedSyllabus.book_name || matchedSyllabus.subject_name} →</span>
+              </Link>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -270,20 +305,44 @@ export function EditKitabLogModal({
 export function AddKitabLogModal({
   students,
   selectedStudentId,
+  activeSyllabuses = [],
   isOpen,
   onClose,
   onCreated,
+  onSyllabusNotice,
 }: {
   students: any[];
   selectedStudentId?: string;
+  activeSyllabuses?: Syllabus[];
   isOpen: boolean;
   onClose: () => void;
   onCreated?: () => void;
+  onSyllabusNotice?: (notice: string | null) => void;
 }) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
   const [studentId, setStudentId] = useState<string>(selectedStudentId || (students[0]?.id || ""));
+  const [kitabNameInput, setKitabNameInput] = useState<string>("");
+
+  useEffect(() => {
+    if (selectedStudentId) {
+      setStudentId(selectedStudentId);
+    }
+  }, [selectedStudentId]);
+
+  const selectedStudentClassId = useMemo(() => {
+    const st = students.find((s) => s.id === studentId);
+    return st?.class_id || st?.classes?.id || "";
+  }, [students, studentId]);
+
+  const matchedSyllabus = useMemo(
+    () =>
+      selectedStudentClassId
+        ? findActiveSyllabusForKitab(activeSyllabuses, selectedStudentClassId, kitabNameInput)
+        : null,
+    [activeSyllabuses, selectedStudentClassId, kitabNameInput]
+  );
 
   if (!isOpen) return null;
 
@@ -297,13 +356,17 @@ export function AddKitabLogModal({
 
     startTransition(async () => {
       try {
-        const res = await createKitabLog(null, formData);
+        const res: any = await createKitabLog(null, formData);
         if (res?.error) {
           setError(res.error);
         } else {
+          if (onSyllabusNotice) {
+            onSyllabusNotice(res?.syllabusNotice || null);
+          }
           setSuccess(true);
           setTimeout(() => {
             setSuccess(false);
+            setKitabNameInput("");
             onClose();
             if (onCreated) onCreated();
           }, 600);
@@ -378,10 +441,20 @@ export function AddKitabLogModal({
             <input
               type="text"
               name="kitab_name"
+              value={kitabNameInput}
+              onChange={(e) => setKitabNameInput(e.target.value)}
               required
               placeholder="যেমন: হেদায়াতুন্নাহু, কাফিয়া, নূরুল আনওয়ার"
               className="w-full px-3 py-2 border rounded-lg text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
+            {matchedSyllabus && (
+              <Link
+                href={`/dashboard/academic/syllabus?syllabus_id=${encodeURIComponent(matchedSyllabus.id)}`}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 mt-1"
+              >
+                <span>সংশ্লিষ্ট সিলেবাস দেখুন: {matchedSyllabus.book_name || matchedSyllabus.subject_name} →</span>
+              </Link>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">

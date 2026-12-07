@@ -8,8 +8,15 @@ export const metadata = {
   description: "কওমি মাদরাসা সিলেবাস পরিকল্পনা, দৈনিক পাঠদান, রিভিশন ইন্টারভাল ও কর্মদিবস ভিত্তিক পূর্বাভাস",
 };
 
-export default async function SyllabusDashboardPage() {
-  const result = await getSyllabusDashboardData();
+export default async function SyllabusDashboardPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ syllabus_id?: string }>;
+}) {
+  const [result, params] = await Promise.all([
+    getSyllabusDashboardData(),
+    searchParams ? searchParams : Promise.resolve({} as { syllabus_id?: string }),
+  ]);
 
   if (!result.success || !result.data) {
     return (
@@ -30,7 +37,10 @@ export default async function SyllabusDashboardPage() {
           </div>
         }
       >
-        <SyllabusDashboardClient initialData={result.data as any} />
+        <SyllabusDashboardClient
+          initialData={result.data as any}
+          initialSyllabusId={params?.syllabus_id}
+        />
       </Suspense>
     </div>
   );

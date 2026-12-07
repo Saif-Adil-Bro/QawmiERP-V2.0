@@ -8,8 +8,15 @@ export const metadata = {
   description: "উস্তাদগণের জন্য সিলেবাস ও দৈনিক পাঠদান পরিকল্পনা ট্র্যাকার",
 };
 
-export default async function TeacherSyllabusPage() {
-  const result = await getSyllabusDashboardData();
+export default async function TeacherSyllabusPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ syllabus_id?: string }>;
+}) {
+  const [result, params] = await Promise.all([
+    getSyllabusDashboardData(),
+    searchParams ? searchParams : Promise.resolve({} as { syllabus_id?: string }),
+  ]);
 
   if (!result.success || !result.data) {
     return (
@@ -30,7 +37,10 @@ export default async function TeacherSyllabusPage() {
           </div>
         }
       >
-        <TeacherSyllabusClient initialData={result.data as any} />
+        <TeacherSyllabusClient
+          initialData={result.data as any}
+          initialSyllabusId={params?.syllabus_id}
+        />
       </Suspense>
     </div>
   );

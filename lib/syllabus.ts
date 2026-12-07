@@ -4,8 +4,11 @@
 
 import { AcademicHoliday } from "@/lib/holidays";
 import { parseRoutineItem } from "@/lib/routine-helper";
+import { banglaToEnglishDigits } from "@/lib/madrasa-prefix";
 
 export type TopicProgressStatus = "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
+
+export type DailyClassRecordSource = "syllabus" | "kitab" | "assignment";
 
 export type ClassType =
   | "NEW_LESSON"
@@ -55,6 +58,8 @@ export interface SyllabusTopic {
   id: string;
   name: string; // e.g. "اسم کی تعریف", "اسم کی اقسام"
   code?: string;
+  start_page?: number;
+  end_page?: number;
   estimated_periods?: number;
   progress_percentage: number; // 0 to 100
   status: TopicProgressStatus;
@@ -105,6 +110,9 @@ export interface DailyClassRecord {
   id: string;
   madrasa_id: string;
   syllabus_id?: string;
+  source?: DailyClassRecordSource;
+  kitab_session_key?: string;
+  kitab_log_ids?: string[];
   date: string; // YYYY-MM-DD
   class_id: string;
   class_name: string;
@@ -1280,3 +1288,456 @@ export function getDefaultSyllabuses(
     },
   ];
 }
+
+/**
+ * -------------------------------------------------------------
+ * 4. KITAB <-> SYLLABUS TWO-WAY BRIDGE HELPERS (FOLLOWUP112)
+ * -------------------------------------------------------------
+ * Pure deterministic helpers shared by both Kitab entry paths
+ * (teacher-portal save-kitab & dashboard kitab actions) and
+ * the syllabus daily-class recording engine.
+ */
+
+export const KITAB_SYLLABUS_ALREADY_RECORDED_NOTICE_BN =
+  "আজকের পাঠ সিলেবাস ডায়েরিতে ইতিমধ্যে রেকর্ড করা আছে।";
+
+export const KITAB_NO_ACTIVE_SYLLABUS_NOTICE_BN =
+  "এই কিতাবের কোনো সক্রিয় সিলেবাস নেই, তাই অগ্রগতিতে যোগ হয়নি।";
+
+export const ASSIGNMENTS_ROLE_SUBTITLE_BN =
+  "কী পড়তে হবে — পরিকল্পনা ও কাজ দেওয়ার জায়গা।";
+
+export const KITAB_ROLE_SUBTITLE_BN =
+  "কে কতটুকু পড়ল — দৈনিক পাঠের খাতা। এখানে entry দিলে সিলেবাসের অগ্রগতিও আপডেট হয়।";
+
+export const ASSIGNMENT_AUTOSYNC_LABEL_BN =
+  "সিলেবাসে অটো-সিঙ্ক (পাঠ সম্পন্ন ধরে অগ্রগতি আপডেট হবে)";
+
+export function normalizeKitabBookTitle(value?: string | null): string {
+  if (!value) return "";
+  return String(value)
+    .normalize("NFC")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+export function parseKitabPageNumber(raw?: string | number | null): number | null {
+  if (raw === null || raw === undefined) return null;
+  const ascii = banglaToEnglishDigits(String(raw)).trim();
+  if (!ascii) return null;
+  const match = ascii.match(/\d+/);
+  if (!match) return null;
+  const parsed = parseInt(match[0], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function parseKitabPageRange(
+  pageFromRaw?: string | number | null,
+  pageToRaw?: string | number | null
+): { from: number; to: number } | null {
+  const rawFromStr = pageFromRaw !== null && pageFromRaw !== undefined ? banglaToEnglishDigits(String(pageFromRaw)).trim() : "";
+  const rawToStr = pageToRaw !== null && pageToRaw !== undefined ? banglaToEnglishDigits(String(pageToRaw)).trim() : "";
+
+  if (rawFromStr && !rawToStr && /[-–—]/.test(rawFromStr)) {
+    const parts = rawFromStr.split(/[-–—]/).map((p) => p.trim());
+    const p1 = parseKitabPageNumber(parts[0]);
+    const p2 = parseKitabPageNumber(parts[1]);
+    if (p1 !== null && p2 !== null) {
+      return p1 <= p2 ? { from: p1, to: p2 } : { from: p2, to: p1 };
+    }
+    if (p1 !== null) return { from: p1, to: p1 };
+    if (p2 !== null) return { from: p2, to: p2 };
+    return null;
+  }
+
+  const fromNum = parseKitabPageNumber(rawFromStr);
+  const toNum = parseKitabPageNumber(rawToStr);
+
+  if (fromNum !== null && toNum !== null) {
+    return fromNum <= toNum ? { from: fromNum, to: toNum } : { from: toNum, to: fromNum };
+  }
+  if (fromNum !== null) return { from: fromNum, to: fromNum };
+  if (toNum !== null) return { from: toNum, to: toNum };
+  return null;
+}
+
+export function buildKitabSyllabusSessionKey(
+  madrasaId: string,
+  classId: string,
+  syllabusId: string,
+  date: string
+): string {
+  return `${madrasaId}::${classId}::${syllabusId}::${date}`;
+}
+
+export function findActiveSyllabusForKitab(
+  syllabuses: Syllabus[],
+  classId: string,
+  kitabName: string
+): Syllabus | null {
+  if (!classId || !kitabName || !Array.isArray(syllabuses)) return null;
+  const normalizedTarget = normalizeKitabBookTitle(kitabName);
+  if (!normalizedTarget) return null;
+
+  const classActive = syllabuses.filter(
+    (s) => s && s.status === "ACTIVE" && s.class_id === classId
+  );
+  if (classActive.length === 0) return null;
+
+  // Pass 1: exact normalized match against book_name or subject_name
+  const exact = classActive.find((s) => {
+    const book = normalizeKitabBookTitle(s.book_name);
+    const subj = normalizeKitabBookTitle(s.subject_name);
+    return (book && book === normalizedTarget) || (subj && subj === normalizedTarget);
+  });
+  if (exact) return exact;
+
+  // Pass 2: match parenthesized book title inside subject_name (e.g. "ইলমুন নাহব (হেদায়াতুন্নাহব)")
+  const parenMatch = classActive.find((s) => {
+    const rawSub = String(s.subject_name || "");
+    const m = rawSub.match(/\(([^)]+)\)/);
+    if (!m) return false;
+    return normalizeKitabBookTitle(m[1]) === normalizedTarget;
+  });
+  return parenMatch || null;
+}
+
+export function doesDailyRecordMatchSyllabus(
+  record: DailyClassRecord,
+  syllabus: Syllabus,
+  madrasaId: string
+): boolean {
+  if (!record || !syllabus) return false;
+  if (record.class_id !== syllabus.class_id) return false;
+  if (record.syllabus_id && record.syllabus_id === syllabus.id) return true;
+  if (
+    record.kitab_session_key &&
+    record.kitab_session_key ===
+      buildKitabSyllabusSessionKey(madrasaId, syllabus.class_id, syllabus.id, record.date)
+  ) {
+    return true;
+  }
+  if (record.subject_id && syllabus.subject_id && record.subject_id === syllabus.subject_id) {
+    return true;
+  }
+  const recSub = normalizeKitabBookTitle(record.subject_name);
+  if (!recSub) return false;
+  const sylBook = normalizeKitabBookTitle(syllabus.book_name);
+  const sylSub = normalizeKitabBookTitle(syllabus.subject_name);
+  return (Boolean(sylBook) && recSub === sylBook) || (Boolean(sylSub) && recSub === sylSub);
+}
+
+export function findMatchingDailyRecordForKitabSession(
+  dailyClasses: DailyClassRecord[],
+  params: {
+    madrasaId: string;
+    classId: string;
+    syllabus: Syllabus;
+    date: string;
+  }
+): {
+  existingManualRecord: DailyClassRecord | null;
+  existingKitabRecord: DailyClassRecord | null;
+} {
+  const { madrasaId, classId, syllabus, date } = params;
+  const matching = (dailyClasses || []).filter(
+    (d) =>
+      d &&
+      d.date === date &&
+      d.class_id === classId &&
+      doesDailyRecordMatchSyllabus(d, syllabus, madrasaId)
+  );
+
+  const existingManualRecord = matching.find((d) => d.source !== "kitab") || null;
+  const existingKitabRecord = matching.find((d) => d.source === "kitab") || null;
+  return { existingManualRecord, existingKitabRecord };
+}
+
+/**
+ * Derives the class-session common page range from per-student kitab entries.
+ * Uses statistical mode so individual student page variations stay strictly in
+ * kitab_logs and do not distort class-level syllabus progress.
+ */
+export function deriveCommonSessionPageRange(
+  entries: Array<{ page_from?: string | null; page_to?: string | null }>
+): { page_from?: string; page_to?: string; from?: number; to?: number } {
+  const counts = new Map<
+    string,
+    { count: number; from: number; to: number; firstIndex: number }
+  >();
+
+  entries.forEach((entry, idx) => {
+    const parsed = parseKitabPageRange(entry?.page_from, entry?.page_to);
+    if (!parsed) return;
+    const key = `${parsed.from}-${parsed.to}`;
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(key, { count: 1, from: parsed.from, to: parsed.to, firstIndex: idx });
+    }
+  });
+
+  if (counts.size > 0) {
+    const ranked = Array.from(counts.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      const aSpan = a.to > a.from ? 1 : 0;
+      const bSpan = b.to > b.from ? 1 : 0;
+      if (bSpan !== aSpan) return bSpan - aSpan;
+      return a.firstIndex - b.firstIndex;
+    });
+    const best = ranked[0];
+    return {
+      page_from: String(best.from),
+      page_to: String(best.to),
+      from: best.from,
+      to: best.to,
+    };
+  }
+
+  // Fallback for non-numeric page/chapter strings
+  const rawCounts = new Map<
+    string,
+    { count: number; page_from?: string; page_to?: string; firstIndex: number }
+  >();
+  entries.forEach((entry, idx) => {
+    const pf = String(entry?.page_from || "").trim();
+    const pt = String(entry?.page_to || "").trim();
+    if (!pf && !pt) return;
+    const key = `${pf}::${pt}`;
+    const existing = rawCounts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      rawCounts.set(key, {
+        count: 1,
+        page_from: pf || undefined,
+        page_to: pt || undefined,
+        firstIndex: idx,
+      });
+    }
+  });
+
+  if (rawCounts.size === 0) return {};
+  const bestRaw = Array.from(rawCounts.values()).sort((a, b) =>
+    b.count !== a.count ? b.count - a.count : a.firstIndex - b.firstIndex
+  )[0];
+  return { page_from: bestRaw.page_from, page_to: bestRaw.page_to };
+}
+
+/**
+ * Picks the common class-level lesson note (mode across student entries) so
+ * single-student remarks do not leak into the class syllabus diary when a class
+ * has multiple student entries with distinct notes.
+ */
+export function deriveCommonSessionNote(
+  entries: Array<{ notes?: string | null }>
+): string | undefined {
+  const counts = new Map<string, { count: number; raw: string; firstIndex: number }>();
+  entries.forEach((entry, idx) => {
+    const trimmed = String(entry?.notes || "").trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(key, { count: 1, raw: trimmed, firstIndex: idx });
+    }
+  });
+
+  if (counts.size === 0) return undefined;
+  const ranked = Array.from(counts.values()).sort((a, b) =>
+    b.count !== a.count ? b.count - a.count : a.firstIndex - b.firstIndex
+  );
+  // If multiple entries exist and every note is unique (1 each), treat as student-specific remarks
+  if (entries.length > 1 && ranked[0].count === 1) return undefined;
+  return ranked[0].raw;
+}
+
+function getExplicitTopicPageRange(topic: SyllabusTopic): { from: number; to: number } | null {
+  if (
+    typeof topic.start_page === "number" &&
+    Number.isFinite(topic.start_page) &&
+    topic.start_page > 0
+  ) {
+    const start = topic.start_page;
+    const end =
+      typeof topic.end_page === "number" && Number.isFinite(topic.end_page) && topic.end_page >= start
+        ? topic.end_page
+        : start;
+    return { from: start, to: end };
+  }
+  if (topic.code) {
+    const asciiCode = banglaToEnglishDigits(String(topic.code)).trim();
+    const m = asciiCode.match(/^(?:p\.?\s*)?(\d+)\s*[-–—]\s*(\d+)$/i);
+    if (m) {
+      const a = parseInt(m[1], 10);
+      const b = parseInt(m[2], 10);
+      if (a > 0 && b > 0) {
+        return a <= b ? { from: a, to: b } : { from: b, to: a };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves which syllabus topics fall within a Kitab session's page range.
+ * - If topics define explicit page bounds (start_page/end_page or page-range code),
+ *   uses those exact bounds.
+ * - Otherwise partitions [start_page, end_page] evenly across ordered syllabus topics.
+ */
+export function resolveTopicsCoveredByPageRange(
+  syllabus: Syllabus,
+  pageFromRaw?: string | number | null,
+  pageToRaw?: string | number | null
+): {
+  topicIds: string[];
+  topicNames: string[];
+  parsedRange: { from: number; to: number } | null;
+} {
+  const parsedRange = parseKitabPageRange(pageFromRaw, pageToRaw);
+  const allTopics: SyllabusTopic[] = [];
+  for (const ch of syllabus.chapters || []) {
+    for (const topic of ch.topics || []) {
+      allTopics.push(topic);
+    }
+  }
+
+  if (!parsedRange || allTopics.length === 0) {
+    return { topicIds: [], topicNames: [], parsedRange };
+  }
+
+  const { from, to } = parsedRange;
+  const explicitRanges = allTopics.map((t) => getExplicitTopicPageRange(t));
+  const hasAnyExplicit = explicitRanges.some((r) => r !== null);
+
+  const covered: SyllabusTopic[] = [];
+
+  if (hasAnyExplicit) {
+    allTopics.forEach((topic, idx) => {
+      const r = explicitRanges[idx];
+      if (r && r.from <= to && r.to >= from) {
+        covered.push(topic);
+      }
+    });
+  } else {
+    const startPage = syllabus.start_page && syllabus.start_page > 0 ? syllabus.start_page : 1;
+    const endPage =
+      syllabus.end_page && syllabus.end_page >= startPage
+        ? syllabus.end_page
+        : syllabus.total_pages && syllabus.total_pages >= startPage
+        ? syllabus.total_pages
+        : Math.max(startPage, allTopics.length * 10);
+
+    if (to >= startPage && from <= endPage) {
+      const span = Math.max(1, endPage - startPage + 1);
+      const count = allTopics.length;
+
+      allTopics.forEach((topic, idx) => {
+        const sliceStart = startPage + Math.floor((idx * span) / count);
+        const sliceEnd =
+          idx === count - 1
+            ? endPage
+            : Math.max(sliceStart, startPage + Math.floor(((idx + 1) * span) / count) - 1);
+
+        if (sliceStart <= to && sliceEnd >= from) {
+          covered.push(topic);
+        }
+      });
+    }
+  }
+
+  return {
+    topicIds: covered.map((t) => t.id),
+    topicNames: covered.map((t) => t.name),
+    parsedRange,
+  };
+}
+
+/**
+ * Reconciles a syllabus's topic completion & current_page pointer after a linked
+ * Kitab daily record is edited down (fewer pages/topics) or deleted.
+ * Only touches topics listed in `affectedTopicIds` so unrelated/manual progress
+ * is never disturbed.
+ */
+export function reconcileSyllabusProgressAfterRecordChange(
+  syllabus: Syllabus,
+  remainingRecordsForSyllabus: DailyClassRecord[],
+  affectedTopicIds: string[],
+  options?: { recomputeCurrentPage?: boolean }
+): void {
+  const activeRecords = (remainingRecordsForSyllabus || []).filter(
+    (r) => r && r.class_type !== "NO_ACADEMIC_CLASS"
+  );
+
+  if (affectedTopicIds.length > 0) {
+    const affectedSet = new Set(affectedTopicIds);
+    for (const ch of syllabus.chapters || []) {
+      for (const topic of ch.topics || []) {
+        if (!affectedSet.has(topic.id)) continue;
+
+        let maxProgress = 0;
+        let earliestCompletion: DailyClassRecord | null = null;
+
+        for (const rec of activeRecords) {
+          if (!rec.new_topic_ids?.includes(topic.id)) continue;
+          const pct =
+            rec.new_topic_progress && rec.new_topic_progress[topic.id] !== undefined
+              ? rec.new_topic_progress[topic.id]
+              : 100;
+          if (pct > maxProgress) {
+            maxProgress = pct;
+          }
+          if (pct >= 100) {
+            if (!earliestCompletion || rec.date < earliestCompletion.date) {
+              earliestCompletion = rec;
+            }
+          }
+        }
+
+        if (maxProgress >= 100) {
+          topic.progress_percentage = 100;
+          topic.status = "COMPLETED";
+          if (earliestCompletion) {
+            topic.initial_completed_date = earliestCompletion.date;
+            topic.initial_completed_by_teacher_id = earliestCompletion.teacher_id;
+            topic.initial_completed_by_teacher_name = earliestCompletion.teacher_name;
+          }
+        } else if (maxProgress > 0) {
+          topic.progress_percentage = maxProgress;
+          topic.status = "IN_PROGRESS";
+          delete topic.initial_completed_date;
+          delete topic.initial_completed_by_teacher_id;
+          delete topic.initial_completed_by_teacher_name;
+        } else {
+          topic.progress_percentage = 0;
+          topic.status = "NOT_STARTED";
+          delete topic.initial_completed_date;
+          delete topic.initial_completed_by_teacher_id;
+          delete topic.initial_completed_by_teacher_name;
+        }
+      }
+    }
+  }
+
+  if (options?.recomputeCurrentPage) {
+    let maxPageTo = 0;
+    for (const rec of activeRecords) {
+      const parsed = parseKitabPageRange(rec.page_from, rec.page_to);
+      if (parsed && parsed.to > maxPageTo) {
+        maxPageTo = parsed.to;
+      }
+    }
+    const startPage = syllabus.start_page && syllabus.start_page > 0 ? syllabus.start_page : 1;
+    if (maxPageTo > 0) {
+      const maxPagePointer = (syllabus.end_page || syllabus.total_pages || maxPageTo) + 1;
+      syllabus.current_page = Math.min(maxPagePointer, Math.max(startPage, maxPageTo + 1));
+    } else {
+      syllabus.current_page = startPage;
+    }
+  }
+}
+
