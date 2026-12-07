@@ -33,6 +33,7 @@ import {
   Percent,
   FileSpreadsheet,
 } from "lucide-react";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 const initialState: { error?: string; success?: boolean } = {};
 
@@ -1228,7 +1229,9 @@ function NewStudentContent() {
 
 export default function NewStudentPage() {
   return (
-    <Suspense
+    <>
+      <ModuleIntro />
+      <Suspense
       fallback={
         <div className="max-w-4xl mx-auto p-12 text-center text-slate-500 font-semibold">
           লোড হচ্ছে...
@@ -1237,5 +1240,6 @@ export default function NewStudentPage() {
     >
       <NewStudentContent />
     </Suspense>
+    </>
   );
 }

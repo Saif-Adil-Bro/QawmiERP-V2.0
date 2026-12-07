@@ -2,6 +2,7 @@ import Link from "next/link";
 import { getSystemAuditLogs } from "@/app/actions/system-audit";
 import SystemAuditLogsClient from "./SystemAuditLogsClient";
 import { ShieldCheck, Lock } from "lucide-react";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,7 @@ export default async function SystemAuditLogsPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">

@@ -4,6 +4,7 @@ import { getMadrasaProfileWithLogo } from "@/app/actions/tenant";
 import HolidaysClient from "./HolidaysClient";
 import Link from "next/link";
 import { CalendarDays, ArrowLeft } from "lucide-react";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -64,6 +65,7 @@ export default async function AcademicHolidaysPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-4 print:hidden">
         <div>

@@ -845,15 +845,21 @@ describe("FOLLOWUP112 — Kitab <-> Syllabus two-way bridge & module role clarit
   // Part B: Role clarity copy, Nav subtitles, Auto-sync toggle, Kitab -> Syllabus links
   // -------------------------------------------------------------------------
   describe("Part B — Role clarity copy, nav subtitles, auto-sync toggle, and Kitab -> Syllabus links", () => {
-    it("matches exact Bengali role explanations in assignments and kitab headers", () => {
+    it("matches exact Bengali role explanations in assignments and kitab headers (delegated to ModuleIntro + page-help on dashboard per F113)", async () => {
+      const { PAGE_HELP_MAP } = await import("@/lib/ai/page-help");
       const dashAssign = readRepoFile("app/dashboard/assignments/AssignmentsClient.tsx");
       const teacherAssign = readRepoFile("app/teacher-portal/assignments/TeacherAssignmentsClient.tsx");
       const dashKitab = readRepoFile("components/kitab/KitabDashboardClient.tsx");
       const teacherKitab = readRepoFile("app/teacher-portal/kitab/KitabEntryClient.tsx");
 
-      expect(dashAssign).toContain(ASSIGNMENTS_ROLE_SUBTITLE_BN);
+      // Dashboard pages serve the exact F112 role line through <ModuleIntro /> backed by PAGE_HELP_MAP (no duplication)
+      expect(dashAssign).toContain("<ModuleIntro");
+      expect(PAGE_HELP_MAP["/dashboard/assignments"].purposeBn).toBe(ASSIGNMENTS_ROLE_SUBTITLE_BN);
+      expect(dashKitab).toContain("<ModuleIntro");
+      expect(PAGE_HELP_MAP["/dashboard/kitab"].purposeBn).toBe(KITAB_ROLE_SUBTITLE_BN);
+
+      // Teacher portal pages (outside F113 scope) retain the exact F112 strings directly
       expect(teacherAssign).toContain(ASSIGNMENTS_ROLE_SUBTITLE_BN);
-      expect(dashKitab).toContain("KITAB_ROLE_SUBTITLE_BN");
       expect(teacherKitab).toContain("KITAB_ROLE_SUBTITLE_BN");
       expect(KITAB_ROLE_SUBTITLE_BN).toBe(
         "কে কতটুকু পড়ল — দৈনিক পাঠের খাতা। এখানে entry দিলে সিলেবাসের অগ্রগতিও আপডেট হয়।"

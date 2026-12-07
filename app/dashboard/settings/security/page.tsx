@@ -5,6 +5,7 @@ import {
   DEFAULT_TENANT_MASKING_POLICY,
   DEFAULT_TENANT_STEP_UP_POLICY,
 } from "@/lib/step-up-auth";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,9 @@ export default async function SecuritySettingsPage() {
   }
 
   return (
-    <SecuritySettingsClient
+    <>
+      <ModuleIntro />
+      <SecuritySettingsClient
       initialSessions={overview.sessions || []}
       initialCurrentSessionId={overview.currentSessionId || null}
       canManageAllSessions={Boolean(overview.canManageAllSessions)}
@@ -25,5 +28,6 @@ export default async function SecuritySettingsPage() {
       initialStepUpPolicy={overview.stepUpPolicy || DEFAULT_TENANT_STEP_UP_POLICY}
       initialMaskingPolicy={overview.maskingPolicy || DEFAULT_TENANT_MASKING_POLICY}
     />
+    </>
   );
 }

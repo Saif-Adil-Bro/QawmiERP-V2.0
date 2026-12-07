@@ -5,6 +5,7 @@ import { getExams } from "@/app/actions/exams";
 import { getClasses, getStudents } from "@/app/actions/students";
 import { getCertificatesData } from "@/app/actions/certificates";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "সনদপত্র ও অফিশিয়াল ডকুমেন্ট ম্যানেজমেন্ট | QawmiERP",
@@ -34,6 +35,7 @@ export default async function CertificatesPage(props: {
   return (
     <PermissionGuard permission="certificate.view">
       <div className="space-y-6">
+        <ModuleIntro />
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
           <div>
             <h1 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-2">

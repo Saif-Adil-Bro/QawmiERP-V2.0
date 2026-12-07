@@ -4,6 +4,7 @@ import { getBazarExpenses } from "@/app/actions/boarding";
 import { getFundChoices } from "@/app/actions/zakat";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import ExpensesClient from "./ExpensesClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function ExpensesPage(props: {
   searchParams?: Promise<{ month?: string; year?: string; fundId?: string }>;
@@ -21,11 +22,14 @@ export default async function ExpensesPage(props: {
   const funds = loadedFunds;
 
   return (
-    <ExpensesClient
+    <>
+      <ModuleIntro />
+      <ExpensesClient
       initialExpenses={expenses}
       initialBazarExpenses={resolvedParams.fundId && resolvedParams.fundId!=="all" ? bazarExpenses.filter(b=>b.fund_id===resolvedParams.fundId):bazarExpenses}
       funds={funds}
       madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
     />
+    </>
   );
 }

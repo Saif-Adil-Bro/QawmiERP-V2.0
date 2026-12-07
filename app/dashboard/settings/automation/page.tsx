@@ -5,6 +5,7 @@ import {
   getJobExecutionLogsAction,
 } from "@/app/actions/automation";
 import AutomationSettingsClient from "./AutomationSettingsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -21,10 +22,13 @@ export default async function AutomationSettingsPage() {
   ]);
 
   return (
-    <AutomationSettingsClient
+    <>
+      <ModuleIntro />
+      <AutomationSettingsClient
       initialHeartbeat={health.heartbeat} initialError={rulesRes.error || logsRes.error || health.error}
       initialRules={rulesRes.rules || []}
       initialLogs={logsRes.logs || []}
     />
+    </>
   );
 }

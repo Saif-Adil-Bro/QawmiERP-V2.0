@@ -5,6 +5,7 @@ import { isAdminBranchRole } from "@/lib/branches";
 import { getMadrasaWebsiteConfig } from "@/lib/public-website-server";
 import { getSubdomainBaseDomain } from "@/lib/subdomain";
 import WebsiteSettingsPanel from "@/components/settings/WebsiteSettingsPanel";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -34,10 +35,13 @@ export default async function WebsiteSettingsPage() {
   const baseDomain = getSubdomainBaseDomain();
 
   return (
-    <WebsiteSettingsPanel
+    <>
+      <ModuleIntro />
+      <WebsiteSettingsPanel
       madrasaName={madrasaName}
       initialConfig={config}
       baseDomain={baseDomain}
     />
+    </>
   );
 }

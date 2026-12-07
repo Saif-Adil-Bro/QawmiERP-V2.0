@@ -2,6 +2,7 @@ import PermissionGuard from "@/components/permissions/PermissionGuard";
 import { getTodayGatePasses, getVisitors } from "@/app/actions/child-safety";
 import { toDhakaDateString } from "@/lib/date-utils";
 import GateRegisterClient from "./GateRegisterClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,7 @@ export default async function GateRegisterPage() {
 
   return (
     <PermissionGuard anyPermissions={["attendance.view", "attendance.mark", "student.view"]}>
+      <ModuleIntro />
       <GateRegisterClient
         todayDhaka={todayDhaka}
         initialGatePasses={initialGatePasses}

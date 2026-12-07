@@ -2,6 +2,7 @@ import { getStudents, getClasses } from "@/app/actions/students";
 import { getAcademicSessions, getCurrentSession } from "@/app/actions/sessions";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import StudentsListClient from "./StudentsListClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "শিক্ষার্থী তালিকা | QawmiERP",
@@ -17,12 +18,15 @@ export default async function StudentsPage() {
   ]);
 
   return (
-    <StudentsListClient
+    <>
+      <ModuleIntro />
+      <StudentsListClient
       initialStudents={allStudents || []}
       classes={classes || []}
       sessions={sessions || []}
       currentSession={currentSession || null}
       madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
     />
+    </>
   );
 }

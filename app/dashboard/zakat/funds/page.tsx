@@ -2,6 +2,7 @@ import React from "react";
 import { getFundOverview, getDonors } from "@/app/actions/zakat";
 import ZakatNav from "@/components/zakat/ZakatNav";
 import FundsClient from "./FundsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function ZakatFundsPage() {
   const [{funds, review, error}, donors] = await Promise.all([
@@ -18,6 +19,7 @@ export default async function ZakatFundsPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <ZakatNav totalFundsCount={funds.length} totalDonorsCount={donors.length} />
       {error && <p role="alert">{error}</p>}
       {review.length > 0 && <details id="reconciliation" className="rounded-lg border border-amber-400 bg-amber-50 p-4">

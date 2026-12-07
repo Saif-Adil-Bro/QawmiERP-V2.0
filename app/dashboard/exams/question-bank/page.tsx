@@ -6,6 +6,7 @@ import { getSubjects } from "@/app/actions/subjects";
 import { getQuestions } from "@/app/actions/questions";
 import { getMadrasaDetails } from "@/app/actions/tenant";
 import QuestionBankClient from "./QuestionBankClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function QuestionBankPage() {
   const [classes, subjects, questions, madrasa] = await Promise.all([
@@ -17,6 +18,7 @@ export default async function QuestionBankPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div className="flex items-center space-x-4 print:hidden">
         <Link
           href="/dashboard/exams"

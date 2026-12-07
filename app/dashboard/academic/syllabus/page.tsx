@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { getSyllabusDashboardData } from "@/app/actions/syllabus";
 import SyllabusDashboardClient from "./SyllabusDashboardClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 import { Loader2 } from "lucide-react";
 
 export const metadata = {
@@ -30,6 +31,7 @@ export default async function SyllabusDashboardPage({
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
+      <ModuleIntro />
       <Suspense
         fallback={
           <div className="flex items-center justify-center min-h-[400px]">

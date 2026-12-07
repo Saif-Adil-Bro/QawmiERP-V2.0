@@ -3,6 +3,7 @@ import { getDonations, getDonors, getFundChoices } from "@/app/actions/zakat";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import ZakatNav from "@/components/zakat/ZakatNav";
 import CollectionClient from "./CollectionClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function ZakatCollectionPage({
   searchParams,
@@ -19,6 +20,7 @@ export default async function ZakatCollectionPage({
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <ZakatNav totalFundsCount={funds.length} totalDonorsCount={donors.length} />
       <CollectionClient
         initialDonations={donations}

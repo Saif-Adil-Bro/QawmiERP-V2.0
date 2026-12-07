@@ -4,6 +4,7 @@ import { Plus, ArrowLeft } from "lucide-react";
 import { format } from "date-fns";
 import { FeeDeleteButton } from "@/components/accounting/fee-actions";
 import { Printer } from "lucide-react";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function FeesPage(props: {
   searchParams?: Promise<{ month?: string; year?: string }>;
@@ -13,6 +14,7 @@ export default async function FeesPage(props: {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center space-x-4">
           <Link

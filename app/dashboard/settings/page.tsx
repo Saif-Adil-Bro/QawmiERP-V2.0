@@ -2,6 +2,7 @@ import { getMadrasaDetails } from "@/app/actions/tenant";
 import { getFundChoices } from "@/app/actions/zakat";
 import SettingsClient from "./SettingsClient";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -22,6 +23,7 @@ export default async function SettingsPage() {
 
   return (
     <PermissionGuard permission="settings.view">
+      <ModuleIntro />
       <SettingsClient
         madrasa={madrasa}
         initialLogoUrl={madrasa.logo_url || ""}

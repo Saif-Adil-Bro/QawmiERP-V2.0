@@ -1,5 +1,6 @@
 import { getAcademicSessions, getStudentEnrollments } from "@/app/actions/sessions";
 import SessionsClient from "./SessionsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "শিক্ষাবর্ষ পরিচালনা | QawmiERP",
@@ -16,9 +17,12 @@ export default async function AcademicSessionsPage() {
   }
 
   return (
-    <SessionsClient
+    <>
+      <ModuleIntro />
+      <SessionsClient
       initialSessions={sessions}
       studentCounts={studentCounts}
     />
+    </>
   );
 }

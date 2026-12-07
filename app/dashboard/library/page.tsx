@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Library, BookUp, BookDown, AlertCircle, Bookmark, ChevronRight, Banknote } from "lucide-react";
 import { getBooks, getBookIssues } from "@/app/actions/library";
 import { convertToBanglaNumber } from "@/lib/student-utils";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const revalidate = 0;
 
@@ -25,6 +26,7 @@ export default async function LibraryDashboardPage() {
 
   return (
     <div className="space-y-8">
+      <ModuleIntro />
       {/* Breadcrumb & Header */}
       <div>
         <div className="flex items-center space-x-2 text-sm text-slate-500 mb-1">

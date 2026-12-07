@@ -5,6 +5,7 @@ import {
   getNotificationTemplatesAction,
 } from "@/app/actions/notification-orchestrator";
 import NotificationOrchestratorClient from "./NotificationOrchestratorClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -21,9 +22,12 @@ export default async function NotificationOrchestratorPage() {
   ]);
 
   return (
-    <NotificationOrchestratorClient
+    <>
+      <ModuleIntro />
+      <NotificationOrchestratorClient
       initialTemplates={tplRes.templates || []}
       initialQueue={queueRes.items || []}
     />
+    </>
   );
 }

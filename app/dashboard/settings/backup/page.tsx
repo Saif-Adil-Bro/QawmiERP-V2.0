@@ -2,6 +2,7 @@ import { Metadata } from "next";
 import { getBackupOverviewStats } from "@/app/actions/backup";
 import { getScheduledBackupStateAction } from "@/app/actions/scheduled-backup";
 import BackupClient from "./BackupClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -19,9 +20,12 @@ export default async function BackupPage() {
   if (!statsRes.success || !statsRes.data)
     return <p role="alert">{statsRes.error || "ব্যাকআপের হিসাব পড়া যায়নি।"}</p>;
   return (
-    <BackupClient
+    <>
+      <ModuleIntro />
+      <BackupClient
       initialStats={statsRes.data}
       initialScheduledState={scheduledRes.success ? scheduledRes.data || null : null}
     />
+    </>
   );
 }

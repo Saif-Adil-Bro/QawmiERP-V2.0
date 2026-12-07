@@ -3,6 +3,7 @@ import { ShieldCheck } from "lucide-react";
 import { getVerificationAuditData } from "@/app/actions/verification-logs";
 import VerificationAuditHubClient from "@/components/verification/VerificationAuditHubClient";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "অনলাইন যাচাইকরণ ও সিকিউরিটি লগ | QawmiERP",
@@ -15,6 +16,7 @@ export default async function VerificationAuditPage() {
   return (
     <PermissionGuard permission="certificate.view">
       <div className="space-y-6">
+        <ModuleIntro />
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden">
           <div>
             <h1 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-2">

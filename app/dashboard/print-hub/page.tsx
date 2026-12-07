@@ -1,6 +1,7 @@
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { getClasses, getStudents } from "@/app/actions/students";
 import PrintHubClient from "./PrintHubClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "প্রিন্ট ও ফরম হাব | QawmiERP",
@@ -15,10 +16,13 @@ export default async function PrintHubPage() {
   ]);
 
   return (
-    <PrintHubClient
+    <>
+      <ModuleIntro />
+      <PrintHubClient
       madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
       classes={classes || []}
       allStudents={students || []}
     />
+    </>
   );
 }

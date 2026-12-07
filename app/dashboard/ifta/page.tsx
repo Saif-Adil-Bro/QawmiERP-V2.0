@@ -1,6 +1,7 @@
 import PermissionGuard from "@/components/permissions/PermissionGuard";
 import { getFatwaWorkspaceData } from "@/app/actions/fatwa";
 import IftaClient from "./IftaClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,7 @@ export default async function IftaPage() {
 
   return (
     <PermissionGuard anyPermissions={["academic.view", "academic.manage"]}>
+      <ModuleIntro />
       <IftaClient initialData={initialData} />
     </PermissionGuard>
   );

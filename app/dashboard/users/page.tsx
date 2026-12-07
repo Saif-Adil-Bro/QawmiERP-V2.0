@@ -8,6 +8,7 @@ import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { loadServerPermissions } from "@/lib/permissions-server";
 import { getMadrasaModuleAccessState } from "@/lib/module-access-server";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -69,6 +70,7 @@ export default async function UsersPage() {
   return (
     <PermissionGuard permission="user.view">
       <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto">
+        <ModuleIntro />
         <UserManagementClient
           initialUsers={usersRes.users || []}
           teachers={profilesRes.teachers || []}

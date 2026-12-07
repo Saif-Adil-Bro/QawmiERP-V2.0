@@ -1,6 +1,7 @@
 import PermissionGuard from "@/components/permissions/PermissionGuard";
 import { getSponsorshipWorkspaceData } from "@/app/actions/sponsorships";
 import SponsorsClient from "./SponsorsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,7 @@ export default async function SponsorsPage({
 
   return (
     <PermissionGuard anyPermissions={["finance.view", "finance.manage", "zakat.view", "zakat.manage"]}>
+      <ModuleIntro />
       <SponsorsClient
         initialData={initialData}
         initialDonorFilter={params.donor || ""}

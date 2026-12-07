@@ -5,6 +5,7 @@ import {
   getWebhookEndpointsAction,
 } from "@/app/actions/webhooks";
 import WebhooksSettingsClient from "./WebhooksSettingsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -21,9 +22,12 @@ export default async function WebhooksSettingsPage() {
   ]);
 
   return (
-    <WebhooksSettingsClient
+    <>
+      <ModuleIntro />
+      <WebhooksSettingsClient
       initialEndpoints={epRes.endpoints || []}
       initialDeliveries={delRes.deliveries || []}
     />
+    </>
   );
 }

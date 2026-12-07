@@ -1,6 +1,7 @@
 import { getGlobalNotifications } from "@/app/actions/notifications";
 import { getActivityLogs } from "@/app/actions/activity-logs";
 import NotificationsClient from "./NotificationsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "বিজ্ঞপ্তি ও অ্যাক্টিভিটি লগ | QawmiManager",
@@ -22,7 +23,9 @@ export default async function NotificationsPage() {
   ]);
 
   return (
-    <NotificationsClient
+    <>
+      <ModuleIntro />
+      <NotificationsClient
       initialNotifications={notifData?.notifications || []}
       initialStats={
         notifData?.stats || {
@@ -47,6 +50,7 @@ export default async function NotificationsPage() {
         }
       }
     />
+    </>
   );
 }
 

@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { MessageSquare, Bell, Send, Layers, Server, MessageSquarePlus, Clock, CreditCard, MessageCircle } from "lucide-react";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default function CommunicationDashboardPage() {
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div>
         <h1 className="text-2xl font-bold text-slate-800">যোগাযোগ ও নোটিশ (Communication & Transparency)</h1>
         <p className="text-slate-500">ছাত্র, অভিভাবক এবং শিক্ষকদের সাথে যোগাযোগ, স্বয়ংক্রিয় হোয়াটসঅ্যাপ ও এসএমএস ম্যানেজমেন্ট</p>

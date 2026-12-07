@@ -5,6 +5,7 @@ import { getFullPaymentGatewayConfig, gatewayManagerIdentity } from "@/lib/payme
 import GatewaySettingsClient from "./GatewaySettingsClient";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
 import { createClient } from "@/lib/supabase/server";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,7 @@ export default async function GatewaySettingsPage() {
 
   return (
     <PermissionGuard permission="finance.manage">
+      <ModuleIntro />
       <GatewaySettingsClient
         initialConfig={config}
         recentTransactions={transactions}

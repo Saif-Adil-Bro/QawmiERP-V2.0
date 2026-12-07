@@ -5,6 +5,7 @@ import {
   getRiskScoresAction,
 } from "@/app/actions/early-warning";
 import EarlyWarningDashboardClient from "./EarlyWarningDashboardClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,9 @@ export default async function EarlyWarningAnalyticsPage() {
   ]);
 
   return (
-    <EarlyWarningDashboardClient
+    <>
+      <ModuleIntro />
+      <EarlyWarningDashboardClient
       initialSummary={summary}
       initialScores={
         summary.risk_scores && summary.risk_scores.length > 0
@@ -29,5 +32,6 @@ export default async function EarlyWarningAnalyticsPage() {
           : scoresRes.scores || []
       }
     />
+    </>
   );
 }

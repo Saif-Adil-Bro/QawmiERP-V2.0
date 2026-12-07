@@ -21,6 +21,7 @@ import { getGlHubStatusAction } from "@/app/actions/double-entry";
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
 import DoubleEntryHubCard from "./DoubleEntryHubCard";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function AccountingDashboardPage() {
   const [overviewData, glStatus] = await Promise.all([
@@ -56,6 +57,7 @@ export default async function AccountingDashboardPage() {
   return (
     <PermissionGuard permission="finance.view">
       <div className="space-y-6 max-w-6xl mx-auto">
+        <ModuleIntro />
         {/* Header & Quick Action Hub */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>

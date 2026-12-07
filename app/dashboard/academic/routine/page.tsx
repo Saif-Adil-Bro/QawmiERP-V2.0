@@ -2,6 +2,7 @@ import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { RoutineFilterWrapper } from "./RoutineClient";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -47,12 +48,15 @@ export default async function RoutinePage(props: {
   }
 
   return (
-    <RoutineFilterWrapper
+    <>
+      <ModuleIntro />
+      <RoutineFilterWrapper
       classes={classes}
       initialClassId={classId}
       initialType={routineType}
       initialRoutines={routines}
       madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
     />
+    </>
   );
 }

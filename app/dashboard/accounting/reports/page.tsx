@@ -10,6 +10,7 @@ import Link from "next/link";
 import { getMadrasaProfileWithLogo } from "@/app/actions/tenant";
 import PrintLetterpad from "@/app/components/PrintLetterpad";
 import { printElementIsolated } from "@/lib/printUtils";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default function AccountingReportPage() {
   const currentMonth = new Date().getMonth() + 1;
@@ -64,6 +65,7 @@ export default function AccountingReportPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div className="flex items-center space-x-4 print:hidden">
         <Link
           href="/dashboard/accounting"

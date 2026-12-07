@@ -10,6 +10,7 @@ import {
 } from "@/lib/module-scope";
 import { requirePermission } from "@/lib/permissions-server";
 import AdminHifzWorkspaceClient from "./AdminHifzWorkspaceClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -58,21 +59,24 @@ export default async function HifzPage({
   const summary = summarizeHifz(bundle, toDhakaDateString());
 
   return (
-    <AdminHifzWorkspaceClient
-      seed={{
-        owner: `${scope.tenant}:${scope.actor}:admin`,
-        asOf: Date.now(),
-        classes: inScopeClasses,
-        students: sortedStudents,
-        teachers,
-        bundle,
-      }}
-      summary={summary}
-      currentClassId={currentClassId}
-      currentDate={currentDate}
-      allClasses={classes}
-      initialScopeClassIds={hifzScope}
-      canEditScope={Boolean(editPerm?.allowed)}
-    />
+    <>
+      <ModuleIntro />
+      <AdminHifzWorkspaceClient
+        seed={{
+          owner: `${scope.tenant}:${scope.actor}:admin`,
+          asOf: Date.now(),
+          classes: inScopeClasses,
+          students: sortedStudents,
+          teachers,
+          bundle,
+        }}
+        summary={summary}
+        currentClassId={currentClassId}
+        currentDate={currentDate}
+        allClasses={classes}
+        initialScopeClassIds={hifzScope}
+        canEditScope={Boolean(editPerm?.allowed)}
+      />
+    </>
   );
 }

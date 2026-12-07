@@ -28,9 +28,9 @@ import { AddKitabLogModal, EditKitabLogModal, KitabDeleteButton } from "./kitab-
 import { useRouter } from "next/navigation";
 import {
   findActiveSyllabusForKitab,
-  KITAB_ROLE_SUBTITLE_BN,
   type Syllabus,
 } from "@/lib/syllabus";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 interface KitabDashboardClientProps {
   students: any[];
@@ -133,6 +133,7 @@ export default function KitabDashboardClient({
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       {/* Top Header & Actions */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
         <div>
@@ -142,9 +143,6 @@ export default function KitabDashboardClient({
               শিক্ষা বিভাগ
             </span>
           </div>
-          <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
-            {KITAB_ROLE_SUBTITLE_BN}
-          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">

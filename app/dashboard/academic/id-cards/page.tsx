@@ -4,6 +4,7 @@ import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { getIdCardsData } from "@/app/actions/id-card-management";
 import { getStudents, getAuthMadrasaId } from "@/app/actions/students";
 import { getStaffRoster } from "@/app/actions/staff";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "আইডি কার্ড ও ডিজিটাল আইডি সিস্টেম | QawmiERP",
@@ -56,6 +57,7 @@ export default async function IdCardsPage(props: {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      <ModuleIntro />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">স্টুডেন্ট আইডি কার্ড ও কিউআর সিস্টেম</h1>

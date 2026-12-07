@@ -17,6 +17,7 @@ import { getFunds, getDonors, getDonations, getZakatReportStats } from "@/app/ac
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
 import { getFundCategoryBadge, getDonorTypeBadge } from "@/lib/fund-utils";
 import ZakatNav from "@/components/zakat/ZakatNav";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function ZakatDashboardPage() {
   const [funds, donors, donations, stats] = await Promise.all([
@@ -30,6 +31,7 @@ export default async function ZakatDashboardPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       {/* Top Navigation */}
       <ZakatNav totalFundsCount={funds.length} totalDonorsCount={donors.length} />
 

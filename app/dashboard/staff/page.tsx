@@ -4,6 +4,7 @@ import StaffManagementClient from "./StaffManagementClient";
 import {writeGuard} from "@/lib/action-authorization";
 import AccessDeniedMessage from "@/components/permissions/AccessDeniedMessage";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
   title: "শিক্ষক ও স্টাফ (মানবসম্পদ) | QawmiManager",
@@ -17,6 +18,7 @@ export default async function StaffPage() {
   return (
     <PermissionGuard anyPermissions={["staff.view", "teacher.view","staff.salary.view","staff.salary.manage"]}>
       <div className="min-h-screen bg-slate-50/50 pb-16">
+        <ModuleIntro />
         <StaffManagementClient initialData={staffData} />
       </div>
     </PermissionGuard>

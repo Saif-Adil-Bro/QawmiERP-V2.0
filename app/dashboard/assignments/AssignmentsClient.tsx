@@ -24,6 +24,7 @@ import { toBanglaNumber } from "@/lib/numberToBangla";
 import AssignmentCard from "@/components/assignments/AssignmentCard";
 import AssignmentFormModal from "@/components/assignments/AssignmentFormModal";
 import KidsDailyDiaryModal from "@/components/assignments/KidsDailyDiaryModal";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 interface AssignmentsClientProps {
   initialAssignments: AssignmentItem[];
@@ -110,10 +111,11 @@ export default function AssignmentsClient({
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       {/* Header section */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-xs">
         <div>
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex items-center gap-2">
             <div className="p-2 bg-emerald-100 text-emerald-800 rounded-xl">
               <BookOpen className="w-5 h-5" />
             </div>
@@ -121,9 +123,6 @@ export default function AssignmentsClient({
               দৈনিক অ্যাসাইনমেন্ট ও পড়া (Daily Lessons & Homework)
             </h1>
           </div>
-          <p className="text-xs sm:text-sm text-slate-500">
-            কী পড়তে হবে — পরিকল্পনা ও কাজ দেওয়ার জায়গা।
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0 print:hidden">

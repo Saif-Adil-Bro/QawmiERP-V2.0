@@ -1,6 +1,7 @@
 import { workspace } from "@/lib/student-health/staff";
 import { HealthError } from "@/lib/student-health/store";
 import StudentHealthClient from "./StudentHealthClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 export const dynamic = "force-dynamic";
 export default async function HealthPage({
   searchParams,
@@ -10,11 +11,14 @@ export default async function HealthPage({
   try {
     const [data, params] = await Promise.all([workspace(), searchParams]);
     return (
-      <StudentHealthClient
-        {...data}
-        initialNew={params.new === "1"}
-        initialNotify={params.notify}
-      />
+      <>
+        <ModuleIntro />
+        <StudentHealthClient
+          {...data}
+          initialNew={params.new === "1"}
+          initialNotify={params.notify}
+        />
+      </>
     );
   } catch (e) {
     return (

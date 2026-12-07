@@ -6,6 +6,7 @@ import {
   getSavedCustomReportsAction,
 } from "@/app/actions/bi";
 import ExecutiveBiClient from "./ExecutiveBiClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -51,12 +52,15 @@ export default async function ExecutiveBiPage() {
   }
 
   return (
-    <ExecutiveBiClient
+    <>
+      <ModuleIntro />
+      <ExecutiveBiClient
       initialSnapshot={biRes.snapshot}
       initialError={biRes.error || null}
       initialSavedReports={reportsRes.reports || []}
       initialSchedules={schedulesRes.schedules || []}
       sessions={sessions}
     />
+    </>
   );
 }

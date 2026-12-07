@@ -2,6 +2,7 @@ import { getDhakaYear } from "@/lib/date-utils";
 import { getAnnualAuditStatement } from "@/app/actions/audit";
 import AuditStatementClient from "./AuditStatementClient";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function AuditStatementPage({
   searchParams,
@@ -14,6 +15,7 @@ export default async function AuditStatementPage({
 
   return (
     <PermissionGuard permission="expense.view">
+      <ModuleIntro />
       <AuditStatementClient
         initialStatement={statement}
         initialYear={currentYear}

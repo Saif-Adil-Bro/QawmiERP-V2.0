@@ -2,6 +2,7 @@ import { getSubjects } from "@/app/actions/subjects";
 import { BookOpen, Layers } from "lucide-react";
 import SubjectActions from "./SubjectActions";
 import NewSubjectButton from "./NewSubjectButton";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,7 @@ export default async function SubjectsPage() {
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto pb-12">
+      <ModuleIntro />
       {/* Header Banner */}
       <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">

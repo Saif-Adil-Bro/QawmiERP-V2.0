@@ -4,6 +4,7 @@ import { getZakatCalculatorRates } from "@/app/actions/zakat";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { toDhakaDateString } from "@/lib/date-utils";
 import ZakatCalculatorClient from "./ZakatCalculatorClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,7 @@ export default async function ZakatCalculatorPage() {
   return (
     <PermissionGuard anyPermissions={["finance.view", "finance.manage", "zakat.view", "zakat.manage"]}>
       <div className="space-y-6">
+        <ModuleIntro />
         <ZakatNav />
         <ZakatCalculatorClient
           initialRates={rates}

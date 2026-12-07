@@ -1,5 +1,6 @@
 import { getClasses, getTeachersForClassAssignment } from "@/app/actions/classes";
 import ClassesClient from "./ClassesClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -12,6 +13,7 @@ export default async function ClassesPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div className="flex justify-between items-center border-b pb-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">জামাত ও শ্রেণি ব্যবস্থাপনা</h1>

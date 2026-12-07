@@ -1,5 +1,6 @@
 import { getAllLeaveData } from "@/app/actions/leaves";
 import LeaveManagementClient from "./LeaveManagementClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -21,12 +22,15 @@ export default async function LeaveManagementPage() {
   }
 
   return (
-    <LeaveManagementClient
+    <>
+      <ModuleIntro />
+      <LeaveManagementClient
       initialStudentLeaves={data.studentLeaves || []}
       initialTeacherLeaves={data.teacherLeaves || []}
       students={data.students || []}
       teachers={data.teachers || []}
       classes={data.classes || []}
     />
+    </>
   );
 }

@@ -1,6 +1,7 @@
 import { getAlumniMembers } from "@/app/actions/alumni";
 import AlumniClient from "./AlumniClient";
 import { Metadata } from "next";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata: Metadata = {
   title: "ফারিগীন ও অ্যালামনাই নেটওয়ার্ক | QawmiManager",
@@ -14,6 +15,7 @@ export default async function AlumniPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <AlumniClient initialAlumni={initialAlumni} />
     </div>
   );

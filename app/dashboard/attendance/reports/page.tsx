@@ -8,6 +8,7 @@ import { ArrowLeft, Download, FileText, Search, Filter, BookOpen, UserCheck, Use
 import Link from "next/link";
 import { getMadrasaProfileWithLogo } from "@/app/actions/tenant";
 import PrintLetterpad from "@/app/components/PrintLetterpad";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default function AttendanceReportPage() {
   const currentMonth = Number(toDhakaMonthString().slice(5));
@@ -108,6 +109,7 @@ export default function AttendanceReportPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div className="flex items-center space-x-4 print:hidden">
         <Link
           href="/dashboard/attendance"

@@ -17,6 +17,7 @@ import { getNooraniPageData } from "@/app/actions/noorani";
 import { saveModuleClassScopeAction } from "@/app/actions/module-scope";
 import { NOORANI_TAKHTIS } from "@/lib/noorani-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default function NooraniTrackerPage() {
   const [classId, setClassId] = useState<string>("All");
@@ -167,6 +168,7 @@ export default function NooraniTrackerPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">নূরানী ও তাজবীদ ট্র্যাকার</h1>

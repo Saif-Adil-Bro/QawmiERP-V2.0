@@ -3,6 +3,7 @@ import { getZakatReportStats, getFundChoices, getDonors, getDonations } from "@/
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import ZakatNav from "@/components/zakat/ZakatNav";
 import ReportsClient from "./ReportsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default async function ZakatReportsPage() {
   const [stats, funds, donors, donations, madrasaInfo] = await Promise.all([
@@ -15,6 +16,7 @@ export default async function ZakatReportsPage() {
 
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <ZakatNav totalFundsCount={funds.length} totalDonorsCount={donors.length} />
       <ReportsClient
         stats={stats}

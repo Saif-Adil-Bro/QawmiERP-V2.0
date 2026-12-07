@@ -1,6 +1,7 @@
 import { getAbsenceAlertData } from "@/app/actions/parent-communication";
 import { getClasses } from "@/app/actions/students";
 import AbsenceAlertsClient from "./AbsenceAlertsClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -29,10 +30,13 @@ export default async function AbsenceAlertsPage({
   const classes = await getClasses();
 
   return (
-    <AbsenceAlertsClient
+    <>
+      <ModuleIntro />
+      <AbsenceAlertsClient
       initialData={alertData}
       classes={classes || []}
       initialClass={requestedClass}
     />
+    </>
   );
 }

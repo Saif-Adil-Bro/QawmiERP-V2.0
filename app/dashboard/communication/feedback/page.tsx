@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getParentFeedbacks } from "@/app/actions/parent-communication";
 import { getStudents, getClasses } from "@/app/actions/students";
 import AdminFeedbackClient from "./AdminFeedbackClient";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const dynamic = "force-dynamic";
 
@@ -15,10 +16,13 @@ export default async function AdminFeedbackPage() {
   const classes = await getClasses();
 
   return (
-    <AdminFeedbackClient
+    <>
+      <ModuleIntro />
+      <AdminFeedbackClient
       initialFeedbacks={feedbacks}
       students={students || []}
       classes={classes || []}
     />
+    </>
   );
 }

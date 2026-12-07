@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { Utensils, CalendarDays, Receipt } from "lucide-react";
+import ModuleIntro from "@/components/common/ModuleIntro";
 
 export default function BoardingDashboardPage() {
   return (
     <div className="space-y-6">
+      <ModuleIntro />
       <div>
         <h1 className="text-2xl font-bold text-slate-800">বোর্ডিং ও মিল (Boarding & Meals)</h1>
         <p className="text-slate-500">বোর্ডিংয়ের ছাত্রদের মিল, হিসাব ও ব্যবস্থাপনা</p>
