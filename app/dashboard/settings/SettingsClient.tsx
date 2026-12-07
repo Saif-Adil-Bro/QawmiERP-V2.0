@@ -16,7 +16,7 @@ import {
   Building2, MapPin, Phone, Mail, Upload, Loader2, CheckCircle, 
   AlertTriangle, Globe, FileImage, PenTool, Hash, Calendar, 
   Sparkles, HelpCircle, ExternalLink, X, ShieldCheck,
-  Copy, Check, Info, Database, Fingerprint
+  Copy, Check, Info, Database, Fingerprint, SlidersHorizontal
 } from "lucide-react";
 
 interface Madrasa {
@@ -483,6 +483,14 @@ export default function SettingsClient({
           >
             <Database className="w-4 h-4 text-emerald-600" />
             <span>ডাটা ব্যাকআপ ও রিস্টোর</span>
+          </Link>
+
+          <Link
+            href="/dashboard/settings/menu-customizer"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-xl border border-teal-200/80 transition shadow-xs"
+          >
+            <SlidersHorizontal className="w-4 h-4 text-teal-600" />
+            <span>মেনু কাস্টমাইজ</span>
           </Link>
 
           <button

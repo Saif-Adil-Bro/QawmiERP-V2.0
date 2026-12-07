@@ -42,6 +42,7 @@ import {
   Stethoscope,
   ShieldAlert,
   CreditCard,
+  SlidersHorizontal,
 } from "lucide-react";
 import { HEALTH_ROLES } from "@/lib/student-health/model";
 import { usePermissions } from "@/components/permissions/PermissionContext";
@@ -271,6 +272,17 @@ const STATIC_QUICK_ACTIONS: QuickAction[] = [
     badge: "Plugin",
     color: "text-indigo-600 bg-indigo-50",
     keywords: ["widget", "plugin", "zip", "উইজেট", "প্লাগইন"],
+  },
+  {
+    id: "nav-menu-customizer",
+    title: "সাইডবার মেনু কাস্টমাইজেশন",
+    subtitle: "মেনু ড্র্যাগ-ড্রপ, গ্রুপ তৈরি, রিনেম ও লুকানো",
+    href: "/dashboard/settings/menu-customizer",
+    icon: SlidersHorizontal,
+    category: "টুলস",
+    badge: "কাস্টমাইজ",
+    color: "text-emerald-600 bg-emerald-50",
+    keywords: ["menu", "sidebar", "customizer", "drag", "মেনু", "সাইডবার", "কাস্টমাইজ", "মেনু সাজান"],
   },
   {
     id: "nav-payment-gateway",

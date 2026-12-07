@@ -61,7 +61,6 @@ import {
 import { usePermissions } from "@/components/permissions/PermissionContext";
 import { useModuleAccess } from "@/components/permissions/ModuleAccessContext";
 import { useAppMode } from "@/components/mode/ModeContext";
-import { AdvancedMenuCustomizerModal } from "@/components/mode/AdvancedMenuCustomizerModal";
 import { getIconComponent } from "@/components/mode/iconRegistry";
 
 interface NavSubItem {
@@ -1073,7 +1072,6 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
   const { customNavGroups } = useAppMode();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState("");
-  const [customizerModalOpen, setCustomizerModalOpen] = useState(false);
 
   // Compute active nav blocks (either user-customized block list or default block list)
   const activeNavBlocks = useMemo<NavBlock[]>(() => {
@@ -1241,31 +1239,37 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
     Object.keys(openGroups).length > 0 &&
     activeGroupBlocks.every((g) => openGroups[g.id]);
 
+  const isCustomizerActive = pathname === "/dashboard/settings/menu-customizer";
+  const showMenuCustomizerLink = !isNavItemBlocked({
+    href: "/dashboard/settings/menu-customizer",
+  });
+
   return (
     <nav className="p-3 space-y-2.5">
-      {/* Advanced Menu Customizer Modal */}
-      {customizerModalOpen && (
-        <AdvancedMenuCustomizerModal
-          isOpen={customizerModalOpen}
-          onClose={() => setCustomizerModalOpen(false)}
-        />
+      {/* Customize Menu Link (Opens full-page organizer route) */}
+      {showMenuCustomizerLink && (
+        <Link
+          href="/dashboard/settings/menu-customizer"
+          onClick={() => {
+            if (onItemClick) onItemClick();
+          }}
+          data-testid="sidebar-menu-customizer-link"
+          className={`w-full flex items-center justify-between px-3 py-2 border rounded-xl transition-all text-xs font-bold group shadow-sm active:scale-98 ${
+            isCustomizerActive
+              ? "bg-emerald-900/90 border-emerald-400 text-emerald-100 ring-1 ring-emerald-400/50"
+              : "bg-gradient-to-r from-emerald-950/80 via-slate-900 to-slate-900 border-emerald-500/40 hover:border-emerald-400 text-emerald-300 hover:text-emerald-100"
+          }`}
+          title="মেনু টেনে টেনে সাজান অথবা একটিকে অন্যটির অধীনে সাব-মেনু করুন"
+        >
+          <span className="flex items-center gap-2">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400 group-hover:rotate-45 transition-transform" />
+            <span>মেনু সাজান ও ড্র্যাগ-ড্রপ</span>
+          </span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
+            কাস্টমাইজ
+          </span>
+        </Link>
       )}
-
-      {/* Customize Menu Button (Drag & Drop Organizer) */}
-      <button
-        type="button"
-        onClick={() => setCustomizerModalOpen(true)}
-        className="w-full flex items-center justify-between px-3 py-2 bg-gradient-to-r from-emerald-950/80 via-slate-900 to-slate-900 border border-emerald-500/40 hover:border-emerald-400 rounded-xl text-emerald-300 hover:text-emerald-100 transition-all text-xs font-bold group shadow-sm cursor-pointer active:scale-98"
-        title="মেনু টেনে টেনে সাজান অথবা একটিকে অন্যটির অধীনে সাব-মেনু করুন"
-      >
-        <span className="flex items-center gap-2">
-          <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400 group-hover:rotate-45 transition-transform" />
-          <span>মেনু সাজান ও ড্র্যাগ-ড্রপ</span>
-        </span>
-        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
-          কাস্টমাইজ
-        </span>
-      </button>
 
       {/* Quick Menu Search */}
       <div className="relative">
