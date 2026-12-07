@@ -106,10 +106,19 @@ async function loadFundOverview(expectedTenant?: string): Promise<{funds: FundIt
       else g.expense=money(g.expense+e.amount);
     }
     const movement=new Map<string,number>();
-    for(const leg of journalLegs(books.journals,books.funds)) movement.set(leg.fund_id,money((movement.get(leg.fund_id)||0)+leg.delta));
+    const journalIn=new Map<string,number>();
+    const journalOut=new Map<string,number>();
+    for(const leg of journalLegs(books.journals,books.funds)) {
+      movement.set(leg.fund_id,money((movement.get(leg.fund_id)||0)+leg.delta));
+      if (leg.type==="JOURNAL_IN" && leg.delta>0) {
+        journalIn.set(leg.fund_id,money((journalIn.get(leg.fund_id)||0)+leg.delta));
+      } else if (leg.type==="JOURNAL_OUT") {
+        journalOut.set(leg.fund_id,money((journalOut.get(leg.fund_id)||0)+Number(leg.amount||Math.abs(leg.delta))));
+      }
+    }
     const funds=books.funds.map(f=>{
       const g=groups.get(f.id)!;
-      return {...f,total_collected:g.income,total_expense:g.expense,current_balance:money(g.income-g.expense+(movement.get(f.id)||0)),donations_count:g.count,unique_donors_count:g.donors.size};
+      return {...f,total_collected:money(g.income+(journalIn.get(f.id)||0)),total_expense:money(g.expense+(journalOut.get(f.id)||0)),current_balance:money(g.income-g.expense+(movement.get(f.id)||0)),donations_count:g.count,unique_donors_count:g.donors.size};
     });
     return {funds, review};
   } catch (err) {
@@ -464,13 +473,19 @@ export async function getFundLedgerData(fundIdentifier: string): Promise<{
     // using the original evidence first, then remove identifying voucher text.
     const transactions=ledgerEntries(books).filter(e=>e.fund_id===fundIdentifier).map(e=>
       !e.income && hiddenPay.has(e.id) ? {...e, source_or_recipient:"বেতন ভাউচার", notes:undefined, cancellation_reason:undefined} : e);
-    let totalInflow=0,totalOutflow=0;
+    let baseInflow=0,baseOutflow=0;
     for (const e of transactions) if (e.status!=='VOID') {
-      if (e.income) totalInflow=money(totalInflow+e.amount);else totalOutflow=money(totalOutflow+e.amount);
+      if (e.income) baseInflow=money(baseInflow+e.amount);else baseOutflow=money(baseOutflow+e.amount);
     }
     const legs=journalLegs(books.journals,books.funds).filter(l=>l.fund_id===fundIdentifier);
     const history: FundTransactionRecord[]=[...transactions,...legs].sort((a,b)=>b.date.localeCompare(a.date));
-    const currentBalance=money(totalInflow-totalOutflow+legs.reduce((sum,l)=>sum+l.delta,0));
+    const currentBalance=money(baseInflow-baseOutflow+legs.reduce((sum,l)=>sum+l.delta,0));
+    let totalInflow=baseInflow,totalOutflow=baseOutflow;
+    for (const l of legs) {
+      if ((l.status as string)==='VOID') continue;
+      if (l.type==='JOURNAL_IN' && l.delta>0) totalInflow=money(totalInflow+l.delta);
+      else if (l.type==='JOURNAL_OUT') totalOutflow=money(totalOutflow+Number(l.amount||Math.abs(l.delta)));
+    }
     const {getCurrentUserMaskingContext}=await import('@/lib/data-access-guards');
     const {allowUnmasked}=await getCurrentUserMaskingContext('zakat','phone');
     return {

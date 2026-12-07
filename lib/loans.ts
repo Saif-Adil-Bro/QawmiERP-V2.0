@@ -84,6 +84,25 @@ export function makeLoanReceiptNo(
 }
 
 /**
+ * Resolves the display loan number (`LN-…`) for a loan card without mutating stored data:
+ * - Uses persisted `receipt_no` when present (e.g. `LN-00001`).
+ * - Falls back to the legacy UUID-derived `LN-<8-char>` code (e.g. `LN-0226F0D9`)
+ *   used in journal memos and GL entries for loans created before sequential numbering.
+ */
+export function resolveLoanDisplayNo(
+  loan: Pick<LoanRecord, "id" | "receipt_no"> | null | undefined,
+): string {
+  if (!loan) return "";
+  const stored = typeof loan.receipt_no === "string" ? loan.receipt_no.trim() : "";
+  if (stored) return stored;
+  const clean = String(loan.id || "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(0, 8)
+    .toUpperCase();
+  return clean ? `LN-${clean}` : "";
+}
+
+/**
  * Computes the next per-tenant sequential loan (`LN-00001`) or loan-payment (`LP-00001`)
  * number from the existing store and optional persisted counter, continuing seamlessly
  * from existing records without renumbering historical entries.

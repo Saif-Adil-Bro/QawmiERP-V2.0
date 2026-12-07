@@ -15,6 +15,22 @@ export const journalNames: Record<JournalKind, string> = {
   ADJUST_IN: "জমা সমন্বয়",
   ADJUST_OUT: "বিয়োগ সমন্বয়",
 };
+
+/**
+ * Maps loan journal memo prefixes to specific Bengali loan categories,
+ * keeping all other journal kinds (transfer/opening/plain adjustments) unchanged.
+ */
+export function resolveJournalCategory(
+  kind: JournalKind,
+  reason?: string | null,
+): string {
+  const memo = String(reason || "").trim();
+  if (memo.startsWith("[ঋণ গ্রহণ]")) return "ঋণ গ্রহণ";
+  if (memo.startsWith("[ঋণ প্রদান]")) return "ঋণ প্রদান";
+  if (memo.startsWith("[ঋণ পরিশোধ]")) return "ঋণ পরিশোধ";
+  return journalNames[kind];
+}
+
 // A transfer cannot have a missing leg: the two account IDs are on ONE immutable voucher.
 // These are balance movements, never donations, institutional revenue/expense, or physical cash.
 export function journalLegs(journals: Journal[] = [], funds: FundItem[]) {
@@ -31,7 +47,7 @@ export function journalLegs(journals: Journal[] = [], funds: FundItem[]) {
               date: j.posting_date,
               amount: Number(j.amount),
               delta: (i ? 1 : -1) * Number(j.amount),
-              category: journalNames[j.kind],
+              category: resolveJournalCategory(j.kind, j.reason),
               notes: j.reason,
               source_or_recipient:
                 names.get((i ? j.from_fund : j.to_fund) || "") ||

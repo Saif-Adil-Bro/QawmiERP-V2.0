@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import {
   computeLoanSummary,
+  resolveLoanDisplayNo,
   roundLoanMoney,
   type LoanDirection,
   type LoanPartyType,
@@ -368,7 +369,7 @@ export default function LoansClient({
             <span className="font-semibold">
               বেতন থেকে কর্তনের ক্ষেত্রে পরিশোধ এখানে এন্ট্রি দিন।
             </span>{" "}
-            প্রতিটি লেনদেন সাধারণ ফান্ড ও ডাবল-এন্ট্রি লেজারে (১২১০ ঋণ প্রাপ্য / ২২১০ ঋণ দায়) সমন্বিত হয়।
+            প্রতিটি লেনদেন নির্বাচিত ফান্ড ও ডাবল-এন্ট্রি লেজারে (১২১০ ঋণ প্রাপ্য / ২২১০ ঋণ দায়) সমন্বিত হয়।
           </p>
         </div>
 
@@ -511,6 +512,7 @@ export default function LoansClient({
               const isOverdue = summary.status === "overdue";
               const isSettled = summary.status === "settled";
               const isVoided = summary.status === "voided";
+              const loanDisplayNo = resolveLoanDisplayNo(loan);
 
               return (
                 <div
@@ -529,9 +531,9 @@ export default function LoansClient({
                         <h3 className="text-base font-bold text-slate-900">
                           {loan.party_name}
                         </h3>
-                        {loan.receipt_no && (
+                        {loanDisplayNo && (
                           <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                            {loan.receipt_no}
+                            {loanDisplayNo}
                           </span>
                         )}
                         <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">

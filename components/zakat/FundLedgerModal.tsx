@@ -238,8 +238,8 @@ export default function FundLedgerModal({
     if (!matchesSearch) return false;
 
     if (filterType === "ALL") return true;
-    if (filterType === "INCOME") return t.type === "INCOME" || t.type === "MAHFIL_SURPLUS";
-    if (filterType === "EXPENSE") return t.type === "EXPENSE" || t.type === "MAHFIL_DEFICIT";
+    if (filterType === "INCOME") return t.type === "INCOME" || t.type === "MAHFIL_SURPLUS" || t.type === "JOURNAL_IN";
+    if (filterType === "EXPENSE") return t.type === "EXPENSE" || t.type === "MAHFIL_DEFICIT" || t.type === "JOURNAL_OUT";
     if (filterType === "MAHFIL") return t.is_mahfil_settlement || t.type === "MAHFIL_SURPLUS" || t.type === "MAHFIL_DEFICIT";
     if (filterType === "VOID") return t.status === "VOID";
     return true;
