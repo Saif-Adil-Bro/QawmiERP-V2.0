@@ -329,6 +329,117 @@
     });
   }
 
+  // Accessible 32-Module Feature Catalog Accordion + Live Search Filter (FOLLOWUP103)
+  var moduleCards = document.querySelectorAll(".module-card");
+  var moduleTriggers = document.querySelectorAll(".module-trigger[aria-controls]");
+  var moduleSearchInput = document.getElementById("moduleSearchInput");
+  var moduleSearchClear = document.getElementById("moduleSearchClear");
+  var modulesCountEl = document.getElementById("modulesCount");
+  var modulesEmptyEl = document.getElementById("modulesEmptyState");
+  var modulesResetBtn = document.getElementById("modulesResetSearch");
+  var modulesToggleAllBtn = document.getElementById("modulesToggleAll");
+
+  function setModuleExpanded(trigger, expanded) {
+    var panelId = trigger.getAttribute("aria-controls");
+    var panel = panelId ? document.getElementById(panelId) : null;
+    var card = trigger.closest ? trigger.closest(".module-card") : null;
+    var labelEl = trigger.querySelector(".module-trigger-label");
+
+    trigger.setAttribute("aria-expanded", String(expanded));
+    if (panel) panel.hidden = !expanded;
+    if (card) card.classList.toggle("is-open", expanded);
+    if (labelEl) labelEl.textContent = expanded ? "সংক্ষিপ্ত করুন" : "বিস্তারিত";
+  }
+
+  function syncToggleAllLabel() {
+    if (!modulesToggleAllBtn || moduleTriggers.length === 0) return;
+    var anyClosed = false;
+    for (var i = 0; i < moduleCards.length; i++) {
+      if (moduleCards[i].hidden) continue;
+      var tr = moduleCards[i].querySelector(".module-trigger[aria-controls]");
+      if (tr && tr.getAttribute("aria-expanded") !== "true") {
+        anyClosed = true;
+        break;
+      }
+    }
+    modulesToggleAllBtn.textContent = anyClosed ? "সব বিস্তারিত খুলুন" : "সব বন্ধ করুন";
+  }
+
+  for (var mt = 0; mt < moduleTriggers.length; mt++) {
+    moduleTriggers[mt].addEventListener("click", function (ev) {
+      var trigger = ev.currentTarget;
+      var isOpen = trigger.getAttribute("aria-expanded") === "true";
+      setModuleExpanded(trigger, !isOpen);
+      syncToggleAllLabel();
+    });
+  }
+
+  if (modulesToggleAllBtn && moduleCards.length > 0) {
+    modulesToggleAllBtn.addEventListener("click", function () {
+      var shouldOpen = false;
+      for (var i = 0; i < moduleCards.length; i++) {
+        if (moduleCards[i].hidden) continue;
+        var tr = moduleCards[i].querySelector(".module-trigger[aria-controls]");
+        if (tr && tr.getAttribute("aria-expanded") !== "true") {
+          shouldOpen = true;
+          break;
+        }
+      }
+      for (var j = 0; j < moduleCards.length; j++) {
+        if (moduleCards[j].hidden) continue;
+        var tr2 = moduleCards[j].querySelector(".module-trigger[aria-controls]");
+        if (tr2) setModuleExpanded(tr2, shouldOpen);
+      }
+      syncToggleAllLabel();
+    });
+  }
+
+  function applyModuleFilter() {
+    if (moduleCards.length === 0) return;
+    var rawQuery = moduleSearchInput ? String(moduleSearchInput.value || "").trim() : "";
+    var query = rawQuery.toLowerCase();
+    var visibleCount = 0;
+
+    for (var i = 0; i < moduleCards.length; i++) {
+      var card = moduleCards[i];
+      var haystack = (card.textContent || "").toLowerCase();
+      var extraKeywords = (card.getAttribute("data-keywords") || "").toLowerCase();
+      var matched = !query || haystack.indexOf(query) !== -1 || extraKeywords.indexOf(query) !== -1;
+      card.hidden = !matched;
+      if (matched) visibleCount++;
+    }
+
+    if (moduleSearchClear) moduleSearchClear.hidden = !rawQuery;
+    if (modulesEmptyEl) modulesEmptyEl.hidden = visibleCount > 0;
+    if (modulesCountEl) {
+      modulesCountEl.textContent = rawQuery
+        ? toBengaliDigits(visibleCount) + " / " + toBengaliDigits(moduleCards.length) + "টি মডিউল"
+        : "মোট " + toBengaliDigits(moduleCards.length) + "টি মডিউল";
+    }
+    syncToggleAllLabel();
+  }
+
+  if (moduleSearchInput && moduleCards.length > 0) {
+    moduleSearchInput.addEventListener("input", applyModuleFilter);
+    applyModuleFilter();
+  }
+
+  if (moduleSearchClear && moduleSearchInput) {
+    moduleSearchClear.addEventListener("click", function () {
+      moduleSearchInput.value = "";
+      applyModuleFilter();
+      moduleSearchInput.focus();
+    });
+  }
+
+  if (modulesResetBtn && moduleSearchInput) {
+    modulesResetBtn.addEventListener("click", function () {
+      moduleSearchInput.value = "";
+      applyModuleFilter();
+      moduleSearchInput.focus();
+    });
+  }
+
   // Scroll-Reveal (mobile-friendly threshold)
   var revealElements = document.querySelectorAll(".reveal-on-scroll");
   if (
