@@ -23,6 +23,10 @@ import {
   type SignupApplicationRecord,
   type SignupApplicationStatus,
 } from "@/lib/signup-applications";
+import {
+  appendSignupToGoogleSheet,
+  syncSignupStatusToGoogleSheet,
+} from "@/lib/google-sheets";
 
 const TABLE = "madrasa_signup_applications";
 
@@ -60,6 +64,7 @@ export async function submitMadrasaSignupApplication(
   deps?: {
     dbClient?: any;
     nowMs?: number;
+    appendToSheetFn?: typeof appendSignupToGoogleSheet;
   }
 ): Promise<SubmitSignupApplicationResult> {
   const validated = validateSignupApplicationInput(input);
@@ -146,6 +151,27 @@ export async function submitMadrasaSignupApplication(
       ok: false,
       error: "আবেদন জমা দেওয়া যায়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
     };
+  }
+
+  // 4. Best-effort mirror to Google Sheets (never blocks signup)
+  const appendSheet = deps?.appendToSheetFn || appendSignupToGoogleSheet;
+  try {
+    await appendSheet({
+      applicationId: String(inserted.id),
+      submittedAt: deps?.nowMs ? new Date(deps.nowMs) : new Date(),
+      madrasaName: data.madrasaName,
+      status: "pending",
+      proposedSlug: slugAvailability.normalized,
+      adminName: data.adminName,
+      adminEmail: data.adminEmail,
+      contactPhone: data.contactPhone,
+      address: data.address,
+    });
+  } catch (sheetErr: any) {
+    console.error("[google-sheets] Unexpected error appending signup row", {
+      applicationId: String(inserted.id),
+      error: sheetErr?.message || "Unknown error",
+    });
   }
 
   return {
@@ -320,6 +346,7 @@ export async function approveSignupApplication(
     createMadrasaFn?: typeof createMadrasaFromPlatform;
     saveWebsiteFn?: typeof saveMadrasaWebsiteConfig;
     baseDomain?: string | null;
+    syncSheetStatusFn?: typeof syncSignupStatusToGoogleSheet;
   }
 ): Promise<ApproveSignupApplicationResult> {
   const { actor, applicationId } = params;
@@ -473,6 +500,23 @@ export async function approveSignupApplication(
     severity: "INFO",
   });
 
+  // Best-effort status + final slug sync to Google Sheets (never blocks approval)
+  const syncSheet = deps?.syncSheetStatusFn || syncSignupStatusToGoogleSheet;
+  try {
+    await syncSheet({
+      applicationId,
+      adminEmail: String(appRow.admin_email || "").trim(),
+      proposedSlug: String(appRow.proposed_slug || "").trim(),
+      status: "approved",
+      approvedSlug: slugCheck.normalized,
+    });
+  } catch (sheetErr: any) {
+    console.error("[google-sheets] Unexpected error syncing approved status", {
+      applicationId,
+      error: sheetErr?.message || "Unknown error",
+    });
+  }
+
   const baseDomain =
     deps?.baseDomain !== undefined ? deps.baseDomain : getSubdomainBaseDomain();
   const subdomainUrl = getTenantSubdomainUrl(slugCheck.normalized, baseDomain);
@@ -508,6 +552,7 @@ export async function rejectSignupApplication(
   deps?: {
     dbClient?: any;
     auditWriter?: (input: AuditEventInput) => Promise<unknown>;
+    syncSheetStatusFn?: typeof syncSignupStatusToGoogleSheet;
   }
 ): Promise<RejectSignupApplicationResult> {
   const { actor, applicationId } = params;
@@ -586,6 +631,22 @@ export async function rejectSignupApplication(
         rejected_at: nowIso,
       },
       severity: "WARNING",
+    });
+  }
+
+  // Best-effort status sync to Google Sheets (never blocks rejection)
+  const syncSheet = deps?.syncSheetStatusFn || syncSignupStatusToGoogleSheet;
+  try {
+    await syncSheet({
+      applicationId,
+      adminEmail: String(appRow.admin_email || "").trim(),
+      proposedSlug: String(appRow.proposed_slug || "").trim(),
+      status: "rejected",
+    });
+  } catch (sheetErr: any) {
+    console.error("[google-sheets] Unexpected error syncing rejected status", {
+      applicationId,
+      error: sheetErr?.message || "Unknown error",
     });
   }
 
