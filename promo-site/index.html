@@ -15,7 +15,7 @@
       href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css?v=106" />
   </head>
   <body>
     <a class="skip-link" href="#main-content">মূল বিষয়বস্তুতে যান</a>
@@ -409,646 +409,79 @@
       </section>
 
 
-      <!-- ===== ALL 32 MODULES (FOLLOWUP103) ===== -->
+      <!-- ===== FEATURED 6 MODULES (FOLLOWUP106) ===== -->
       <section class="section section-tint" id="all-modules">
         <div class="container">
           <div class="section-head reveal-on-scroll">
-            <span class="eyebrow">পূর্ণাঙ্গ মডিউল তালিকা · ৩২টি মডিউল</span>
+            <span class="eyebrow">মূল মডিউলসমূহ</span>
             <h2>সব <span class="text-gradient">ফিচার ও মডিউল</span> এক নজরে</h2>
             <p class="section-lead">
-              নিচের প্রতিটি মডিউলের ‘বিস্তারিত’ বাটনে ক্লিক করে ভেতরের বাস্তব পেজ ও সুবিধাগুলো দেখে নিন, অথবা সার্চ করে প্রয়োজনীয় ফিচার খুঁজুন।
+              QawmiERP-এর প্রধান মডিউলগুলোর সংক্ষিপ্ত পরিচিতি। পূর্ণ ৩২টি মডিউল ও প্রতিটি মডিউলের বিস্তারিত জানতে নিচের বাটনে ক্লিক করুন।
             </p>
           </div>
 
-          <div class="modules-toolbar">
-            <div class="modules-search-wrap">
-              <svg class="modules-search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
-                <path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-              </svg>
-              <input
-                class="modules-search-input"
-                id="moduleSearchInput"
-                type="search"
-                placeholder="মডিউল বা ফিচার খুঁজুন (যেমন: হিফজ, হিসাব, বোর্ডিং, ফতোয়া, ব্যাকআপ)..."
-                aria-label="মডিউল বা ফিচার খুঁজুন"
-                autocomplete="off"
-              />
-              <button
-                class="modules-search-clear"
-                id="moduleSearchClear"
-                type="button"
-                aria-label="অনুসন্ধান মুছুন"
-                hidden
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                </svg>
-              </button>
-            </div>
-            <div class="modules-meta-row">
-              <span class="modules-count" id="modulesCount" aria-live="polite">মোট ৩২টি মডিউল</span>
-              <button class="modules-action-btn" id="modulesToggleAll" type="button">সব বিস্তারিত খুলুন</button>
-            </div>
-          </div>
-
-          <div class="modules-grid" id="modulesGrid">
-            <article class="module-card" data-keywords="dashboard home overview summary ড্যাশবোর্ড আয় ব্যয় উপস্থিতি">
+          <div class="modules-grid modules-grid-preview" id="modulesGrid">
+            <article class="module-card">
               <div class="module-card-head">
                 <span class="module-num" aria-hidden="true">০১</span>
                 <h3 class="module-card-title">ড্যাশবোর্ড</h3>
               </div>
               <p class="module-card-desc">প্রতিষ্ঠানের সার্বিক চিত্র এক পেজে: আয়-ব্যয়, শিক্ষার্থী, আজকের উপস্থিতি ও গুরুত্বপূর্ণ সতর্কতা।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-1">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-1" hidden>
-                <ul class="module-bullets">
-                  <li>প্রতিষ্ঠানের মোট শিক্ষার্থী, শিক্ষক ও জামাতের সারসংক্ষেপ এক নজরে</li>
-                  <li>মাসিক আয়-ব্যয়, বকেয়া ফি ও তহবিলের বর্তমান স্থিতি পর্যবেক্ষণ</li>
-                  <li>আজকের উপস্থিতি-অনুপস্থিতি ও গুরুত্বপূর্ণ প্রশাসনিক সতর্কতা</li>
-                  <li>ব্যবহারকারীর ভূমিকা অনুযায়ী কাস্টমাইজড ড্যাশবোর্ড ও মেনু বিন্যাস</li>
-                </ul>
-              </div>
             </article>
-            <article class="module-card" data-keywords="students admission bulk excel promotion transfer profile শিক্ষার্থী ভর্তি প্রমোশন">
+
+            <article class="module-card">
               <div class="module-card-head">
                 <span class="module-num" aria-hidden="true">০২</span>
                 <h3 class="module-card-title">শিক্ষার্থী ব্যবস্থাপনা</h3>
               </div>
               <p class="module-card-desc">ভর্তি, প্রোফাইল, জামাত ও সেশন, ছাড়/ফ্রি ক্যাটাগরি, প্রমোশন ও জামাত বদলি, অভিভাবকের তথ্য।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-2">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-2" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষার্থী তালিকা, পূর্ণাঙ্গ প্রোফাইল ও অভিভাবকের যোগাযোগের তথ্য সংরক্ষণ</li>
-                  <li>নতুন শিক্ষার্থী ভর্তি এবং Excel/JSON ফাইলের মাধ্যমে বাল্ক ভর্তি (স্বয়ংক্রিয় রোলসহ)</li>
-                  <li>অনলাইন ভর্তি আবেদন গ্রহণ, যাচাই ও শিক্ষার্থী তালিকায় নিশ্চিতকরণ</li>
-                  <li>ছাড় / লিল্লাহ / হাফ-ফ্রি ক্যাটাগরি নির্ধারণ এবং শিক্ষাবর্ষভিত্তিক প্রমোশন ও জামাত বদলি</li>
-                </ul>
-              </div>
             </article>
-            <article class="module-card" data-keywords="health medical sick student স্বাস্থ্যসেবা অসুস্থ চিকিৎসা">
+
+            <article class="module-card">
               <div class="module-card-head">
                 <span class="module-num" aria-hidden="true">০৩</span>
-                <h3 class="module-card-title">স্বাস্থ্যসেবা</h3>
-              </div>
-              <p class="module-card-desc">শিক্ষার্থীদের স্বাস্থ্য-রেকর্ড ও চিকিৎসা সংক্রান্ত তথ্য সংরক্ষণ।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-3">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-3" hidden>
-                <ul class="module-bullets">
-                  <li>অসুস্থ শিক্ষার্থীর স্বাস্থ্য-রেকর্ড ও চিকিৎসার বিবরণ লিপিবদ্ধকরণ</li>
-                  <li>চলমান অসুস্থতা ও জরুরি স্বাস্থ্য সতর্কতা পর্যবেক্ষণ</li>
-                  <li>চিকিৎসা সংক্রান্ত তথ্য অভিভাবকের সাথে সমন্বয়</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="alumni farigin graduates directory ফারিগীন অ্যালামনাই প্রাক্তন">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">০৪</span>
-                <h3 class="module-card-title">ফারিগীন ও অ্যালামনাই</h3>
-              </div>
-              <p class="module-card-desc">প্রাক্তন শিক্ষার্থীদের ডিরেক্টরি ও যোগাযোগের তথ্য।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-4">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-4" hidden>
-                <ul class="module-bullets">
-                  <li>ফারিগীন ও প্রাক্তন শিক্ষার্থীদের কেন্দ্রীয় ডিরেক্টরি সংরক্ষণ</li>
-                  <li>ফারাগাতের শিক্ষাবর্ষ, কর্মক্ষেত্র ও যোগাযোগের তথ্য ব্যবস্থাপনা</li>
-                  <li>নাম বা শিক্ষাবর্ষ অনুযায়ী প্রাক্তন শিক্ষার্থী অনুসন্ধান</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="teachers staff hr payroll designation শিক্ষক স্টাফ উস্তাদ বেতন">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">০৫</span>
-                <h3 class="module-card-title">শিক্ষক ও স্টাফ</h3>
-              </div>
-              <p class="module-card-desc">শিক্ষক/কর্মচারীর প্রোফাইল, পদবি, বেতন কাঠামো ও দায়িত্ব।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-5">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-5" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষক ও কর্মচারীদের পূর্ণাঙ্গ প্রোফাইল, পদবি ও যোগদানের তথ্য</li>
-                  <li>নতুন শিক্ষক/স্টাফ নিয়োগ ও আইডি কোড ব্যবস্থাপনা</li>
-                  <li>বেতন কাঠামো নির্ধারণ এবং জামাত ও বিষয়ভিত্তিক দায়িত্ব বণ্টন</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="academic sessions classes subjects routine syllabus kitab library verification একাডেমিক জামাত সেশন রুটিন লাইব্রেরি">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">০৬</span>
-                <h3 class="module-card-title">একাডেমিক</h3>
-              </div>
-              <p class="module-card-desc">জামাত ও সেশন ব্যবস্থাপনা, রুটিন, লাইব্রেরি, অনলাইন যাচাইকরণসহ একাডেমিক কার্যক্রম।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-6">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-6" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষাবর্ষ ও সেশন (Sessions) এবং জামাত ও শাখা (Classes) ব্যবস্থাপনা</li>
-                  <li>কিতাব ও বিষয়সমূহ (Subjects) নির্ধারণ এবং ক্লাস ও বিষয় রুটিন তৈরি</li>
-                  <li>দৈনিক পড়া ও অ্যাসাইনমেন্ট, কিতাব ও দারস ট্র্যাকিং এবং সিলেবাস অগ্রগতি ট্র্যাকার</li>
-                  <li>কুতুবখানা (লাইব্রেরি) বই ইস্যু-ফেরত ও অনলাইন যাচাইকরণ (Verification)</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="darul ifta fatwa mufti istifta দারুল ইফতা ফতোয়া মুফতি মাসআলা">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">০৭</span>
-                <h3 class="module-card-title">দারুল ইফতা</h3>
-              </div>
-              <p class="module-card-desc">ফতোয়া প্রশ্ন গ্রহণ, মুফতির উত্তর ও পাবলিক ওয়েবসাইটে প্রকাশ।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-7">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-7" hidden>
-                <ul class="module-bullets">
-                  <li>পাবলিক ওয়েবসাইট ও দপ্তর থেকে শরঈ প্রশ্ন (ইস্তিফতা) গ্রহণ</li>
-                  <li>মুফতি সাহেবের উত্তর, দলিল ও কিতাবের রেফারেন্স সংরক্ষণ</li>
-                  <li>যাচাইকৃত ফতোয়া পাবলিক ওয়েবসাইটে প্রকাশ (প্রশ্নকারীর ব্যক্তিগত তথ্য গোপন রেখে)</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="live class online zoom meet youtube লাইভ ক্লাস অনলাইন">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">০৮</span>
-                <h3 class="module-card-title">লাইভ ক্লাস</h3>
-              </div>
-              <p class="module-card-desc">অনলাইন লাইভ ক্লাসের লিংক ও সময়সূচি ব্যবস্থাপনা।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-8">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-8" hidden>
-                <ul class="module-bullets">
-                  <li>জামাত ও বিষয়ভিত্তিক অনলাইন লাইভ ক্লাসের সময়সূচি পরিচালনা</li>
-                  <li>Zoom, Google Meet বা YouTube লাইভ ক্লাসের লিংক সংরক্ষণ</li>
-                  <li>নির্ধারিত শ্রেণির শিক্ষার্থী ও শিক্ষকদের জন্য সহজ প্রবেশাধিকার</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="hifz quran sabak sabqi manzil heatmap khatm হিফজ সবক সাবকি মঞ্জিল আমুক্তা খতম">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">০৯</span>
                 <h3 class="module-card-title">হিফজ</h3>
               </div>
               <p class="module-card-desc">সাবাক/সাবকি/মঞ্জিলের দৈনিক লগ, অগ্রগতি বিশ্লেষণ ও হিটম্যাপ, খতমের আনুমানিক হিসাব।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-9">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-9" hidden>
-                <ul class="module-bullets">
-                  <li>দৈনিক সাবাক, সাবকি ও মঞ্জিল (আমুক্তা) লগ এন্ট্রি ও মান মূল্যায়ন</li>
-                  <li>মুসহাফ ও পারাভিত্তিক অগ্রগতি বিশ্লেষণ এবং ধারাবাহিকতার হিটম্যাপ</li>
-                  <li>খতমের আনুমানিক সময় হিসাব ও প্রিন্টযোগ্য হিফজ খাতা রিপোর্ট</li>
-                  <li>জামাত-ভিত্তিক স্কোপ নির্বাচন — কোন জামাতগুলোতে হিফজ মডিউল চলবে তা নির্ধারণ</li>
-                </ul>
-              </div>
             </article>
-            <article class="module-card" data-keywords="noorani tajweed takhti makhraj নূরানী তাজবীদ তখতি মাখরাজ">
+
+            <article class="module-card">
               <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১০</span>
-                <h3 class="module-card-title">নূরানী ও তাজবীদ ট্র্যাকার</h3>
-              </div>
-              <p class="module-card-desc">নূরানী শিক্ষার্থীদের তাজবীদ অগ্রগতি ট্র্যাকিং (জামাত-ভিত্তিক চালু/বন্ধ করা যায়)।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-10">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-10" hidden>
-                <ul class="module-bullets">
-                  <li>নূরানী শিক্ষার্থীদের তখতি, মাখরাজ ও তাজবীদ ধাপভিত্তিক অগ্রগতি রেকর্ড</li>
-                  <li>জামাত-ভিত্তিক নির্বাচন — শুধু নির্ধারিত নূরানী জামাতগুলোতে চালু/বন্ধ করার সুবিধা</li>
-                  <li>শিক্ষার্থীভিত্তিক পাঠ-মূল্যায়ন ও অগ্রগতির সারসংক্ষেপ</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="attendance leaves holidays prayer namaz হাজিরা ছুটি নামাজ উপস্থিতি">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১১</span>
-                <h3 class="module-card-title">হাজিরা ও ছুটি</h3>
-              </div>
-              <p class="module-card-desc">শিক্ষার্থী ও শিক্ষকের হাজিরা, ছুটির আবেদন ও অনুমোদন, ছুটির দিনে স্বয়ংক্রিয় হাজিরা, নামাজের হাজিরা।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-11">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-11" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষার্থী ও শিক্ষকের দৈনিক হাজিরা গ্রহণ এবং মাসিক হাজিরা রিপোর্ট শিট</li>
-                  <li>পাঁচ ওয়াক্ত নামাজের জামাতভিত্তিক হাজিরা ট্র্যাকিং</li>
-                  <li>ছুটির দরখাস্ত গ্রহণ ও অনুমোদন (Leaves) এবং বার্ষিক ছুটির ক্যালেন্ডার (Holidays)</li>
-                  <li>ঘোষিত ছুটির দিনে স্বয়ংক্রিয় হাজিরা স্ট্যাটাস হালনাগাদ</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="gate pass visitor pickup code safety গেট পাস ভিজিটর পিকআপ">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১২</span>
-                <h3 class="module-card-title">গেট পাস</h3>
-              </div>
-              <p class="module-card-desc">অভিভাবকের পরিচয় যাচাই করে নিরাপদে শিক্ষার্থী হস্তান্তর, পিকআপ কোড ও নোটিফিকেশন।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-12">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-12" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষার্থীর প্রবেশ-প্রস্থান গেট পাস ও ভিজিটর রেজিস্টার সংরক্ষণ</li>
-                  <li>অভিভাবকের পরিচয় ও পিকআপ কোড যাচাই করে নিরাপদে শিক্ষার্থী হস্তান্তর</li>
-                  <li>হস্তান্তর ও গেট পাসের সময়ভিত্তিক রেকর্ড ও নোটিফিকেশন</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="amal tracker routine habit prayer আমল ট্র্যাকার আমলনামা">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১৩</span>
-                <h3 class="module-card-title">আমল ট্র্যাকার</h3>
-              </div>
-              <p class="module-card-desc">শিক্ষার্থীদের দৈনন্দিন আমল ও অভ্যাসের ট্র্যাকিং।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-13">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-13" hidden>
-                <ul class="module-bullets">
-                  <li>দৈনন্দিন নামাজ, তিলাওয়াত ও নেক অভ্যাসের নিয়মিত ট্র্যাকিং</li>
-                  <li>ছুটির বাড়ির কর্মসূচি ও আমলনামা A4 শিট তৈরি ও প্রিন্ট</li>
-                  <li>শিক্ষার্থীর আমল ও আখলাকের ধারাবাহিক অগ্রগতি পর্যবেক্ষণ</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="exams marks results report card befaq question bank পরীক্ষা ফলাফল বেফাক প্রশ্নব্যাংক">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১৪</span>
-                <h3 class="module-card-title">পরীক্ষা</h3>
-              </div>
-              <p class="module-card-desc">পরীক্ষা তৈরি, নম্বর এন্ট্রি, ফলাফল ও রিপোর্ট কার্ড।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-14">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-14" hidden>
-                <ul class="module-bullets">
-                  <li>সাময়িক ও বার্ষিক পরীক্ষা তৈরি, গ্রেডিং স্কেল ও রুটিন ব্যবস্থাপনা</li>
-                  <li>বিষয়ভিত্তিক (লিখিত/মৌখিক উপ-অংশসহ) নম্বর এন্ট্রি, ফলাফল ও রিপোর্ট কার্ড</li>
-                  <li>বোর্ড পরীক্ষা (বেফাক) মারহালা, ইলহাক ও মারকায ব্যবস্থাপনা</li>
-                  <li>প্রশ্নব্যাংক ও প্রশ্নপত্র জেনারেটর (আরবি ইবারত ও তাহকীক সমর্থনসহ)</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="certificates marksheet verify qr print সনদ মার্কশিট নম্বরপত্র যাচাই">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১৫</span>
-                <h3 class="module-card-title">সনদ ও মার্কশিট</h3>
-              </div>
-              <p class="module-card-desc">সনদপত্র ও মার্কশিট তৈরি, প্রিন্ট ও অনলাইন যাচাইকরণ।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-15">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-15" hidden>
-                <ul class="module-bullets">
-                  <li>প্রত্যয়নপত্র, চরিত্র সনদ ও ফারাগাত সনদপত্র তৈরি ও প্রিন্ট</li>
-                  <li>পরীক্ষার পূর্ণাঙ্গ নম্বরপত্র ও প্রিন্ট-রেডি মার্কশিট</li>
-                  <li>অনলাইন যাচাইকরণ (Verification) লিংক ও কোডের মাধ্যমে সনদের সত্যতা নিশ্চিতকরণ</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="accounting finance fee bill expense voucher ledger trial balance payroll loan হিসাব অ্যাকাউন্টিং খরচ ভাউচার লেজার ঋণ">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১৬</span>
+                <span class="module-num" aria-hidden="true">০৪</span>
                 <h3 class="module-card-title">হিসাব (অ্যাকাউন্টিং)</h3>
               </div>
               <p class="module-card-desc">ফি কাঠামো, মাসিক বিল, খরচ ও ভাউচার, ডাবল-এন্ট্রি লেজার ও ট্রায়াল ব্যালান্স, পে-রোল, ঋণ ব্যবস্থাপনা, পরিবহন ভাড়া।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-16">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-16" hidden>
-                <ul class="module-bullets">
-                  <li>জামাতভিত্তিক ফি কাঠামো, মাসিক বিল তৈরি ও বকেয়া ফি তাগাদা</li>
-                  <li>দৈনিক খরচ ও ধারাবাহিক নম্বরে ভাউচার, ফান্ড খাত ও প্রারম্ভিক ব্যালেন্স ব্যবস্থাপনা</li>
-                  <li>ডাবল-এন্ট্রি লেজার, ডে-বুক, ট্রায়াল ব্যালান্স ও তহবিল অডিট রিপোর্ট</li>
-                  <li>শিক্ষক-স্টাফ পে-রোল, ঋণ (কর্জে হাসানা/অগ্রিম) ব্যবস্থাপনা, পরিবহন ভাড়া ও অসঙ্গতি স্ক্যান</li>
-                </ul>
-              </div>
             </article>
-            <article class="module-card" data-keywords="collection fee receipt sslcommerz zakat donation sponsor kafala mahfil কালেকশন রসিদ যাকাত দান স্পনসর মাহফিল">
+
+            <article class="module-card">
               <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১৭</span>
-                <h3 class="module-card-title">কালেকশন</h3>
-              </div>
-              <p class="module-card-desc">ফি আদায় ও রসিদ, অনলাইন পেমেন্ট (SSLCommerz), যাকাত ও দান সংগ্রহ, স্পনসরশিপ/কাফালা।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-17">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-17" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষার্থী ফি আদায় ও ধারাবাহিক নম্বরে তাৎক্ষণিক রসিদ প্রদান</li>
-                  <li>অনলাইন পেমেন্ট গেটওয়ে (SSLCommerz) এবং অনলাইন ডোনেশন যাচাইকরণ</li>
-                  <li>যাকাত ও অনুদান সংগ্রহ, রেজিস্টার এবং নিসাবভিত্তিক যাকাত ক্যালকুলেটর</li>
-                  <li>কেন্দ্রীয় দাতা রেজিস্টার, এতিম স্পনসরশিপ (কাফালা), বার্ষিক মাহফিল ও কুরবানির চামড়া/দানবাক্স</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="boarding meal bazar lillah half-free বোর্ডিং মিল বাজার লিল্লাহ হাফ-ফ্রি">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১৮</span>
-                <h3 class="module-card-title">বোর্ডিং ও মিল হিসাব</h3>
-              </div>
-              <p class="module-card-desc">মিল এন্ট্রি, বাজার খরচ, মাসিক মিল রেট ও ক্যাটাগরিভিত্তিক (লিল্লাহ/হাফ-ফ্রি) ছাড়ের হিসাব।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-18">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-18" hidden>
-                <ul class="module-bullets">
-                  <li>দৈনিক মিল এন্ট্রি ও বোর্ডিং বাজার খরচের পূর্ণাঙ্গ খতিয়ান</li>
-                  <li>মাসিক মিল রেট নির্ধারণ ও শিক্ষার্থীভিত্তিক বোর্ডিং বিল হিসাব</li>
-                  <li>ক্যাটাগরিভিত্তিক (পূর্ণ/হাফ-ফ্রি/লিল্লাহ-ফ্রি) ছাড়ের স্বচ্ছ হিসাব ও প্রতিবেদন</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="hostel residential room seat inventory হোস্টেল আবাসিক রুম সিট">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">১৯</span>
-                <h3 class="module-card-title">হোস্টেল</h3>
-              </div>
-              <p class="module-card-desc">রুম/সিট বণ্টন ও আবাসিক শিক্ষার্থী ব্যবস্থাপনা।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-19">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-19" hidden>
-                <ul class="module-bullets">
-                  <li>আবাসিক রুম ও সিট বণ্টন এবং আবাসিক শিক্ষার্থীর তালিকা ব্যবস্থাপনা</li>
-                  <li>আবাসিক, অনাবাসিক ও ডে-কেয়ার শিক্ষার্থীর তথ্য পৃথকভাবে সংরক্ষণ</li>
-                  <li>ইনভেন্টরি ও হোস্টেল সম্পত্তির রেকর্ড ব্যবস্থাপনা</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="shop canteen pos stock sales fund দোকান ক্যান্টিন বিক্রি স্টক">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২০</span>
-                <h3 class="module-card-title">দোকান / POS</h3>
-              </div>
-              <p class="module-card-desc">মাদ্রাসার দোকানের বিক্রি, স্টক ও রসিদ; বিক্রির টাকা পছন্দের ফান্ডে জমা।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-20">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-20" hidden>
-                <ul class="module-bullets">
-                  <li>মাদরাসার দোকান বা ক্যান্টিনের পণ্য স্টক ও দ্রুত বিক্রয় (POS)</li>
-                  <li>প্রতিটি বিক্রয়ের তাৎক্ষণিক রসিদ ও দৈনিক বিক্রয় বিবরণী</li>
-                  <li>দোকানের বিক্রয়লব্ধ অর্থ নির্ধারিত পছন্দের ফান্ডে স্বয়ংক্রিয় জমা</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="transport vehicle van bus route fare পরিবহন গাড়ি রুট ভাড়া">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২১</span>
-                <h3 class="module-card-title">পরিবহন</h3>
-              </div>
-              <p class="module-card-desc">গাড়ি ও রুট ব্যবস্থাপনা, শিক্ষার্থী বরাদ্দ, মাসিক ভাড়া ফি-এর সাথে স্বয়ংক্রিয় সমন্বয় ও আদায় রিপোর্ট।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-21">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-21" hidden>
-                <ul class="module-bullets">
-                  <li>গাড়ি, ড্রাইভার ও রুট-স্টপেজ ব্যবস্থাপনা</li>
-                  <li>শিক্ষার্থীদের রুট বরাদ্দ ও মাসিক ভাড়া নির্ধারণ</li>
-                  <li>মাসিক পরিবহন ভাড়া ফি সিস্টেমের সাথে স্বয়ংক্রিয় সমন্বয় ও ভাড়া আদায় রিপোর্ট</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="communication notice sms whatsapp feedback alert যোগাযোগ নোটিশ এসএমএস হোয়াটসঅ্যাপ">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২২</span>
-                <h3 class="module-card-title">যোগাযোগ</h3>
-              </div>
-              <p class="module-card-desc">নোটিশ, SMS ও WhatsApp নোটিফিকেশন, অভিভাবকদের বার্তা পাঠানো।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-22">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-22" hidden>
-                <ul class="module-bullets">
-                  <li>নোটিশ বোর্ড ও অভিভাবকদের উদ্দেশ্যে তাৎক্ষণিক বার্তা প্রেরণ</li>
-                  <li>SMS ও WhatsApp মাল্টি-চ্যানেল নোটিফিকেশন ও ফি রিমাইন্ডার</li>
-                  <li>অনুপস্থিতির সতর্কতা SMS এবং অভিভাবক মতামত ও অভিযোগ নিষ্পত্তি</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="print hub form receipt sheet a4 প্রিন্ট হাব ফরম রসিদ শিট">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২৩</span>
-                <h3 class="module-card-title">প্রিন্ট হাব</h3>
-              </div>
-              <p class="module-card-desc">রসিদ, রিপোর্ট, ID কার্ডসহ সব ডকুমেন্টের কেন্দ্রীয় প্রিন্ট ব্যবস্থা।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-23">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-23" hidden>
-                <ul class="module-bullets">
-                  <li>ভর্তি ফরম, মানি রসিদ, হাজিরা শিট ও মূল্যায়ন শিট এক জায়গা থেকে প্রিন্ট</li>
-                  <li>প্রতিষ্ঠানের নাম, লোগো ও ঠিকানাসহ A4 প্রিন্ট-রেডি ফরম্যাট</li>
-                  <li>একাডেমিক ও আর্থিক রিপোর্ট এবং ID কার্ডের কেন্দ্রীয় প্রিন্ট সুবিধা</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="committee shura meeting minutes decisions কমিটি শুরা সভা কার্যবিবরণী">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২৪</span>
-                <h3 class="module-card-title">কমিটি ও সভা</h3>
-              </div>
-              <p class="module-card-desc">শুরা কমিটি, সভার কার্যবিবরণী (মিনিটস) ও সিদ্ধান্ত সংরক্ষণ।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-24">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-24" hidden>
-                <ul class="module-bullets">
-                  <li>মজলিসে শুরা, কার্যনির্বাহী ও অন্যান্য কমিটি গঠন ও সদস্যদের পদবি/ছবি সংরক্ষণ</li>
-                  <li>সভার আলোচ্যসূচি, উপস্থিত সদস্য, কার্যবিবরণী (মিনিটস) ও সিদ্ধান্ত রেকর্ড</li>
-                  <li>ঐচ্ছিকভাবে পাবলিক ওয়েবসাইটে কমিটির পরিচিতি প্রকাশ (ফোন ও সভার বিবরণ গোপন রেখে)</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="user id card role account ইউজার আইডি কার্ড রোল">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২৫</span>
-                <h3 class="module-card-title">ইউজার আইডি / ID কার্ড</h3>
-              </div>
-              <p class="module-card-desc">শিক্ষার্থী ও স্টাফের ID কার্ড তৈরি ও প্রিন্ট।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-25">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-25" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষার্থী ও শিক্ষক-স্টাফের প্রিন্টযোগ্য ID কার্ড জেনারেটর</li>
-                  <li>ইউজার অ্যাকাউন্ট তৈরি ও রোল-ভিত্তিক অনুমতি (Permission) নিয়ন্ত্রণ</li>
-                  <li>প্রতিষ্ঠানের নির্ধারিত প্রিফিক্সসহ স্বয়ংক্রিয় শিক্ষার্থী আইডি</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="portal teacher parent guardian login পোর্টাল শিক্ষক অভিভাবক">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২৬</span>
-                <h3 class="module-card-title">পোর্টাল</h3>
-              </div>
-              <p class="module-card-desc">শিক্ষক পোর্টাল ও অভিভাবক পোর্টাল: ফলাফল, ফি, হাজিরা ও নোটিশ নিজ নিজ লগইনে।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-26">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-26" hidden>
-                <ul class="module-bullets">
-                  <li>শিক্ষক পোর্টাল: নির্ধারিত জামাতের হাজিরা, হিফজ/কিতাব লগ ও নম্বর এন্ট্রি</li>
-                  <li>অভিভাবক পোর্টাল: সন্তানের ফলাফল, ফি/বকেয়া, রসিদ, হাজিরা ও নোটিশ দেখা</li>
-                  <li>পৃথক ও নিরাপদ লগইন — প্রত্যেক ব্যবহারকারী কেবল নিজের সংশ্লিষ্ট তথ্য দেখেন</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="public website subdomain custom page carousel gallery পাবলিক ওয়েবসাইট সাবডোমেইন কাস্টম পেজ">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২৭</span>
+                <span class="module-num" aria-hidden="true">০৫</span>
                 <h3 class="module-card-title">পাবলিক ওয়েবসাইট</h3>
               </div>
               <p class="module-card-desc">প্রতিটি মাদ্রাসার নিজস্ব সাবডোমেইন ওয়েবসাইট (yourname.qawmierp.shop), কাস্টম পেজ, অনলাইন ভর্তি ও দান।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-27">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-27" hidden>
-                <ul class="module-bullets">
-                  <li>নিজস্ব সাবডোমেইন (yourname.qawmierp.shop), থিমের রঙ, হিরো স্লাইডার ও ছবির গ্যালারি</li>
-                  <li>ভিজ্যুয়াল ও HTML/CSS কোড মোডে কাস্টম পেজ তৈরি (সুরক্ষিত স্যানিটাইজেশনসহ)</li>
-                  <li>নোটিশ, বিভাগসমূহ, শিক্ষকবৃন্দ, কমিটি ও দারুল ইফতা সেকশন চালু/বন্ধ নিয়ন্ত্রণ</li>
-                  <li>অনলাইন ভর্তি ফর্ম ও অনলাইন দান পাতা সরাসরি প্রতিষ্ঠানের ড্যাশবোর্ডের সাথে সংযুক্ত</li>
-                </ul>
-              </div>
             </article>
-            <article class="module-card" data-keywords="security 2fa step-up audit log data lock approval নিরাপত্তা অডিট লক অনুমোদন">
+
+            <article class="module-card module-card-ai">
               <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২৮</span>
-                <h3 class="module-card-title">নিরাপত্তা ও অডিট</h3>
-              </div>
-              <p class="module-card-desc">টু-ফ্যাক্টর (2FA), সংবেদনশীল কাজে Step-Up যাচাই, অডিট লগ, ডাটা লক ও অনুমোদন ওয়ার্কফ্লো।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-28">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-28" hidden>
-                <ul class="module-bullets">
-                  <li>টু-ফ্যাক্টর অথেনটিকেশন (2FA), সক্রিয় সেশন নিয়ন্ত্রণ ও সংবেদনশীল কাজে Step-Up যাচাই</li>
-                  <li>অপরিবর্তনীয় (Immutable) সিস্টেম অডিট লগ ও অনলাইন যাচাইকরণ লগ</li>
-                  <li>শিক্ষাবর্ষ ও হিসাব পিরিয়ডের ডাটা লক (Data Governance) এবং অনুমোদন ওয়ার্কফ্লো সেন্টার</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="automation cron scheduler webhooks monthly fee অটোমেশন শিডিউলার ক্রন">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">২৯</span>
-                <h3 class="module-card-title">অটোমেশন</h3>
-              </div>
-              <p class="module-card-desc">মাসিক ফি স্বয়ংক্রিয় তৈরি, নির্ধারিত কাজের শিডিউলার।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-29">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-29" hidden>
-                <ul class="module-bullets">
-                  <li>নির্ধারিত তারিখে মাসিক ফি স্বয়ংক্রিয়ভাবে তৈরি (Auto Monthly Fee Generation)</li>
-                  <li>অনুপস্থিতি সতর্কতা, বকেয়া রিমাইন্ডার ও ডাইজেস্ট রিপোর্টের শিডিউলড ক্রন জব</li>
-                  <li>ওয়েবহুক ও ইন্টিগ্রেশন হাব পরিচালনা</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="analytics bi ai assistant early warning dropout বিশ্লেষণ এআই সহকারী রিপোর্ট">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">৩০</span>
-                <h3 class="module-card-title">বিশ্লেষণ ও AI সহকারী</h3>
+                <span class="module-num" aria-hidden="true">০৬</span>
+                <div class="module-title-row">
+                  <h3 class="module-card-title">বিশ্লেষণ ও AI সহকারী</h3>
+                  <span class="module-ai-badge" aria-label="AI ফিচার">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" fill="currentColor"/>
+                    </svg>
+                    AI
+                  </span>
+                </div>
               </div>
               <p class="module-card-desc">প্রতিষ্ঠানের তথ্য নিয়ে প্রশ্নের উত্তর দেওয়া AI সহকারী ও বিশ্লেষণী রিপোর্ট।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-30">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-30" hidden>
-                <ul class="module-bullets">
-                  <li>প্রতিষ্ঠানের নিজস্ব ডেটা নিয়ে বাংলায় প্রশ্নের উত্তর দেওয়া AI সহকারী</li>
-                  <li>এক্সিকিউটিভ BI ড্যাশবোর্ড ও নিয়মিত ডাইজেস্ট বিশ্লেষণী রিপোর্ট</li>
-                  <li>AI আর্লি ওয়ার্নিং ও শিক্ষার্থী ড্রপআউট ঝুঁকি শনাক্তকরণ</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="backup restore google drive export cloud vault ব্যাকআপ রিস্টোর এক্সপোর্ট">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">৩১</span>
-                <h3 class="module-card-title">ডাটা ব্যাকআপ</h3>
-              </div>
-              <p class="module-card-desc">Google Drive-এ স্বয়ংক্রিয় দৈনিক ব্যাকআপ ও ডাটা এক্সপোর্ট।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-31">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-31" hidden>
-                <ul class="module-bullets">
-                  <li>Google Drive-এ স্বয়ংক্রিয় দৈনিক ক্লাউড ব্যাকআপ</li>
-                  <li>প্রতিষ্ঠানের সম্পূর্ণ ডেটা নিরাপদ ফরম্যাটে এক্সপোর্ট ও প্রয়োজনে রিস্টোর</li>
-                  <li>ব্যাকআপ ইতিহাস ও সর্বশেষ ব্যাকআপ স্ট্যাটাস পর্যবেক্ষণ</li>
-                </ul>
-              </div>
-            </article>
-            <article class="module-card" data-keywords="platform admin signup approval module block google sheet প্ল্যাটফর্ম অ্যাডমিন অনুমোদন মডিউল">
-              <div class="module-card-head">
-                <span class="module-num" aria-hidden="true">৩২</span>
-                <h3 class="module-card-title">প্ল্যাটফর্ম ব্যবস্থাপনা (অ্যাডমিন)</h3>
-              </div>
-              <p class="module-card-desc">নতুন মাদ্রাসার আবেদন অনুমোদন, মডিউল চালু/বন্ধ নিয়ন্ত্রণ, Google Sheet-এ আবেদনের রেকর্ড।</p>
-              <button class="module-trigger" type="button" aria-expanded="false" aria-controls="home-mod-32">
-                <span class="module-trigger-label">বিস্তারিত</span>
-                <svg class="module-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <div class="module-panel" id="home-mod-32" hidden>
-                <ul class="module-bullets">
-                  <li>নতুন মাদরাসার নিবন্ধন আবেদন যাচাই, অনুমোদন বা প্রত্যাখ্যান ও সাবডোমেইন সক্রিয়করণ</li>
-                  <li>মাদরাসাভিত্তিক যেকোনো মডিউল চালু বা বন্ধ নিয়ন্ত্রণ (মডিউল ব্লকিং)</li>
-                  <li>নতুন নিবন্ধন আবেদনের তথ্য স্বয়ংক্রিয়ভাবে Google Sheet-এ সংরক্ষণ</li>
-                </ul>
-              </div>
             </article>
           </div>
 
-          <div class="modules-empty" id="modulesEmptyState" hidden>
-            <p>আপনার অনুসন্ধানের সাথে মিলে এমন কোনো মডিউল পাওয়া যায়নি।</p>
-            <button class="btn btn-secondary" id="modulesResetSearch" type="button">সব ৩২টি মডিউল দেখুন</button>
-          </div>
-          <div class="modules-footer-cta">
-            <p>সব ৩২টি মডিউলের পূর্ণাঙ্গ তালিকা আলাদা পেজে দেখতে বা সহকর্মীদের সাথে শেয়ার করতে পারেন।</p>
-            <a class="btn btn-secondary" href="./features.html">
-              আলাদা পেজে সব ফিচার দেখুন
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <div class="modules-cta-row">
+            <a class="btn btn-primary btn-lg" href="./features.html">
+              সব ফিচার ও মডিউল — বিস্তারিত দেখুন
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M5 12h14M13 5l7 7-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </a>
@@ -1585,6 +1018,6 @@
       </svg>
     </button>
 
-    <script src="./script.js"></script>
+    <script src="./script.js?v=106"></script>
   </body>
 </html>

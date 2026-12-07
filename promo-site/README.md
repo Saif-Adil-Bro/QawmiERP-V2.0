@@ -10,7 +10,7 @@ This folder contains the standalone, zero-build static promotional site for the 
 
 | File | Purpose |
 | --- | --- |
-| `index.html` | Bengali-first official branding page for QawmiERP (including the searchable 32-module catalog) |
+| `index.html` | Bengali-first official branding page for QawmiERP (with 6 featured module cards linking to `features.html`) |
 | `features.html` | Dedicated standalone page for the full searchable 32-module feature directory ("সব ফিচার ও মডিউল") |
 | `styles.css` | Responsive editorial stylesheet (0px mobile horizontal overflow at 320–390px) |
 | `script.js` | Mobile menu, hero & dashboard role tabs, count-up, FAQ & 32-module accordions, module live search, scroll effects, and live `<slug>.qawmierp.shop` URL preview |
