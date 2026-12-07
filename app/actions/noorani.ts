@@ -2,8 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
-import { getAuthMadrasaId } from "./students";
+import { getAuthMadrasaId, getClasses, getStudents } from "./students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { webIdentity } from "@/lib/portal/identity";
+import { requirePermission } from "@/lib/permissions-server";
 import {
   getModuleClassScope,
   isClassInModuleScope,
@@ -14,6 +16,18 @@ import {
   MAKHRAJ_LIST,
   StudentNooraniProgress,
 } from "@/lib/noorani-utils";
+
+const NOORANI_SCOPE_PORTAL_ROLES = ["parent", "student", "guardian"];
+
+export interface NooraniPageData {
+  classes: any[];
+  students: any[];
+  nooraniMap: Record<string, StudentNooraniProgress>;
+  scope: {
+    classIds: string[] | null;
+    canEdit: boolean;
+  };
+}
 
 export async function getNooraniCurriculum() {
   return {
@@ -144,5 +158,60 @@ export async function getAllNooraniProgressMap(): Promise<Record<string, Student
   } catch (err) {
     console.error("Error fetching all noorani progress:", err);
     return {};
+  }
+}
+
+/**
+ * Combined server action for the Noorani tracker list page (`/dashboard/noorani`).
+ * Resolves authenticated identity once, fetches module class scope + classes + metadata
+ * in parallel, and then loads only scoped lightweight students via `getStudents`.
+ */
+export async function getNooraniPageData(): Promise<NooraniPageData> {
+  const empty: NooraniPageData = {
+    classes: [],
+    students: [],
+    nooraniMap: {},
+    scope: { classIds: null, canEdit: false },
+  };
+
+  try {
+    const identity = await webIdentity();
+    if (!identity) return empty;
+
+    const [classes, scopeClassIds, editPerm, meta] = await Promise.all([
+      getClasses(),
+      getModuleClassScope(identity.tenant, "noorani"),
+      requirePermission({
+        userId: identity.user.id,
+        madrasaId: identity.tenant,
+        permissions: ["settings.edit", "settings.manage", "academic.manage"],
+        roles: ["super_admin", "admin", "muhtamim"],
+        denyRoles: NOORANI_SCOPE_PORTAL_ROLES,
+      }),
+      getMadrasaMetadata(identity.tenant).catch(() => ({})),
+    ]);
+
+    const students =
+      scopeClassIds !== null && scopeClassIds.length === 0
+        ? []
+        : scopeClassIds !== null
+          ? await getStudents({ classIds: scopeClassIds, lite: true })
+          : await getStudents({ lite: true });
+
+    return {
+      classes: Array.isArray(classes) ? classes : [],
+      students: Array.isArray(students) ? students : [],
+      nooraniMap: ((meta as any)?.noorani_progress || {}) as Record<
+        string,
+        StudentNooraniProgress
+      >,
+      scope: {
+        classIds: scopeClassIds ?? null,
+        canEdit: Boolean(editPerm?.allowed),
+      },
+    };
+  } catch (err) {
+    console.error("Error in getNooraniPageData:", err);
+    return empty;
   }
 }

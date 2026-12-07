@@ -135,11 +135,190 @@ export function isUuid(val: any): boolean {
  * Formats with the unified Madrasa prefix and hyphen (e.g. "AH-480001") when enabled, or bare digits ("480001")
  * when `madrasaPrefix` is explicitly `""` or `show_student_id_prefix` is disabled.
  */
+const ISLAMIC_YEAR_FORMATTER: Intl.DateTimeFormat | null = (() => {
+  try {
+    return new Intl.DateTimeFormat("en-US-u-ca-islamic", { year: "numeric" });
+  } catch {
+    return null;
+  }
+})();
+
+function resolveIslamicYear(dateObj: Date): number {
+  if (ISLAMIC_YEAR_FORMATTER) {
+    try {
+      const parsed = parseInt(
+        ISLAMIC_YEAR_FORMATTER.format(dateObj).replace(/[^0-9]/g, ""),
+        10
+      );
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    } catch {
+      // fall through to approximation
+    }
+  }
+  return Math.floor((dateObj.getFullYear() - 622) * 1.0307) + 1;
+}
+
+function isValidExplicitCandidate(id: unknown): id is string {
+  return typeof id === "string" && id.trim() !== "" && !isUuid(id) && id.trim().length < 25;
+}
+
+function extractExplicitIdCandidate(s: any): string | undefined {
+  if (!s) return undefined;
+  const candidateIds = [
+    s.student_id_code,
+    s.student_code,
+    s.student_id_formatted,
+    s.admission_no,
+    s.admission_number,
+    s.student_id_number,
+    s.student_id,
+    s.custom_id,
+    s.registration_no,
+    s.reg_no,
+    s.id_number,
+  ];
+  return candidateIds.find(isValidExplicitCandidate);
+}
+
+function extractClaimedIdCandidate(s: any): string | undefined {
+  if (!s) return undefined;
+  const candidateIds = [
+    s.student_id_code,
+    s.student_code,
+    s.admission_no,
+    s.admission_number,
+    s.student_id_number,
+    s.student_id,
+    s.custom_id,
+    s.registration_no,
+    s.reg_no,
+    s.id_number,
+  ];
+  return candidateIds.find(isValidExplicitCandidate);
+}
+
+function compareStudentsChronologically(a: any, b: any): number {
+  const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
+  const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
+  if (aTime !== bTime) return aTime - bTime;
+  return String(a?.id || "").localeCompare(String(b?.id || ""));
+}
+
+interface StudentIdYearBucket {
+  students: any[];
+  indexByStudentId: Map<any, number>;
+  firstClaimedIndexByNormId: Map<string, number>;
+}
+
+export interface StudentIdLookupContext {
+  prefix: string;
+  sortedAll: any[];
+  firstIndexByStudentId: Map<any, number>;
+  firstExplicitIndexByNormId: Map<string, number>;
+  explicitIdCounts: Map<string, number>;
+  byGregorianYear: Map<number, StudentIdYearBucket>;
+  byHijriYear: Map<number, StudentIdYearBucket>;
+}
+
+/**
+ * Precomputes the sorted student order, normalized explicit-ID count/first-index maps,
+ * and per-year buckets ONCE for a student list so `getStudentIdNumber` runs in O(1)
+ * per student instead of O(N log N) per student.
+ */
+export function buildStudentIdContext(
+  allStudents: any[],
+  madrasaPrefix?: string,
+  options?: { showPrefix?: boolean }
+): StudentIdLookupContext {
+  const effectivePrefix =
+    options?.showPrefix === false
+      ? ""
+      : typeof madrasaPrefix === "string"
+        ? madrasaPrefix.trim().toUpperCase()
+        : "";
+
+  const sortedAll = Array.isArray(allStudents) && allStudents.length > 0
+    ? [...allStudents].sort(compareStudentsChronologically)
+    : [];
+
+  const firstIndexByStudentId = new Map<any, number>();
+  const firstExplicitIndexByNormId = new Map<string, number>();
+  const explicitIdCounts = new Map<string, number>();
+  const byGregorianYear = new Map<number, StudentIdYearBucket>();
+  const byHijriYear = new Map<number, StudentIdYearBucket>();
+
+  const now = new Date();
+
+  const appendToBucket = (
+    buckets: Map<number, StudentIdYearBucket>,
+    yearKey: number,
+    s: any,
+    claimedNorm: string | null
+  ) => {
+    let bucket = buckets.get(yearKey);
+    if (!bucket) {
+      bucket = {
+        students: [],
+        indexByStudentId: new Map(),
+        firstClaimedIndexByNormId: new Map(),
+      };
+      buckets.set(yearKey, bucket);
+    }
+    const pos = bucket.students.length;
+    bucket.students.push(s);
+    if (!bucket.indexByStudentId.has(s?.id)) {
+      bucket.indexByStudentId.set(s?.id, pos);
+    }
+    if (claimedNorm && !bucket.firstClaimedIndexByNormId.has(claimedNorm)) {
+      bucket.firstClaimedIndexByNormId.set(claimedNorm, pos);
+    }
+  };
+
+  for (let idx = 0; idx < sortedAll.length; idx++) {
+    const s = sortedAll[idx];
+    if (!firstIndexByStudentId.has(s?.id)) {
+      firstIndexByStudentId.set(s?.id, idx);
+    }
+
+    const explicitCand = extractExplicitIdCandidate(s);
+    if (explicitCand) {
+      const norm = normalizeStudentIdWithPrefix(explicitCand, effectivePrefix);
+      explicitIdCounts.set(norm, (explicitIdCounts.get(norm) || 0) + 1);
+      if (!firstExplicitIndexByNormId.has(norm)) {
+        firstExplicitIndexByNormId.set(norm, idx);
+      }
+    }
+
+    const claimedCand = extractClaimedIdCandidate(s);
+    const claimedNorm = claimedCand
+      ? normalizeStudentIdWithPrefix(claimedCand, effectivePrefix).toUpperCase()
+      : null;
+
+    const sDate = s?.created_at ? new Date(s.created_at) : now;
+    appendToBucket(byGregorianYear, sDate.getFullYear(), s, claimedNorm);
+    appendToBucket(byHijriYear, resolveIslamicYear(sDate), s, claimedNorm);
+  }
+
+  return {
+    prefix: effectivePrefix,
+    sortedAll,
+    firstIndexByStudentId,
+    firstExplicitIndexByNormId,
+    explicitIdCounts,
+    byGregorianYear,
+    byHijriYear,
+  };
+}
+
 export function getStudentIdNumber(
   student: any,
   allStudents?: any[],
   madrasaPrefix?: string,
-  options?: { idYearFormat?: IdYearFormat | string; showPrefix?: boolean }
+  options?: {
+    idYearFormat?: IdYearFormat | string;
+    showPrefix?: boolean;
+    precomputed?: StudentIdLookupContext;
+  }
 ): string {
   if (!student) return "";
 
@@ -172,56 +351,38 @@ export function getStudentIdNumber(
   }
 
   // 1. If student has an explicit custom / original student ID or admission number
-  const candidateIds = [
-    student.student_id_code,
-    student.student_code,
-    student.student_id_formatted,
-    student.admission_no,
-    student.admission_number,
-    student.student_id_number,
-    student.student_id,
-    student.custom_id,
-    student.registration_no,
-    student.reg_no,
-    student.id_number,
-  ];
-
-  const explicitId = candidateIds.find(
-    (id) => typeof id === "string" && id.trim() !== "" && !isUuid(id) && id.trim().length < 25
-  );
+  const explicitId = extractExplicitIdCandidate(student);
 
   const normalizeExplicit = (raw: string): string => {
     return normalizeStudentIdWithPrefix(raw, prefix);
   };
 
+  const precomputed = options?.precomputed;
+  const canUsePrecomputedMaps = Boolean(precomputed && precomputed.prefix === prefix);
+
   // Check if explicitId is duplicated by an earlier student in allStudents
   let isExplicitIdDuplicated = false;
-  if (explicitId && allStudents && allStudents.length > 0) {
+  if (explicitId && ((precomputed && precomputed.sortedAll.length > 0) || (allStudents && allStudents.length > 0))) {
     const normTarget = normalizeExplicit(explicitId);
-    const sortedAll = [...allStudents].sort((a, b) => {
-      const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
-      const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
-      if (aTime !== bTime) return aTime - bTime;
-      return String(a?.id || "").localeCompare(String(b?.id || ""));
-    });
-    for (const other of sortedAll) {
-      if (other?.id === student.id) break;
-      const otherCand = [
-        other?.student_id_code,
-        other?.student_code,
-        other?.student_id_formatted,
-        other?.admission_no,
-        other?.admission_number,
-        other?.student_id_number,
-        other?.student_id,
-        other?.custom_id,
-        other?.registration_no,
-        other?.reg_no,
-        other?.id_number,
-      ].find((v) => typeof v === "string" && v.trim() !== "" && !isUuid(v) && v.trim().length < 25);
-      if (otherCand && normalizeExplicit(otherCand) === normTarget) {
+    if (canUsePrecomputedMaps && precomputed) {
+      const studentIdx = precomputed.firstIndexByStudentId.has(student.id)
+        ? precomputed.firstIndexByStudentId.get(student.id)!
+        : Infinity;
+      const firstNormIdx = precomputed.firstExplicitIndexByNormId.get(normTarget);
+      if (firstNormIdx !== undefined && firstNormIdx < studentIdx) {
         isExplicitIdDuplicated = true;
-        break;
+      }
+    } else {
+      const sortedAll = precomputed
+        ? precomputed.sortedAll
+        : [...(allStudents || [])].sort(compareStudentsChronologically);
+      for (const other of sortedAll) {
+        if (other?.id === student.id) break;
+        const otherCand = extractExplicitIdCandidate(other);
+        if (otherCand && normalizeExplicit(otherCand) === normTarget) {
+          isExplicitIdDuplicated = true;
+          break;
+        }
       }
     }
   }
@@ -249,17 +410,7 @@ export function getStudentIdNumber(
   // Use student's custom created_at if exists, otherwise fallback to current date
   const dateObj = student.created_at ? new Date(student.created_at) : new Date();
   const gregYear = dateObj.getFullYear(); // e.g. 2026
-
-  // Calculate Hijri Year using Intl API (reliable and standard)
-  let hijriYear = 1448;
-  try {
-    const formatter = new Intl.DateTimeFormat("en-US-u-ca-islamic", { year: "numeric" });
-    const hijriYearStr = formatter.format(dateObj); // e.g. "1448 AH"
-    hijriYear = parseInt(hijriYearStr.replace(/[^0-9]/g, ""), 10);
-  } catch (e) {
-    // Gregorian to Hijri approximation fallback: (Gregorian Year - 622) * 1.0307 + 1
-    hijriYear = Math.floor((gregYear - 622) * 1.0307) + 1;
-  }
+  const hijriYear = resolveIslamicYear(dateObj);
 
   // Determine effective 2-digit year code
   let firstTwoDigits = String(hijriYear).slice(-2); // default e.g. "48"
@@ -287,8 +438,13 @@ export function getStudentIdNumber(
     }
   }
 
+  const hasAllStudents = Boolean(
+    (precomputed && precomputed.sortedAll.length > 0) ||
+    (allStudents && allStudents.length > 0)
+  );
+
   // If no students array is provided, check if student has a roll number to construct a deterministic ID
-  if (!allStudents || allStudents.length === 0) {
+  if (!hasAllStudents) {
     if (student.roll_number) {
       const cleanRoll = String(student.roll_number).replace(/[^0-9]/g, "");
       if (cleanRoll) {
@@ -300,46 +456,52 @@ export function getStudentIdNumber(
     return formatStudentIdWithPrefix(prefix, code);
   }
 
+  if (canUsePrecomputedMaps && precomputed) {
+    const bucket =
+      resolvedFormat === "gregorian"
+        ? precomputed.byGregorianYear.get(gregYear)
+        : precomputed.byHijriYear.get(hijriYear);
+    const index =
+      bucket && bucket.indexByStudentId.has(student.id)
+        ? bucket.indexByStudentId.get(student.id)!
+        : -1;
+    const stopPos = index !== -1 ? index : bucket ? bucket.students.length : 0;
+    let seq = index !== -1 ? index + 1 : (bucket ? bucket.students.length : 0) + 1;
+    let formatted = formatStudentIdWithPrefix(
+      prefix,
+      `${firstTwoDigits}${String(seq).padStart(4, "0")}`
+    );
+    if (bucket) {
+      while (true) {
+        const firstPos = bucket.firstClaimedIndexByNormId.get(formatted.toUpperCase());
+        if (firstPos === undefined || firstPos >= stopPos) break;
+        seq += 1;
+        formatted = formatStudentIdWithPrefix(
+          prefix,
+          `${firstTwoDigits}${String(seq).padStart(4, "0")}`
+        );
+      }
+    }
+    return formatted;
+  }
+
   // Group and sort students of the same target year code (deterministic tie-breaker on id)
-  const sameYearStudents = allStudents
+  const sourceList = precomputed ? precomputed.sortedAll : allStudents || [];
+  const sameYearStudents = sourceList
     .filter((s) => {
       const sDate = s.created_at ? new Date(s.created_at) : new Date();
       if (resolvedFormat === "gregorian") {
         return sDate.getFullYear() === gregYear;
       }
-      let sHijriYear = 1448;
-      try {
-        const formatter = new Intl.DateTimeFormat("en-US-u-ca-islamic", { year: "numeric" });
-        const sHijriYearStr = formatter.format(sDate);
-        sHijriYear = parseInt(sHijriYearStr.replace(/[^0-9]/g, ""), 10);
-      } catch (e) {
-        sHijriYear = Math.floor((sDate.getFullYear() - 622) * 1.0307) + 1;
-      }
-      return sHijriYear === hijriYear;
+      return resolveIslamicYear(sDate) === hijriYear;
     })
-    .sort((a, b) => {
-      const aTime = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const bTime = b.created_at ? new Date(b.created_at).getTime() : 0;
-      if (aTime !== bTime) return aTime - bTime;
-      return String(a.id || "").localeCompare(String(b.id || ""));
-    });
+    .sort(compareStudentsChronologically);
 
   // Collect IDs already claimed by earlier students in sameYearStudents to guarantee zero collisions
   const claimedIds = new Set<string>();
   for (const s of sameYearStudents) {
     if (s.id === student.id) break;
-    const sCand = [
-      s.student_id_code,
-      s.student_code,
-      s.admission_no,
-      s.admission_number,
-      s.student_id_number,
-      s.student_id,
-      s.custom_id,
-      s.registration_no,
-      s.reg_no,
-      s.id_number,
-    ].find((v) => typeof v === "string" && v.trim() !== "" && !isUuid(v) && v.trim().length < 25);
+    const sCand = extractClaimedIdCandidate(s);
     if (sCand) {
       claimedIds.add(normalizeExplicit(sCand));
     }

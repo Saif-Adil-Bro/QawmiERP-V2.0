@@ -436,7 +436,7 @@ export async function teacherStudents(
 ) {
   const ids = classIds.filter((id) => scope.classes.some((c) => c.id === id));
   if (!ids.length) return [];
-  const { getStudentIdNumber } = await import("@/lib/student-utils");
+  const { buildStudentIdContext, getStudentIdNumber } = await import("@/lib/student-utils");
   const { getDisplayMadrasaPrefixById, getMadrasaShowStudentIdPrefixById } = await import("@/lib/madrasa-prefix-server");
   const { isAdminBranchRole } = await import("@/lib/branches");
   const [allTenantStudents, prefix, showPrefix, rawClassStudents] = await Promise.all([
@@ -471,8 +471,18 @@ export async function teacherStudents(
       ? String(i.userRow.branch_id).trim()
       : null;
 
+  const admissionByStudentId = new Map<string, any>();
+  for (const a of (scope.meta as any)?.admissions || []) {
+    if (a?.confirmed_student_id && !admissionByStudentId.has(a.confirmed_student_id)) {
+      admissionByStudentId.set(a.confirmed_student_id, a);
+    }
+  }
+  const tenantIdCtx = allTenantStudents.length
+    ? buildStudentIdContext(allTenantStudents, prefix, { showPrefix })
+    : undefined;
+
   return rawClassStudents
-    .map((s) => hydrateStudentWithMetadata(s, scope.meta))
+    .map((s) => hydrateStudentWithMetadata(s, scope.meta, admissionByStudentId))
     .filter((s) => ["ACTIVE", "IRREGULAR"].includes(s.student_status))
     .filter((s) => {
       if (!lockedTeacherBranchId) return true;
@@ -484,7 +494,7 @@ export async function teacherStudents(
         s,
         allTenantStudents.length ? allTenantStudents : [s],
         prefix,
-        { showPrefix },
+        { showPrefix, ...(tenantIdCtx ? { precomputed: tenantIdCtx } : {}) },
       );
       const resolvedClassName =
         (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||

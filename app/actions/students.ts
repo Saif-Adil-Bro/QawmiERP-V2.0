@@ -14,6 +14,7 @@ import {
   hydrateStudentWithMetadata,
 } from "@/lib/sessions";
 import {
+  buildStudentIdContext,
   getStudentIdNumber,
   generateNextUniqueStudentId,
   isUuid,
@@ -26,6 +27,7 @@ import {
   getMadrasaShowStudentIdPrefixById,
 } from "@/lib/madrasa-prefix-server";
 import {
+  buildNonCurrentSessionBadgeContext,
   getStudentNonCurrentSessionBadge,
   resolveAdmissionSession,
   shouldStageAdmissionPlacement,
@@ -40,17 +42,70 @@ import {
   type ClassTransferRecord,
 } from "@/lib/class-transfer";
 
-export async function getStudents() {
+const SCOPED_STUDENT_SELECT =
+  "id, madrasa_id, first_name, last_name, roll_number, class_id, class_name, created_at, classes(id, name)";
+const SCOPED_STUDENT_FALLBACK_SELECT =
+  "id, madrasa_id, first_name, last_name, roll_number, class_id, class_name, created_at";
+
+export interface GetStudentsOptions {
+  classIds?: string[] | null;
+  lite?: boolean;
+}
+
+export async function getStudents(options?: GetStudentsOptions) {
   try {
+    const hasScopedClassIds = Array.isArray(options?.classIds);
+    const scopedClassIds = hasScopedClassIds
+      ? Array.from(
+          new Set(
+            (options?.classIds || [])
+              .map((id) => String(id || "").trim())
+              .filter(Boolean)
+          )
+        )
+      : null;
+
+    if (hasScopedClassIds && scopedClassIds!.length === 0) {
+      return [];
+    }
+
     const i=await webIdentity();
     if (!i) return [];
-    if (hasRole(i,studentRoles)) return (await linkedStudents(i)).students;
-    const t=await webTeacher(); if(t) return teacherStudents(i,t.scope);
+    if (hasRole(i,studentRoles)) {
+      const linked = (await linkedStudents(i)).students;
+      if (!scopedClassIds) return linked;
+      const allowedClasses = new Set(scopedClassIds);
+      return linked.filter((s: any) => {
+        const cid =
+          s.class_id ||
+          (Array.isArray(s.classes) ? s.classes[0]?.id : s.classes?.id) ||
+          "";
+        return Boolean(cid && allowedClasses.has(String(cid)));
+      });
+    }
+    const t=await webTeacher();
+    if (t) {
+      return scopedClassIds
+        ? teacherStudents(i, t.scope, scopedClassIds)
+        : teacherStudents(i, t.scope);
+    }
     const { getUserDataAccessScope } = await import("@/lib/data-access-guards");
     const scope = await getUserDataAccessScope();
 
+    const useLiteSelect = Boolean(options?.lite || scopedClassIds !== null);
+    const selectClause: string = useLiteSelect ? SCOPED_STUDENT_SELECT : "*, classes(*)";
+    const fallbackSelectClause: string = useLiteSelect ? SCOPED_STUDENT_FALLBACK_SELECT : "*";
+
     const supabase = await createClient();
-    let query = supabase.from("students").select("*, classes(*)").eq("madrasa_id",scope.madrasaId).order("created_at", { ascending: false });
+    let query = supabase
+      .from("students")
+      .select(selectClause)
+      .eq("madrasa_id", scope.madrasaId)
+      .order("created_at", { ascending: false });
+
+    if (scopedClassIds) {
+      query = query.in("class_id", scopedClassIds);
+    }
 
     if (!scope.isUnrestricted) {
       if (scope.allowedStudentIds.length === 0) {
@@ -59,35 +114,51 @@ export async function getStudents() {
       query = query.in("id", scope.allowedStudentIds);
     }
 
-    let { data, error } = await query;
+    const primaryRes = await query;
+    let data: any[] | null = primaryRes.data as any[] | null;
+    const error = primaryRes.error;
 
     if (error || !data) {
       console.warn("Retrying students fetch with admin fallback...");
       try {
         const adminClient = await createAdminClient();
-        let adminQuery = adminClient.from("students").select("*, classes(*)").eq("madrasa_id",scope.madrasaId).order("created_at", { ascending: false });
+        let adminQuery = adminClient
+          .from("students")
+          .select(selectClause)
+          .eq("madrasa_id", scope.madrasaId)
+          .order("created_at", { ascending: false });
+        if (scopedClassIds) {
+          adminQuery = adminQuery.in("class_id", scopedClassIds);
+        }
         if (!scope.isUnrestricted) {
           if (scope.allowedStudentIds.length === 0) return [];
           adminQuery = adminQuery.in("id", scope.allowedStudentIds);
         }
         const { data: adminData } = await adminQuery;
         if (adminData && adminData.length > 0) {
-          data = adminData;
+          data = adminData as any[];
         } else {
-          let fallbackQuery = adminClient.from("students").select("*").eq("madrasa_id",scope.madrasaId).order("created_at", { ascending: false });
+          let fallbackQuery = adminClient
+            .from("students")
+            .select(fallbackSelectClause)
+            .eq("madrasa_id", scope.madrasaId)
+            .order("created_at", { ascending: false });
+          if (scopedClassIds) {
+            fallbackQuery = fallbackQuery.in("class_id", scopedClassIds);
+          }
           if (!scope.isUnrestricted) {
             if (scope.allowedStudentIds.length === 0) return [];
             fallbackQuery = fallbackQuery.in("id", scope.allowedStudentIds);
           }
           const { data: fallbackData } = await fallbackQuery;
-          data = fallbackData || [];
+          data = (fallbackData as any[]) || [];
         }
       } catch {
         data = [];
       }
     }
 
-    const rawStudents = data || [];
+    const rawStudents: any[] = data || [];
     if (rawStudents.length === 0) return [];
 
     const { getCurrentUserMaskingContext, maskStudentSensitiveFields } = await import("@/lib/data-access-guards");
@@ -104,10 +175,26 @@ export async function getStudents() {
           getDisplayMadrasaPrefixById(madrasaId, meta),
           getMadrasaShowStudentIdPrefixById(madrasaId, meta),
         ]);
-        const hydrated = rawStudents.map((std: any) => hydrateStudentWithMetadata(std, meta));
+        const admissionByStudentId = new Map<string, any>();
+        for (const a of (meta as any)?.admissions || []) {
+          if (a?.confirmed_student_id && !admissionByStudentId.has(a.confirmed_student_id)) {
+            admissionByStudentId.set(a.confirmed_student_id, a);
+          }
+        }
+        const hydrated = rawStudents.map((std: any) =>
+          hydrateStudentWithMetadata(std, meta, admissionByStudentId)
+        );
+        const studentIdCtx = buildStudentIdContext(hydrated, prefix);
+        const sessionBadgeCtx = buildNonCurrentSessionBadgeContext(meta);
         return hydrated.map((st: any) => {
-          const formattedId = getStudentIdNumber(st, hydrated, prefix);
-          const stagedInfo = getStudentNonCurrentSessionBadge(st.id, meta);
+          const formattedId = getStudentIdNumber(st, hydrated, prefix, {
+            precomputed: studentIdCtx,
+          });
+          const stagedInfo = getStudentNonCurrentSessionBadge(
+            st.id,
+            meta,
+            sessionBadgeCtx
+          );
           return maskStudentSensitiveFields(
             {
               ...st,
@@ -139,8 +226,11 @@ export async function getStudents() {
       getDisplayMadrasaPrefixById(rawStudents[0]?.madrasa_id),
       getMadrasaShowStudentIdPrefixById(rawStudents[0]?.madrasa_id),
     ]);
+    const fallbackIdCtx = buildStudentIdContext(rawStudents, fallbackPrefix);
     return rawStudents.map((st: any) => {
-      const formattedId = getStudentIdNumber(st, rawStudents, fallbackPrefix);
+      const formattedId = getStudentIdNumber(st, rawStudents, fallbackPrefix, {
+        precomputed: fallbackIdCtx,
+      });
       return maskStudentSensitiveFields(
         {
           ...st,

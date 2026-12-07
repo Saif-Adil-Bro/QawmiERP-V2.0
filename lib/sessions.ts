@@ -347,10 +347,16 @@ export async function saveMadrasaMetadata(
 /**
  * Pure data helper to enrich student object with metadata profile & admissions
  */
-export function hydrateStudentWithMetadata(student: any, meta: any) {
+export function hydrateStudentWithMetadata(
+  student: any,
+  meta: any,
+  admissionByStudentId?: Map<string, any>
+) {
   if (!student) return student;
   const profile = meta?.student_profiles?.[student.id] || {};
-  const admission = (meta?.admissions || []).find((a: any) => a.confirmed_student_id === student.id);
+  const admission = admissionByStudentId
+    ? admissionByStudentId.get(student.id)
+    : (meta?.admissions || []).find((a: any) => a.confirmed_student_id === student.id);
 
   const residentialStatus = profile.residential_status !== undefined
     ? profile.residential_status

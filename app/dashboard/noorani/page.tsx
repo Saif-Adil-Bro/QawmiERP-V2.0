@@ -12,12 +12,9 @@ import {
   AlertTriangle,
   Save,
 } from "lucide-react";
-import { getClasses, getStudents } from "@/app/actions/students";
-import { getAllNooraniProgressMap } from "@/app/actions/noorani";
-import {
-  getModuleClassScopeAction,
-  saveModuleClassScopeAction,
-} from "@/app/actions/module-scope";
+import { getStudents } from "@/app/actions/students";
+import { getNooraniPageData } from "@/app/actions/noorani";
+import { saveModuleClassScopeAction } from "@/app/actions/module-scope";
 import { NOORANI_TAKHTIS } from "@/lib/noorani-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
@@ -44,21 +41,16 @@ export default function NooraniTrackerPage() {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([
-      getClasses(),
-      getStudents(),
-      getAllNooraniProgressMap(),
-      getModuleClassScopeAction("noorani"),
-    ])
-      .then(([cls, studs, nMap, scopeRes]) => {
+    getNooraniPageData()
+      .then((pageData) => {
         if (!active) return;
-        const clsList = Array.isArray(cls) ? cls : [];
-        const savedScope = scopeRes?.classIds ?? null;
+        const clsList = Array.isArray(pageData?.classes) ? pageData.classes : [];
+        const savedScope = pageData?.scope?.classIds ?? null;
         setClasses(clsList);
-        setAllStudents(Array.isArray(studs) ? studs : []);
-        setNooraniMap(nMap || {});
+        setAllStudents(Array.isArray(pageData?.students) ? pageData.students : []);
+        setNooraniMap(pageData?.nooraniMap || {});
         setScopeClassIds(savedScope);
-        setCanEditScope(Boolean(scopeRes?.canEdit));
+        setCanEditScope(Boolean(pageData?.scope?.canEdit));
         setDraftSelectedIds(
           savedScope === null
             ? clsList.map((c: any) => String(c.id))
@@ -131,6 +123,13 @@ export default function NooraniTrackerPage() {
         return;
       }
       const nextScope = res?.classIds ?? null;
+      const refreshedStudents =
+        nextScope === null
+          ? await getStudents({ lite: true })
+          : nextScope.length === 0
+            ? []
+            : await getStudents({ classIds: nextScope, lite: true });
+      setAllStudents(Array.isArray(refreshedStudents) ? refreshedStudents : []);
       setScopeClassIds(nextScope);
       setConfirmEmptyWarning(false);
       if (nextScope === null) {

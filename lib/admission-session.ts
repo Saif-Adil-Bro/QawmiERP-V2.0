@@ -213,6 +213,85 @@ export function isStudentExcludedFromSessionOps(
   );
 }
 
+export interface NonCurrentSessionBadgeContext {
+  currentSession: AcademicSession | null;
+  sessionById: Map<string, AcademicSession>;
+  activeInCurrentSessionStudentIds: Set<string>;
+  enrollmentsByStudentId: Map<string, StudentEnrollment[]>;
+  stagedByStudentId: Map<string, StagedAdmissionInfo>;
+}
+
+/**
+ * Precomputes session lookup, active-in-current-session student Set, per-student
+ * enrollment index, and staged-admission lookup ONCE for a batch of students so
+ * `getStudentNonCurrentSessionBadge` avoids repeated O(E) linear scans.
+ */
+export function buildNonCurrentSessionBadgeContext(
+  meta: MadrasaMetaWithSessions | null | undefined,
+): NonCurrentSessionBadgeContext {
+  const sessions = Array.isArray(meta?.sessions) ? meta!.sessions : [];
+  const currentSession = sessions.find((s) => s.is_current) || null;
+  const sessionById = new Map<string, AcademicSession>();
+  for (const s of sessions) {
+    if (s && s.id && !sessionById.has(s.id)) {
+      sessionById.set(s.id, s);
+    }
+  }
+
+  const activeInCurrentSessionStudentIds = new Set<string>();
+  const enrollmentsByStudentId = new Map<string, StudentEnrollment[]>();
+  const enrollments = Array.isArray(meta?.enrollments) ? meta!.enrollments : [];
+  for (const e of enrollments) {
+    if (!e) continue;
+    const sid = String(e.student_id || "").trim();
+    if (!sid) continue;
+    let bucket = enrollmentsByStudentId.get(sid);
+    if (!bucket) {
+      bucket = [];
+      enrollmentsByStudentId.set(sid, bucket);
+    }
+    bucket.push(e);
+    if (
+      currentSession &&
+      String(e.session_id || "").trim() === currentSession.id &&
+      String(e.status || "").toUpperCase() === "ACTIVE"
+    ) {
+      activeInCurrentSessionStudentIds.add(sid);
+    }
+  }
+
+  const stagedByStudentId = new Map<string, StagedAdmissionInfo>();
+  if (meta?.pending_portal_promotions) {
+    for (const [sessionId, rawMap] of Object.entries(
+      meta.pending_portal_promotions as Record<string, Record<string, any>>,
+    )) {
+      if (!rawMap || typeof rawMap !== "object") continue;
+      const sessionObj = sessionById.get(sessionId);
+      if (sessionObj?.is_current) continue;
+      for (const [rawSid, placement] of Object.entries(rawMap)) {
+        if (!placement) continue;
+        const sid = String(rawSid || "").trim();
+        if (!sid || stagedByStudentId.has(sid)) continue;
+        stagedByStudentId.set(sid, {
+          sessionId,
+          sessionName: sessionObj?.name || sessionId,
+          classId: placement.class_id ?? null,
+          className: placement.class_name ?? null,
+          rollNumber: placement.roll_number ?? null,
+        });
+      }
+    }
+  }
+
+  return {
+    currentSession,
+    sessionById,
+    activeInCurrentSessionStudentIds,
+    enrollmentsByStudentId,
+    stagedByStudentId,
+  };
+}
+
 /**
  * Resolves a non-current session badge for the student directory (extending the
  * FOLLOWUP57 staged-admission badge to also cover students who were activated in
@@ -221,24 +300,39 @@ export function isStudentExcludedFromSessionOps(
 export function getStudentNonCurrentSessionBadge(
   studentId: string,
   meta: MadrasaMetaWithSessions | null | undefined,
+  precomputed?: NonCurrentSessionBadgeContext,
 ): NonCurrentSessionBadgeInfo | null {
   const sid = String(studentId || "").trim();
   if (!sid || !meta) return null;
 
-  const sessions = Array.isArray(meta.sessions) ? meta.sessions : [];
-  const currentSession = sessions.find((s) => s.is_current) || null;
-  const enrollments = Array.isArray(meta.enrollments) ? meta.enrollments : [];
-  const hasActiveInCurrent = currentSession
-    ? enrollments.some(
-        (e) =>
-          e &&
-          String(e.student_id || "").trim() === sid &&
-          String(e.session_id || "").trim() === currentSession.id &&
-          String(e.status || "").toUpperCase() === "ACTIVE",
-      )
-    : false;
+  const sessions = precomputed
+    ? null
+    : Array.isArray(meta.sessions)
+      ? meta.sessions
+      : [];
+  const currentSession = precomputed
+    ? precomputed.currentSession
+    : sessions!.find((s) => s.is_current) || null;
+  const enrollments = precomputed
+    ? null
+    : Array.isArray(meta.enrollments)
+      ? meta.enrollments
+      : [];
+  const hasActiveInCurrent = precomputed
+    ? precomputed.activeInCurrentSessionStudentIds.has(sid)
+    : currentSession
+      ? enrollments!.some(
+          (e) =>
+            e &&
+            String(e.student_id || "").trim() === sid &&
+            String(e.session_id || "").trim() === currentSession.id &&
+            String(e.status || "").toUpperCase() === "ACTIVE",
+        )
+      : false;
 
-  const staged = getStagedAdmissionSessionInfo(sid, meta);
+  const staged = precomputed
+    ? precomputed.stagedByStudentId.get(sid) || null
+    : getStagedAdmissionSessionInfo(sid, meta);
   if (staged && !hasActiveInCurrent) {
     return {
       ...staged,
@@ -249,18 +343,28 @@ export function getStudentNonCurrentSessionBadge(
   }
 
   if (!currentSession) return null;
-  if (!isEnrolledOnlyOutsideSession(sid, enrollments, currentSession.id)) {
-    return null;
-  }
 
-  const studentEnrollments = enrollments.filter(
-    (e) => e && String(e.student_id || "").trim() === sid,
-  );
-  if (studentEnrollments.length === 0) return null;
+  let studentEnrollments: StudentEnrollment[];
+  if (precomputed) {
+    if (hasActiveInCurrent) return null;
+    const found = precomputed.enrollmentsByStudentId.get(sid);
+    if (!found || found.length === 0) return null;
+    studentEnrollments = found;
+  } else {
+    if (!isEnrolledOnlyOutsideSession(sid, enrollments, currentSession.id)) {
+      return null;
+    }
+    studentEnrollments = enrollments!.filter(
+      (e) => e && String(e.student_id || "").trim() === sid,
+    );
+    if (studentEnrollments.length === 0) return null;
+  }
 
   const scored = studentEnrollments
     .map((e) => {
-      const sess = sessions.find((s) => s.id === e.session_id) || null;
+      const sess = precomputed
+        ? precomputed.sessionById.get(e.session_id) || null
+        : sessions!.find((s) => s.id === e.session_id) || null;
       const isCurrent = sess?.id === currentSession.id;
       const isActiveSession = sess ? isActiveAdmissionSession(sess) : false;
       const isActiveEnrollment =
