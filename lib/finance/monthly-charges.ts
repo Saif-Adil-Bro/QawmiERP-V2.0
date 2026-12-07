@@ -217,7 +217,7 @@ export function monthlyCharges(
     }
   }
 
-  const hasProfileFeeContract =
+  const hasNonTransportProfileContract =
     Boolean(shouldSyncProfiles && studentProfile) &&
     ((studentProfile.monthly_fee !== undefined &&
       studentProfile.monthly_fee !== null &&
@@ -228,9 +228,6 @@ export function monthlyCharges(
       (studentProfile.accommodation_fee !== undefined &&
         studentProfile.accommodation_fee !== null &&
         studentProfile.accommodation_fee !== "") ||
-      (studentProfile.transport_fee !== undefined &&
-        studentProfile.transport_fee !== null &&
-        studentProfile.transport_fee !== "") ||
       (studentProfile.other_fee !== undefined &&
         studentProfile.other_fee !== null &&
         studentProfile.other_fee !== "") ||
@@ -240,6 +237,12 @@ export function monthlyCharges(
       Boolean(studentProfile.first_name) ||
       Boolean(studentProfile.student_status) ||
       Boolean(studentProfile.boarding_type));
+
+  const hasExplicitTransportFee =
+    Boolean(shouldSyncProfiles && studentProfile) &&
+    studentProfile.transport_fee !== undefined &&
+    studentProfile.transport_fee !== null &&
+    studentProfile.transport_fee !== "";
 
   for (const ft of selectedFeeTypes) {
     let baseAmount = ft.default_amount || 0;
@@ -268,7 +271,10 @@ export function monthlyCharges(
       ftCat === "TRANSPORT" ||
       ftCode === "TRANSPORT" ||
       ftName.includes("পরিবহন") ||
-      ftName.includes("গাড়ি");
+      ftName.includes("গাড়ি") ||
+      ftName.includes("গাড়ি") ||
+      ftName.includes("যাতায়াত") ||
+      ftName.includes("যাতায়াত");
     const isAdmission =
       ftCat === "ADMISSION" ||
       ftCode === "ADMISSION" ||
@@ -279,49 +285,48 @@ export function monthlyCharges(
       ftName.includes("অন্যান্য") ||
       ftName.includes("বিবিধ");
 
-    // 1. Check student individual profile agreed fee (from admission or student edit)
+    // 1. Check student individual profile agreed fee (from admission, student edit, or transport assignment)
     let profileAgreedFee: number | undefined = undefined;
-    if (shouldSyncProfiles && studentProfile && hasProfileFeeContract) {
-      if (isTuition) {
-        profileAgreedFee =
-          studentProfile.monthly_fee !== undefined &&
-          studentProfile.monthly_fee !== null &&
-          studentProfile.monthly_fee !== ""
-            ? Number(studentProfile.monthly_fee)
-            : 0;
-      } else if (isFood) {
-        profileAgreedFee =
-          studentProfile.khoraki_fee !== undefined &&
-          studentProfile.khoraki_fee !== null &&
-          studentProfile.khoraki_fee !== ""
-            ? Number(studentProfile.khoraki_fee)
-            : 0;
-      } else if (isHostel) {
-        profileAgreedFee =
-          studentProfile.accommodation_fee !== undefined &&
-          studentProfile.accommodation_fee !== null &&
-          studentProfile.accommodation_fee !== ""
-            ? Number(studentProfile.accommodation_fee)
-            : 0;
-      } else if (isTransport) {
-        profileAgreedFee =
-          studentProfile.transport_fee !== undefined &&
-          studentProfile.transport_fee !== null &&
-          studentProfile.transport_fee !== ""
-            ? Number(studentProfile.transport_fee)
-            : 0;
-      } else if (
-        isAdmission &&
-        studentProfile.admission_fee !== undefined &&
-        studentProfile.admission_fee !== null
-      ) {
-        profileAgreedFee = Number(studentProfile.admission_fee);
-      } else if (
-        isOther &&
-        studentProfile.other_fee !== undefined &&
-        studentProfile.other_fee !== null
-      ) {
-        profileAgreedFee = Number(studentProfile.other_fee);
+    if (shouldSyncProfiles && studentProfile) {
+      if (isTransport && (hasExplicitTransportFee || hasNonTransportProfileContract)) {
+        profileAgreedFee = hasExplicitTransportFee
+          ? Number(studentProfile.transport_fee)
+          : 0;
+      } else if (hasNonTransportProfileContract) {
+        if (isTuition) {
+          profileAgreedFee =
+            studentProfile.monthly_fee !== undefined &&
+            studentProfile.monthly_fee !== null &&
+            studentProfile.monthly_fee !== ""
+              ? Number(studentProfile.monthly_fee)
+              : 0;
+        } else if (isFood) {
+          profileAgreedFee =
+            studentProfile.khoraki_fee !== undefined &&
+            studentProfile.khoraki_fee !== null &&
+            studentProfile.khoraki_fee !== ""
+              ? Number(studentProfile.khoraki_fee)
+              : 0;
+        } else if (isHostel) {
+          profileAgreedFee =
+            studentProfile.accommodation_fee !== undefined &&
+            studentProfile.accommodation_fee !== null &&
+            studentProfile.accommodation_fee !== ""
+              ? Number(studentProfile.accommodation_fee)
+              : 0;
+        } else if (
+          isAdmission &&
+          studentProfile.admission_fee !== undefined &&
+          studentProfile.admission_fee !== null
+        ) {
+          profileAgreedFee = Number(studentProfile.admission_fee);
+        } else if (
+          isOther &&
+          studentProfile.other_fee !== undefined &&
+          studentProfile.other_fee !== null
+        ) {
+          profileAgreedFee = Number(studentProfile.other_fee);
+        }
       }
     }
 

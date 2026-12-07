@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useTransition } from "react";
+import React, { useEffect, useMemo, useState, useTransition } from "react";
 import {
   Bus,
   Car,
@@ -18,17 +18,26 @@ import {
   AlertCircle,
   DollarSign,
   Sparkles,
+  FileText,
+  Calendar,
+  RefreshCw,
 } from "lucide-react";
 import {
   TransportVehicle,
   StudentTransportAssignment,
+  TransportFeeReportData,
   DEFAULT_VEHICLE_TYPES,
+  composeStudentDisplayName,
+  resolveStudentClassName,
+  resolveStudentParentPhone,
+  resolveStudentRoll,
 } from "@/lib/transport-utils";
 import {
   saveTransportVehicle,
   deleteTransportVehicle,
   assignStudentToVehicle,
   removeStudentFromVehicle,
+  getTransportFeeReport,
 } from "@/app/actions/transport";
 
 interface Props {
@@ -47,6 +56,27 @@ export default function TransportClient({ initialOverview }: Props) {
   const [allStudents] = useState<any[]>(initialOverview.allStudents);
   const [isPending, startTransition] = useTransition();
 
+  // Map current students by id for live display healing of legacy assignments
+  const studentById = useMemo(
+    () => new Map(allStudents.map((s: any) => [String(s.id), s])),
+    [allStudents]
+  );
+
+  const resolveAssignmentDisplay = (st: StudentTransportAssignment) => {
+    const live = studentById.get(String(st.studentId));
+    return {
+      name: live
+        ? composeStudentDisplayName(live, st.studentName)
+        : composeStudentDisplayName(null, st.studentName),
+      roll: live
+        ? resolveStudentRoll(live, st.studentRoll || "")
+        : resolveStudentRoll(null, st.studentRoll || ""),
+      className: live
+        ? resolveStudentClassName(live, st.className || "সাধারণ")
+        : resolveStudentClassName(null, st.className || "সাধারণ"),
+    };
+  };
+
   // Modal states
   const [isVehicleModalOpen, setIsVehicleModalOpen] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<TransportVehicle | null>(null);
@@ -59,8 +89,34 @@ export default function TransportClient({ initialOverview }: Props) {
   const [studentSearch, setStudentSearch] = useState("");
 
   const [searchFilter, setSearchFilter] = useState("");
-  const [selectedTab, setSelectedTab] = useState<"vehicles" | "roster">("vehicles");
+  const [selectedTab, setSelectedTab] = useState<"vehicles" | "roster" | "report">("vehicles");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+
+  // Fare collection report state (Part C)
+  const [reportPeriod, setReportPeriod] = useState<string>("");
+  const [reportData, setReportData] = useState<TransportFeeReportData | null>(null);
+  const [reportLoading, setReportLoading] = useState<boolean>(false);
+
+  const loadFeeReport = async (periodOverride?: string) => {
+    setReportLoading(true);
+    try {
+      const data = await getTransportFeeReport(periodOverride || undefined);
+      setReportData(data);
+      if (!periodOverride && data?.period) {
+        setReportPeriod(data.period);
+      }
+    } catch {
+      setFeedback({ type: "error", message: "ভাড়া আদায় রিপোর্ট লোড করা সম্ভব হয়নি।" });
+    } finally {
+      setReportLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedTab === "report" && !reportData && !reportLoading) {
+      void loadFeeReport(reportPeriod || undefined);
+    }
+  }, [selectedTab]);
 
   // Form data for vehicle
   const [vehicleNo, setVehicleNo] = useState("");
@@ -198,13 +254,13 @@ export default function TransportClient({ initialOverview }: Props) {
     startTransition(async () => {
       const res = await assignStudentToVehicle({
         studentId: student.id,
-        studentName: student.name || "শিক্ষার্থী",
-        studentRoll: student.roll || "",
-        className: student.class_name || student.classes?.name || "সাধারণ",
+        studentName: composeStudentDisplayName(student),
+        studentRoll: resolveStudentRoll(student),
+        className: resolveStudentClassName(student),
         vehicleId: selectedVehicleForAssign.id,
         pickupStop: selectedStop || "প্রধান মোড়",
         monthlyFee: customFee,
-        parentPhone: student.mobile || student.guardian_phone || "",
+        parentPhone: resolveStudentParentPhone(student),
       });
 
       if (res.success && res.data) {
@@ -212,6 +268,7 @@ export default function TransportClient({ initialOverview }: Props) {
           res.data!,
           ...prev.filter((a) => a.studentId !== selectedStudentId),
         ]);
+        setReportData(null);
         setIsAssignModalOpen(false);
         setFeedback({
           type: "success",
@@ -230,6 +287,7 @@ export default function TransportClient({ initialOverview }: Props) {
       const res = await removeStudentFromVehicle(studentId);
       if (res.success) {
         setAssignments((prev) => prev.filter((a) => a.studentId !== studentId));
+        setReportData(null);
         setFeedback({ type: "success", message: "শিক্ষার্থীকে পরিবহন তালিকা থেকে অবমুক্ত করা হয়েছে।" });
       } else {
         setFeedback({ type: "error", message: res.error || "অবমুক্ত করা সম্ভব হয়নি।" });
@@ -254,10 +312,11 @@ export default function TransportClient({ initialOverview }: Props) {
   // Filtered students for assign dropdown
   const filteredAvailableStudents = allStudents.filter((s: any) => {
     if (assignedStudentIds.has(s.id)) return false;
-    const q = studentSearch.toLowerCase();
-    const nameMatch = s.name?.toLowerCase().includes(q);
-    const rollMatch = s.roll?.toString().toLowerCase().includes(q);
-    const classMatch = (s.class_name || s.classes?.name)?.toLowerCase().includes(q);
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return true;
+    const nameMatch = composeStudentDisplayName(s, "").toLowerCase().includes(q);
+    const rollMatch = resolveStudentRoll(s).toLowerCase().includes(q);
+    const classMatch = resolveStudentClassName(s, "").toLowerCase().includes(q);
     return nameMatch || rollMatch || classMatch;
   });
 
@@ -387,6 +446,17 @@ export default function TransportClient({ initialOverview }: Props) {
             }`}
           >
             রুটভিত্তিক শিক্ষার্থী রোস্টার ({totalAssignedStudents})
+          </button>
+          <button
+            onClick={() => setSelectedTab("report")}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+              selectedTab === "report"
+                ? "bg-primary text-primary-foreground shadow"
+                : "text-muted-foreground hover:bg-muted"
+            }`}
+          >
+            <FileText className="w-4 h-4" />
+            <span>ভাড়া আদায় রিপোর্ট</span>
           </button>
         </div>
 
@@ -581,30 +651,33 @@ export default function TransportClient({ initialOverview }: Props) {
                           </p>
                         ) : (
                           <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                            {vehicleStudents.map((st: StudentTransportAssignment) => (
-                              <div
-                                key={st.studentId}
-                                className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border/50 text-xs hover:bg-muted/70 transition-colors"
-                              >
-                                <div>
-                                  <span className="font-medium text-foreground">{st.studentName}</span>
-                                  <span className="text-muted-foreground text-[11px] ml-2">
-                                    (রোল: {st.studentRoll || "N/A"}, {st.className})
-                                  </span>
-                                  <span className="text-emerald-600 dark:text-emerald-400 text-[10px] ml-2 font-medium">
-                                    • স্টপ: {st.pickupStop} (৳ {st.monthlyFee})
-                                  </span>
-                                </div>
-                                <button
-                                  onClick={() => handleRemoveStudent(st.studentId)}
-                                  disabled={isPending}
-                                  className="text-muted-foreground hover:text-red-500 p-1 transition-colors"
-                                  title="তালিকা থেকে বাদ দিন"
+                            {vehicleStudents.map((st: StudentTransportAssignment) => {
+                              const resolved = resolveAssignmentDisplay(st);
+                              return (
+                                <div
+                                  key={st.studentId}
+                                  className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border/50 text-xs hover:bg-muted/70 transition-colors"
                                 >
-                                  <UserMinus className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))}
+                                  <div>
+                                    <span className="font-medium text-foreground">{resolved.name}</span>
+                                    <span className="text-muted-foreground text-[11px] ml-2">
+                                      (রোল: {resolved.roll || "N/A"}, {resolved.className})
+                                    </span>
+                                    <span className="text-emerald-600 dark:text-emerald-400 text-[10px] ml-2 font-medium">
+                                      • স্টপ: {st.pickupStop} (৳ {st.monthlyFee})
+                                    </span>
+                                  </div>
+                                  <button
+                                    onClick={() => handleRemoveStudent(st.studentId)}
+                                    disabled={isPending}
+                                    className="text-muted-foreground hover:text-red-500 p-1 transition-colors"
+                                    title="তালিকা থেকে বাদ দিন"
+                                  >
+                                    <UserMinus className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -669,41 +742,216 @@ export default function TransportClient({ initialOverview }: Props) {
                     </td>
                   </tr>
                 ) : (
-                  assignments.map((st: StudentTransportAssignment) => (
-                    <tr key={st.studentId} className="hover:bg-muted/30 transition-colors">
-                      <td className="py-2.5 px-4">
-                        <span className="font-medium text-foreground block">{st.studentName}</span>
-                        <span className="text-[11px] text-muted-foreground">রোল: {st.studentRoll || "N/A"}</span>
-                      </td>
-                      <td className="py-2.5 px-4 text-muted-foreground">{st.className || "সাধারণ"}</td>
-                      <td className="py-2.5 px-4">
-                        <span className="font-medium text-foreground">{st.vehicleNo}</span>
-                        <span className="text-[10px] text-muted-foreground block">{st.routeName}</span>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-secondary text-secondary-foreground text-[11px]">
-                          <MapPin className="w-3 h-3 text-emerald-500" />
-                          {st.pickupStop}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 font-semibold text-emerald-600 dark:text-emerald-400">
-                        ৳ {st.monthlyFee}
-                      </td>
-                      <td className="py-2.5 px-4 text-right">
-                        <button
-                          onClick={() => handleRemoveStudent(st.studentId)}
-                          disabled={isPending}
-                          className="p-1 rounded text-red-500 hover:bg-red-500/10 transition-colors"
-                          title="পরিবহন থেকে অবমুক্ত করুন"
-                        >
-                          <UserMinus className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                  assignments.map((st: StudentTransportAssignment) => {
+                    const resolved = resolveAssignmentDisplay(st);
+                    return (
+                      <tr key={st.studentId} className="hover:bg-muted/30 transition-colors">
+                        <td className="py-2.5 px-4">
+                          <span className="font-medium text-foreground block">{resolved.name}</span>
+                          <span className="text-[11px] text-muted-foreground">রোল: {resolved.roll || "N/A"}</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-muted-foreground">{resolved.className || "সাধারণ"}</td>
+                        <td className="py-2.5 px-4">
+                          <span className="font-medium text-foreground">{st.vehicleNo}</span>
+                          <span className="text-[10px] text-muted-foreground block">{st.routeName}</span>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-secondary text-secondary-foreground text-[11px]">
+                            <MapPin className="w-3 h-3 text-emerald-500" />
+                            {st.pickupStop}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold text-emerald-600 dark:text-emerald-400">
+                          ৳ {st.monthlyFee}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            onClick={() => handleRemoveStudent(st.studentId)}
+                            disabled={isPending}
+                            className="p-1 rounded text-red-500 hover:bg-red-500/10 transition-colors"
+                            title="পরিবহন থেকে অবমুক্ত করুন"
+                          >
+                            <UserMinus className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: Transport Fare Collection Report (ভাড়া আদায় রিপোর্ট) */}
+      {selectedTab === "report" && (
+        <div className="space-y-4">
+          <div className="bg-card border border-border/70 rounded-2xl overflow-hidden shadow-sm">
+            <div className="p-4 border-b border-border/60 bg-muted/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-semibold text-foreground text-sm">
+                  ভাড়া আদায় রিপোর্ট
+                </h3>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  মাসিক ফি বিল ও পেমেন্ট অনুযায়ী পরিবহন বরাদ্দপ্রাপ্ত শিক্ষার্থীদের ভাড়া পরিশোধের অবস্থা
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 bg-background border border-border/70 rounded-lg px-2.5 py-1.5 text-xs">
+                  <Calendar className="w-3.5 h-3.5 text-muted-foreground" />
+                  <span className="text-muted-foreground">মাস:</span>
+                  <select
+                    value={reportPeriod || reportData?.period || ""}
+                    onChange={(e) => {
+                      const nextPeriod = e.target.value;
+                      setReportPeriod(nextPeriod);
+                      void loadFeeReport(nextPeriod);
+                    }}
+                    aria-label="ভাড়া আদায় রিপোর্টের মাস নির্বাচন"
+                    className="bg-transparent font-semibold text-foreground focus:outline-none"
+                  >
+                    {(reportData?.availablePeriods || [reportPeriod]).filter(Boolean).map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={reportLoading}
+                  onClick={() => void loadFeeReport(reportPeriod || reportData?.period || undefined)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-border/70 bg-background hover:bg-muted text-xs font-medium text-foreground transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${reportLoading ? "animate-spin" : ""}`} />
+                  <span>রিফ্রেশ</span>
+                </button>
+              </div>
+            </div>
+
+            {reportLoading && !reportData ? (
+              <div className="p-10 text-center text-xs text-muted-foreground">
+                ভাড়া আদায় রিপোর্ট লোড হচ্ছে...
+              </div>
+            ) : !reportData || reportData.rows.length === 0 ? (
+              <div className="p-10 text-center text-xs text-muted-foreground">
+                পরিবহনে কোনো শিক্ষার্থী বরাদ্দ করা হয়নি।
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-muted/60 text-muted-foreground border-b border-border/60">
+                        <th className="py-2.5 px-4 font-medium">শিক্ষার্থী ও রোল</th>
+                        <th className="py-2.5 px-4 font-medium">জামাত</th>
+                        <th className="py-2.5 px-4 font-medium">গাড়ি ও রুট</th>
+                        <th className="py-2.5 px-4 font-medium text-right">নির্ধারিত ভাড়া</th>
+                        <th className="py-2.5 px-4 font-medium text-right">মাসের বিলে পরিবহন খাত</th>
+                        <th className="py-2.5 px-4 font-medium text-center">স্ট্যাটাস</th>
+                        <th className="py-2.5 px-4 font-medium text-right">বাকি</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/40">
+                      {reportData.rows.map((row) => (
+                        <tr key={row.studentId} className="hover:bg-muted/30 transition-colors">
+                          <td className="py-2.5 px-4">
+                            <span className="font-medium text-foreground block">{row.studentName}</span>
+                            <span className="text-[11px] text-muted-foreground">
+                              রোল: {row.studentRoll || "N/A"}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-muted-foreground">{row.className}</td>
+                          <td className="py-2.5 px-4">
+                            <span className="font-medium text-foreground block">{row.vehicleNo}</span>
+                            <span className="text-[10px] text-muted-foreground">{row.routeName}</span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-semibold text-foreground">
+                            ৳ {row.assignedFare.toLocaleString("bn-BD")}
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            {row.hasTransportLine ? (
+                              <div>
+                                <span className="font-semibold text-foreground">
+                                  ৳ {row.billedAmount.toLocaleString("bn-BD")}
+                                </span>
+                                {row.paidAmount > 0 && (
+                                  <span className="block text-[10px] text-emerald-600 dark:text-emerald-400">
+                                    আদায়: ৳ {row.paidAmount.toLocaleString("bn-BD")}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                                বিল হয়নি
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 text-center">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                row.paymentStatus === "PAID"
+                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                                  : row.paymentStatus === "PARTIAL"
+                                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30"
+                                  : row.paymentStatus === "UNPAID"
+                                  ? "bg-red-500/15 text-red-700 dark:text-red-400 border border-red-500/30"
+                                  : "bg-slate-500/15 text-slate-600 dark:text-slate-300 border border-slate-400/30"
+                              }`}
+                            >
+                              {row.paymentStatusLabel}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <span
+                              className={`font-semibold ${
+                                row.dueAmount > 0
+                                  ? "text-red-600 dark:text-red-400"
+                                  : "text-emerald-600 dark:text-emerald-400"
+                              }`}
+                            >
+                              ৳ {row.dueAmount.toLocaleString("bn-BD")}
+                            </span>
+                            {row.paymentStatus === "NOT_BILLED" && (
+                              <span className="block text-[10px] text-muted-foreground">বিল অপ্রস্তুত</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Totals Bar */}
+                <div className="p-4 border-t border-border/60 bg-muted/30 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="bg-background/80 border border-border/60 rounded-xl p-3">
+                    <span className="text-muted-foreground block text-[11px]">মোট নির্ধারিত ভাড়া</span>
+                    <span className="text-base font-bold text-foreground mt-0.5 block">
+                      ৳ {reportData.summary.totalAssignedFare.toLocaleString("bn-BD")}
+                    </span>
+                  </div>
+                  <div className="bg-background/80 border border-border/60 rounded-xl p-3">
+                    <span className="text-muted-foreground block text-[11px]">মোট আদায়</span>
+                    <span className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 block">
+                      ৳ {reportData.summary.totalCollected.toLocaleString("bn-BD")}
+                    </span>
+                  </div>
+                  <div className="bg-background/80 border border-border/60 rounded-xl p-3">
+                    <span className="text-muted-foreground block text-[11px]">মোট বাকি</span>
+                    <span className="text-base font-bold text-red-600 dark:text-red-400 mt-0.5 block">
+                      ৳ {reportData.summary.totalDue.toLocaleString("bn-BD")}
+                    </span>
+                  </div>
+                  <div className="bg-background/80 border border-border/60 rounded-xl p-3">
+                    <span className="text-muted-foreground block text-[11px]">আদায়ের হার</span>
+                    <span className="text-base font-bold text-indigo-600 dark:text-indigo-400 mt-0.5 block">
+                      {reportData.summary.collectionRate}%
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -941,7 +1189,7 @@ export default function TransportClient({ initialOverview }: Props) {
                   ) : (
                     filteredAvailableStudents.map((st: any) => (
                       <option key={st.id} value={st.id}>
-                        {st.name} — রোল: {st.roll || "N/A"} ({st.class_name || st.classes?.name || "শ্রেণি নেই"})
+                        {composeStudentDisplayName(st)} — রোল: {resolveStudentRoll(st) || "N/A"} ({resolveStudentClassName(st, "শ্রেণি নেই")})
                       </option>
                     ))
                   )}

@@ -1,13 +1,44 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient, getAuthUser } from "@/lib/supabase/server";
+import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId, getStudents } from "./students";
-import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import {
+  getMadrasaMetadata,
+  hydrateStudentWithMetadata,
+  saveMadrasaMetadata,
+} from "@/lib/sessions";
+import { getFeeMetadata } from "@/lib/fee-store";
+import { billPeriodKey } from "@/lib/finance/bill-period";
+import { toDhakaMonthString } from "@/lib/date-utils";
 import {
   TransportVehicle,
   StudentTransportAssignment,
+  TransportFeeReportData,
+  buildTransportFeeReport,
+  composeStudentDisplayName,
+  resolveStudentClassName,
+  resolveStudentParentPhone,
+  resolveStudentRoll,
 } from "@/lib/transport-utils";
+
+function syncProfileTotalMonthlyFee(profile: Record<string, any>) {
+  if (
+    profile.total_monthly_fee !== undefined &&
+    profile.total_monthly_fee !== null &&
+    profile.total_monthly_fee !== ""
+  ) {
+    profile.total_monthly_fee = Math.max(
+      0,
+      Number(profile.monthly_fee || 0) +
+        Number(profile.khoraki_fee || 0) +
+        Number(profile.accommodation_fee || 0) +
+        Number(profile.transport_fee || 0) +
+        Number(profile.other_fee || 0) -
+        Number(profile.fee_discount || 0)
+    );
+  }
+}
 
 export async function getTransportOverview(): Promise<{
   vehicles: TransportVehicle[];
@@ -26,7 +57,7 @@ export async function getTransportOverview(): Promise<{
   try {
     const meta = await getMadrasaMetadata(madrasaId);
     let vehicles: TransportVehicle[] = (meta as any).transport_vehicles || [];
-    let assignments: StudentTransportAssignment[] = (meta as any).transport_assignments || [];
+    const assignments: StudentTransportAssignment[] = (meta as any).transport_assignments || [];
 
     // Default Seed if none exist
     if (vehicles.length === 0) {
@@ -72,7 +103,7 @@ export async function saveTransportVehicle(
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    let vehicles: TransportVehicle[] = (meta as any).transport_vehicles || [];
+    const vehicles: TransportVehicle[] = (meta as any).transport_vehicles || [];
 
     let savedVehicle: TransportVehicle;
 
@@ -164,10 +195,49 @@ export async function assignStudentToVehicle(data: {
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   try {
-    const meta = await getMadrasaMetadata(madrasaId);
+    const [meta, adminClient] = await Promise.all([
+      getMadrasaMetadata(madrasaId),
+      createAdminClient(),
+    ]);
     const vehicles: TransportVehicle[] = (meta as any).transport_vehicles || [];
     const targetVeh = vehicles.find((v) => v.id === data.vehicleId);
     if (!targetVeh) return { success: false, error: "গাড়ি পাওয়া যায়নি" };
+
+    // Server-side hardening: resolve student's real name, roll, class, and phone from DB + metadata profile
+    let resolvedStudent: any = null;
+    try {
+      const { data: studentRow } = await adminClient
+        .from("students")
+        .select("id, first_name, last_name, roll_number, parent_phone, class_id, class_name, classes(id, name)")
+        .eq("madrasa_id", madrasaId)
+        .eq("id", data.studentId)
+        .maybeSingle();
+      if (studentRow) {
+        resolvedStudent = hydrateStudentWithMetadata(studentRow, meta);
+      }
+    } catch {
+      // Fall back to metadata profile if SQL lookup is unavailable
+    }
+    if (!resolvedStudent && (meta as any).student_profiles?.[data.studentId]) {
+      resolvedStudent = (meta as any).student_profiles[data.studentId];
+    }
+
+    const resolvedName = composeStudentDisplayName(
+      resolvedStudent,
+      data.studentName || "শিক্ষার্থী"
+    );
+    const resolvedRoll = resolveStudentRoll(
+      resolvedStudent,
+      data.studentRoll || ""
+    );
+    const resolvedClassName = resolveStudentClassName(
+      resolvedStudent,
+      data.className || "সাধারণ"
+    );
+    const resolvedParentPhone = resolveStudentParentPhone(
+      resolvedStudent,
+      data.parentPhone || ""
+    );
 
     let assignments: StudentTransportAssignment[] = (meta as any).transport_assignments || [];
 
@@ -178,27 +248,28 @@ export async function assignStudentToVehicle(data: {
 
     const newAssignment: StudentTransportAssignment = {
       studentId: data.studentId,
-      studentName: data.studentName,
-      studentRoll: data.studentRoll,
-      className: data.className,
+      studentName: resolvedName,
+      studentRoll: resolvedRoll,
+      className: resolvedClassName,
       vehicleId: targetVeh.id,
       vehicleNo: targetVeh.vehicleNo,
       routeName: targetVeh.routeName,
       pickupStop: data.pickupStop,
       monthlyFee: fee,
-      parentPhone: data.parentPhone,
+      parentPhone: resolvedParentPhone,
       assignedAt: new Date().toISOString(),
     };
 
     assignments.unshift(newAssignment);
     (meta as any).transport_assignments = assignments;
 
-    // Automatically sync student transport_fee in student metadata!
+    // Automatically sync student transport_fee (and total_monthly_fee when present) in student metadata
     if (!(meta as any).student_profiles) (meta as any).student_profiles = {};
     if (!(meta as any).student_profiles[data.studentId]) {
       (meta as any).student_profiles[data.studentId] = {};
     }
     (meta as any).student_profiles[data.studentId].transport_fee = fee;
+    syncProfileTotalMonthlyFee((meta as any).student_profiles[data.studentId]);
 
     await saveMadrasaMetadata(madrasaId, meta);
 
@@ -229,6 +300,7 @@ export async function removeStudentFromVehicle(
 
     if ((meta as any).student_profiles?.[studentId]) {
       (meta as any).student_profiles[studentId].transport_fee = 0;
+      syncProfileTotalMonthlyFee((meta as any).student_profiles[studentId]);
     }
 
     await saveMadrasaMetadata(madrasaId, meta);
@@ -238,5 +310,62 @@ export async function removeStudentFromVehicle(
   } catch (err: any) {
     console.error("removeStudentFromVehicle error:", err);
     return { success: false, error: err?.message || "বাদ দেওয়া যায়নি" };
+  }
+}
+
+/**
+ * Generates the monthly Transport Fare Collection Report (ভাড়া আদায় রিপোর্ট)
+ * using the canonical hybrid fee read path (`getFeeMetadata` from `lib/fee-store.ts`).
+ */
+export async function getTransportFeeReport(
+  period?: string
+): Promise<TransportFeeReportData> {
+  const defaultPeriod = toDhakaMonthString();
+  const empty: TransportFeeReportData = {
+    period: period ? billPeriodKey(period) || defaultPeriod : defaultPeriod,
+    availablePeriods: [defaultPeriod],
+    rows: [],
+    summary: {
+      totalAssignedStudents: 0,
+      billedStudentsCount: 0,
+      paidStudentsCount: 0,
+      partialStudentsCount: 0,
+      unpaidStudentsCount: 0,
+      notBilledStudentsCount: 0,
+      totalAssignedFare: 0,
+      totalBilledAmount: 0,
+      totalCollected: 0,
+      totalDue: 0,
+      collectionRate: 0,
+    },
+  };
+
+  try {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+    if (!madrasaId) return empty;
+
+    const [meta, allStudents, feeData] = await Promise.all([
+      getMadrasaMetadata(madrasaId),
+      getStudents(),
+      getFeeMetadata(madrasaId),
+    ]);
+
+    const assignments: StudentTransportAssignment[] =
+      (meta as any).transport_assignments || [];
+
+    return buildTransportFeeReport({
+      assignments,
+      students: allStudents || [],
+      studentFees: feeData.student_fees || [],
+      feeTypes: feeData.fee_types || [],
+      period,
+      defaultCurrentPeriod: defaultPeriod,
+      normalizePeriod: billPeriodKey,
+    });
+  } catch (err) {
+    console.error("getTransportFeeReport error:", err);
+    return empty;
   }
 }
