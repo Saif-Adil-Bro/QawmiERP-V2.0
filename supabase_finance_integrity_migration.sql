@@ -131,7 +131,7 @@ LANGUAGE sql STABLE SET search_path='' AS $$
     UNION ALL
     SELECT 2,f FROM public.madrasas m CROSS JOIN LATERAL
       jsonb_array_elements(CASE WHEN jsonb_typeof(public.finance_metadata(m)->'custom_funds')='array' THEN public.finance_metadata(m)->'custom_funds' ELSE '[]'::jsonb END) f
-    WHERE m.id=p_tenant AND coalesce(f->>'madrasa_id',p_tenant::text)=p_tenant::text
+    WHERE m.id=p_tenant AND coalesce(nullif(btrim(f->>'madrasa_id'),''),p_tenant::text)=p_tenant::text
     UNION ALL
     SELECT 3,to_jsonb(d)||'{"is_default":true,"is_active":true}'::jsonb FROM (VALUES
       ('fund-general','GEN','General','সাধারণ ফান্ড (General Fund)'),

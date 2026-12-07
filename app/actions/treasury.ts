@@ -121,6 +121,29 @@ export async function recordJournal(
         )?.revision || 0;
       available = spendable(await readBooks(tenant, getFeeMetadata), src, d);
     }
+    if (kind === "OPENING" && dst) {
+      const { postFundOpeningJournal } = await import(
+        "@/lib/finance/treasury-opening"
+      );
+      const res = await postFundOpeningJournal(
+        {
+          tenant,
+          actor,
+          fundId: dst,
+          amount: n,
+          effectiveDate: d,
+          memo: field(fd, "ref"),
+          idempotencyKey: field(fd, "key") || undefined,
+        },
+        { db },
+      );
+      if (!res.ok) {
+        throw Error(res.error);
+      }
+      revalidatePath(base, "layout");
+      revalidatePath("/dashboard/zakat", "layout");
+      return { ok: true, message: `ভাউচার সংরক্ষিত: JV-${res.voucherKey}` };
+    }
     const key = checked(
       await db.rpc("treasury_post_journal", {
         t: tenant,
@@ -156,25 +179,6 @@ export async function recordJournal(
       if (!glRes.ok) {
         throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
       }
-    } else if (kind === "OPENING" && dst) {
-      const { postGlForJournalOpening } = await import(
-        "@/lib/finance/double-entry-server"
-      );
-      const glRes = await postGlForJournalOpening(
-        {
-          madrasaId: tenant,
-          date: d,
-          journalId: String(key),
-          fundId: dst,
-          amount: n,
-          reason: field(fd, "ref"),
-          actorId: actor,
-        },
-        db,
-      );
-      if (!glRes.ok) {
-        throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
-      }
     } else if ((kind === "ADJUST_IN" && dst) || (kind === "ADJUST_OUT" && src)) {
       const { postGlForJournalAdjustment } = await import(
         "@/lib/finance/double-entry-server"
@@ -201,6 +205,70 @@ export async function recordJournal(
     return { ok: true, message: `ভাউচার সংরক্ষিত: JV-${key}` };
   } catch (e) {
     return failure(e);
+  }
+}
+
+/**
+ * FOLLOWUP101: Post an OPENING balance journal for an existing fund directly
+ * from the Funds page / FundLedgerModal.
+ * Gated by the exact same `treasuryAccess("manage")` guard and posting helper
+ * as `recordJournal`.
+ */
+export async function addFundOpeningBalance(input: {
+  fundId: string;
+  fundName?: string;
+  amount: string | number;
+  effectiveDate?: string;
+  reason?: string;
+  idempotencyKey?: string;
+}): Promise<{
+  ok: boolean;
+  voucherKey?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const { db, tenant, actor } = await treasuryAccess("manage");
+    const { formatOpeningBalanceMemo, postFundOpeningJournal } = await import(
+      "@/lib/finance/treasury-opening"
+    );
+
+    const effectiveDate =
+      String(input.effectiveDate || "").trim() || toDhakaDateString();
+    const memo = formatOpeningBalanceMemo(input.fundName, input.reason);
+
+    const res = await postFundOpeningJournal(
+      {
+        tenant,
+        actor,
+        fundId: String(input.fundId || "").trim(),
+        amount: input.amount,
+        effectiveDate,
+        memo,
+        idempotencyKey: input.idempotencyKey,
+      },
+      { db },
+    );
+
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+
+    revalidatePath(base, "layout");
+    revalidatePath("/dashboard/zakat", "layout");
+    return {
+      ok: true,
+      voucherKey: res.voucherKey,
+      message: `প্রারম্ভিক স্থিতি সফলভাবে যোগ হয়েছে (ভাউচার: JV-${res.voucherKey})।`,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      error:
+        e instanceof Error
+          ? e.message
+          : "প্রারম্ভিক স্থিতি যোগ করা যায়নি।",
+    };
   }
 }
 export async function getExpenseHeads(): Promise<Head[]> {

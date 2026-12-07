@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { 
   PlusCircle, 
   Search, 
@@ -15,12 +16,15 @@ import {
   Heart,
   TrendingUp,
   Award,
-  FileText
+  FileText,
+  Wallet,
+  AlertTriangle,
+  X
 } from "lucide-react";
-import { deleteFund } from "@/app/actions/zakat";
+import { deleteFund, getFundOverview } from "@/app/actions/zakat";
 import { FundItem, getFundCategoryBadge } from "@/lib/fund-utils";
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
-import FundManagerModal from "@/components/zakat/FundManagerModal";
+import FundManagerModal, { type FundManagerSaveResult } from "@/components/zakat/FundManagerModal";
 import FundLedgerModal from "@/components/zakat/FundLedgerModal";
 import Link from "next/link";
 
@@ -31,20 +35,47 @@ interface EnrichedFund extends FundItem {
 }
 
 export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFund[] }) {
+  const router = useRouter();
   const [funds, setFunds] = useState<EnrichedFund[]>(initialFunds);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [selectedFund, setSelectedFund] = useState<FundItem | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: "success" | "warning";
+    text: string;
+  } | null>(null);
 
   // Fund Statement / Ledger state
   const [ledgerFund, setLedgerFund] = useState<FundItem | null>(null);
   const [isLedgerOpen, setIsLedgerOpen] = useState(false);
+  const [ledgerShowOpeningForm, setLedgerShowOpeningForm] = useState(false);
 
-  const openLedger = (fund: FundItem) => {
+  const openLedger = (fund: FundItem, showOpening = false) => {
     setLedgerFund(fund);
+    setLedgerShowOpeningForm(showOpening);
     setIsLedgerOpen(true);
+  };
+
+  const refreshFunds = async () => {
+    try {
+      const { funds: refreshed } = await getFundOverview();
+      if (Array.isArray(refreshed) && refreshed.length > 0) {
+        setFunds(
+          refreshed.map((f) => ({
+            ...f,
+            total_collected: f.total_collected || 0,
+            donations_count: f.donations_count || 0,
+            unique_donors_count: f.unique_donors_count || 0,
+          })) as EnrichedFund[],
+        );
+      }
+    } catch (err) {
+      console.error("Failed to refresh funds:", err);
+    } finally {
+      router.refresh();
+    }
   };
 
   const filteredFunds = funds.filter(fund => {
@@ -98,6 +129,34 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
 
   return (
     <div className="space-y-6">
+      {feedbackBanner && (
+        <div
+          role="status"
+          className={`flex items-start justify-between gap-3 rounded-2xl border p-4 text-xs sm:text-sm font-semibold shadow-2xs ${
+            feedbackBanner.type === "warning"
+              ? "border-amber-300 bg-amber-50 text-amber-950"
+              : "border-emerald-200 bg-emerald-50 text-emerald-900"
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {feedbackBanner.type === "warning" ? (
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            )}
+            <span>{feedbackBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="p-1 rounded-lg hover:bg-black/5 transition shrink-0 cursor-pointer"
+            aria-label="বার্তা বন্ধ করুন"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-xs">
         <div>
@@ -326,25 +385,38 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
               </div>
 
               {/* Action Buttons */}
-              <div className="mt-4 pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openLedger(fund)}
-                  className="w-full sm:w-1/2 flex items-center justify-center gap-1.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer active:scale-98"
-                  title="ফান্ডের আয়-ব্যয় ও মাহফিল সমন্বয় খতিয়ান দেখুন"
-                >
-                  <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>খতিয়ান ও স্টেটমেন্ট</span>
-                </button>
+              <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
+                <div className="flex flex-col sm:flex-row items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openLedger(fund, false)}
+                    className="w-full sm:w-1/2 flex items-center justify-center gap-1.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer active:scale-98"
+                    title="ফান্ডের আয়-ব্যয় ও মাহফিল সমন্বয় খতিয়ান দেখুন"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>খতিয়ান ও স্টেটমেন্ট</span>
+                  </button>
 
-                {fund.is_active !== false && <Link
-                  href={`/dashboard/zakat/collection?fund=${encodeURIComponent(fund.id)}`}
-                  prefetch={false}
-                  className="w-full sm:w-1/2 flex items-center justify-center gap-1.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition border border-slate-200 cursor-pointer text-center"
-                >
-                  <PlusCircle className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>অনুদান সংগ্রহ</span>
-                </Link>}
+                  {fund.is_active !== false && <Link
+                    href={`/dashboard/zakat/collection?fund=${encodeURIComponent(fund.id)}`}
+                    prefetch={false}
+                    className="w-full sm:w-1/2 flex items-center justify-center gap-1.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition border border-slate-200 cursor-pointer text-center"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>অনুদান সংগ্রহ</span>
+                  </Link>}
+                </div>
+                {fund.is_active !== false && (
+                  <button
+                    type="button"
+                    onClick={() => openLedger(fund, true)}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-[11px] font-bold transition border border-emerald-200/80 cursor-pointer"
+                    title="এই ফান্ডে প্রারম্ভিক স্থিতি (Opening Balance) যোগ করুন"
+                  >
+                    <Wallet className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>প্রারম্ভিক স্থিতি যোগ করুন</span>
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -373,8 +445,21 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
         fund={selectedFund}
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onSuccess={() => {
-          window.location.reload();
+        onSuccess={async (result?: FundManagerSaveResult) => {
+          if (result?.warning) {
+            setFeedbackBanner({ type: "warning", text: result.warning });
+          } else if (result?.message) {
+            setFeedbackBanner({ type: "success", text: result.message });
+          } else {
+            setFeedbackBanner({
+              type: "success",
+              text:
+                result?.mode === "edit"
+                  ? "ফান্ড সফলভাবে হালনাগাদ হয়েছে।"
+                  : "নতুন ফান্ড সফলভাবে তৈরি হয়েছে।",
+            });
+          }
+          await refreshFunds();
         }}
       />
 
@@ -382,18 +467,12 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
       <FundLedgerModal
         fund={ledgerFund}
         isOpen={isLedgerOpen}
-        onClose={() => setIsLedgerOpen(false)}
-        onTransactionChanged={async () => {
-          try {
-            const { getFundOverview } = await import("@/app/actions/zakat");
-            const {funds:refreshed} = await getFundOverview();
-            if (refreshed && refreshed.length > 0) {
-              setFunds(refreshed as EnrichedFund[]);
-            }
-          } catch (err) {
-            console.error("Failed to refresh funds:", err);
-          }
+        initialShowOpeningForm={ledgerShowOpeningForm}
+        onClose={() => {
+          setIsLedgerOpen(false);
+          setLedgerShowOpeningForm(false);
         }}
+        onTransactionChanged={refreshFunds}
       />
     </div>
   );

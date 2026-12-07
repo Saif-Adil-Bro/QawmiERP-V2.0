@@ -15,9 +15,12 @@ import {
   Loader2,
   Ban,
   RefreshCw,
+  PlusCircle,
 } from "lucide-react";
 import { FundItem, FundTransactionRecord, DonationItem } from "@/lib/fund-utils";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
+import { toDhakaDateString } from "@/lib/date-utils";
+import { OPENING_BALANCE_IMMUTABILITY_HINT_BN } from "@/lib/finance/journal";
 import {
   getFundLedgerData,
   getDonationById,
@@ -25,6 +28,7 @@ import {
   voidFundTransaction,
   unvoidFundTransaction,
 } from "@/app/actions/zakat";
+import { addFundOpeningBalance } from "@/app/actions/treasury";
 import DonationReceipt from "./DonationReceipt";
 import { printElementIsolated } from "@/lib/printUtils";
 
@@ -33,6 +37,7 @@ interface FundLedgerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onTransactionChanged?: () => void;
+  initialShowOpeningForm?: boolean;
   madrasaInfo?: {
     name?: string;
     address?: string;
@@ -48,6 +53,7 @@ export default function FundLedgerModal({
   isOpen,
   onClose,
   onTransactionChanged,
+  initialShowOpeningForm = false,
   madrasaInfo: initialMadrasaInfo,
 }: FundLedgerModalProps) {
   const request=useRef(0);
@@ -64,6 +70,15 @@ export default function FundLedgerModal({
 
   const [activeReceiptDonation, setActiveReceiptDonation] = useState<DonationItem | null>(null);
   const [loadingReceipt, setLoadingReceipt] = useState(false);
+
+  // Opening balance inline form states (FOLLOWUP101)
+  const todayDhaka = toDhakaDateString();
+  const [showOpeningForm, setShowOpeningForm] = useState(false);
+  const [openingAmount, setOpeningAmount] = useState("");
+  const [openingDate, setOpeningDate] = useState(todayDhaka);
+  const [openingReason, setOpeningReason] = useState("");
+  const [openingSubmitting, setOpeningSubmitting] = useState(false);
+  const [openingError, setOpeningError] = useState<string | null>(null);
 
   // Void / Unvoid states
   const [txnToVoid, setTxnToVoid] = useState<FundTransactionRecord | null>(null);
@@ -106,9 +121,14 @@ export default function FundLedgerModal({
   useEffect(() => {
     if (isOpen && fund) {
       loadLedger();
+      setShowOpeningForm(Boolean(initialShowOpeningForm && fund.is_active !== false));
+      setOpeningAmount("");
+      setOpeningDate(toDhakaDateString());
+      setOpeningReason("");
+      setOpeningError(null);
     }
     return () => { request.current++; };
-  }, [isOpen, fund]);
+  }, [isOpen, fund, initialShowOpeningForm]);
 
   const loadLedger = async () => {
     if (!fund) return;
@@ -222,6 +242,38 @@ export default function FundLedgerModal({
     printElementIsolated("fund-statement-print-area", `${fund?.name || "ফান্ড"} - খতিয়ান ও হিসাব বিবরণী`);
   };
 
+  const handleAddOpeningBalance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fund) return;
+    setOpeningSubmitting(true);
+    setOpeningError(null);
+    try {
+      const res = await addFundOpeningBalance({
+        fundId: fund.id,
+        fundName: fund.name,
+        amount: openingAmount,
+        effectiveDate: openingDate,
+        reason: openingReason,
+      });
+      if (!res.ok) {
+        setOpeningError(res.error || "প্রারম্ভিক স্থিতি যোগ করা যায়নি।");
+        return;
+      }
+      setShowOpeningForm(false);
+      setOpeningAmount("");
+      setOpeningReason("");
+      setOpeningDate(toDhakaDateString());
+      setToastMessage(res.message || "প্রারম্ভিক স্থিতি সফলভাবে যোগ হয়েছে।");
+      setTimeout(() => setToastMessage(null), 5000);
+      await loadLedger();
+      if (onTransactionChanged) onTransactionChanged();
+    } catch (err: any) {
+      setOpeningError(err?.message || "প্রারম্ভিক স্থিতি যোগ করতে ত্রুটি হয়েছে।");
+    } finally {
+      setOpeningSubmitting(false);
+    }
+  };
+
   if (!isOpen || !fund) return null;
 
   const activeTxnsCount = transactions.filter((t) => t.status !== "VOID").length;
@@ -270,6 +322,21 @@ export default function FundLedgerModal({
           </div>
 
           <div className="flex items-center gap-2">
+            {fund.is_active !== false && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOpeningForm((prev) => !prev);
+                  setOpeningError(null);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                title="এই ফান্ডে প্রারম্ভিক স্থিতি যোগ করুন"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">প্রারম্ভিক স্থিতি যোগ করুন</span>
+                <span className="sm:hidden">প্রারম্ভিক স্থিতি</span>
+              </button>
+            )}
             <button
               disabled={loading || !!loadError || loadedId!==fund.id}
               onClick={handlePrintStatement}
@@ -295,6 +362,96 @@ export default function FundLedgerModal({
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>{toastMessage}</span>
             </div>
+          )}
+
+          {/* Compact Inline Opening Balance Form (FOLLOWUP101) */}
+          {showOpeningForm && fund.is_active !== false && (
+            <form
+              onSubmit={handleAddOpeningBalance}
+              className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-950">
+                  <Wallet className="w-4 h-4 text-emerald-700" />
+                  <span>প্রারম্ভিক স্থিতি যোগ করুন — {fund.name}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowOpeningForm(false);
+                    setOpeningError(null);
+                  }}
+                  className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  বাতিল
+                </button>
+              </div>
+
+              {openingError && (
+                <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{openingError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    প্রারম্ভিক স্থিতি (৳) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="0.01"
+                    step="0.01"
+                    value={openingAmount}
+                    onChange={(e) => setOpeningAmount(e.target.value)}
+                    placeholder="যেমন: 25000"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    কার্যকর তারিখ <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={openingDate}
+                    max={todayDhaka}
+                    onChange={(e) => setOpeningDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    কারণ / রেফারেন্স (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={400}
+                    value={openingReason}
+                    onChange={(e) => setOpeningReason(e.target.value)}
+                    placeholder="যেমন: পূর্ববর্তী বছরের জের"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] text-slate-600">
+                  {OPENING_BALANCE_IMMUTABILITY_HINT_BN}
+                </p>
+                <button
+                  type="submit"
+                  disabled={openingSubmitting}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+                >
+                  {openingSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{openingSubmitting ? "পোস্ট হচ্ছে..." : "প্রারম্ভিক স্থিতি সংরক্ষণ করুন"}</span>
+                </button>
+              </div>
+            </form>
           )}
 
           {loadError && <p role="alert" className="bg-red-50 p-3">{loadError}</p>}

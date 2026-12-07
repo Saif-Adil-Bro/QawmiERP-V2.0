@@ -40,6 +40,48 @@ export async function postingFund(
     throw new Error("ফান্ডের নাম ও আইডি মিলছে না।");
   return data;
 }
+export const DUPLICATE_FUND_CODE_ERROR_BN = "এই কোডে ইতিমধ্যে একটি ফান্ড আছে";
+
+export function isDuplicateFundCodeError(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (error.code === "23505") return true;
+  const msg = String(error.message || "").toLowerCase();
+  return msg.includes("duplicate key") || msg.includes("unique constraint");
+}
+
+/**
+ * Normalizes legacy `meta.custom_funds` entries for a tenant:
+ * - Missing, null, or empty/whitespace `madrasa_id` inside this tenant's own
+ *   metadata is treated as belonging to `tenant`.
+ * - Entries stamped with a different non-empty tenant ID are excluded.
+ */
+export function normalizeLegacyCustomFunds(
+  customFunds: unknown,
+  tenant: string,
+): FundItem[] {
+  if (!Array.isArray(customFunds) || !tenant) return [];
+  const out: FundItem[] = [];
+  for (const raw of customFunds) {
+    if (!raw || typeof raw !== "object") continue;
+    const f = raw as Record<string, any>;
+    const id = typeof f.id === "string" ? f.id.trim() : "";
+    const name = typeof f.name === "string" ? f.name.trim() : "";
+    if (!id || id === "__review__" || !name) continue;
+    const rawMadrasaId =
+      typeof f.madrasa_id === "string" ? f.madrasa_id.trim() : "";
+    if (rawMadrasaId && rawMadrasaId !== tenant) continue;
+    out.push({
+      ...(f as FundItem),
+      id,
+      name,
+      madrasa_id: tenant,
+    });
+  }
+  return out;
+}
+
 export async function fundCatalog(
   tenant: string,
   legacyRead = false,
@@ -58,14 +100,35 @@ export async function fundCatalog(
     ]);
     if (readError && !["42P01", "PGRST205"].includes(readError.code))
       throw new Error(readError.message);
+    const legacyCustom = normalizeLegacyCustomFunds(meta?.custom_funds, tenant);
     funds = [
       ...new Map<string, FundItem>(
-        [...DEFAULT_FUNDS, ...(meta.custom_funds || []), ...(rows || [])].map(
-          (f) => [f.id, f],
-        ),
+        [...DEFAULT_FUNDS, ...legacyCustom, ...(rows || [])].map((f) => [
+          f.id,
+          f,
+        ]),
       ).values(),
     ];
-  } else funds = data || [];
+  } else {
+    funds = [...(data || [])];
+    // App-side hardening: rescue legacy `meta.custom_funds` entries whose
+    // `madrasa_id` is `""` / whitespace (which an un-patched `finance_fund_catalog`
+    // RPC drops because `coalesce('', tenant)` evaluates to `''`).
+    // Physical `zakat_funds` rows (including archived ones) returned by the RPC always win.
+    if (legacyRead) {
+      const meta = await getMadrasaMetadata(tenant, false).catch(() => ({} as Record<string, any>));
+      const legacyCustom = normalizeLegacyCustomFunds(meta?.custom_funds, tenant);
+      if (legacyCustom.length > 0) {
+        const existingIds = new Set(funds.map((f) => f.id));
+        for (const f of legacyCustom) {
+          if (!existingIds.has(f.id)) {
+            funds.push(f);
+            existingIds.add(f.id);
+          }
+        }
+      }
+    }
+  }
   return funds
     .map((f) => ({ ...DEFAULT_FUNDS.find((d) => d.id === f.id), ...f }))
     .sort(

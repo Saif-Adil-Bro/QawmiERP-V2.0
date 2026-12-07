@@ -1,15 +1,25 @@
 "use client";
 
 import React, { useState } from "react";
-import { X, PlusCircle, Edit, Layers, CheckCircle2, AlertCircle } from "lucide-react";
+import { X, Layers, AlertCircle, Wallet } from "lucide-react";
 import { createFund, updateFund } from "@/app/actions/zakat";
 import { FundItem } from "@/lib/fund-utils";
+import { toDhakaDateString } from "@/lib/date-utils";
+import { OPENING_BALANCE_IMMUTABILITY_HINT_BN } from "@/lib/finance/journal";
+
+export interface FundManagerSaveResult {
+  mode: "create" | "edit";
+  fund?: FundItem;
+  message?: string;
+  warning?: string;
+  openingBalancePosted?: boolean;
+}
 
 interface FundManagerModalProps {
   fund?: FundItem | null;
   isOpen: boolean;
   onClose: () => void;
-  onSuccess?: () => void;
+  onSuccess?: (result?: FundManagerSaveResult) => void;
 }
 
 export default function FundManagerModal({
@@ -24,6 +34,7 @@ export default function FundManagerModal({
   if (!isOpen) return null;
 
   const isEdit = Boolean(fund && !fund.is_default);
+  const todayDhaka = toDhakaDateString();
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -39,14 +50,29 @@ export default function FundManagerModal({
           setError(res.error);
           return;
         }
+        if (onSuccess) {
+          onSuccess({
+            mode: "edit",
+            fund,
+            message: res?.message || "ফান্ড সফলভাবে হালনাগাদ হয়েছে।",
+          });
+        }
       } else {
         const res = await createFund(formData);
         if (res?.error) {
           setError(res.error);
           return;
         }
+        if (onSuccess) {
+          onSuccess({
+            mode: "create",
+            fund: res?.fund,
+            message: res?.message,
+            warning: res?.warning,
+            openingBalancePosted: res?.openingBalancePosted,
+          });
+        }
       }
-      if (onSuccess) onSuccess();
       onClose();
     } catch (err: any) {
       console.error("FundManagerModal save failed:", err);
@@ -57,8 +83,8 @@ export default function FundManagerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
         <div className="flex items-center justify-between px-6 py-4 bg-slate-50 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
             <div className="p-2 bg-emerald-100 text-emerald-800 rounded-xl">
@@ -74,8 +100,9 @@ export default function FundManagerModal({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -172,6 +199,45 @@ export default function FundManagerModal({
             </div>
           </div>
 
+          {!isEdit && (
+            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3.5 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                <Wallet className="w-3.5 h-3.5 text-emerald-700" />
+                <span>প্রারম্ভিক স্থিতি (ঐচ্ছিক)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    প্রারম্ভিক স্থিতি (৳)
+                  </label>
+                  <input
+                    type="number"
+                    name="opening_balance"
+                    placeholder="যেমন: 50000"
+                    min="0"
+                    step="0.01"
+                    className="w-full px-3 py-2 border border-slate-300 bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 transition text-sm font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    কার্যকর তারিখ
+                  </label>
+                  <input
+                    type="date"
+                    name="opening_date"
+                    defaultValue={todayDhaka}
+                    max={todayDhaka}
+                    className="w-full px-3 py-2 border border-slate-300 bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 transition text-sm"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug">
+                {OPENING_BALANCE_IMMUTABILITY_HINT_BN}
+              </p>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-slate-700">
               ফান্ডের উদ্দেশ্য ও বিবরণ
@@ -189,7 +255,7 @@ export default function FundManagerModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition"
+              className="px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition cursor-pointer"
             >
               বাতিল
             </button>

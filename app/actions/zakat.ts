@@ -14,7 +14,13 @@ import {feePortions} from "@/lib/finance/fee-portions";
 import {readBooks} from "@/lib/finance/read-books";
 import {reconcilePayments} from "@/lib/portal/ledger";
 import { changeVoucherStatus } from "@/lib/finance/voucher-status";
-import { financeRows, fundCatalog, postingFund } from "@/lib/finance/funds";
+import {
+  DUPLICATE_FUND_CODE_ERROR_BN,
+  financeRows,
+  fundCatalog,
+  isDuplicateFundCodeError,
+  postingFund,
+} from "@/lib/finance/funds";
 import { collectionFund, isRestrictedFund, exactFundLabel, storedFund, bazarFund, REVIEW_FUND, type ReviewRow,type DonorFrequency, settlementIndex, unmatchedMahfil, FundItem, DonorItem, DonationItem, FundTransactionRecord, parseExpenseFund, isVoidedExpense, isVoidDonation, getExpenseVoidReason } from "@/lib/fund-utils";
 import { getMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { getFeeMetadata, voidFeePayment, unvoidFeePayment } from "./fee-management";
@@ -128,22 +134,39 @@ async function loadFundOverview(expectedTenant?: string): Promise<{funds: FundIt
 }
 
 // Create a new custom Fund manually
-export async function createFund(formData: FormData) {
+export async function createFund(formData: FormData): Promise<{
+  success?: boolean;
+  fund?: FundItem;
+  openingBalancePosted?: boolean;
+  voucherKey?: string;
+  message?: string;
+  warning?: string;
+  error?: string;
+}> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  let guardActorId: string | undefined;
+  let guardMadrasaId: string | undefined;
   {
     const __authz = await writeGuard("zakat");
     if (!__authz.allowed) return __authz.fallback;
+    guardActorId = __authz.userId;
+    guardMadrasaId = __authz.madrasaId;
   }
 
   try {
     const adminClient = await createAdminClient();
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
-    const finalMadrasaId = await getAuthMadrasaId(supabase, user);
+    const finalMadrasaId =
+      (await getAuthMadrasaId(supabase, user)) || guardMadrasaId || "";
+
+    if (!finalMadrasaId) {
+      return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+    }
 
     const name = (formData.get("name") as string)?.trim();
-    const code = (formData.get("code") as string)?.trim().toUpperCase() || "FND";
+    const rawCodeInput = (formData.get("code") as string)?.trim().toUpperCase() || "";
     const category = (formData.get("category") as string) || "General";
     const description = (formData.get("description") as string)?.trim() || "";
     const target_amount = parseFloat(formData.get("target_amount") as string) || 0;
@@ -151,6 +174,38 @@ export async function createFund(formData: FormData) {
 
     if (!name) {
       throw new Error("ফান্ডের নাম আবশ্যক");
+    }
+
+    // Parse optional opening balance BEFORE creating the fund so invalid negative/NaN input fails cleanly
+    const rawOpeningBalance = String(formData.get("opening_balance") ?? "").trim();
+    const rawOpeningDate =
+      String(formData.get("opening_date") ?? "").trim() || toDhakaDateString();
+    let openingBalanceAmount = 0;
+    if (rawOpeningBalance !== "") {
+      const parsedOpening = Number(rawOpeningBalance);
+      if (!Number.isFinite(parsedOpening) || parsedOpening < 0) {
+        return { error: "প্রারম্ভিক স্থিতি সঠিক ধনাত্মক অঙ্কে দিন।" };
+      }
+      openingBalanceAmount = parsedOpening;
+    }
+
+    // Check existing catalog for duplicate code within this tenant
+    const existingCatalog = await fundCatalog(finalMadrasaId, true).catch(() => [] as FundItem[]);
+    const existingCodes = new Set(
+      existingCatalog
+        .map((f) => String(f.code || "").trim().toUpperCase())
+        .filter(Boolean),
+    );
+
+    let code = rawCodeInput;
+    if (code) {
+      if (existingCodes.has(code)) {
+        return { error: DUPLICATE_FUND_CODE_ERROR_BN };
+      }
+    } else {
+      code = existingCodes.has("FND")
+        ? `FND-${crypto.randomUUID().slice(0, 4).toUpperCase()}`
+        : "FND";
     }
 
     const newFund: FundItem = {
@@ -168,37 +223,102 @@ export async function createFund(formData: FormData) {
     };
 
     const { error } = await adminClient.from("zakat_funds").insert({
-      id:newFund.id,madrasa_id:finalMadrasaId,name,code,category,description,target_amount,is_active:true,
+      id: newFund.id,
+      madrasa_id: finalMadrasaId,
+      name,
+      code,
+      category,
+      description,
+      target_amount,
+      is_active: true,
     });
-    if (error) return {error:error.message};
-
-    if (finalMadrasaId) {
-      await logAuditEvent({
-        madrasaId: finalMadrasaId,
-        actorId: user?.id || null,
-        module: "finance",
-        action: "FUND_CREATED",
-        entityType: "zakat_fund",
-        entityId: newFund.id,
-        entityLabel: name,
-        summary: `নতুন তহবিল "${name}" (${code}) তৈরি করা হয়েছে`,
-        newValue: { id: newFund.id, name, code, category, target_amount },
-      });
+    if (error) {
+      return {
+        error: isDuplicateFundCodeError(error)
+          ? DUPLICATE_FUND_CODE_ERROR_BN
+          : error.message,
+      };
     }
 
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: user?.id || guardActorId || null,
+      module: "finance",
+      action: "FUND_CREATED",
+      entityType: "zakat_fund",
+      entityId: newFund.id,
+      entityLabel: name,
+      summary: `নতুন তহবিল "${name}" (${code}) তৈরি করা হয়েছে`,
+      newValue: { id: newFund.id, name, code, category, target_amount },
+    }).catch(() => {});
+
+    // FOLLOWUP101 Part A: If optional opening balance > 0, post OPENING journal via shared helper.
+    // If posting fails, keep the created fund and return a clear Bengali warning (never silent).
+    let openingBalancePosted = false;
+    let voucherKey: string | undefined;
+    let warning: string | undefined;
+
+    if (openingBalanceAmount > 0) {
+      try {
+        const { treasuryAccess } = await import("@/lib/finance/treasury-access");
+        const { formatOpeningBalanceMemo, postFundOpeningJournal } = await import(
+          "@/lib/finance/treasury-opening"
+        );
+        const { db: treasuryDb, tenant: treasuryTenant, actor: treasuryActor } =
+          await treasuryAccess("manage");
+        const openingRes = await postFundOpeningJournal(
+          {
+            tenant: treasuryTenant,
+            actor: treasuryActor,
+            fundId: newFund.id,
+            amount: openingBalanceAmount,
+            effectiveDate: rawOpeningDate,
+            memo: formatOpeningBalanceMemo(name),
+          },
+          { db: treasuryDb },
+        );
+        if (openingRes.ok) {
+          openingBalancePosted = true;
+          voucherKey = openingRes.voucherKey;
+        } else {
+          warning = `ফান্ড "${name}" তৈরি হয়েছে, তবে প্রারম্ভিক স্থিতি পোস্ট করা যায়নি: ${openingRes.error}। পরে খতিয়ান থেকে "প্রারম্ভিক স্থিতি যোগ করুন" ব্যবহার করে যোগ করতে পারবেন।`;
+        }
+      } catch (openErr: any) {
+        const errText =
+          openErr instanceof Error
+            ? openErr.message
+            : "প্রারম্ভিক স্থিতি পোস্ট করা যায়নি";
+        warning = `ফান্ড "${name}" তৈরি হয়েছে, তবে প্রারম্ভিক স্থিতি পোস্ট করা যায়নি: ${errText}। পরে খতিয়ান থেকে "প্রারম্ভিক স্থিতি যোগ করুন" ব্যবহার করে যোগ করতে পারবেন।`;
+      }
+    }
+
+    revalidatePath("/dashboard/zakat", "layout");
     revalidatePath("/dashboard/zakat");
     revalidatePath("/dashboard/zakat/funds");
     revalidatePath("/dashboard/zakat/collection");
     revalidatePath("/dashboard/zakat/reports");
+    revalidatePath("/dashboard/accounting", "layout");
 
-    return { success: true, fund: newFund };
+    return {
+      success: true,
+      fund: newFund,
+      openingBalancePosted,
+      ...(voucherKey ? { voucherKey } : {}),
+      ...(warning
+        ? { warning }
+        : {
+            message: openingBalancePosted
+              ? `ফান্ড "${name}" তৈরি হয়েছে এবং প্রারম্ভিক স্থিতি (৳${openingBalanceAmount.toLocaleString("bn-BD")}) যুক্ত হয়েছে।`
+              : `নতুন ফান্ড "${name}" সফলভাবে তৈরি হয়েছে।`,
+          }),
+    };
   } catch (err: any) {
     return { error: err.message || "ফান্ড তৈরি করতে সমস্যা হয়েছে" };
   }
 }
 
 // Update Fund
-export async function updateFund(fundId: string, formData: FormData): Promise<{ success?: boolean; error?: string }> {
+export async function updateFund(fundId: string, formData: FormData): Promise<{ success?: boolean; message?: string; error?: string }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
@@ -223,13 +343,34 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
     const adminClient = await createAdminClient();
     const original = await postingFund(finalMadrasaId,fundId,"deposit");
     if (original.is_default || !name || (isRestrictedFund(original) && !isRestrictedFund({...original,name,code,category:category as FundItem["category"]}))) return {error:"সুরক্ষিত ফান্ডের পরিচয় বা বিধিনিষেধ বদলানো যাবে না।"};
+
+    const existingCatalog = await fundCatalog(finalMadrasaId, true).catch(() => [] as FundItem[]);
+    const duplicateCodeExists = existingCatalog.some(
+      (f) => f.id !== fundId && String(f.code || "").trim().toUpperCase() === code,
+    );
+    if (duplicateCodeExists) {
+      return { error: DUPLICATE_FUND_CODE_ERROR_BN };
+    }
+
     const patch = {name,code,category,description,target_amount};
     const {data,error} = await adminClient.from("zakat_funds").update(patch).eq("madrasa_id",finalMadrasaId).eq("id",fundId).select("id").maybeSingle();
-    if (error) return {error:error.message};
+    if (error) {
+      return {
+        error: isDuplicateFundCodeError(error)
+          ? DUPLICATE_FUND_CODE_ERROR_BN
+          : error.message,
+      };
+    }
     if (!data) {
       // Materialize this tenant's metadata-only fund; never upsert another tenant's PK.
       const insert = await adminClient.from("zakat_funds").insert({...patch,id:fundId,madrasa_id:finalMadrasaId});
-      if (insert.error) return {error:insert.error.message};
+      if (insert.error) {
+        return {
+          error: isDuplicateFundCodeError(insert.error)
+            ? DUPLICATE_FUND_CODE_ERROR_BN
+            : insert.error.message,
+        };
+      }
     }
 
     await logAuditEvent({
@@ -246,7 +387,7 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
 
     revalidatePath("/dashboard/zakat/funds");
     revalidatePath("/dashboard/zakat/collection");
-    return { success: true };
+    return { success: true, message: `ফান্ড "${name}" সফলভাবে হালনাগাদ হয়েছে।` };
   } catch (err: any) {
     return { error: err.message || "আপডেট ব্যর্থ হয়েছে" };
   }

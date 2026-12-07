@@ -16,6 +16,33 @@ export const journalNames: Record<JournalKind, string> = {
   ADJUST_OUT: "বিয়োগ সমন্বয়",
 };
 
+export const OPENING_BALANCE_LABEL_BN = journalNames.OPENING;
+export const OPENING_BALANCE_IMMUTABILITY_HINT_BN =
+  "প্রারম্ভিক স্থিতি একবার পোস্ট হলে সম্পাদনা বা মুছে ফেলা যায় না; সংশোধনের জন্য সমন্বয় জার্নাল ব্যবহার করুন।";
+
+/**
+ * Formats an opening-balance memo so it always includes "প্রারম্ভিক স্থিতি"
+ * and stays within the 500-character DB limit.
+ */
+export function formatOpeningBalanceMemo(
+  fundName?: string | null,
+  reason?: string | null,
+): string {
+  const cleanReason = String(reason || "").trim();
+  const cleanFund = String(fundName || "").trim();
+  let memo = "";
+  if (cleanReason) {
+    memo = cleanReason.includes(OPENING_BALANCE_LABEL_BN)
+      ? cleanReason
+      : `${OPENING_BALANCE_LABEL_BN} — ${cleanReason}`;
+  } else if (cleanFund) {
+    memo = `${OPENING_BALANCE_LABEL_BN} (${cleanFund})`;
+  } else {
+    memo = OPENING_BALANCE_LABEL_BN;
+  }
+  return memo.slice(0, 500);
+}
+
 /**
  * Maps loan journal memo prefixes to specific Bengali loan categories,
  * keeping all other journal kinds (transfer/opening/plain adjustments) unchanged.

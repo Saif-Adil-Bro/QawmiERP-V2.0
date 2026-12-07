@@ -6,7 +6,7 @@ import {
   parsePagination,
   type MobileWriteCheck,
 } from "@/lib/mobile-api";
-import { fundCatalog } from "./funds";
+import { DUPLICATE_FUND_CODE_ERROR_BN, fundCatalog } from "./funds";
 
 export async function readMobileFunds(req: NextRequest, id?: string) {
   const auth = await authenticateMobileRequest(req, {
@@ -86,6 +86,18 @@ export const validateFundChange: MobileWriteCheck = async ({
       400,
       "INVALID_BALANCE",
     );
-  if (id && (await fundCatalog(tenant)).find((f) => f.id === id)?.is_default)
+  const catalog = await fundCatalog(tenant, true);
+  if (id && catalog.find((f) => f.id === id)?.is_default)
     return mobileError("Cannot edit a built-in fund", 409, "BUILT_IN_FUND");
+  const rawCode = typeof payload.code === "string" ? payload.code.trim().toUpperCase() : "";
+  if (
+    rawCode &&
+    catalog.some(
+      (f) =>
+        f.id !== id &&
+        String(f.code || "").trim().toUpperCase() === rawCode,
+    )
+  ) {
+    return mobileError(DUPLICATE_FUND_CODE_ERROR_BN, 409, "DUPLICATE_FUND_CODE");
+  }
 };
