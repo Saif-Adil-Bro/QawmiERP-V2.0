@@ -256,6 +256,7 @@ export async function createFund(formData: FormData): Promise<{
     // If posting fails, keep the created fund and return a clear Bengali warning (never silent).
     let openingBalancePosted = false;
     let voucherKey: string | undefined;
+    let voucherNo: string | undefined;
     let warning: string | undefined;
 
     if (openingBalanceAmount > 0) {
@@ -280,6 +281,7 @@ export async function createFund(formData: FormData): Promise<{
         if (openingRes.ok) {
           openingBalancePosted = true;
           voucherKey = openingRes.voucherKey;
+          voucherNo = openingRes.voucherNo;
         } else {
           warning = `ফান্ড "${name}" তৈরি হয়েছে, তবে প্রারম্ভিক স্থিতি পোস্ট করা যায়নি: ${openingRes.error}। পরে খতিয়ান থেকে "প্রারম্ভিক স্থিতি যোগ করুন" ব্যবহার করে যোগ করতে পারবেন।`;
         }
@@ -304,11 +306,12 @@ export async function createFund(formData: FormData): Promise<{
       fund: newFund,
       openingBalancePosted,
       ...(voucherKey ? { voucherKey } : {}),
+      ...(voucherNo ? { voucherNo } : {}),
       ...(warning
         ? { warning }
         : {
             message: openingBalancePosted
-              ? `ফান্ড "${name}" তৈরি হয়েছে এবং প্রারম্ভিক স্থিতি (৳${openingBalanceAmount.toLocaleString("bn-BD")}) যুক্ত হয়েছে।`
+              ? `ফান্ড "${name}" তৈরি হয়েছে এবং প্রারম্ভিক স্থিতি (৳${openingBalanceAmount.toLocaleString("bn-BD")}${voucherNo ? `, ভাউচার: ${voucherNo}` : ""}) যুক্ত হয়েছে।`
               : `নতুন ফান্ড "${name}" সফলভাবে তৈরি হয়েছে।`,
           }),
     };

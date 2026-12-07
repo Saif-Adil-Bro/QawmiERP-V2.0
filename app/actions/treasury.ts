@@ -142,7 +142,7 @@ export async function recordJournal(
       }
       revalidatePath(base, "layout");
       revalidatePath("/dashboard/zakat", "layout");
-      return { ok: true, message: `ভাউচার সংরক্ষিত: JV-${res.voucherKey}` };
+      return { ok: true, message: `ভাউচার সংরক্ষিত: ${res.voucherNo}` };
     }
     const key = checked(
       await db.rpc("treasury_post_journal", {
@@ -159,6 +159,12 @@ export async function recordJournal(
         available,
       }),
     );
+    const { formatJournalVoucherNo, lookupPostedJournalSeq } = await import(
+      "@/lib/finance/journal"
+    );
+    const jvSeq = await lookupPostedJournalSeq(db, tenant, String(key));
+    const voucherNo = formatJournalVoucherNo(String(key), jvSeq);
+
     if (kind === "TRANSFER" && src && dst) {
       const { postGlForFundTransfer } = await import(
         "@/lib/finance/double-entry-server"
@@ -168,6 +174,7 @@ export async function recordJournal(
           madrasaId: tenant,
           date: d,
           journalId: String(key),
+          ...(jvSeq !== null ? { jvSeq } : {}),
           fromFundId: src,
           toFundId: dst,
           amount: n,
@@ -188,6 +195,7 @@ export async function recordJournal(
           madrasaId: tenant,
           date: d,
           journalId: String(key),
+          ...(jvSeq !== null ? { jvSeq } : {}),
           direction: kind,
           fundId: kind === "ADJUST_IN" ? dst! : src!,
           amount: n,
@@ -202,7 +210,7 @@ export async function recordJournal(
     }
     revalidatePath(base, "layout");
     revalidatePath("/dashboard/zakat", "layout");
-    return { ok: true, message: `ভাউচার সংরক্ষিত: JV-${key}` };
+    return { ok: true, message: `ভাউচার সংরক্ষিত: ${voucherNo}` };
   } catch (e) {
     return failure(e);
   }
@@ -224,6 +232,7 @@ export async function addFundOpeningBalance(input: {
 }): Promise<{
   ok: boolean;
   voucherKey?: string;
+  voucherNo?: string;
   message?: string;
   error?: string;
 }> {
@@ -259,7 +268,8 @@ export async function addFundOpeningBalance(input: {
     return {
       ok: true,
       voucherKey: res.voucherKey,
-      message: `প্রারম্ভিক স্থিতি সফলভাবে যোগ হয়েছে (ভাউচার: JV-${res.voucherKey})।`,
+      voucherNo: res.voucherNo,
+      message: `প্রারম্ভিক স্থিতি সফলভাবে যোগ হয়েছে (ভাউচার: ${res.voucherNo})।`,
     };
   } catch (e) {
     return {

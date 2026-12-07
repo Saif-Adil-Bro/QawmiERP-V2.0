@@ -15,10 +15,11 @@ import ReverseJournalButton from "./ReverseJournalButton";
 export default async function GeneralLedgerPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ account?: string }>;
+  searchParams?: Promise<{ account?: string; q?: string }>;
 }) {
   const sp = searchParams ? await searchParams : {};
   const accountParam = typeof sp.account === "string" ? sp.account.trim() : "";
+  const queryParam = typeof sp.q === "string" ? sp.q.trim() : "";
 
   const { db, tenant } = await treasuryAccess();
   const {
@@ -28,7 +29,7 @@ export default async function GeneralLedgerPage({
     rows,
     recentEntries,
     reversedEntryIds,
-  } = await getGlAccountLedger(tenant, accountParam, db);
+  } = await getGlAccountLedger(tenant, accountParam, db, queryParam || undefined);
 
   return (
     <PermissionGuard permission="finance.view">
@@ -83,13 +84,13 @@ export default async function GeneralLedgerPage({
           </div>
         ) : (
           <>
-            {/* Account Picker */}
+            {/* Account Picker & Voucher Search */}
             <form
               action="/dashboard/accounting/general-ledger"
               method="get"
               className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
             >
-              <div className="min-w-[260px] flex-1">
+              <div className="min-w-[240px] flex-1">
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   খতিয়ান অ্যাকাউন্ট নির্বাচন করুন
                 </label>
@@ -106,12 +107,36 @@ export default async function GeneralLedgerPage({
                   ))}
                 </select>
               </div>
+              <div className="min-w-[200px] flex-1">
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  ভাউচার বা বিবরণ অনুসন্ধান
+                </label>
+                <input
+                  type="text"
+                  name="q"
+                  defaultValue={queryParam}
+                  placeholder="যেমন: JV-00001 বা বিবরণ…"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
               <button
                 type="submit"
                 className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
               >
                 খতিয়ান দেখুন
               </button>
+              {queryParam && (
+                <Link
+                  href={
+                    accountParam
+                      ? `/dashboard/accounting/general-ledger?account=${encodeURIComponent(accountParam)}`
+                      : "/dashboard/accounting/general-ledger"
+                  }
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  রিসেট
+                </Link>
+              )}
             </form>
 
             {/* Selected Account Ledger */}
@@ -126,18 +151,24 @@ export default async function GeneralLedgerPage({
                       {GL_ACCOUNT_TYPE_LABELS_BN[selectedAccount.account_type]}
                     </p>
                   </div>
-                  <p className="font-mono text-sm font-bold text-slate-900">
-                    বর্তমান স্থিতি:{" "}
-                    {rows.length > 0 && rows[rows.length - 1].runningBalance < 0
-                      ? "−"
-                      : ""}
-                    ৳{" "}
-                    {formatBanglaCurrency(
-                      Math.abs(
-                        rows.length > 0 ? rows[rows.length - 1].runningBalance : 0
-                      )
-                    )}
-                  </p>
+                  {queryParam ? (
+                    <p className="text-xs font-semibold text-emerald-800">
+                      অনুসন্ধান: &ldquo;{queryParam}&rdquo; · মিল: {rows.length}টি
+                    </p>
+                  ) : (
+                    <p className="font-mono text-sm font-bold text-slate-900">
+                      বর্তমান স্থিতি:{" "}
+                      {rows.length > 0 && rows[rows.length - 1].runningBalance < 0
+                        ? "−"
+                        : ""}
+                      ৳{" "}
+                      {formatBanglaCurrency(
+                        Math.abs(
+                          rows.length > 0 ? rows[rows.length - 1].runningBalance : 0
+                        )
+                      )}
+                    </p>
+                  )}
                 </div>
 
                 <div className="overflow-x-auto">
@@ -158,7 +189,9 @@ export default async function GeneralLedgerPage({
                             colSpan={5}
                             className="px-4 py-8 text-center text-sm text-slate-500"
                           >
-                            এই অ্যাকাউন্টে এখনো কোনো লেনদেন পোস্ট হয়নি।
+                            {queryParam
+                              ? `"${queryParam}" অনুসন্ধানে এই অ্যাকাউন্টে কোনো লেনদেন পাওয়া যায়নি।`
+                              : "এই অ্যাকাউন্টে এখনো কোনো লেনদেন পোস্ট হয়নি।"}
                           </td>
                         </tr>
                       ) : (

@@ -2,6 +2,7 @@ import type { FundItem } from "@/lib/fund-utils";
 export type JournalKind = "TRANSFER" | "OPENING" | "ADJUST_IN" | "ADJUST_OUT";
 export interface Journal {
   id: string;
+  jv_seq?: number | string | null;
   posting_date: string;
   kind: JournalKind;
   from_fund: string | null;
@@ -9,6 +10,109 @@ export interface Journal {
   amount: number | string;
   reason: string;
 }
+
+export const JV_VOUCHER_PREFIX = "JV-";
+export const JV_SEQ_PAD_WIDTH = 5;
+
+/**
+ * Normalizes a journal sequential counter (`jv_seq`) into a positive safe integer,
+ * or returns `null` when absent/invalid (e.g. legacy journals with `jv_seq = NULL`).
+ */
+export function normalizeJournalSeq(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 1 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Formats a journal voucher display reference:
+ * - When `jv_seq` is present (positive integer): `JV-00001`, `JV-00123`, `JV-100000`
+ * - Legacy fallback when `jv_seq` is absent/null: `JV-<uuid/id>` (never renumbered)
+ */
+export function formatJournalVoucherNo(
+  id: string,
+  jvSeq?: number | string | null,
+): string {
+  const seq = normalizeJournalSeq(jvSeq);
+  if (seq !== null) {
+    return `${JV_VOUCHER_PREFIX}${String(seq).padStart(JV_SEQ_PAD_WIDTH, "0")}`;
+  }
+  return `${JV_VOUCHER_PREFIX}${String(id || "").trim()}`;
+}
+
+/**
+ * Parses a sequential JV voucher string (e.g. `"JV-00001"` or `"jv-123"`) into its
+ * positive integer counter. Returns `null` for legacy UUID references or non-JV strings.
+ */
+export function parseJournalVoucherSeq(
+  voucherNo: string | null | undefined,
+): number | null {
+  const clean = String(voucherNo || "").trim();
+  const match = /^JV-(\d+)$/i.exec(clean);
+  if (!match) return null;
+  return normalizeJournalSeq(match[1]);
+}
+
+/**
+ * Computes the next per-tenant sequential journal number strictly as `max + 1`
+ * (starts at 1 when there are no prior sequential journals; ignores legacy NULL rows;
+ * no artificial floor).
+ */
+export function nextJournalSeq(
+  existing: Iterable<
+    { jv_seq?: number | string | null } | number | string | null | undefined
+  >,
+): number {
+  let max = 0;
+  for (const entry of existing) {
+    const raw =
+      entry && typeof entry === "object"
+        ? (entry as { jv_seq?: number | string | null }).jv_seq
+        : entry;
+    const seq = normalizeJournalSeq(raw);
+    if (seq !== null && seq > max) {
+      max = seq;
+    }
+  }
+  return max + 1;
+}
+
+/**
+ * Looks up the atomically DB-allocated `jv_seq` for a newly posted `treasury_journals`
+ * row. Gracefully returns `null` if the column migration has not been applied yet or if
+ * the DB client does not expose the table (e.g. unit test stubs), preserving `JV-<uuid>` fallback.
+ */
+export async function lookupPostedJournalSeq(
+  db: any,
+  tenant: string,
+  journalId: string,
+): Promise<number | null> {
+  if (!db || typeof db.from !== "function" || !tenant || !journalId) {
+    return null;
+  }
+  try {
+    const query = db.from("treasury_journals");
+    if (!query || typeof query.select !== "function") return null;
+    const res = await query
+      .select("jv_seq")
+      .eq("id", journalId)
+      .eq("madrasa_id", tenant)
+      .maybeSingle();
+    if (res?.error) return null;
+    return normalizeJournalSeq(res?.data?.jv_seq);
+  } catch {
+    return null;
+  }
+}
+
 export const journalNames: Record<JournalKind, string> = {
   TRANSFER: "ফান্ড স্থানান্তর",
   OPENING: "প্রারম্ভিক স্থিতি",
@@ -68,7 +172,7 @@ export function journalLegs(journals: Journal[] = [], funds: FundItem[]) {
         ? [
             {
               id: `journal:${j.id}:${i}`,
-              voucher_no: `JV-${j.id}`,
+              voucher_no: formatJournalVoucherNo(j.id, j.jv_seq),
               fund_id: id,
               fund_name: names.get(id) || id,
               date: j.posting_date,

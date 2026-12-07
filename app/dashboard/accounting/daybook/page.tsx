@@ -110,7 +110,7 @@ export default async function DaybookPage({
             className={fieldClass}
             name="q"
             defaultValue={f.q}
-            placeholder="রসিদ, নাম, খাত…"
+            placeholder="রসিদ, JV-00001, নাম, খাত…"
           />
         </label>
         <button className="rounded-lg bg-emerald-800 p-2 text-white">

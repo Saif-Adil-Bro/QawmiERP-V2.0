@@ -4,6 +4,10 @@ import { validDate } from "@/lib/finance/daybook";
 import { bdtPoisha } from "@/lib/payment-gateway-engine";
 import { toDhakaDateString } from "@/lib/date-utils";
 import type { PostJournalEntryResult } from "@/lib/finance/double-entry-server";
+import {
+  formatJournalVoucherNo,
+  lookupPostedJournalSeq,
+} from "@/lib/finance/journal";
 export {
   OPENING_BALANCE_LABEL_BN,
   OPENING_BALANCE_IMMUTABILITY_HINT_BN,
@@ -24,6 +28,8 @@ export type PostFundOpeningJournalResult =
   | {
       ok: true;
       voucherKey: string;
+      voucherNo: string;
+      jvSeq: number | null;
       amount: number;
       date: string;
       memo: string;
@@ -40,6 +46,7 @@ export interface PostFundOpeningJournalDeps {
       madrasaId: string;
       date: string;
       journalId: string;
+      jvSeq?: number | null;
       fundId: string;
       amount: number;
       reason?: string;
@@ -108,6 +115,9 @@ export async function postFundOpeningJournal(
     }
 
     const voucherKey = String(postedKey || key);
+    const jvSeq = await lookupPostedJournalSeq(db, tenant, voucherKey);
+    const voucherNo = formatJournalVoucherNo(voucherKey, jvSeq);
+
     const postGl =
       deps?.postGl ||
       (await import("@/lib/finance/double-entry-server")).postGlForJournalOpening;
@@ -117,6 +127,7 @@ export async function postFundOpeningJournal(
         madrasaId: tenant,
         date: effectiveDate,
         journalId: voucherKey,
+        ...(jvSeq !== null ? { jvSeq } : {}),
         fundId,
         amount: normalizedAmount,
         reason: cleanMemo,
@@ -135,6 +146,8 @@ export async function postFundOpeningJournal(
     return {
       ok: true,
       voucherKey,
+      voucherNo,
+      jvSeq,
       amount: normalizedAmount,
       date: effectiveDate,
       memo: cleanMemo,

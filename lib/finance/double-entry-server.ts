@@ -3,6 +3,7 @@ import { logAuditEvent, type AuditEventInput } from "@/lib/audit-log";
 import { toDhakaDateString } from "@/lib/date-utils";
 import type { FundItem } from "@/lib/fund-utils";
 import type { FeeType } from "@/lib/fee-management";
+import { formatJournalVoucherNo } from "./journal";
 import {
   buildDefaultChartOfAccountsSeed,
   buildOpeningBalanceLines,
@@ -855,6 +856,7 @@ export async function postGlForFundTransfer(
     madrasaId: string;
     date: string;
     journalId: string;
+    jvSeq?: number | string | null;
     fromFundId: string;
     toFundId: string;
     amount: number;
@@ -911,11 +913,12 @@ export async function postGlForFundTransfer(
   }
 
   const amt = fromPoisha(poisha);
+  const jvRef = formatJournalVoucherNo(params.journalId, params.jvSeq);
   return postJournalEntry(
     {
       madrasaId: params.madrasaId,
       entryDate: params.date || toDhakaDateString(),
-      narration: `ফান্ড স্থানান্তর (JV-${params.journalId}): ${params.reason || ""}`.trim(),
+      narration: `ফান্ড স্থানান্তর (${jvRef}): ${params.reason || ""}`.trim(),
       sourceType: "FUND_TRANSFER",
       sourceId: params.journalId,
       createdBy: params.actorId || null,
@@ -1013,6 +1016,7 @@ export async function postGlForJournalOpening(
     madrasaId: string;
     date: string;
     journalId: string;
+    jvSeq?: number | string | null;
     fundId: string;
     amount: number;
     reason?: string;
@@ -1081,11 +1085,12 @@ export async function postGlForJournalOpening(
           { accountId: cashAcc.id, debit: 0, credit: absAmt, memo: `প্রারম্ভিক ক্যাশ ঘাটতি (${fId})` },
         ];
 
+  const jvRef = formatJournalVoucherNo(params.journalId, params.jvSeq);
   return postJournalEntry(
     {
       madrasaId: params.madrasaId,
       entryDate: params.date || toDhakaDateString(),
-      narration: `ফান্ড প্রারম্ভিক স্থিতি (JV-${params.journalId}): ${params.reason || ""}`.trim(),
+      narration: `ফান্ড প্রারম্ভিক স্থিতি (${jvRef}): ${params.reason || ""}`.trim(),
       sourceType: "OPENING",
       sourceId,
       createdBy: params.actorId || null,
@@ -1105,6 +1110,7 @@ export async function postGlForJournalAdjustment(
     madrasaId: string;
     date: string;
     journalId: string;
+    jvSeq?: number | string | null;
     direction: "ADJUST_IN" | "ADJUST_OUT";
     fundId: string;
     amount: number;
@@ -1148,6 +1154,7 @@ export async function postGlForJournalAdjustment(
   }
 
   const amt = fromPoisha(poisha);
+  const jvRef = formatJournalVoucherNo(params.journalId, params.jvSeq);
   if (params.direction === "ADJUST_IN") {
     const adjIncAcc = await resolveAccountByRef(
       params.madrasaId,
@@ -1169,7 +1176,7 @@ export async function postGlForJournalAdjustment(
       {
         madrasaId: params.madrasaId,
         entryDate: params.date || toDhakaDateString(),
-        narration: `ফান্ড সমন্বয় জমা (JV-${params.journalId}): ${params.reason || ""}`.trim(),
+        narration: `ফান্ড সমন্বয় জমা (${jvRef}): ${params.reason || ""}`.trim(),
         sourceType: "JOURNAL_ADJUST",
         sourceId: params.journalId,
         createdBy: params.actorId || null,
@@ -1202,7 +1209,7 @@ export async function postGlForJournalAdjustment(
     {
       madrasaId: params.madrasaId,
       entryDate: params.date || toDhakaDateString(),
-      narration: `ফান্ড সমন্বয় কর্তন (JV-${params.journalId}): ${params.reason || ""}`.trim(),
+      narration: `ফান্ড সমন্বয় কর্তন (${jvRef}): ${params.reason || ""}`.trim(),
       sourceType: "JOURNAL_ADJUST",
       sourceId: params.journalId,
       createdBy: params.actorId || null,
@@ -1950,7 +1957,8 @@ export async function getGlTrialBalance(
 export async function getGlAccountLedger(
   madrasaId: string,
   accountId: string,
-  dbClient?: any
+  dbClient?: any,
+  searchQuery?: string
 ): Promise<{
   schemaReady: boolean;
   accounts: GlAccount[];
@@ -1989,16 +1997,33 @@ export async function getGlAccountLedger(
 
   const selectedAccount =
     seeded.accounts.find((a) => a.id === accountId) || seeded.accounts[0] || null;
-  const rows = selectedAccount
+  const allRows = selectedAccount
     ? computeAccountLedger(selectedAccount, entries, lines)
     : [];
+
+  const q = String(searchQuery || "").trim().toLowerCase();
+  const rows = q
+    ? allRows.filter((r) =>
+        [r.narration, r.lineMemo, r.sourceType, r.entryDate]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q))
+      )
+    : allRows;
+
+  const filteredEntries = q
+    ? entries.filter((e) =>
+        [e.narration, e.source_id, e.source_type, e.entry_date]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(q))
+      )
+    : entries;
 
   return {
     schemaReady: true,
     accounts: seeded.accounts,
     selectedAccount,
     rows,
-    recentEntries: entries.slice(0, 30),
+    recentEntries: filteredEntries.slice(0, 30),
     reversedEntryIds,
   };
 }
