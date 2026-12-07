@@ -19,6 +19,8 @@ import {
   CancellationReason,
   StudentEvaluation,
   AcademicWorkingDayCalculator,
+  computeTodayActivitySummary,
+  selectHeadlineRemainingWorkingDays,
 } from "@/lib/syllabus";
 import {
   getMadrasaSyllabuses,
@@ -41,135 +43,88 @@ async function resolveContext(allowTeacher=false) {
 function ownsLesson(t:NonNullable<Awaited<ReturnType<typeof webTeacher>>>,lesson:any) {
   return t.scope.classes.some(c=>c.id===lesson.class_id) && (lesson.teacher_id ? t.scope.keys.includes(lesson.teacher_id) || lesson.teacher_id===t.i.user.id : t.scope.assignments.some(a=>a.class_id===lesson.class_id && a.subject_id===lesson.subject_id));
 }
+async function resolveActiveSessionDefaults(admin: any, madrasaId: string, meta: any) {
+  const metaSessions = Array.isArray(meta?.sessions) ? meta.sessions : [];
+  let activeSession =
+    metaSessions.find((s: any) => s?.is_current) ||
+    metaSessions.find((s: any) => s?.status === "ACTIVE") ||
+    null;
+
+  if (!activeSession) {
+    try {
+      const { data: dbSessions } = await admin
+        .from("academic_sessions")
+        .select("id, name, academic_year, hijri_year, start_date, end_date, is_current, status")
+        .eq("madrasa_id", madrasaId)
+        .order("is_current", { ascending: false })
+        .limit(5);
+      if (Array.isArray(dbSessions) && dbSessions.length > 0) {
+        activeSession =
+          dbSessions.find((s: any) => s.is_current) ||
+          dbSessions.find((s: any) => s.status === "ACTIVE") ||
+          dbSessions[0];
+      }
+    } catch {
+      // Ignore if academic_sessions table is absent
+    }
+  }
+
+  return {
+    sessionId: activeSession?.id ? String(activeSession.id) : "",
+    academicYear: activeSession
+      ? String(activeSession.name || activeSession.academic_year || activeSession.hijri_year || "")
+      : "",
+    startDate: activeSession?.start_date ? String(activeSession.start_date).slice(0, 10) : "",
+    endDate: activeSession?.end_date ? String(activeSession.end_date).slice(0, 10) : "",
+  };
+}
+
 /**
  * Fetches all necessary intelligence and operational data for Syllabus Intelligence
  */
 export async function getSyllabusDashboardData(overrideTeacherId?: string) {
   try {
-    const { user, madrasaId,t } = await resolveContext(true);
+    const { user, madrasaId, t } = await resolveContext(true);
     const admin = await createAdminClient();
 
     // 1. Fetch metadata and auxiliary tables concurrently
-    const [meta,classes,subjects,teachers,routines,{data:madrasa}] = await Promise.all([
-      t?.scope.meta || getMadrasaMetadata(madrasaId),t?.scope.classes || rows(()=>admin.from('classes').select('*').eq('madrasa_id',madrasaId).order('name')),
-      t ? t.scope.assignments.map(a=>a.subjects).filter(Boolean) : rows(()=>admin.from('subjects').select('id,name,code').eq('madrasa_id',madrasaId).order('name')),
-      t ? [t.scope.teacher].filter(Boolean) : rows(()=>admin.from('teachers').select('id,first_name,last_name,phone').eq('madrasa_id',madrasaId)),
-      t ? teacherSchedule(t.i,t.scope).then(s=>s.routines) : rows(()=>admin.from('routines').select('*, classes(name), subjects(name), teachers(first_name,last_name)').eq('madrasa_id',madrasaId)),
-      admin.from('madrasas').select('*').eq('id',madrasaId).maybeSingle(),
+    const [meta, classes, subjects, teachers, routines, { data: madrasa }] = await Promise.all([
+      t?.scope.meta || getMadrasaMetadata(madrasaId),
+      t?.scope.classes || rows(() => admin.from("classes").select("*").eq("madrasa_id", madrasaId).order("name")),
+      t
+        ? t.scope.assignments.map((a) => a.subjects).filter(Boolean)
+        : rows(() => admin.from("subjects").select("id,name,code").eq("madrasa_id", madrasaId).order("name")),
+      t
+        ? [t.scope.teacher].filter(Boolean)
+        : rows(() => admin.from("teachers").select("id,first_name,last_name,phone").eq("madrasa_id", madrasaId)),
+      t
+        ? teacherSchedule(t.i, t.scope).then((s) => s.routines)
+        : rows(() =>
+            admin
+              .from("routines")
+              .select("*, classes(name), subjects(name), teachers(first_name,last_name)")
+              .eq("madrasa_id", madrasaId)
+          ),
+      admin.from("madrasas").select("*").eq("id", madrasaId).maybeSingle(),
     ]);
-    const madrasaName=madrasa?.name || '', madrasaAddress=madrasa?.address || '';
-    const activeHolidays=t ? portalHolidays(meta.academic_holidays,t.scope.classes) : (meta.academic_holidays || []).filter(h=>!h.is_archived);
-    let filteredSyllabuses:Syllabus[] = ((meta as any).syllabuses || []).filter((s:any)=> t ? ownsLesson(t,s) : !overrideTeacherId || s.teacher_id===overrideTeacherId);
-    if (t && filteredSyllabuses.length === 0) {
-      // Auto-bridge assigned subjects or in-charge class subjects so teacher syllabus tracker is never blank (PB-05)
-      let sourceAssignments = [...(t.scope.assignments || [])];
-      if (sourceAssignments.length === 0 && t.scope.classes.length > 0) {
-        const classIds = t.scope.classes.map((c) => c.id);
-        const classSubRows = await rows(() =>
-          admin
-            .from("class_subjects")
-            .select("*, classes(id, name), subjects(id, name, code)")
-            .in("class_id", classIds)
-        );
-        sourceAssignments = classSubRows;
-      }
-      if (sourceAssignments.length > 0) {
-        const classObjs = t.scope.classes;
-        const subjectObjs = sourceAssignments
-          .map((a: any) => a.subjects)
-          .filter(Boolean);
-        const generated = getDefaultSyllabuses(
-          madrasaId,
-          classObjs,
-          subjectObjs,
-          t.scope.teacher ? [t.scope.teacher] : []
-        );
-        filteredSyllabuses = sourceAssignments
-          .map((a: any, idx: number) => {
-            const cName =
-              a.classes?.name ||
-              classObjs.find((c) => c.id === a.class_id)?.name ||
-              "জামাত";
-            const sName = a.subjects?.name || a.subject_name || "কিতাব";
-            const matchTemplate = generated.find(
-              (g) =>
-                g.subject_id === a.subject_id ||
-                g.subject_name === sName ||
-                g.book_name === sName
-            );
-            if (matchTemplate) {
-              return {
-                ...matchTemplate,
-                id: `auto_syl_${a.class_id}_${a.subject_id || idx}`,
-                class_id: a.class_id,
-                class_name: cName,
-                subject_id: a.subject_id || matchTemplate.subject_id,
-                subject_name: sName,
-                book_name: sName,
-                teacher_id: t.scope.teacher?.id || t.i.user.id,
-                teacher_name: t.scope.display.name,
-              };
-            }
-            return {
-              id: `auto_syl_${a.class_id}_${a.subject_id || idx}`,
-              madrasa_id: madrasaId,
-              class_id: a.class_id,
-              class_name: cName,
-              subject_id: a.subject_id || `sub_${idx}`,
-              subject_name: sName,
-              book_name: sName,
-              total_pages: 150,
-              start_page: 1,
-              end_page: 150,
-              current_page: 1,
-              planned_daily_pages: 2,
-              planned_daily_topics: 1,
-              teacher_id: t.scope.teacher?.id || t.i.user.id,
-              teacher_name: t.scope.display.name,
-              academic_year: "১৪৪৭-৪৮ হিজরি",
-              start_date: "2026-04-15",
-              end_date: "2027-04-05",
-              revision_interval_days: 7,
-              status: "ACTIVE" as const,
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-              chapters: [
-                {
-                  id: `ch_${idx}_1`,
-                  syllabus_id: `auto_syl_${a.class_id}_${a.subject_id || idx}`,
-                  name: `${sName} — প্রথম অধ্যায় (প্রাথমিক পাঠ)`,
-                  order: 1,
-                  topics: [
-                    {
-                      id: `top_${idx}_1`,
-                      chapter_id: `ch_${idx}_1`,
-                      name: "ভূমিকা ও মৌলিক আলোচনা",
-                      order: 1,
-                      status: "NOT_STARTED" as const,
-                      progress_percentage: 0,
-                      revision_count: 0,
-                      revision_history: [],
-                    },
-                    {
-                      id: `top_${idx}_2`,
-                      chapter_id: `ch_${idx}_1`,
-                      name: "মূল পাঠ ও তামরীন",
-                      order: 2,
-                      status: "NOT_STARTED" as const,
-                      progress_percentage: 0,
-                      revision_count: 0,
-                      revision_history: [],
-                    },
-                  ],
-                },
-              ],
-            };
-          });
-      }
-    }
-    const dailyClasses:DailyClassRecord[] = ((meta as any).daily_classes || []).filter((s:any)=>!t || ownsLesson(t,s));
-    const todayStr=toDhakaDateString();
-    const allMetrics=filteredSyllabuses.map(s=>SyllabusProgressEngine.calculateMetrics(s,dailyClasses,activeHolidays,routines,todayStr));
+    const madrasaName = madrasa?.name || "",
+      madrasaAddress = madrasa?.address || "";
+    const activeHolidays = t
+      ? portalHolidays(meta.academic_holidays, t.scope.classes)
+      : (meta.academic_holidays || []).filter((h) => !h.is_archived);
+    const defaultSession = await resolveActiveSessionDefaults(admin, madrasaId, meta);
+
+    // B9: strictly use real stored syllabuses — never fabricate fake auto_syl_* records
+    const filteredSyllabuses: Syllabus[] = ((meta as any).syllabuses || []).filter((s: any) =>
+      t ? ownsLesson(t, s) : !overrideTeacherId || s.teacher_id === overrideTeacherId
+    );
+    const dailyClasses: DailyClassRecord[] = ((meta as any).daily_classes || []).filter(
+      (s: any) => !t || ownsLesson(t, s)
+    );
+    const todayStr = toDhakaDateString();
+    const allMetrics = filteredSyllabuses.map((s) =>
+      SyllabusProgressEngine.calculateMetrics(s, dailyClasses, activeHolidays, routines, todayStr)
+    );
     // 5. Aggregate KPIs
     const totalSyllabuses = allMetrics.length;
     let totalTopics = 0;
@@ -179,6 +134,7 @@ export async function getSyllabusDashboardData(overrideTeacherId?: string) {
     let atRiskCount = 0;
     let behindCount = 0;
     let completedCount = 0;
+    let notStartedCount = 0;
     let totalProgressSum = 0;
 
     allMetrics.forEach((m) => {
@@ -191,47 +147,33 @@ export async function getSyllabusDashboardData(overrideTeacherId?: string) {
       else if (m.status === "ON_TRACK") onTrackCount++;
       else if (m.status === "AT_RISK") atRiskCount++;
       else if (m.status === "BEHIND") behindCount++;
+      else if (m.status === "NOT_STARTED") notStartedCount++;
     });
 
-    const overallProgress = totalSyllabuses > 0 ? Math.round(totalProgressSum / totalSyllabuses) : 0;
+    // B6: Topic-weighted overallProgress matching the adjacent topic KPI strip
+    const overallProgress =
+      totalTopics > 0
+        ? Math.round((completedTopics / totalTopics) * 100)
+        : totalSyllabuses > 0
+        ? Math.round(totalProgressSum / totalSyllabuses)
+        : 0;
 
-    // 6. Today's Academic Activity Breakdown
-    // Day of week in English
+    // 6. Today's Academic Activity Breakdown (B2: teaching routines only, session-deduped)
     const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const todayDayName = dayNames[new Date(todayStr+'T00:00:00Z').getUTCDay()];
+    const todayDayName = dayNames[new Date(todayStr + "T00:00:00Z").getUTCDay()];
+    const todayActivity = computeTodayActivitySummary({
+      routines: routines || [],
+      dailyRecords: dailyClasses,
+      todayStr,
+      todayDayName,
+    });
 
-    const todayScheduledRoutines = (routines || []).filter(
-      (r) => String(r.day_of_week).toLowerCase() === todayDayName.toLowerCase()
+    // B1: Headline remainingWorkingDays from the active syllabus with the nearest upcoming end_date
+    const remainingWorkingDays = selectHeadlineRemainingWorkingDays(
+      allMetrics,
+      filteredSyllabuses,
+      todayStr
     );
-
-    const todayDailyRecords = dailyClasses.filter((d) => d.date === todayStr);
-
-    let todayNewLessonsCount = 0;
-    let todayRevisionsCount = 0;
-    let todayAssessmentsCount = 0;
-    let todayCancelledCount = 0;
-
-    todayDailyRecords.forEach((d) => {
-      if (d.class_type === "NEW_LESSON" || d.class_type === "NEW_AND_REVISION") todayNewLessonsCount++;
-      if (d.class_type === "REVISION" || d.class_type === "NEW_AND_REVISION") todayRevisionsCount++;
-      if (d.class_type === "ASSESSMENT") todayAssessmentsCount++;
-      if (d.class_type === "NO_ACADEMIC_CLASS") todayCancelledCount++;
-    });
-
-    // Unrecorded scheduled classes
-    const unrecordedScheduledClasses = todayScheduledRoutines.filter((routine) => {
-      const hasRecord = todayDailyRecords.some(
-        (rec) =>
-          rec.class_id === routine.class_id &&
-          (rec.subject_id === routine.subject_id ||
-            (rec.subject_name && routine.subjects?.name && rec.subject_name.trim() === routine.subjects.name.trim()))
-      );
-      return !hasRecord;
-    });
-
-    // Common working days remaining (using first syllabus or default)
-    const primaryMetrics = allMetrics[0] || null;
-    const remainingWorkingDays = primaryMetrics ? primaryMetrics.remaining_working_days : 0;
 
     return {
       success: true,
@@ -241,25 +183,17 @@ export async function getSyllabusDashboardData(overrideTeacherId?: string) {
         atRiskCount,
         behindCount,
         completedCount,
+        notStartedCount,
         totalTopics,
         completedTopics,
         remainingTopics,
         remainingWorkingDays,
+        defaultSession,
         allMetrics,
         syllabuses: filteredSyllabuses,
         allSyllabuses: filteredSyllabuses,
         dailyClasses,
-        todayActivity: {
-          todayStr,
-          todayDayName,
-          totalScheduled: todayScheduledRoutines.length,
-          totalRecorded: todayDailyRecords.length,
-          newLessons: todayNewLessonsCount,
-          revisions: todayRevisionsCount,
-          assessments: todayAssessmentsCount,
-          cancelled: todayCancelledCount,
-          unrecorded: unrecordedScheduledClasses,
-        },
+        todayActivity,
         classes: classes || [],
         subjects: subjects || [],
         teachers: teachers || [],
@@ -268,7 +202,7 @@ export async function getSyllabusDashboardData(overrideTeacherId?: string) {
         currentUser: user,
         madrasaName: madrasaName,
         madrasaAddress: madrasaAddress,
-        madrasa: {id:madrasaId,name:madrasaName,address:madrasaAddress},
+        madrasa: { id: madrasaId, name: madrasaName, address: madrasaAddress },
       },
     };
   } catch (err: any) {
@@ -315,6 +249,14 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
       } as Syllabus;
     } else {
       // Create new
+      const admin = await createAdminClient();
+      const meta = await getMadrasaMetadata(madrasaId);
+      const sessionDefaults = await resolveActiveSessionDefaults(admin, madrasaId, meta);
+      const resolvedStartDate = syllabusData.start_date || sessionDefaults.startDate;
+      const resolvedEndDate = syllabusData.end_date || sessionDefaults.endDate;
+      if (!resolvedStartDate || !resolvedEndDate) {
+        return { success: false, error: "সিলেবাস শুরু ও সমাপ্তির তারিখ আবশ্যক।" };
+      }
       const newSyllabus: Syllabus = {
         id: `syl_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         madrasa_id: madrasaId,
@@ -331,10 +273,10 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
         planned_daily_topics: Number(syllabusData.planned_daily_topics) || 0,
         teacher_id: syllabusData.teacher_id,
         teacher_name: syllabusData.teacher_name,
-        session_id: syllabusData.session_id,
-        academic_year: syllabusData.academic_year || "১৪৪৭-৪৮ হিজরি",
-        start_date: syllabusData.start_date || "2026-04-15",
-        end_date: syllabusData.end_date || "2027-04-05",
+        session_id: syllabusData.session_id || sessionDefaults.sessionId || undefined,
+        academic_year: syllabusData.academic_year || sessionDefaults.academicYear || "",
+        start_date: resolvedStartDate,
+        end_date: resolvedEndDate,
         chapters: syllabusData.chapters || [],
         revision_interval_days: syllabusData.revision_interval_days || 7,
         status: "ACTIVE",
@@ -462,11 +404,16 @@ export async function recordDailyClassAction(payload: {
       }
     });
 
+    const markedCount = presentStudents.length + absentStudents.length + leaveCount;
+    const unmarkedCount = Math.max(0, totalStudentsCount - markedCount);
     const attendanceSummary = {
       total: totalStudentsCount,
       present: presentStudents.length,
       absent: absentStudents.length,
       leave: leaveCount,
+      marked: markedCount,
+      unmarked: unmarkedCount,
+      attendance_taken: totalStudentsCount > 0 ? markedCount > 0 : false,
       absent_students: absentStudents,
     };
 
@@ -538,11 +485,16 @@ export async function recordDailyClassAction(payload: {
         }
       }
 
-      // Update current_page if page_to is provided in lesson entry
+      // Update current_page pointer if page_to is provided in lesson entry (B12)
       if (payload.page_to) {
         const pageToNum = parseInt(String(payload.page_to).replace(/[^0-9]/g, ""), 10);
         if (!isNaN(pageToNum) && pageToNum > 0) {
-          targetSyllabus.current_page = Math.max(targetSyllabus.current_page || 0, pageToNum);
+          const maxPagePointer =
+            (targetSyllabus.end_page || targetSyllabus.total_pages || pageToNum) + 1;
+          targetSyllabus.current_page = Math.min(
+            maxPagePointer,
+            Math.max(targetSyllabus.current_page || 0, pageToNum + 1)
+          );
         }
       }
 

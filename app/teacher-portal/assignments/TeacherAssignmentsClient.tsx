@@ -22,6 +22,7 @@ import { getAssignments } from "@/app/actions/assignments";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import AssignmentCard from "@/components/assignments/AssignmentCard";
 import AssignmentFormModal from "@/components/assignments/AssignmentFormModal";
+import KidsDailyDiaryModal from "@/components/assignments/KidsDailyDiaryModal";
 
 interface TeacherAssignmentsClientProps {
   initialAssignments: AssignmentItem[];
@@ -46,7 +47,9 @@ export default function TeacherAssignmentsClient({
 
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isKidsDiaryOpen, setIsKidsDiaryOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<AssignmentItem | null>(null);
+  const [editingKidsDiary, setEditingKidsDiary] = useState<AssignmentItem | null>(null);
 
   const refreshData = async () => {
     try {
@@ -189,8 +192,13 @@ export default function TeacherAssignmentsClient({
               key={item.id}
               assignment={item}
               onEdit={(it) => {
-                setEditingItem(it);
-                setIsModalOpen(true);
+                if (it.type === "KIDS_DIARY") {
+                  setEditingKidsDiary(it);
+                  setIsKidsDiaryOpen(true);
+                } else {
+                  setEditingItem(it);
+                  setIsModalOpen(true);
+                }
               }}
               onRefresh={refreshData}
               canManage={true}
@@ -230,6 +238,19 @@ export default function TeacherAssignmentsClient({
         teachers={teachersList}
         initialData={editingItem}
         defaultTeacherName={teacherName}
+      />
+
+      <KidsDailyDiaryModal
+        isOpen={isKidsDiaryOpen}
+        onClose={() => {
+          setIsKidsDiaryOpen(false);
+          setEditingKidsDiary(null);
+        }}
+        classes={classes}
+        teachers={teachersList}
+        defaultTeacherName={teacherName}
+        initialData={editingKidsDiary}
+        onSuccess={refreshData}
       />
     </div>
   );

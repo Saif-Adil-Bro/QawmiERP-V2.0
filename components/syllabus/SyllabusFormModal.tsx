@@ -20,7 +20,16 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { AcademicWorkingDayCalculator, Syllabus, SyllabusChapter, SyllabusTopic } from "@/lib/syllabus";
+import { AcademicHoliday } from "@/lib/holidays";
 import { saveSyllabusAction } from "@/app/actions/syllabus";
+import { toBanglaNumber } from "@/lib/numberToBangla";
+
+interface DefaultSessionDefaults {
+  sessionId?: string;
+  academicYear?: string;
+  startDate?: string;
+  endDate?: string;
+}
 
 interface Props {
   isOpen: boolean;
@@ -29,6 +38,8 @@ interface Props {
   classes: any[];
   subjects: any[];
   teachers: any[];
+  holidays?: AcademicHoliday[];
+  defaultSession?: DefaultSessionDefaults;
   onSuccess?: () => void;
 }
 
@@ -39,6 +50,8 @@ export default function SyllabusFormModal({
   classes,
   subjects,
   teachers,
+  holidays = [],
+  defaultSession,
   onSuccess,
 }: Props) {
   const [loading, setLoading] = useState(false);
@@ -48,15 +61,15 @@ export default function SyllabusFormModal({
   const [subjectId, setSubjectId] = useState(syllabus?.subject_id || (subjects[0]?.id || ""));
   const [subjectName, setSubjectName] = useState(syllabus?.subject_name || (subjects[0]?.name || ""));
   const [bookName, setBookName] = useState(syllabus?.book_name || syllabus?.subject_name || "");
-  const [totalPages, setTotalPages] = useState<number | string>(syllabus?.total_pages || 320);
-  const [startPage, setStartPage] = useState<number | string>(syllabus?.start_page || 1);
-  const [endPage, setEndPage] = useState<number | string>(syllabus?.end_page || syllabus?.total_pages || 320);
-  const [currentPage, setCurrentPage] = useState<number | string>(syllabus?.current_page || syllabus?.start_page || 1);
+  const [totalPages, setTotalPages] = useState<number | string>(syllabus?.total_pages ?? "");
+  const [startPage, setStartPage] = useState<number | string>(syllabus?.start_page ?? 1);
+  const [endPage, setEndPage] = useState<number | string>(syllabus?.end_page ?? syllabus?.total_pages ?? "");
+  const [currentPage, setCurrentPage] = useState<number | string>(syllabus?.current_page ?? syllabus?.start_page ?? 1);
 
   const [teacherId, setTeacherId] = useState(syllabus?.teacher_id || (teachers[0]?.id || ""));
-  const [academicYear, setAcademicYear] = useState(syllabus?.academic_year || "১৪৪৭-৪৮ হিজরি (২০২৬-২৭)");
-  const [startDate, setStartDate] = useState(syllabus?.start_date || "2026-04-15");
-  const [endDate, setEndDate] = useState(syllabus?.end_date || "2027-04-05");
+  const [academicYear, setAcademicYear] = useState(syllabus?.academic_year || defaultSession?.academicYear || "");
+  const [startDate, setStartDate] = useState(syllabus?.start_date || defaultSession?.startDate || "");
+  const [endDate, setEndDate] = useState(syllabus?.end_date || defaultSession?.endDate || "");
   const [revisionInterval, setRevisionInterval] = useState(syllabus?.revision_interval_days || 7);
 
   const [chapters, setChapters] = useState<SyllabusChapter[]>(
@@ -89,15 +102,15 @@ export default function SyllabusFormModal({
     setSubjectId(syllabus?.subject_id || (subjects[0]?.id || ""));
     setSubjectName(syllabus?.subject_name || (subjects[0]?.name || ""));
     setBookName(syllabus?.book_name || syllabus?.subject_name || "");
-    setTotalPages(syllabus?.total_pages ?? 320);
+    setTotalPages(syllabus?.total_pages ?? "");
     setStartPage(syllabus?.start_page ?? 1);
-    setEndPage(syllabus?.end_page ?? syllabus?.total_pages ?? 320);
+    setEndPage(syllabus?.end_page ?? syllabus?.total_pages ?? "");
     setCurrentPage(syllabus?.current_page ?? syllabus?.start_page ?? 1);
 
     setTeacherId(syllabus?.teacher_id || (teachers[0]?.id || ""));
-    setAcademicYear(syllabus?.academic_year || "১৪৪৭-৪৮ হিজরি (২০২৬-২৭)");
-    setStartDate(syllabus?.start_date || "2026-04-15");
-    setEndDate(syllabus?.end_date || "2027-04-05");
+    setAcademicYear(syllabus?.academic_year || defaultSession?.academicYear || "");
+    setStartDate(syllabus?.start_date || defaultSession?.startDate || "");
+    setEndDate(syllabus?.end_date || defaultSession?.endDate || "");
     setRevisionInterval(syllabus?.revision_interval_days || 7);
     setError("");
 
@@ -123,7 +136,7 @@ export default function SyllabusFormModal({
         },
       ]);
     }
-  }, [isOpen, syllabus, classes, subjects, teachers]);
+  }, [isOpen, syllabus, classes, subjects, teachers, defaultSession]);
 
   const handleClassChange = (cId: string) => {
     setClassId(cId);
@@ -157,7 +170,7 @@ export default function SyllabusFormModal({
 
   const removeChapter = (chIndex: number) => {
     if (chapters.length <= 1) {
-      alert("কমপক্ষে একটি অধ্যায় থাকা আবশ্যক।");
+      setError("কমপক্ষে একটি অধ্যায় থাকা আবশ্যক।");
       return;
     }
     const updated = chapters.filter((_, idx) => idx !== chIndex);
@@ -188,7 +201,7 @@ export default function SyllabusFormModal({
   const removeTopic = (chIndex: number, tIndex: number) => {
     const updated = [...chapters];
     if (updated[chIndex].topics.length <= 1) {
-      alert("প্রতিটি অধ্যায়ে কমপক্ষে একটি টপিক থাকা আবশ্যক।");
+      setError("প্রতিটি অধ্যায়ে কমপক্ষে একটি টপিক থাকা আবশ্যক।");
       return;
     }
     updated[chIndex].topics = updated[chIndex].topics.filter((_, idx) => idx !== tIndex);
@@ -201,7 +214,7 @@ export default function SyllabusFormModal({
     setChapters(updated);
   };
 
-  // Smart Syllabus Plan Calculation based on Dates & Pages
+  // Smart Syllabus Plan Calculation based on Dates, Holidays & Pages (B5)
   const planCalculation = useMemo(() => {
     return AcademicWorkingDayCalculator.calculateSmartSyllabusPlan({
       start_date: startDate,
@@ -210,8 +223,9 @@ export default function SyllabusFormModal({
       start_page: Number(startPage) || 1,
       end_page: Number(endPage) || Number(totalPages) || 0,
       total_topics: chapters.reduce((acc, c) => acc + (c.topics?.length || 0), 0),
+      holidays,
     });
-  }, [startDate, endDate, totalPages, startPage, endPage, chapters]);
+  }, [startDate, endDate, totalPages, startPage, endPage, chapters, holidays]);
 
   // Auto generate structured chapters and topics based on page range
   const handleAutoGenerateChapters = () => {
@@ -413,6 +427,7 @@ export default function SyllabusFormModal({
               <label className="block text-xs font-semibold text-slate-700 mb-1">শিক্ষাবর্ষ / সেশন</label>
               <input
                 type="text"
+                placeholder="যেমন: ১৪৪৭-৪৮ হিজরি (২০২৬-২৭)"
                 value={academicYear}
                 onChange={(e) => setAcademicYear(e.target.value)}
                 className="w-full text-sm px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -496,7 +511,9 @@ export default function SyllabusFormModal({
                   onChange={(e) => {
                     const v = e.target.value;
                     setTotalPages(v);
-                    if (!endPage || Number(endPage) < Number(v)) setEndPage(v);
+                    const tp = Number(v);
+                    const sp = Number(startPage) || 1;
+                    setEndPage(tp > 0 ? String(sp + tp - 1) : "");
                   }}
                   className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono"
                   required
@@ -510,7 +527,15 @@ export default function SyllabusFormModal({
                   min={1}
                   placeholder="যেমন: ১"
                   value={startPage}
-                  onChange={(e) => setStartPage(e.target.value)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setStartPage(v);
+                    const tp = Number(totalPages);
+                    const sp = Number(v);
+                    if (tp > 0 && sp > 0) {
+                      setEndPage(String(sp + tp - 1));
+                    }
+                  }}
                   className="w-full text-xs px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono"
                   required
                 />
@@ -530,7 +555,7 @@ export default function SyllabusFormModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">বর্তমান পৃষ্ঠা (ঐচ্ছিক)</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">চলমান/পরবর্তী পৃষ্ঠা (ঐচ্ছিক)</label>
                 <input
                   type="number"
                   min={1}
@@ -552,39 +577,39 @@ export default function SyllabusFormModal({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 <div className="bg-slate-50 p-2 rounded-lg border border-slate-200">
                   <span className="text-[11px] text-slate-500 block">ক্যালেন্ডার সময়:</span>
-                  <span className="font-bold text-slate-900 font-mono text-sm">
-                    {planCalculation.workingDays.total_calendar_days} দিন
+                  <span className="font-bold text-slate-900 text-sm">
+                    {toBanglaNumber(planCalculation.workingDays.total_calendar_days)} দিন
                   </span>
                 </div>
 
                 <div className="bg-amber-50/60 p-2 rounded-lg border border-amber-200">
                   <span className="text-[11px] text-amber-800 block">ছুটি (জুমাবার + ছুটি):</span>
-                  <span className="font-bold text-amber-900 font-mono text-sm">
-                    {planCalculation.workingDays.fridays_count + planCalculation.workingDays.holidays_count} দিন
+                  <span className="font-bold text-amber-900 text-sm">
+                    {toBanglaNumber(planCalculation.workingDays.fridays_count + planCalculation.workingDays.holidays_count)} দিন
                   </span>
                   <span className="text-[10px] text-amber-700 block">
-                    ({planCalculation.workingDays.fridays_count}টি শুক্র + {planCalculation.workingDays.holidays_count}টি ছুটি)
+                    ({toBanglaNumber(planCalculation.workingDays.fridays_count)}টি শুক্র + {toBanglaNumber(planCalculation.workingDays.holidays_count)}টি ছুটি)
                   </span>
                 </div>
 
                 <div className="bg-indigo-50/60 p-2 rounded-lg border border-indigo-200">
                   <span className="text-[11px] text-indigo-800 block">নিট পাঠদান কর্মদিবস:</span>
-                  <span className="font-bold text-indigo-900 font-mono text-sm">
-                    {planCalculation.netTeachingDays} দিন
+                  <span className="font-bold text-indigo-900 text-sm">
+                    {toBanglaNumber(planCalculation.netTeachingDays)} দিন
                   </span>
                 </div>
 
                 <div className="bg-emerald-50/60 p-2 rounded-lg border border-emerald-200">
                   <span className="text-[11px] text-emerald-800 block">দৈনিক পড়ার টার্গেট:</span>
-                  <span className="font-bold text-emerald-900 font-mono text-sm">
-                    {planCalculation.dailyPages} পৃষ্ঠা / দিন
+                  <span className="font-bold text-emerald-900 text-sm">
+                    {toBanglaNumber(planCalculation.dailyPages)} পৃষ্ঠা / দিন
                   </span>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
                 <div className="text-slate-700 font-medium text-[11px] sm:text-xs">
-                  💡 <span className="font-semibold">{planCalculation.summaryBengali}</span>
+                  💡 <span className="font-semibold">{toBanglaNumber(planCalculation.summaryBengali)}</span>
                 </div>
 
                 <button

@@ -1,8 +1,9 @@
 "use client";
 
-import { toDhakaDateString } from "@/lib/date-utils";
+import { toDhakaDateString, formatBanglaDate } from "@/lib/date-utils";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 import { X, RotateCcw, Calendar, User, Clock, CheckCircle2, Star } from "lucide-react";
-import { SyllabusTopic } from "@/lib/syllabus";
+import { SyllabusProgressEngine, SyllabusTopic } from "@/lib/syllabus";
 
 interface Props {
   isOpen: boolean;
@@ -22,13 +23,8 @@ export default function TopicRevisionHistoryModal({
   if (!isOpen || !topic) return null;
 
   const todayStr = toDhakaDateString();
-  const lastRevDate = topic.last_revised_date || topic.initial_completed_date;
-  let gapDays = 0;
-  if (lastRevDate) {
-    gapDays = Math.floor(
-      (new Date(todayStr).getTime() - new Date(lastRevDate).getTime()) / (1000 * 60 * 60 * 24)
-    );
-  }
+  const revStatus = SyllabusProgressEngine.getTopicRevisionStatus(topic, 7, todayStr);
+  const gapDays = revStatus.daysSinceLast;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -69,24 +65,24 @@ export default function TopicRevisionHistoryModal({
               <div>
                 <span className="text-slate-500 block">সিলেবাস অগ্রগতি:</span>
                 <span className="font-bold text-emerald-700">
-                  {topic.progress_percentage || 0}% ({topic.status === "COMPLETED" ? "সম্পন্ন" : "চলমান"})
+                  {toBanglaNumber(topic.progress_percentage || 0)}% ({topic.status === "COMPLETED" ? "সম্পন্ন" : "চলমান"})
                 </span>
               </div>
               <div>
                 <span className="text-slate-500 block">প্রথম সমাপ্তি:</span>
                 <span className="font-semibold text-slate-800">
-                  {topic.initial_completed_date || "চলমান"}
+                  {topic.initial_completed_date ? formatBanglaDate(topic.initial_completed_date) : "চলমান"}
                 </span>
               </div>
               <div>
                 <span className="text-slate-500 block">মোট রিভিশন:</span>
-                <span className="font-bold text-amber-700">{topic.revision_count || 0} বার</span>
+                <span className="font-bold text-amber-700">{toBanglaNumber(topic.revision_count || 0)} বার</span>
               </div>
               <div>
                 <span className="text-slate-500 block">সর্বশেষ রিভিশন:</span>
                 <span className="font-semibold text-slate-800">
-                  {topic.last_revised_date || "রেকর্ড নেই"}
-                  {gapDays > 0 ? ` (${gapDays} দিন পূর্বে)` : ""}
+                  {topic.last_revised_date ? formatBanglaDate(topic.last_revised_date) : "রেকর্ড নেই"}
+                  {gapDays !== null && gapDays > 0 ? ` (${toBanglaNumber(gapDays)} দিন পূর্বে)` : ""}
                 </span>
               </div>
             </div>
@@ -95,7 +91,7 @@ export default function TopicRevisionHistoryModal({
           {/* Revision Timeline */}
           <div>
             <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">
-              রিভিশন সেশন লগ ({topic.revision_history?.length || 0}টি সেশন)
+              রিভিশন সেশন লগ ({toBanglaNumber(topic.revision_history?.length || 0)}টি সেশন)
             </h4>
 
             {(!topic.revision_history || topic.revision_history.length === 0) ? (
@@ -112,13 +108,13 @@ export default function TopicRevisionHistoryModal({
                     <div className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2 font-bold text-slate-900">
                         <span className="w-5 h-5 rounded-full bg-amber-100 text-amber-800 text-[10px] flex items-center justify-center font-bold">
-                          {topic.revision_history.length - idx}
+                          {toBanglaNumber(topic.revision_history.length - idx)}
                         </span>
-                        <span>রিভিশন সেশন #{topic.revision_history.length - idx}</span>
+                        <span>রিভিশন সেশন #{toBanglaNumber(topic.revision_history.length - idx)}</span>
                       </div>
-                      <div className="flex items-center gap-1 text-slate-500 font-mono">
+                      <div className="flex items-center gap-1 text-slate-500">
                         <Calendar className="w-3.5 h-3.5" />
-                        <span>{rev.date}</span>
+                        <span>{formatBanglaDate(rev.date)}</span>
                       </div>
                     </div>
 

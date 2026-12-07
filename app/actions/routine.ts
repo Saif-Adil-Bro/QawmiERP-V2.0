@@ -10,6 +10,50 @@ import { encodeRoutineMeta, RoutineItemType } from "@/lib/routine-helper";
 async function validReferences(db:any,tenant:string,refs:Record<string,string|null>) {
   return (await Promise.all(Object.entries(refs).filter(([,id])=>id).map(([table,id])=>db.from(table).select('id').eq('madrasa_id',tenant).eq('id',id).maybeSingle()))).every(r=>r.data);
 }
+
+export async function getRoutinesAction(
+  classId: string,
+  routineType: string = "Class"
+): Promise<{ routines: any[]; error?: string }> {
+  try {
+    if (!classId) {
+      return { routines: [] };
+    }
+
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    if (!user) {
+      return { routines: [], error: "অনুগ্রহ করে লগইন করুন।" };
+    }
+
+    const madrasaId = await getAuthMadrasaId(supabase, user);
+    if (!madrasaId) {
+      return { routines: [], error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+    }
+
+    let q = supabase
+      .from("routines")
+      .select("*, classes(name), subjects(name), teachers(first_name, last_name)")
+      .eq("madrasa_id", madrasaId)
+      .eq("class_id", classId);
+
+    if (routineType === "Class") {
+      q = q.in("routine_type", ["Class", "OffDay"]);
+    } else {
+      q = q.eq("routine_type", routineType);
+    }
+
+    const { data, error } = await q.order("start_time", { ascending: true });
+    if (error) {
+      return { routines: [], error: error.message || "রুটিন লোড করতে সমস্যা হয়েছে।" };
+    }
+
+    return { routines: data || [] };
+  } catch (err: any) {
+    return { routines: [], error: err?.message || "রুটিন লোড করতে সমস্যা হয়েছে।" };
+  }
+}
+
 export async function addRoutine(formData: FormData) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।

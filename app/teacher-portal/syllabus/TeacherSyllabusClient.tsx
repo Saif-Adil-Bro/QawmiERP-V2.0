@@ -17,6 +17,7 @@ import {
   TrendingUp,
   RefreshCw,
   Plus,
+  AlertCircle,
 } from "lucide-react";
 import { Syllabus, DailyClassRecord, SyllabusIntelligenceMetrics, SyllabusTopic } from "@/lib/syllabus";
 import DailyClassEntryModal from "@/components/syllabus/DailyClassEntryModal";
@@ -24,6 +25,8 @@ import TopicRevisionHistoryModal from "@/components/syllabus/TopicRevisionHistor
 import StudentAbsentFollowupModal from "@/components/syllabus/StudentAbsentFollowupModal";
 import SyllabusPrintReport from "@/components/syllabus/SyllabusPrintReport";
 import { getSyllabusDashboardData } from "@/app/actions/syllabus";
+import { formatBanglaDate } from "@/lib/date-utils";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 
 interface Props {
   initialData: {
@@ -52,6 +55,7 @@ interface Props {
 export default function TeacherSyllabusClient({ initialData }: Props) {
   const [data, setData] = useState(initialData);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [actionError, setActionError] = useState("");
 
   // Selected syllabus for deep dive
   const [selectedSyllabusId, setSelectedSyllabusId] = useState<string>(
@@ -69,14 +73,17 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
   const [isPrintOpen, setIsPrintOpen] = useState(false);
 
   const refreshData = async () => {
+    setActionError("");
     setIsRefreshing(true);
     try {
       const res = await getSyllabusDashboardData(data.currentUser?.id);
       if (res.success && res.data) {
         setData(res.data as any);
+      } else {
+        setActionError(res.error || "তথ্য রিফ্রেশ করা যায়নি।");
       }
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      setActionError(e?.message || "তথ্য লোড করতে ত্রুটি হয়েছে।");
     } finally {
       setIsRefreshing(false);
     }
@@ -126,6 +133,22 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError("")}
+            className="text-rose-500 hover:text-rose-800 text-xs font-bold px-2"
+          >
+            বন্ধ
+          </button>
+        </div>
+      )}
 
       {/* Kitab Selector Bar if multiple */}
       {data.syllabuses.length > 1 && (
@@ -199,7 +222,7 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                       {currentSyllabus.class_name}
                     </span>
                     <span className="text-xs text-slate-300">
-                      সেশন: {currentSyllabus.academic_year || "১৪৪৭-৪৮ হিজরি"}
+                      সেশন: {toBanglaNumber(currentSyllabus.academic_year || "নির্ধারিত নয়")}
                     </span>
                   </div>
                   <h2 className="text-2xl font-black text-white mt-1">
@@ -214,6 +237,8 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                         ? "bg-emerald-500 text-white"
                         : currentMetrics.status === "ON_TRACK"
                         ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                        : currentMetrics.status === "NOT_STARTED"
+                        ? "bg-slate-500/20 text-slate-200 border border-slate-400/40"
                         : currentMetrics.status === "AT_RISK"
                         ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
                         : "bg-rose-500/20 text-rose-300 border border-rose-500/40"
@@ -241,7 +266,7 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                     <span>হাতে বাকি কর্মদিবস</span>
                   </div>
                   <div className="text-3xl font-black text-white">
-                    {currentMetrics.remaining_working_days}{" "}
+                    {toBanglaNumber(currentMetrics.remaining_working_days)}{" "}
                     <span className="text-sm font-normal text-slate-400">দিন</span>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
@@ -249,18 +274,29 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                   </div>
                 </div>
 
-                {/* 2. Remaining Topics */}
+                {/* 2. Remaining Topics / Pages */}
                 <div className="bg-white/5 backdrop-blur-xs border border-white/10 rounded-xl p-4">
                   <div className="flex items-center gap-1.5 text-xs text-emerald-300 font-semibold mb-1">
                     <Target className="w-4 h-4" />
-                    <span>বাকি পড়া (Topics)</span>
+                    <span>{currentMetrics.total_topics > 0 ? "বাকি পড়া (টপিক)" : "বাকি পড়া (পৃষ্ঠা)"}</span>
                   </div>
                   <div className="text-3xl font-black text-white">
-                    {currentMetrics.remaining_topics}{" "}
-                    <span className="text-sm font-normal text-slate-400">টপিক</span>
+                    {currentMetrics.total_topics > 0 ? (
+                      <>
+                        {toBanglaNumber(currentMetrics.remaining_topics)}{" "}
+                        <span className="text-sm font-normal text-slate-400">টপিক</span>
+                      </>
+                    ) : (
+                      <>
+                        {toBanglaNumber(currentMetrics.remaining_pages)}{" "}
+                        <span className="text-sm font-normal text-slate-400">পৃষ্ঠা</span>
+                      </>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
-                    মোট: {currentMetrics.total_topics} | সম্পন্ন: {currentMetrics.completed_topics}
+                    {currentMetrics.total_topics > 0
+                      ? `মোট: ${toBanglaNumber(currentMetrics.total_topics)} | সম্পন্ন: ${toBanglaNumber(currentMetrics.completed_topics)}`
+                      : `মোট: ${toBanglaNumber(currentMetrics.total_pages)} | সম্পন্ন: ${toBanglaNumber(currentMetrics.completed_pages)} পৃষ্ঠা`}
                   </div>
                 </div>
 
@@ -271,10 +307,14 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                     <span>প্রয়োজনীয় দৈনিক গতি</span>
                   </div>
                   <div className="text-3xl font-black text-amber-300">
-                    {currentMetrics.required_pace_per_day}
+                    {currentMetrics.total_topics > 0
+                      ? toBanglaNumber(currentMetrics.required_pace_per_day)
+                      : toBanglaNumber(currentMetrics.required_pages_per_day)}
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
-                    বর্তমান গতি: {currentMetrics.current_pace_per_day} টপিক/দিন
+                    {currentMetrics.total_topics > 0
+                      ? `বর্তমান গতি: ${toBanglaNumber(currentMetrics.current_pace_per_day)} টপিক/দিন`
+                      : `বর্তমান গতি: ${toBanglaNumber(currentMetrics.current_pages_per_day)} পৃষ্ঠা/দিন`}
                   </div>
                 </div>
 
@@ -284,11 +324,11 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                     <Clock className="w-4 h-4" />
                     <span>সম্ভাব্য সমাপ্তি তারিখ</span>
                   </div>
-                  <div className="text-xl font-bold font-mono text-white mt-1">
-                    {currentMetrics.forecast_completion_date}
+                  <div className="text-lg font-bold text-white mt-1">
+                    {formatBanglaDate(currentMetrics.forecast_completion_date)}
                   </div>
                   <div className="text-[11px] text-emerald-300 mt-1">
-                    {currentMetrics.forecast_label}
+                    {toBanglaNumber(currentMetrics.forecast_label)}
                   </div>
                 </div>
               </div>
@@ -297,11 +337,11 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
               <div className="bg-emerald-950/40 border border-emerald-500/20 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="flex items-start gap-2">
                   <span className="text-emerald-400 font-bold">• আজকের লক্ষ্য:</span>
-                  <span className="text-slate-200">{currentMetrics.today_target_label}</span>
+                  <span className="text-slate-200">{toBanglaNumber(currentMetrics.today_target_label)}</span>
                 </div>
                 <div className="flex items-start gap-2">
                   <span className="text-emerald-400 font-bold">• সাপ্তাহিক লক্ষ্য:</span>
-                  <span className="text-slate-200">{currentMetrics.weekly_target_label}</span>
+                  <span className="text-slate-200">{toBanglaNumber(currentMetrics.weekly_target_label)}</span>
                 </div>
               </div>
             </div>
@@ -313,7 +353,7 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
               <div className="flex items-center gap-2">
                 <BookOpen className="w-5 h-5 text-emerald-700" />
                 <h3 className="text-base font-bold text-slate-900">
-                  অধ্যায় ও পাঠ্যসূচি তালিকা ({currentSyllabus.chapters.length}টি অধ্যায়)
+                  অধ্যায় ও পাঠ্যসূচি তালিকা ({toBanglaNumber(currentSyllabus.chapters.length)}টি অধ্যায়)
                 </h3>
               </div>
               <button
@@ -333,10 +373,10 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                 >
                   <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 font-bold text-xs sm:text-sm text-slate-800 flex items-center justify-between">
                     <span>
-                      অধ্যায় {chIdx + 1}: {ch.name}
+                      অধ্যায় {toBanglaNumber(chIdx + 1)}: {ch.name}
                     </span>
                     <span className="text-xs text-slate-500 font-normal">
-                      {ch.topics.length}টি টপিক
+                      {toBanglaNumber(ch.topics.length)}টি টপিক
                     </span>
                   </div>
 
@@ -354,34 +394,34 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                         >
                           <div className="space-y-1 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="text-xs font-mono text-slate-400">
-                                {chIdx + 1}.{tIdx + 1}
+                              <span className="text-xs text-slate-400">
+                                {toBanglaNumber(chIdx + 1)}.{toBanglaNumber(tIdx + 1)}
                               </span>
                               <span className="text-xs sm:text-sm font-bold text-slate-900">
                                 {t.name}
                               </span>
                               {isCompleted && (
                                 <span className="px-2 py-0.2 bg-emerald-100 text-emerald-800 rounded-full text-[10px] font-bold">
-                                  সম্পন্ন ({t.initial_completed_date})
+                                  সম্পন্ন ({formatBanglaDate(t.initial_completed_date)})
                                 </span>
                               )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 pl-6">
-                              <span>অগ্রগতি: {t.progress_percentage || 0}%</span>
+                              <span>অগ্রগতি: {toBanglaNumber(t.progress_percentage || 0)}%</span>
                               <span>•</span>
-                              <span>রিভিশন হয়েছে: {t.revision_count || 0} বার</span>
+                              <span>রিভিশন হয়েছে: {toBanglaNumber(t.revision_count || 0)} বার</span>
                               {t.last_revised_date && (
                                 <>
                                   <span>•</span>
-                                  <span>সর্বশেষ: {t.last_revised_date}</span>
+                                  <span>সর্বশেষ: {formatBanglaDate(t.last_revised_date)}</span>
                                 </>
                               )}
                               {absentCount > 0 && (
                                 <>
                                   <span>•</span>
                                   <span className="text-rose-600 font-bold">
-                                    {absentCount} জন অনুপস্থিত ছাত্রের মেকআপ বাকি
+                                    {toBanglaNumber(absentCount)} জন অনুপস্থিত ছাত্রের মেকআপ বাকি
                                   </span>
                                 </>
                               )}
@@ -409,7 +449,7 @@ export default function TeacherSyllabusClient({ initialData }: Props) {
                                 }}
                                 className="px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-md transition-colors"
                               >
-                                মেকআপ ছাত্র ({absentCount})
+                                মেকআপ ছাত্র ({toBanglaNumber(absentCount)})
                               </button>
                             )}
                           </div>

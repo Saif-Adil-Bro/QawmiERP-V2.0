@@ -203,7 +203,7 @@ export default function AssignmentFormModal({
     if (target) {
       setSubjectName(target.book_name || target.subject_name || "");
       if (target.current_page && (!pageFrom || pageFrom === "0")) {
-        setPageFrom(String(target.current_page + 1));
+        setPageFrom(String(target.current_page));
       }
       setSelectedChapterId("");
       setSelectedTopicIds([]);
@@ -603,42 +603,51 @@ export default function AssignmentFormModal({
                       >
                         <option value="">-- কিতাব / সিলেবাস নির্বাচন করুন --</option>
                         {classSyllabuses.map((s) => {
-                          const currP = s.current_page || 0;
-                          const totP = s.total_pages || 1;
-                          const pct = Math.min(100, Math.round((currP / totP) * 100));
+                          const startP = s.start_page || 1;
+                          const endP = s.end_page || s.total_pages || 1;
+                          const totP = Math.max(1, endP >= startP ? endP - startP + 1 : s.total_pages || 1);
+                          const doneP = Math.max(0, Math.min(totP, (s.current_page ?? startP) - startP));
+                          const pct = Math.min(100, Math.round((doneP / totP) * 100));
                           return (
                             <option key={s.id} value={s.id}>
-                              📖 {s.book_name || s.subject_name} (বর্তমান পৃষ্ঠা: {toBanglaNumber(currP)} / {toBanglaNumber(totP)} • {toBanglaNumber(pct)}%)
+                              📖 {s.book_name || s.subject_name} (সম্পন্ন পৃষ্ঠা: {toBanglaNumber(doneP)} / {toBanglaNumber(totP)} • {toBanglaNumber(pct)}%)
                             </option>
                           );
                         })}
                       </select>
                     </div>
 
-                    {activeSyllabus && (
-                      <div className="p-3 bg-white/90 border border-emerald-200 rounded-xl text-xs space-y-2">
-                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                          <span>
-                            বর্তমান কিতাবের পৃষ্ঠা:{" "}
-                            <span className="text-emerald-700 font-extrabold">
-                              {toBanglaNumber(activeSyllabus.current_page || 0)}
-                            </span>{" "}
-                            / {toBanglaNumber(activeSyllabus.total_pages || 0)}
-                          </span>
-                          <span className="text-emerald-700 font-bold">
-                            মোট অগ্রগতি: {toBanglaNumber(Math.min(100, Math.round(((activeSyllabus.current_page || 0) / (activeSyllabus.total_pages || 1)) * 100)))}%
-                          </span>
+                    {activeSyllabus && (() => {
+                      const startP = activeSyllabus.start_page || 1;
+                      const endP = activeSyllabus.end_page || activeSyllabus.total_pages || 1;
+                      const totP = Math.max(1, endP >= startP ? endP - startP + 1 : activeSyllabus.total_pages || 1);
+                      const doneP = Math.max(0, Math.min(totP, (activeSyllabus.current_page ?? startP) - startP));
+                      const pct = Math.min(100, Math.round((doneP / totP) * 100));
+                      return (
+                        <div className="p-3 bg-white/90 border border-emerald-200 rounded-xl text-xs space-y-2">
+                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                            <span>
+                              সম্পন্ন কিতাবের পৃষ্ঠা:{" "}
+                              <span className="text-emerald-700 font-extrabold">
+                                {toBanglaNumber(doneP)}
+                              </span>{" "}
+                              / {toBanglaNumber(totP)}
+                            </span>
+                            <span className="text-emerald-700 font-bold">
+                              মোট অগ্রগতি: {toBanglaNumber(pct)}%
+                            </span>
+                          </div>
+                          <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
+                            <div
+                              className="bg-emerald-600 h-full rounded-full transition-all"
+                              style={{
+                                width: `${pct}%`,
+                              }}
+                            />
+                          </div>
                         </div>
-                        <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
-                          <div
-                            className="bg-emerald-600 h-full rounded-full transition-all"
-                            style={{
-                              width: `${Math.min(100, Math.round(((activeSyllabus.current_page || 0) / (activeSyllabus.total_pages || 1)) * 100))}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 ) : (
                   <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-start gap-2">

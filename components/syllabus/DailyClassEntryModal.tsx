@@ -1,6 +1,7 @@
 "use client";
 
 import { toDhakaDateString } from "@/lib/date-utils";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 import { useState, useEffect } from "react";
 import {
   X,
@@ -185,8 +186,10 @@ export default function DailyClassEntryModal({
       ? `${selectedTeacher.first_name || ""} ${selectedTeacher.last_name || ""}`.trim()
       : "";
 
-    if (classType !== "NO_ACADEMIC_CLASS" && newTopicIds.length === 0 && revisionTopicIds.length === 0) {
-      setError("দয়া করে অন্তত একটি নতুন পাঠ অথবা রিভিশন টপিক নির্বাচন করুন।");
+    const hasTopics = newTopicIds.length > 0 || revisionTopicIds.length > 0;
+    const hasPagesOrNotes = Boolean(pageFrom.trim() || pageTo.trim() || notes.trim());
+    if (classType !== "NO_ACADEMIC_CLASS" && !hasTopics && !hasPagesOrNotes) {
+      setError("দয়া করে অন্তত একটি নতুন পাঠ, রিভিশন টপিক অথবা পৃষ্ঠা/নোট উল্লেখ করুন।");
       return;
     }
 
@@ -426,7 +429,7 @@ export default function DailyClassEntryModal({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2 text-emerald-900 font-bold text-xs sm:text-sm">
                           <Sparkles className="w-4 h-4 text-emerald-600" />
-                          <span>আজকের নতুন পড়া (Select Syllabus Topic)</span>
+                          <span>আজকের নতুন পাঠ (সিলেবাস টপিক নির্বাচন)</span>
                         </div>
                         <span className="text-[11px] text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-md font-semibold">
                           সিলেবাস প্রগ্রেস আপডেট হবে
@@ -463,7 +466,7 @@ export default function DailyClassEntryModal({
                                     {top.name}
                                   </div>
                                   <div className="text-[10px] text-slate-400 mt-0.5">
-                                    অধ্যায়: {top.chapterName} • বর্তমান: {top.progress}%
+                                    অধ্যায়: {top.chapterName} • বর্তমান: {toBanglaNumber(top.progress)}%
                                   </div>
                                 </div>
                               </div>
@@ -483,7 +486,7 @@ export default function DailyClassEntryModal({
                                             : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                                         }`}
                                       >
-                                        {pct}%
+                                        {toBanglaNumber(pct)}%
                                       </button>
                                     ))}
                                   </div>
@@ -536,7 +539,7 @@ export default function DailyClassEntryModal({
                                   {top.name}
                                 </div>
                                 <div className="text-[10px] text-slate-400">
-                                  রিভিশন হয়েছে: {top.revisionCount} বার
+                                  রিভিশন হয়েছে: {toBanglaNumber(top.revisionCount)} বার
                                 </div>
                               </div>
                             </label>

@@ -3,6 +3,7 @@
 // Deep integration with Daily Class, Revision, Attendance, Holidays & Remaining Working Days
 
 import { AcademicHoliday } from "@/lib/holidays";
+import { parseRoutineItem } from "@/lib/routine-helper";
 
 export type TopicProgressStatus = "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
 
@@ -129,6 +130,9 @@ export interface DailyClassRecord {
     present: number;
     absent: number;
     leave: number;
+    marked?: number;
+    unmarked?: number;
+    attendance_taken?: boolean;
     absent_students: Array<{ id: string; name: string; roll?: string }>;
   };
   student_evaluations?: StudentEvaluation[];
@@ -145,6 +149,7 @@ export interface WorkingDayCalculationResult {
   holidays_count: number;
   fridays_count: number;
   is_today_working_day: boolean;
+  truncated?: boolean;
 }
 
 export interface SyllabusIntelligenceMetrics {
@@ -186,7 +191,7 @@ export interface SyllabusIntelligenceMetrics {
   required_pace_per_day: number;
   current_pace_per_class: number;
   required_pace_per_class: number;
-  status: "COMPLETED" | "ON_TRACK" | "AT_RISK" | "BEHIND";
+  status: "COMPLETED" | "ON_TRACK" | "AT_RISK" | "BEHIND" | "NOT_STARTED";
   status_label: string;
   status_description: string;
   today_target_label: string;
@@ -244,36 +249,21 @@ export class AcademicWorkingDayCalculator {
         holidays_count: 0,
         fridays_count: 0,
         is_today_working_day: false,
+        truncated: false,
       };
     }
 
     // Build holiday lookup set of all holiday dates
-    const holidayDateSet = new Set<string>();
-    holidays
-      .filter((h) => !h.is_archived)
-      .forEach((h) => {
-        try {
-          const hStart = new Date(h.start_date);
-          const hEnd = new Date(h.end_date);
-          const curr = new Date(hStart);
-          let guard = 0;
-          while (curr <= hEnd && guard < 100) {
-            holidayDateSet.add(this.formatDate(curr));
-            curr.setDate(curr.getDate() + 1);
-            guard++;
-          }
-        } catch {
-          // ignore malformed date
-        }
-      });
+    const holidayDateSet = buildHolidayDateSet(holidays);
 
     const allWorkingDates: string[] = [];
     let fridaysCount = 0;
     let holidaysCount = 0;
 
+    const MAX_WORKING_DAY_RANGE = 2000;
     const curr = new Date(start);
     let guard = 0;
-    while (curr <= end && guard < 500) {
+    while (curr <= end && guard < MAX_WORKING_DAY_RANGE) {
       const dateStr = this.formatDate(curr);
       const isFriday = curr.getDay() === 5; // 5 = Friday
       const isHoliday = holidayDateSet.has(dateStr);
@@ -290,6 +280,7 @@ export class AcademicWorkingDayCalculator {
       guard++;
     }
 
+    const truncated = curr <= end;
     const totalWorkingDays = allWorkingDates.length;
     const elapsedWorkingDays = allWorkingDates.filter((d) => d <= todayStr).length;
     const remainingWorkingDays = allWorkingDates.filter((d) => d > todayStr).length;
@@ -304,6 +295,7 @@ export class AcademicWorkingDayCalculator {
       holidays_count: holidaysCount,
       fridays_count: fridaysCount,
       is_today_working_day: isTodayWorkingDay,
+      truncated,
     };
   }
 
@@ -339,6 +331,10 @@ export class AcademicWorkingDayCalculator {
     const dailyTopics = totalTopics > 0 ? Number((totalTopics / netTeachingDays).toFixed(2)) : 0;
     const weeklyTopics = Number((dailyTopics * 6).toFixed(1));
 
+    const truncationNotice = workingDays.truncated
+      ? " (সতর্কতা: সময়কাল ২,০০০ দিনের বেশি হওয়ায় হিসাবটি প্রথম ২,০০০ দিন পর্যন্ত সীমাবদ্ধ রাখা হয়েছে।)"
+      : "";
+
     return {
       workingDays,
       totalPages,
@@ -351,9 +347,159 @@ export class AcademicWorkingDayCalculator {
       weeklyTopics,
       dailyPagesLabel: `প্রতিদিন গড়ে ${dailyPages} পৃষ্ঠা`,
       weeklyPagesLabel: `প্রতি সপ্তাহে গড়ে ${weeklyPages} পৃষ্ঠা`,
-      summaryBengali: `মোট ${workingDays.total_calendar_days} দিনের মধ্যে ${workingDays.fridays_count}টি শুক্রবার ও ${workingDays.holidays_count}টি ছুটি বাদে নিট পাঠদান কর্মদিবস ${netTeachingDays} দিন। সম্পূর্ণ সিলেবাস শেষ করতে প্রতিদিন গড়ে ${dailyPages} পৃষ্ঠা পড়তে হবে।`,
+      summaryBengali: `মোট ${workingDays.total_calendar_days} দিনের মধ্যে ${workingDays.fridays_count}টি শুক্রবার ও ${workingDays.holidays_count}টি ছুটি বাদে নিট পাঠদান কর্মদিবস ${netTeachingDays} দিন। সম্পূর্ণ সিলেবাস শেষ করতে প্রতিদিন গড়ে ${dailyPages} পৃষ্ঠা পড়তে হবে।${truncationNotice}`,
     };
   }
+}
+
+export function buildHolidayDateSet(holidays: AcademicHoliday[] = []): Set<string> {
+  const holidayDateSet = new Set<string>();
+  (holidays || [])
+    .filter((h) => h && !h.is_archived)
+    .forEach((h) => {
+      try {
+        const hStart = new Date(h.start_date);
+        const hEnd = new Date(h.end_date || h.start_date);
+        if (isNaN(hStart.getTime()) || isNaN(hEnd.getTime())) return;
+        const curr = new Date(hStart);
+        let guard = 0;
+        while (curr <= hEnd && guard < 400) {
+          holidayDateSet.add(AcademicWorkingDayCalculator.formatDate(curr));
+          curr.setDate(curr.getDate() + 1);
+          guard++;
+        }
+      } catch {
+        // ignore malformed date
+      }
+    });
+  return holidayDateSet;
+}
+
+export function isTeachingRoutineItem(r: any): boolean {
+  if (!r) return false;
+  const rType = String(r.routine_type || "Class").trim().toLowerCase();
+  if (rType === "offday" || rType === "exam" || rType === "break" || rType === "custom") {
+    return false;
+  }
+  const parsed = parseRoutineItem(r);
+  return parsed.item_type === "SUBJECT";
+}
+
+function getNormalizedRoutineSubjectName(r: any): string {
+  const sub = Array.isArray(r?.subjects) ? r.subjects[0] : r?.subjects;
+  return String(sub?.name || r?.subject_name || "").trim().toLowerCase();
+}
+
+export function computeTodayActivitySummary(params: {
+  routines: any[];
+  dailyRecords: DailyClassRecord[];
+  todayStr: string;
+  todayDayName: string;
+}) {
+  const { routines = [], dailyRecords = [], todayStr, todayDayName } = params;
+  const dayLower = todayDayName.toLowerCase();
+
+  const rawTodayTeachingRoutines = (routines || []).filter(
+    (r) =>
+      String(r.day_of_week || "").trim().toLowerCase() === dayLower &&
+      isTeachingRoutineItem(r)
+  );
+
+  // Deduplicate scheduled periods into unique (class_id, subject) teaching sessions
+  // so scheduled count aligns 1-to-1 with DailyClassRecord sessions.
+  const scheduledMap = new Map<string, any>();
+  for (const r of rawTodayTeachingRoutines) {
+    const classId = String(r.class_id || "");
+    const subName = getNormalizedRoutineSubjectName(r);
+    const key = r.subject_id
+      ? `${classId}::id:${r.subject_id}`
+      : subName
+      ? `${classId}::name:${subName}`
+      : `${classId}::row:${r.id}`;
+    if (!scheduledMap.has(key)) {
+      scheduledMap.set(key, r);
+    }
+  }
+  const scheduledSessions = Array.from(scheduledMap.values());
+
+  const todayDailyRecords = (dailyRecords || []).filter((d) => d.date === todayStr);
+
+  // Count unique recorded (class_id, subject) sessions for today
+  const recordedKeySet = new Set<string>();
+  let todayNewLessonsCount = 0;
+  let todayRevisionsCount = 0;
+  let todayAssessmentsCount = 0;
+  let todayCancelledCount = 0;
+
+  todayDailyRecords.forEach((d) => {
+    const classId = String(d.class_id || "");
+    const subName = String(d.subject_name || "").trim().toLowerCase();
+    const recKey = d.subject_id
+      ? `${classId}::id:${d.subject_id}`
+      : subName
+      ? `${classId}::name:${subName}`
+      : `${classId}::rec:${d.id}`;
+    recordedKeySet.add(recKey);
+
+    if (d.class_type === "NEW_LESSON" || d.class_type === "NEW_AND_REVISION") todayNewLessonsCount++;
+    if (d.class_type === "REVISION" || d.class_type === "NEW_AND_REVISION") todayRevisionsCount++;
+    if (d.class_type === "ASSESSMENT") todayAssessmentsCount++;
+    if (d.class_type === "NO_ACADEMIC_CLASS") todayCancelledCount++;
+  });
+
+  const unrecordedScheduledClasses = scheduledSessions.filter((routine) => {
+    const routineSubName = getNormalizedRoutineSubjectName(routine);
+    const hasRecord = todayDailyRecords.some((rec) => {
+      if (rec.class_id !== routine.class_id) return false;
+      if (rec.subject_id && routine.subject_id && rec.subject_id === routine.subject_id) return true;
+      const recSubName = String(rec.subject_name || "").trim().toLowerCase();
+      return Boolean(recSubName && routineSubName && recSubName === routineSubName);
+    });
+    return !hasRecord;
+  });
+
+  return {
+    todayStr,
+    todayDayName,
+    totalScheduled: scheduledSessions.length,
+    totalRecorded: recordedKeySet.size,
+    newLessons: todayNewLessonsCount,
+    revisions: todayRevisionsCount,
+    assessments: todayAssessmentsCount,
+    cancelled: todayCancelledCount,
+    unrecorded: unrecordedScheduledClasses,
+  };
+}
+
+export function selectHeadlineRemainingWorkingDays(
+  metrics: SyllabusIntelligenceMetrics[],
+  syllabuses: Syllabus[],
+  todayStr: string
+): number {
+  if (!metrics || metrics.length === 0) return 0;
+  const activePairs = metrics
+    .map((m) => ({
+      metrics: m,
+      syllabus: syllabuses.find((s) => s.id === m.syllabus_id),
+    }))
+    .filter((p) => p.metrics.status !== "COMPLETED");
+
+  if (activePairs.length === 0) return 0;
+
+  // Prefer active syllabuses with upcoming end_date >= todayStr, choosing nearest end_date
+  const upcoming = activePairs
+    .filter((p) => p.syllabus?.end_date && p.syllabus.end_date >= todayStr)
+    .sort((a, b) => (a.syllabus!.end_date > b.syllabus!.end_date ? 1 : -1));
+
+  if (upcoming.length > 0) {
+    return upcoming[0].metrics.remaining_working_days;
+  }
+
+  // Fallback to earliest active syllabus if all end_dates are past due
+  const sortedActive = [...activePairs].sort((a, b) =>
+    (a.syllabus?.end_date || "") > (b.syllabus?.end_date || "") ? 1 : -1
+  );
+  return sortedActive[0]?.metrics.remaining_working_days ?? 0;
 }
 
 /**
@@ -362,6 +508,50 @@ export class AcademicWorkingDayCalculator {
  * -------------------------------------------------------------
  */
 export class SyllabusProgressEngine {
+  /**
+   * Single source of truth for Topic Revision Due / Overdue status (B4).
+   * - Only COMPLETED topics (status === "COMPLETED" or progress_percentage >= 100) are eligible for revision due alerts.
+   * - Completed topics without a recorded completion/revision date are flagged as revision due (daysSinceLast: null).
+   */
+  static getTopicRevisionStatus(
+    topic: SyllabusTopic,
+    intervalDays: number = 7,
+    referenceDateStr?: string
+  ): {
+    isEligible: boolean;
+    isDue: boolean;
+    daysSinceLast: number | null;
+    lastDateStr: string | null;
+  } {
+    const todayStr = (referenceDateStr || AcademicWorkingDayCalculator.formatDate(new Date())).slice(0, 10);
+    const isEligible = topic.status === "COMPLETED" || (topic.progress_percentage || 0) >= 100;
+    const lastDateStr = topic.last_revised_date || topic.initial_completed_date || null;
+
+    if (!lastDateStr) {
+      return {
+        isEligible,
+        isDue: isEligible,
+        daysSinceLast: null,
+        lastDateStr: null,
+      };
+    }
+
+    const normalizedLast = lastDateStr.slice(0, 10);
+    const todayUtc = Date.parse(`${todayStr}T00:00:00Z`);
+    const lastUtc = Date.parse(`${normalizedLast}T00:00:00Z`);
+    const diffDays =
+      !isNaN(todayUtc) && !isNaN(lastUtc)
+        ? Math.max(0, Math.floor((todayUtc - lastUtc) / (1000 * 60 * 60 * 24)))
+        : 0;
+
+    return {
+      isEligible,
+      isDue: isEligible && diffDays >= Math.max(1, intervalDays || 7),
+      daysSinceLast: diffDays,
+      lastDateStr: normalizedLast,
+    };
+  }
+
   /**
    * Calculates comprehensive intelligence metrics for a single syllabus.
    */
@@ -381,6 +571,7 @@ export class SyllabusProgressEngine {
       holidays,
       todayStr
     );
+    const holidayDateSet = buildHolidayDateSet(holidays);
 
     // 2. Count topics & progress
     let totalTopics = 0;
@@ -399,19 +590,10 @@ export class SyllabusProgressEngine {
         totalProgressSum += t.progress_percentage || 0;
         totalRevisionsDone += t.revision_count || 0;
 
-        if (t.status === "COMPLETED" || (t.progress_percentage || 0) >= 100) {
+        const revStatus = this.getTopicRevisionStatus(t, intervalDays, todayStr);
+        if (revStatus.isEligible) {
           completedTopics++;
-
-          // Check if revision is due
-          const lastDateStr = t.last_revised_date || t.initial_completed_date;
-          if (lastDateStr) {
-            const diffDays = Math.floor(
-              (new Date(todayStr).getTime() - new Date(lastDateStr).getTime()) / (1000 * 60 * 60 * 24)
-            );
-            if (diffDays >= intervalDays) {
-              revisionDueTopics.push(t);
-            }
-          } else {
+          if (revStatus.isDue) {
             revisionDueTopics.push(t);
           }
         } else if ((t.progress_percentage || 0) > 0) {
@@ -422,17 +604,37 @@ export class SyllabusProgressEngine {
       }
     }
 
-    // 2.1 Page-level calculation
+    // 2.1 Page-level calculation (B12)
+    // Semantics: `current_page` is the active/next page pointer starting at `start_page`
+    // (at `start_page` = 0 completed pages; reaching `page_to` advances pointer to `min(end_page + 1, page_to + 1)`).
     const startPage = syllabus.start_page || 1;
-    const endPage = syllabus.end_page || syllabus.total_pages || (totalTopics > 0 ? totalTopics * 10 : 100);
-    const totalPages = Math.max(1, endPage >= startPage ? endPage - startPage + 1 : (syllabus.total_pages || 100));
-    const currentPage = Math.max(startPage, Math.min(endPage, syllabus.current_page || startPage));
-    const completedPages = Math.max(0, Math.min(totalPages, currentPage - startPage + (currentPage > startPage ? 1 : 0)));
-    const remainingPages = Math.max(0, totalPages - completedPages);
-    const pagesProgressPercentage = totalPages > 0 ? Math.min(100, Math.round((completedPages / totalPages) * 100)) : 0;
+    const hasExplicitPages =
+      Boolean(syllabus.end_page && syllabus.end_page > 0) ||
+      Boolean(syllabus.total_pages && syllabus.total_pages > 0);
+    const endPage =
+      syllabus.end_page || syllabus.total_pages || (totalTopics > 0 ? totalTopics * 10 : 100);
+    const totalPages = hasExplicitPages
+      ? Math.max(1, endPage >= startPage ? endPage - startPage + 1 : syllabus.total_pages || 100)
+      : totalTopics > 0
+      ? 0
+      : Math.max(1, endPage >= startPage ? endPage - startPage + 1 : 100);
 
-    const remainingTopics = totalTopics > 0 ? totalTopics - completedTopics : remainingPages;
-    let actualProgressPercentage = totalTopics > 0 ? Math.round(totalProgressSum / totalTopics) : pagesProgressPercentage;
+    const maxPagePointer = endPage + 1;
+    const rawCurrentPage = Math.max(
+      startPage,
+      Math.min(maxPagePointer, syllabus.current_page ?? startPage)
+    );
+    const completedPages =
+      totalPages > 0 ? Math.max(0, Math.min(totalPages, rawCurrentPage - startPage)) : 0;
+    const currentPage = Math.min(endPage, rawCurrentPage);
+    const remainingPages = totalPages > 0 ? Math.max(0, totalPages - completedPages) : 0;
+    const pagesProgressPercentage =
+      totalPages > 0 ? Math.min(100, Math.round((completedPages / totalPages) * 100)) : 0;
+
+    // B7: never mix remainingPages into remainingTopics
+    const remainingTopics = Math.max(0, totalTopics - completedTopics);
+    const actualProgressPercentage =
+      totalTopics > 0 ? Math.round(totalProgressSum / totalTopics) : pagesProgressPercentage;
 
     // Expected progress based on elapsed working days
     const expectedProgressPercentage =
@@ -440,20 +642,21 @@ export class SyllabusProgressEngine {
         ? Math.min(100, Math.round((workingDays.elapsed_working_days / workingDays.total_working_days) * 100))
         : 0;
 
-    // 3. Routine integration
-    const matchingRoutines = routines.filter((r) => {
-      const classMatches = r.class_id === syllabus.class_id;
-      const subjectMatches =
-        r.subject_id === syllabus.subject_id ||
-        (r.subjects?.name && r.subjects.name.trim() === syllabus.subject_name.trim());
-      return classMatches && (subjectMatches || !r.subject_id);
+    // 3. Routine integration (B10: teaching items only, strict subject match)
+    const syllabusSubName = String(syllabus.subject_name || "").trim().toLowerCase();
+    const matchingRoutines = (routines || []).filter((r) => {
+      if (!isTeachingRoutineItem(r)) return false;
+      if (r.class_id !== syllabus.class_id) return false;
+      if (r.subject_id && syllabus.subject_id && r.subject_id === syllabus.subject_id) return true;
+      const routineSubName = getNormalizedRoutineSubjectName(r);
+      return Boolean(routineSubName && syllabusSubName && routineSubName === syllabusSubName);
     });
 
     const scheduledDaysOfWeek = new Set(
       matchingRoutines.map((r) => String(r.day_of_week).toLowerCase().trim())
     );
 
-    const weeklyRoutinePeriods = matchingRoutines.length > 0 ? matchingRoutines.length : 4; // fallback 4 periods/wk
+    const weeklyRoutinePeriods = matchingRoutines.length > 0 ? matchingRoutines.length : 4;
 
     const dayMap: Record<number, string> = {
       0: "sunday",
@@ -465,48 +668,78 @@ export class SyllabusProgressEngine {
       6: "saturday",
     };
 
+    const elapsedWorkingDates = workingDays.all_working_dates.filter((d) => d <= todayStr);
     const remainingWorkingDates = workingDays.all_working_dates.filter((d) => d > todayStr);
-    let remainingScheduledClasses = 0;
+
+    const remainingScheduledDates: string[] = [];
+    let elapsedScheduledCount = 0;
 
     if (scheduledDaysOfWeek.size > 0) {
-      for (const dStr of remainingWorkingDates) {
-        const dObj = new Date(dStr);
-        const dayName = dayMap[dObj.getDay()];
+      for (const dStr of elapsedWorkingDates) {
+        const dObj = new Date(`${dStr}T00:00:00Z`);
+        const dayName = dayMap[dObj.getUTCDay()];
         if (dayName && scheduledDaysOfWeek.has(dayName)) {
-          remainingScheduledClasses++;
+          elapsedScheduledCount++;
+        }
+      }
+      for (const dStr of remainingWorkingDates) {
+        const dObj = new Date(`${dStr}T00:00:00Z`);
+        const dayName = dayMap[dObj.getUTCDay()];
+        if (dayName && scheduledDaysOfWeek.has(dayName)) {
+          remainingScheduledDates.push(dStr);
         }
       }
     }
 
-    if (remainingScheduledClasses === 0) {
-      remainingScheduledClasses = Math.max(
-        1,
-        Math.round((workingDays.remaining_working_days * (weeklyRoutinePeriods / 6)))
-      );
-    }
+    const remainingScheduledClasses =
+      scheduledDaysOfWeek.size > 0
+        ? remainingScheduledDates.length
+        : workingDays.remaining_working_days > 0
+        ? Math.max(1, Math.round(workingDays.remaining_working_days * (weeklyRoutinePeriods / 6)))
+        : 0;
 
     // 4. Paces
     const elapsedDays = Math.max(1, workingDays.elapsed_working_days);
     const remDays = Math.max(1, workingDays.remaining_working_days);
     const remClasses = Math.max(1, remainingScheduledClasses);
+    const elapsedScheduledClasses =
+      scheduledDaysOfWeek.size > 0
+        ? Math.max(1, elapsedScheduledCount)
+        : Math.max(1, Math.round(elapsedDays * (weeklyRoutinePeriods / 6)));
 
     const currentPacePerDay = Number((completedTopics / elapsedDays).toFixed(2));
     const requiredPacePerDay = Number((remainingTopics / remDays).toFixed(2));
 
-    const currentPacePerClass = Number((completedTopics / Math.max(1, elapsedDays * (weeklyRoutinePeriods / 6))).toFixed(2));
+    const currentPacePerClass = Number((completedTopics / elapsedScheduledClasses).toFixed(2));
     const requiredPacePerClass = Number((remainingTopics / remClasses).toFixed(2));
 
-    const requiredPagesPerDay = remDays > 0 ? Number((remainingPages / remDays).toFixed(1)) : 0;
-    const currentPagesPerDay = elapsedDays > 0 ? Number((completedPages / elapsedDays).toFixed(1)) : 0;
-    const targetPagesLabel = remainingPages === 0 ? "কিতাব সমাপ্ত" : `প্রতিদিন গড়ে ${requiredPagesPerDay} পৃষ্ঠা`;
-    const targetWeeklyPagesLabel = remainingPages === 0 ? "কিতাব সমাপ্ত" : `প্রতি সপ্তাহে গড়ে ${Math.round(requiredPagesPerDay * 6)} পৃষ্ঠা`;
+    const requiredPagesPerDay =
+      totalPages > 0 && workingDays.remaining_working_days > 0
+        ? Number((remainingPages / remDays).toFixed(1))
+        : 0;
+    const currentPagesPerDay =
+      totalPages > 0 && workingDays.elapsed_working_days > 0
+        ? Number((completedPages / elapsedDays).toFixed(1))
+        : 0;
+    const targetPagesLabel =
+      totalPages === 0
+        ? ""
+        : remainingPages === 0
+        ? "কিতাব সমাপ্ত"
+        : `প্রতিদিন গড়ে ${requiredPagesPerDay} পৃষ্ঠা`;
+    const targetWeeklyPagesLabel =
+      totalPages === 0
+        ? ""
+        : remainingPages === 0
+        ? "কিতাব সমাপ্ত"
+        : `প্রতি সপ্তাহে গড়ে ${Math.round(requiredPagesPerDay * 6)} পৃষ্ঠা`;
 
-    // 5. Status determination
+    // 5. Status determination (B3: NOT_STARTED when 0 elapsed & 0 progress)
     const hasAnyProgress = completedTopics > 0 || completedPages > 0 || actualProgressPercentage > 0;
     const effectiveCurrentPace = totalTopics > 0 ? currentPacePerDay : currentPagesPerDay;
     const effectiveRequiredPace = totalTopics > 0 ? requiredPacePerDay : requiredPagesPerDay;
 
-    let status: "COMPLETED" | "ON_TRACK" | "AT_RISK" | "BEHIND" = "ON_TRACK";
+    let status: "COMPLETED" | "ON_TRACK" | "AT_RISK" | "BEHIND" | "NOT_STARTED" = "ON_TRACK";
     let statusLabel = "নির্ধারিত সময় অনুযায়ী এগিয়ে আছেন";
     let statusDesc = "বর্তমান গতি বজায় রাখলে নির্ধারিত সময়ের পূর্বেই সিলেবাস সফলভাবে সম্পন্ন হবে।";
 
@@ -514,10 +747,17 @@ export class SyllabusProgressEngine {
       status = "COMPLETED";
       statusLabel = "সিলেবাস সম্পন্ন";
       statusDesc = "মাশাআল্লাহ! নির্ধারিত সিলেবাস সফলভাবে শতভাগ সম্পন্ন হয়েছে।";
+    } else if (!hasAnyProgress && workingDays.elapsed_working_days === 0) {
+      status = "NOT_STARTED";
+      statusLabel = "শুরু হয়নি";
+      statusDesc = "সিলেবাসের সময়কাল এখনও শুরু হয়নি। পাঠদান শুরু হলে অগ্রগতি হিসাব করা হবে।";
     } else if (!hasAnyProgress && workingDays.elapsed_working_days > 0) {
       status = expectedProgressPercentage > 15 ? "BEHIND" : "AT_RISK";
       statusLabel = "পাঠদান শুরু অপেক্ষমাণ (০% সম্পন্ন)";
-      statusDesc = `ইতিমধ্যে ${workingDays.elapsed_working_days} কর্মদিবস অতিবাহিত হয়েছে। নির্ধারিত সময়ে শেষ করতে প্রতিদিন গড়ে ${requiredPagesPerDay} পৃষ্ঠা সম্পন্ন করা প্রয়োজন।`;
+      statusDesc =
+        totalPages > 0
+          ? `ইতিমধ্যে ${workingDays.elapsed_working_days} কর্মদিবস অতিবাহিত হয়েছে। নির্ধারিত সময়ে শেষ করতে প্রতিদিন গড়ে ${requiredPagesPerDay} পৃষ্ঠা সম্পন্ন করা প্রয়োজন।`
+          : `ইতিমধ্যে ${workingDays.elapsed_working_days} কর্মদিবস অতিবাহিত হয়েছে। নির্ধারিত সময়ে শেষ করতে প্রতিদিন গড়ে ${requiredPacePerDay}টি টপিক সম্পন্ন করা প্রয়োজন।`;
     } else if (
       hasAnyProgress &&
       (effectiveCurrentPace >= effectiveRequiredPace || actualProgressPercentage >= expectedProgressPercentage)
@@ -535,7 +775,7 @@ export class SyllabusProgressEngine {
       statusDesc = "নির্ধারিত সময়ের মধ্যে শেষ করতে ক্লাসের গতি বৃদ্ধি বা অতিরিক্ত ক্লাস প্রয়োজন।";
     }
 
-    // 6. Human-friendly targets (Bengali numbers / text)
+    // 6. Human-friendly targets (B14: consistent 6-day week)
     const dailyTargetNum = Math.ceil(requiredPacePerDay);
     const todayTargetLabel =
       remainingTopics === 0 && remainingPages === 0
@@ -543,25 +783,29 @@ export class SyllabusProgressEngine {
         : totalPages > 0
         ? `আজকের লক্ষ্য: ≈ ${requiredPagesPerDay} পৃষ্ঠা`
         : dailyTargetNum <= 1
-        ? "আজকের লক্ষ্য: ১টি Topic"
-        : `আজকের লক্ষ্য: ${dailyTargetNum - 1}–${dailyTargetNum}টি Topic`;
+        ? "আজকের লক্ষ্য: ১টি টপিক"
+        : `আজকের লক্ষ্য: ${dailyTargetNum - 1}–${dailyTargetNum}টি টপিক`;
 
-    const weeklyTargetNum = Math.ceil(requiredPacePerDay * (workingDays.total_working_days > 0 ? 5 : 6));
+    const weeklyTargetNum = Math.ceil(requiredPacePerDay * 6);
     const weeklyTargetLabel =
       remainingTopics === 0 && remainingPages === 0
         ? "রিভিশন ও মূল্যায়ন"
         : totalPages > 0
         ? `এই সপ্তাহের লক্ষ্য: ≈ ${Math.round(requiredPagesPerDay * 6)} পৃষ্ঠা`
-        : `এই সপ্তাহের লক্ষ্য: ≈ ${weeklyTargetNum}টি Topic`;
+        : `এই সপ্তাহের লক্ষ্য: ≈ ${weeklyTargetNum}টি টপিক`;
 
     // Catch up target over next 10 working days
     const catchUpDailyNum = Math.ceil((remainingTopics / Math.min(remDays, 10)) * 0.8);
     const catchUpTargetLabel =
       status === "BEHIND" || status === "AT_RISK"
-        ? `আগামী ১০ কর্মদিবসে প্রতিদিন গড়ে ${Math.max(1, catchUpDailyNum)}টি Topic বা ${Math.max(1, Math.round(requiredPagesPerDay * 1.3))} পৃষ্ঠা সম্পন্ন করলে সময়মতো শেষ করা সম্ভব।`
+        ? totalTopics > 0 && totalPages > 0
+          ? `আগামী ১০ কর্মদিবসে প্রতিদিন গড়ে ${Math.max(1, catchUpDailyNum)}টি টপিক বা ${Math.max(1, Math.round(requiredPagesPerDay * 1.3))} পৃষ্ঠা সম্পন্ন করলে সময়মতো শেষ করা সম্ভব।`
+          : totalTopics > 0
+          ? `আগামী ১০ কর্মদিবসে প্রতিদিন গড়ে ${Math.max(1, catchUpDailyNum)}টি টপিক সম্পন্ন করলে সময়মতো শেষ করা সম্ভব।`
+          : `আগামী ১০ কর্মদিবসে প্রতিদিন গড়ে ${Math.max(1, Math.round(requiredPagesPerDay * 1.3))} পৃষ্ঠা সম্পন্ন করলে সময়মতো শেষ করা সম্ভব।`
         : "বর্তমান পাঠদান গতি বজায় রাখুন।";
 
-    // 7. Forecast completion date
+    // 7. Forecast completion date (B11: scheduled-class-aware without 1.4 fudge factor)
     let forecastDateStr = syllabus.end_date;
     let forecastVarianceDays = 0;
     let forecastLabel = "";
@@ -574,26 +818,68 @@ export class SyllabusProgressEngine {
       forecastLabel = `নির্ধারিত সমাপ্তির লক্ষ্য: ${syllabus.end_date} (পাঠদান অগ্রগতি এন্ট্রি হলে পূর্বাভাস গণনা হবে)`;
     } else {
       const itemsToComplete = totalTopics > 0 ? remainingTopics : remainingPages;
-      const measuredVelocity =
-        totalTopics > 0
-          ? currentPacePerDay > 0
-            ? currentPacePerDay
-            : requiredPacePerDay
-          : currentPagesPerDay > 0
-          ? currentPagesPerDay
-          : requiredPagesPerDay;
-      const sustainablePace = Math.max(0.1, measuredVelocity);
-      const daysNeeded = Math.ceil(itemsToComplete / sustainablePace);
+      const completedItems = totalTopics > 0 ? completedTopics : completedPages;
 
-      if (daysNeeded <= remainingWorkingDates.length) {
-        forecastDateStr = remainingWorkingDates[daysNeeded - 1] || syllabus.end_date;
-        forecastVarianceDays = remainingWorkingDates.length - daysNeeded;
+      const useScheduledModel = scheduledDaysOfWeek.size > 0;
+      if (useScheduledModel) {
+        const pacePerClass =
+          completedItems > 0 ? completedItems / elapsedScheduledClasses : itemsToComplete / Math.max(1, remainingScheduledClasses);
+        const sustainableClassPace = Math.max(0.1, pacePerClass);
+        const sessionsNeeded = Math.max(1, Math.ceil(itemsToComplete / sustainableClassPace));
+
+        if (sessionsNeeded <= remainingScheduledDates.length) {
+          forecastDateStr = remainingScheduledDates[sessionsNeeded - 1] || syllabus.end_date;
+          forecastVarianceDays = remainingScheduledDates.length - sessionsNeeded;
+        } else {
+          // Walk real calendar days past end_date excluding Fridays, holidays & matching scheduled routine days
+          let extraNeeded = sessionsNeeded - remainingScheduledDates.length;
+          const cursor = new Date(`${syllabus.end_date}T00:00:00Z`);
+          let safety = 0;
+          let extraWorkingDays = 0;
+          while (extraNeeded > 0 && safety < 2000) {
+            cursor.setUTCDate(cursor.getUTCDate() + 1);
+            safety++;
+            const dStr = cursor.toISOString().slice(0, 10);
+            const dayIdx = cursor.getUTCDay();
+            if (dayIdx === 5 || holidayDateSet.has(dStr)) continue;
+            extraWorkingDays++;
+            const dayName = dayMap[dayIdx];
+            if (dayName && scheduledDaysOfWeek.has(dayName)) {
+              extraNeeded--;
+              forecastDateStr = dStr;
+            }
+          }
+          forecastVarianceDays = -Math.max(1, extraWorkingDays);
+        }
       } else {
-        const extraDaysNeeded = daysNeeded - remainingWorkingDates.length;
-        const endObj = new Date(syllabus.end_date);
-        endObj.setDate(endObj.getDate() + Math.ceil(extraDaysNeeded * 1.4));
-        forecastDateStr = AcademicWorkingDayCalculator.formatDate(endObj);
-        forecastVarianceDays = -extraDaysNeeded;
+        const measuredVelocity =
+          totalTopics > 0
+            ? currentPacePerDay > 0
+              ? currentPacePerDay
+              : requiredPacePerDay
+            : currentPagesPerDay > 0
+            ? currentPagesPerDay
+            : requiredPagesPerDay;
+        const sustainablePace = Math.max(0.1, measuredVelocity);
+        const daysNeeded = Math.max(1, Math.ceil(itemsToComplete / sustainablePace));
+
+        if (daysNeeded <= remainingWorkingDates.length) {
+          forecastDateStr = remainingWorkingDates[daysNeeded - 1] || syllabus.end_date;
+          forecastVarianceDays = remainingWorkingDates.length - daysNeeded;
+        } else {
+          let extraDaysRemaining = daysNeeded - remainingWorkingDates.length;
+          const cursor = new Date(`${syllabus.end_date}T00:00:00Z`);
+          let safety = 0;
+          while (extraDaysRemaining > 0 && safety < 2000) {
+            cursor.setUTCDate(cursor.getUTCDate() + 1);
+            safety++;
+            const dStr = cursor.toISOString().slice(0, 10);
+            if (cursor.getUTCDay() === 5 || holidayDateSet.has(dStr)) continue;
+            extraDaysRemaining--;
+            forecastDateStr = dStr;
+          }
+          forecastVarianceDays = -(daysNeeded - remainingWorkingDates.length);
+        }
       }
 
       if (forecastVarianceDays >= 0) {

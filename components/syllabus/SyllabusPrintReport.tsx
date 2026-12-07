@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef, Fragment } from "react";
 import { Printer, X, Edit3, Check } from "lucide-react";
 import { Syllabus, SyllabusIntelligenceMetrics } from "@/lib/syllabus";
+import { formatBanglaDate } from "@/lib/date-utils";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 
 interface Props {
   isOpen: boolean;
@@ -234,11 +236,11 @@ export default function SyllabusPrintReport({
                 একাডেমিক পাঠদান অগ্রগতি, রিভিশন ও কর্মদিবস গোয়েন্দা রিপোর্ট
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-4 text-[11px] sm:text-xs font-medium text-slate-500 mt-2">
-                <span>শিক্ষাবর্ষ: {syllabus.academic_year || "১৪৪৭-৪৮ হিজরি"}</span>
+                <span>শিক্ষাবর্ষ: {toBanglaNumber(syllabus.academic_year || "নির্ধারিত নয়")}</span>
                 <span className="hidden sm:inline">•</span>
-                <span>মেয়াদ: {syllabus.start_date} হতে {syllabus.end_date}</span>
+                <span>মেয়াদ: {formatBanglaDate(syllabus.start_date)} হতে {formatBanglaDate(syllabus.end_date)}</span>
                 <span className="hidden sm:inline">•</span>
-                <span>প্রিন্ট তারিখ: {new Date().toLocaleDateString("bn-BD")}</span>
+                <span>প্রিন্ট তারিখ: {formatBanglaDate(new Date())}</span>
               </div>
             </div>
 
@@ -269,14 +271,14 @@ export default function SyllabusPrintReport({
             <div className="p-3 sm:p-3.5 bg-emerald-50/70 border border-emerald-300 rounded-xl text-xs space-y-1 print-avoid-break">
               <div className="font-bold text-emerald-950 flex flex-wrap items-center justify-between gap-1">
                 <span>📅 শিক্ষাবর্ষ সময়কাল ও ছুটির বিশ্লেষণ:</span>
-                <span className="font-mono text-emerald-800 text-[11px] sm:text-xs">
-                  মোট {metrics.total_calendar_days || 0} দিন | জুমাবার: {metrics.fridays_count || 0} দিন | ছুটি: {metrics.holidays_count || 0} দিন
+                <span className="text-emerald-800 text-[11px] sm:text-xs">
+                  মোট {toBanglaNumber(metrics.total_calendar_days || 0)} দিন | জুমাবার: {toBanglaNumber(metrics.fridays_count || 0)} দিন | ছুটি: {toBanglaNumber(metrics.holidays_count || 0)} দিন
                 </span>
               </div>
               <p className="text-emerald-900 text-[11px] sm:text-xs leading-relaxed">
-                নিট পাঠদান কর্মদিবস: <strong>{metrics.total_working_days} দিন</strong> (অতিবাহিত: {metrics.elapsed_working_days} দিন, হাতে বাকি: {metrics.remaining_working_days} দিন)।
-                {metrics.target_pages_label && ` • দৈনিক লক্ষ্য: ${metrics.target_pages_label}`}
-                {metrics.target_weekly_pages_label && ` • সাপ্তাহিক লক্ষ্য: ${metrics.target_weekly_pages_label}`}
+                নিট পাঠদান কর্মদিবস: <strong>{toBanglaNumber(metrics.total_working_days)} দিন</strong> (অতিবাহিত: {toBanglaNumber(metrics.elapsed_working_days)} দিন, হাতে বাকি: {toBanglaNumber(metrics.remaining_working_days)} দিন)।
+                {metrics.target_pages_label && ` • দৈনিক লক্ষ্য: ${toBanglaNumber(metrics.target_pages_label)}`}
+                {metrics.target_weekly_pages_label && ` • সাপ্তাহিক লক্ষ্য: ${toBanglaNumber(metrics.target_weekly_pages_label)}`}
               </p>
             </div>
 
@@ -285,17 +287,17 @@ export default function SyllabusPrintReport({
               <div className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-xl text-center shadow-xs">
                 <div className="text-[11px] sm:text-xs text-slate-500">সিলেবাস অগ্রগতি</div>
                 <div className="text-xl sm:text-2xl font-black text-emerald-700 mt-0.5">
-                  {metrics.actual_progress_percentage}%
+                  {toBanglaNumber(metrics.actual_progress_percentage)}%
                 </div>
                 <div className="text-[10px] text-slate-400 truncate">
-                  {metrics.total_pages ? `পৃষ্ঠা: ${metrics.completed_pages || 0}/${metrics.total_pages}` : `${metrics.completed_topics}/${metrics.total_topics} টপিক`}
+                  {metrics.total_pages ? `পৃষ্ঠা: ${toBanglaNumber(metrics.completed_pages || 0)}/${toBanglaNumber(metrics.total_pages)}` : `${toBanglaNumber(metrics.completed_topics)}/${toBanglaNumber(metrics.total_topics)} টপিক`}
                 </div>
               </div>
 
               <div className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-xl text-center shadow-xs">
                 <div className="text-[11px] sm:text-xs text-slate-500">হাতে বাকি কর্মদিবস</div>
                 <div className="text-xl sm:text-2xl font-black text-indigo-700 mt-0.5">
-                  {metrics.remaining_working_days} দিন
+                  {toBanglaNumber(metrics.remaining_working_days)} দিন
                 </div>
                 <div className="text-[10px] text-slate-400">শুক্রবার ও ছুটি বাদে</div>
               </div>
@@ -303,17 +305,17 @@ export default function SyllabusPrintReport({
               <div className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-xl text-center shadow-xs">
                 <div className="text-[11px] sm:text-xs text-slate-500">দৈনিক পড়ার টার্গেট</div>
                 <div className="text-xl sm:text-2xl font-black text-amber-700 mt-0.5">
-                  {metrics.required_pages_per_day ? `${metrics.required_pages_per_day} পৃষ্ঠা` : `${metrics.required_pace_per_day} টপিক`}
+                  {metrics.required_pages_per_day ? `${toBanglaNumber(metrics.required_pages_per_day)} পৃষ্ঠা` : `${toBanglaNumber(metrics.required_pace_per_day)} টপিক`}
                 </div>
-                <div className="text-[10px] text-slate-400 truncate">{metrics.target_weekly_pages_label || "প্রতি কর্মদিবসের লক্ষ্য"}</div>
+                <div className="text-[10px] text-slate-400 truncate">{toBanglaNumber(metrics.target_weekly_pages_label || "প্রতি কর্মদিবসের লক্ষ্য")}</div>
               </div>
 
               <div className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-xl text-center shadow-xs">
                 <div className="text-[11px] sm:text-xs text-slate-500">মোট রিভিশন সেশন</div>
                 <div className="text-xl sm:text-2xl font-black text-purple-700 mt-0.5">
-                  {metrics.total_revisions_done} বার
+                  {toBanglaNumber(metrics.total_revisions_done)} বার
                 </div>
-                <div className="text-[10px] text-slate-400">বকেয়া: {metrics.revision_due_count}টি</div>
+                <div className="text-[10px] text-slate-400">বকেয়া: {toBanglaNumber(metrics.revision_due_count)}টি</div>
               </div>
             </div>
 
@@ -346,13 +348,13 @@ export default function SyllabusPrintReport({
                       <Fragment key={ch.id || chIdx}>
                         <tr className="bg-slate-50 font-bold text-slate-800 print-avoid-break">
                           <td colSpan={6} className="p-2 pl-3 sm:pl-4 text-emerald-900 bg-emerald-50/50">
-                            অধ্যায় {chIdx + 1}: {ch.name} ({ch.topics.length}টি টপিক)
+                            অধ্যায় {toBanglaNumber(chIdx + 1)}: {ch.name} ({toBanglaNumber(ch.topics.length)}টি টপিক)
                           </td>
                         </tr>
                         {ch.topics.map((t, tIdx) => (
                           <tr key={t.id || tIdx} className="hover:bg-slate-50/60 print-avoid-break">
-                            <td className="p-2 text-center text-slate-400 font-mono text-[11px]">
-                              {chIdx + 1}.{tIdx + 1}
+                            <td className="p-2 text-center text-slate-400 text-[11px]">
+                              {toBanglaNumber(chIdx + 1)}.{toBanglaNumber(tIdx + 1)}
                             </td>
                             <td className="p-2 font-medium text-slate-800 text-[11px] sm:text-xs">{t.name}</td>
                             <td className="p-2 text-center font-bold text-[11px] sm:text-xs">
@@ -365,17 +367,17 @@ export default function SyllabusPrintReport({
                                     : "text-slate-400"
                                 }
                               >
-                                {t.progress_percentage || 0}%
+                                {toBanglaNumber(t.progress_percentage || 0)}%
                               </span>
                             </td>
-                            <td className="p-2 text-center text-slate-600 font-mono text-[11px]">
-                              {t.initial_completed_date || "—"}
+                            <td className="p-2 text-center text-slate-600 text-[11px]">
+                              {formatBanglaDate(t.initial_completed_date)}
                             </td>
                             <td className="p-2 text-center font-bold text-amber-700 text-[11px] sm:text-xs">
-                              {t.revision_count || 0} বার
+                              {toBanglaNumber(t.revision_count || 0)} বার
                             </td>
-                            <td className="p-2 text-center text-slate-600 font-mono text-[11px]">
-                              {t.last_revised_date || "—"}
+                            <td className="p-2 text-center text-slate-600 text-[11px]">
+                              {formatBanglaDate(t.last_revised_date)}
                             </td>
                           </tr>
                         ))}
@@ -390,10 +392,10 @@ export default function SyllabusPrintReport({
             <div className="bg-slate-50 p-3.5 sm:p-4 rounded-xl border border-slate-300 text-xs space-y-1.5 print-avoid-break">
               <div className="font-bold text-slate-900">একাডেমিক লক্ষ্য ও পরামর্শ:</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2 text-slate-700 text-[11px] sm:text-xs">
-                <div>• {metrics.today_target_label}</div>
-                <div>• {metrics.weekly_target_label}</div>
-                <div>• {metrics.forecast_label}</div>
-                <div>• {metrics.catch_up_target_label}</div>
+                <div>• {toBanglaNumber(metrics.today_target_label)}</div>
+                <div>• {toBanglaNumber(metrics.weekly_target_label)}</div>
+                <div>• {toBanglaNumber(metrics.forecast_label)}</div>
+                <div>• {toBanglaNumber(metrics.catch_up_target_label)}</div>
               </div>
             </div>
 

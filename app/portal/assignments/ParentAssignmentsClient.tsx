@@ -134,6 +134,11 @@ export default function ParentAssignmentsClient({
           bg: "bg-purple-100 text-purple-900 border-purple-300",
           label: "হিফজ সবক ও মুখস্থ",
         };
+      case "KIDS_DIARY":
+        return {
+          bg: "bg-rose-100 text-rose-900 border-rose-300",
+          label: "ছোটদের দৈনিক ডায়েরি ও কেয়ার",
+        };
       default:
         return {
           bg: "bg-slate-100 text-slate-800 border-slate-300",
@@ -337,6 +342,51 @@ export default function ParentAssignmentsClient({
                 <h3 className="text-lg font-bold text-slate-900 mb-2 leading-snug">
                   {assignment.title}
                 </h3>
+
+                {/* Kids Care Summary Badges */}
+                {assignment.kids_care && (
+                  <div className="flex flex-wrap items-center gap-2 p-2.5 bg-rose-50/70 border border-rose-200/80 rounded-xl text-xs mb-3">
+                    {assignment.kids_care.meal_status && (
+                      <span className="bg-amber-100/90 text-amber-900 px-2.5 py-0.5 rounded-md font-bold text-[11px]">
+                        🍛 খাবার:{" "}
+                        {assignment.kids_care.meal_status === "FULL"
+                          ? "সম্পূর্ণ খেয়েছে"
+                          : assignment.kids_care.meal_status === "PARTIAL"
+                          ? "অর্ধেক খেয়েছে"
+                          : assignment.kids_care.meal_status === "MINIMAL"
+                          ? "খুব সামান্য"
+                          : "খেতে চায়নি"}
+                      </span>
+                    )}
+                    {assignment.kids_care.mood_status && (
+                      <span className="bg-pink-100/90 text-pink-900 px-2.5 py-0.5 rounded-md font-bold text-[11px]">
+                        মুড:{" "}
+                        {assignment.kids_care.mood_status === "HAPPY"
+                          ? "হাসিখুশি 😊"
+                          : assignment.kids_care.mood_status === "PLAYFUL"
+                          ? "চঞ্চল 🤸"
+                          : assignment.kids_care.mood_status === "CALM"
+                          ? "শান্ত 😌"
+                          : "কান্নাকাটি 😢"}
+                      </span>
+                    )}
+                    {assignment.kids_care.nap_status && (
+                      <span className="bg-indigo-100/90 text-indigo-900 px-2.5 py-0.5 rounded-md font-bold text-[11px]">
+                        বিশ্রাম:{" "}
+                        {assignment.kids_care.nap_status === "SLEPT_WELL"
+                          ? "ঘুমিয়েছে 😴"
+                          : assignment.kids_care.nap_status === "RESTLESS"
+                          ? "সামান্য 🥱"
+                          : "ঘুমায়নি ⚡"}
+                      </span>
+                    )}
+                    {assignment.kids_care.quran_qaida_page && (
+                      <span className="bg-emerald-100/90 text-emerald-900 px-2.5 py-0.5 rounded-md font-bold text-[11px]">
+                        📖 কায়দা: {assignment.kids_care.quran_qaida_page}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Lesson Instructions & Details */}
                 <div className="p-4 bg-slate-50 rounded-2xl text-xs sm:text-sm text-slate-800 leading-relaxed whitespace-pre-line border border-slate-100 mb-4 font-normal">

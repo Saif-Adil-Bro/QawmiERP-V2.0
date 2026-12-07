@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   CalendarDays,
   Clock,
@@ -13,7 +13,9 @@ import {
   Coffee,
   Sparkles,
   Sun,
-  Edit,
+  Plus,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import PrintButton from "@/app/components/PrintButton";
 import Link from "next/link";
@@ -24,17 +26,20 @@ import {
   formatTimeString,
   ParsedRoutineItem,
 } from "@/lib/routine-helper";
+import { getRoutinesAction } from "@/app/actions/routine";
 
 export default function RoutineClient({
   routines,
   routineType,
   className,
   madrasaInfo,
+  builderHref = "/dashboard/academic/routine/builder",
 }: {
   routines: any[];
   routineType: string;
   className?: string;
   madrasaInfo?: { name: string; address: string; phone: string };
+  builderHref?: string;
 }) {
   const [template, setTemplate] = useState("grid");
   const [themeColor, setThemeColor] = useState("indigo");
@@ -485,13 +490,196 @@ export default function RoutineClient({
             <CalendarDays className="w-12 h-12 text-slate-300 mx-auto" />
             <p className="font-bold text-slate-700">এই জামাতের জন্য কোনো রুটিন তৈরি করা হয়নি</p>
             <Link
-              href="/dashboard/academic/routine/builder"
+              href={builderHref}
               className="inline-block px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition"
             >
               রুটিন বিল্ডারে যান
             </Link>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+export function RoutineFilterWrapper({
+  classes,
+  initialClassId,
+  initialType,
+  initialRoutines,
+  madrasaInfo,
+}: {
+  classes: { id: string; name: string }[];
+  initialClassId: string;
+  initialType: string;
+  initialRoutines: any[];
+  madrasaInfo?: { name: string; address: string; phone: string };
+}) {
+  const [selectedClassId, setSelectedClassId] = useState(initialClassId);
+  const [selectedType, setSelectedType] = useState(initialType || "Class");
+  const [routines, setRoutines] = useState<any[]>(initialRoutines);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const reqIdRef = useRef(0);
+
+  const builderHref = `/dashboard/academic/routine/builder?class_id=${encodeURIComponent(
+    selectedClassId
+  )}&type=${encodeURIComponent(selectedType)}`;
+
+  const fetchFilteredRoutines = async (nextClassId: string, nextType: string) => {
+    setSelectedClassId(nextClassId);
+    setSelectedType(nextType);
+    setErrorMsg("");
+
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (nextClassId) url.searchParams.set("class_id", nextClassId);
+      else url.searchParams.delete("class_id");
+      url.searchParams.set("type", nextType);
+      window.history.replaceState(null, "", url.toString());
+    }
+
+    if (!nextClassId) {
+      setRoutines([]);
+      return;
+    }
+
+    const requestId = ++reqIdRef.current;
+    setLoading(true);
+    try {
+      const res = await getRoutinesAction(nextClassId, nextType);
+      if (requestId !== reqIdRef.current) return;
+      if (res.error) {
+        setErrorMsg(res.error);
+      } else {
+        setRoutines(res.routines || []);
+      }
+    } catch {
+      if (requestId === reqIdRef.current) {
+        setErrorMsg("রুটিন লোড করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।");
+      }
+    } finally {
+      if (requestId === reqIdRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  return (
+    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+      {/* Header */}
+      <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-indigo-50 text-indigo-700 rounded-2xl">
+            <CalendarDays className="w-6 h-6" />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900">
+              জামাত ও পাঠ্যসূচি রুটিন (Routine)
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+              ক্লাস, দৈনিক ও আবাসিক কার্যক্রম এবং পরীক্ষার রুটিন ভিউ ও প্রিন্ট
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Link
+            href="/dashboard/academic/routine/live"
+            className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shadow-xs cursor-pointer"
+          >
+            <span>লাইভ ক্লাস লিংক</span>
+          </Link>
+          <Link
+            href={builderHref}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shadow-xs cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>রুটিন বিল্ডার / এডিটর</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs print:hidden">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <div>
+            <label
+              htmlFor="routine-class-filter"
+              className="block text-xs font-bold text-slate-700 mb-1.5"
+            >
+              জামাত নির্বাচন করুন
+            </label>
+            <select
+              id="routine-class-filter"
+              name="class_id"
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+              value={selectedClassId}
+              onChange={(e) => fetchFilteredRoutines(e.target.value, selectedType)}
+            >
+              {classes.length === 0 ? (
+                <option value="">কোনো জামাত পাওয়া যায়নি</option>
+              ) : (
+                classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="routine-type-filter"
+              className="block text-xs font-bold text-slate-700 mb-1.5"
+            >
+              রুটিনের ধরন
+            </label>
+            <select
+              id="routine-type-filter"
+              name="type"
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+              value={selectedType}
+              onChange={(e) => fetchFilteredRoutines(selectedClassId, e.target.value)}
+            >
+              <option value="Class">ক্লাস রুটিন (Class Routine)</option>
+              <option value="Daily">দৈনিক / ২৪-ঘণ্টা আবাসিক রুটিন (Daily Routine)</option>
+              <option value="Exam">পরীক্ষার রুটিন (Exam Routine)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-700 flex items-center gap-2 print:hidden">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Main Routine Display Component (in-place loading overlay only on this section) */}
+      <div className="relative">
+        {loading && (
+          <div
+            className="absolute inset-0 z-10 bg-white/60 backdrop-blur-[1px] rounded-3xl flex items-center justify-center print:hidden"
+            aria-live="polite"
+          >
+            <div className="flex items-center gap-2 px-4 py-2 bg-white border border-indigo-200 rounded-2xl shadow-sm text-xs font-bold text-indigo-700">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>রুটিন লোড হচ্ছে...</span>
+            </div>
+          </div>
+        )}
+        <div className={loading ? "opacity-50 pointer-events-none transition-opacity" : "transition-opacity"}>
+          <RoutineClient
+            routines={routines}
+            routineType={selectedType}
+            className={classes.find((c) => c.id === selectedClassId)?.name}
+            madrasaInfo={madrasaInfo}
+            builderHref={builderHref}
+          />
+        </div>
       </div>
     </div>
   );

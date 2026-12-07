@@ -112,3 +112,39 @@ export function startOfDhakaDay(date: Date = new Date()): Date {
   // বাংলাদেশের অফসেট সবসময় +৬:০০ (ডিএসটি নেই)
   return new Date(`${dateStr}T00:00:00+06:00`);
 }
+
+const BN_DIGIT_CHARS_DATE = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+const BN_MONTH_NAMES = [
+  "জানুয়ারি",
+  "ফেব্রুয়ারি",
+  "মার্চ",
+  "এপ্রিল",
+  "মে",
+  "জুন",
+  "জুলাই",
+  "আগস্ট",
+  "সেপ্টেম্বর",
+  "অক্টোবর",
+  "নভেম্বর",
+  "ডিসেম্বর",
+];
+
+/** YYYY-MM-DD বা ISO তারিখকে বাংলা পাঠযোগ্য তারিখে রূপান্তর করে (যেমন: "১৫ এপ্রিল, ২০২৬") */
+export function formatBanglaDate(value: string | Date | null | undefined, emptyLabel = "—"): string {
+  if (!value) return emptyLabel;
+  const dateOnly =
+    value instanceof Date ? toDhakaDateString(value) : toDhakaDateStringFrom(value);
+  if (!dateOnly) return emptyLabel;
+  const match = dateOnly.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return dateOnly.replace(/[0-9]/g, (d) => BN_DIGIT_CHARS_DATE[Number(d)] || d);
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const monthName = BN_MONTH_NAMES[monthIdx];
+  if (!monthName || isNaN(day) || isNaN(year)) {
+    return dateOnly.replace(/[0-9]/g, (d) => BN_DIGIT_CHARS_DATE[Number(d)] || d);
+  }
+  const bnDay = String(day).replace(/[0-9]/g, (d) => BN_DIGIT_CHARS_DATE[Number(d)] || d);
+  const bnYear = String(year).replace(/[0-9]/g, (d) => BN_DIGIT_CHARS_DATE[Number(d)] || d);
+  return `${bnDay} ${monthName}, ${bnYear}`;
+}

@@ -4,6 +4,8 @@ import { useState } from "react";
 import { X, Users, AlertCircle, CheckCircle2, UserX, Loader2 } from "lucide-react";
 import { SyllabusTopic } from "@/lib/syllabus";
 import { markStudentMakeupDoneAction } from "@/app/actions/syllabus";
+import { formatBanglaDate } from "@/lib/date-utils";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 
 interface Props {
   isOpen: boolean;
@@ -23,6 +25,7 @@ export default function StudentAbsentFollowupModal({
   onSuccess,
 }: Props) {
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
 
   if (!isOpen || !topic) return null;
 
@@ -30,16 +33,17 @@ export default function StudentAbsentFollowupModal({
   const pendingCount = followups.filter((f) => !f.is_makeup_done).length;
 
   const handleMarkDone = async (studentId: string) => {
+    setActionError("");
     setLoadingId(studentId);
     try {
       const res = await markStudentMakeupDoneAction(syllabusId, topic.id, studentId);
       if (res.success) {
         if (onSuccess) onSuccess();
       } else {
-        alert(res.error || "ব্যর্থ হয়েছে");
+        setActionError(res.error || "মেকআপ আপডেট ব্যর্থ হয়েছে।");
       }
     } catch (err: any) {
-      alert(err.message || "ত্রুটি হয়েছে");
+      setActionError(err.message || "ত্রুটি হয়েছে।");
     } finally {
       setLoadingId(null);
     }
@@ -71,6 +75,13 @@ export default function StudentAbsentFollowupModal({
 
         {/* Body */}
         <div className="p-6 overflow-y-auto space-y-5">
+          {actionError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
           {/* Topic Info */}
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between">
             <div>
@@ -79,7 +90,7 @@ export default function StudentAbsentFollowupModal({
             </div>
             <div className="text-right">
               <span className="text-xs text-slate-500 block">বকেয়া মেকআপ:</span>
-              <span className="text-sm font-bold text-rose-600">{pendingCount} জন শিক্ষার্থী</span>
+              <span className="text-sm font-bold text-rose-600">{toBanglaNumber(pendingCount)} জন শিক্ষার্থী</span>
             </div>
           </div>
 
@@ -90,7 +101,7 @@ export default function StudentAbsentFollowupModal({
           {/* List */}
           <div>
             <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">
-              অনুপস্থিত শিক্ষার্থীদের তালিকা ({followups.length} জন)
+              অনুপস্থিত শিক্ষার্থীদের তালিকা ({toBanglaNumber(followups.length)} জন)
             </h4>
 
             {followups.length === 0 ? (
@@ -107,8 +118,8 @@ export default function StudentAbsentFollowupModal({
                     <div>
                       <div className="text-sm font-bold text-slate-900">{item.student_name}</div>
                       <div className="text-xs text-slate-500 mt-0.5">
-                        {item.roll_number ? `রোল: ${item.roll_number} • ` : ""}অনুপস্থিতির তারিখ:{" "}
-                        <span className="font-mono text-slate-700">{item.missed_date}</span>
+                        {item.roll_number ? `রোল: ${toBanglaNumber(item.roll_number)} • ` : ""}অনুপস্থিতির তারিখ:{" "}
+                        <span className="text-slate-700 font-medium">{formatBanglaDate(item.missed_date)}</span>
                       </div>
                     </div>
 
@@ -116,7 +127,7 @@ export default function StudentAbsentFollowupModal({
                       {item.is_makeup_done ? (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-bold">
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>মেকআপ সম্পন্ন ({item.makeup_date})</span>
+                          <span>মেকআপ সম্পন্ন ({formatBanglaDate(item.makeup_date)})</span>
                         </span>
                       ) : (
                         <button

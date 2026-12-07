@@ -52,6 +52,7 @@ export default function AssignmentsClient({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isKidsDiaryOpen, setIsKidsDiaryOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<AssignmentItem | null>(null);
+  const [editingKidsDiary, setEditingKidsDiary] = useState<AssignmentItem | null>(null);
 
   const refreshData = async () => {
     try {
@@ -147,7 +148,10 @@ export default function AssignmentsClient({
 
           <button
             type="button"
-            onClick={() => setIsKidsDiaryOpen(true)}
+            onClick={() => {
+              setEditingKidsDiary(null);
+              setIsKidsDiaryOpen(true);
+            }}
             className="px-3.5 py-2.5 bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-600 hover:to-amber-600 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 transition shadow-xs cursor-pointer"
           >
             <Heart className="w-4 h-4" />
@@ -294,8 +298,13 @@ export default function AssignmentsClient({
               key={item.id}
               assignment={item}
               onEdit={(it) => {
-                setEditingItem(it);
-                setIsModalOpen(true);
+                if (it.type === "KIDS_DIARY") {
+                  setEditingKidsDiary(it);
+                  setIsKidsDiaryOpen(true);
+                } else {
+                  setEditingItem(it);
+                  setIsModalOpen(true);
+                }
               }}
               onRefresh={refreshData}
               canManage={true}
@@ -340,10 +349,14 @@ export default function AssignmentsClient({
       {/* Kids Daily Diary & Care Modal */}
       <KidsDailyDiaryModal
         isOpen={isKidsDiaryOpen}
-        onClose={() => setIsKidsDiaryOpen(false)}
+        onClose={() => {
+          setIsKidsDiaryOpen(false);
+          setEditingKidsDiary(null);
+        }}
         classes={classes}
         teachers={teachersList}
         defaultTeacherName={currentTeacherName}
+        initialData={editingKidsDiary}
         onSuccess={refreshData}
       />
     </div>
