@@ -1,3 +1,5 @@
+import { banglaToEnglishDigits } from "@/lib/madrasa-prefix";
+
 export interface AlumniMember {
   id: string;
   madrasa_id: string;
@@ -36,81 +38,184 @@ export interface AlumniMember {
   updated_at: string;
 }
 
-export function getDefaultAlumniSeed(madrasaId: string): AlumniMember[] {
-  const now = new Date().toISOString();
-  return [
-    {
-      id: `alm_${madrasaId.substring(0, 6)}_01`,
-      madrasa_id: madrasaId,
-      name_bn: "মাওলানা মুফতি আব্দুল্লাহ আল-মামুন",
-      name_en: "Mufti Abdullah Al Mamun",
-      graduation_type: "DAWRA_HADITH",
-      graduation_year_hijri: "১৪৪৩ হিজরি",
-      graduation_year_ce: "২০২২",
-      phone: "01711223344",
-      email: "mamun.qawmi@gmail.com",
-      blood_group: "O+",
-      present_address: "মিরপুর-১, ঢাকা",
-      permanent_address: "চর শর্শদী, ফেনী সদর, ফেনী",
-      district: "ফেনী",
-      current_occupation_type: "IMAM_KHATIB",
-      designation_title: "সিনিয়র খতীব ও মুফতি",
-      institution_or_org: "বায়তুল মোকাররম কেন্দ্রীয় মডেল জামে মসজিদ, মিরপুর",
-      workplace_address: "মিরপুর-১, ঢাকা-১২১৬",
-      is_active_donor: true,
-      mahfil_invite_preferred: true,
-      willing_to_mentor: true,
-      notes_or_achievements: "দাওরায়ে হাদিসে কেন্দ্রীয় পরীক্ষায় ১ম বিভাগে মেধা তালিকায় উত্তীর্ণ। প্রতি বছর মাদরাসার মাহফিলে ওয়াজ ও বিশেষ বয়ান করেন।",
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      id: `alm_${madrasaId.substring(0, 6)}_02`,
-      madrasa_id: madrasaId,
-      name_bn: "হাফেজ ক্বারী যুবায়ের আহমদ",
-      name_en: "Hafiz Qari Zubair Ahmed",
-      graduation_type: "HIFZ_COMPLETION",
-      graduation_year_hijri: "১৪৪০ হিজরি",
-      graduation_year_ce: "২০১৯",
-      phone: "01819887766",
-      blood_group: "A+",
-      present_address: "উত্তরা সেক্টর-৪, ঢাকা",
-      permanent_address: "লাকসাম, কুমিল্লা",
-      district: "কুমিল্লা",
-      current_occupation_type: "HAFIZ_TEACHER",
-      designation_title: "প্রধান হিফজ শিক্ষক ও তারাবীহ ইমাম",
-      institution_or_org: "দারুল উলুম ইসলামিয়া হিফজ মাদরাসা, উত্তরা",
-      workplace_address: "সেক্টর ৪, রোড ৭, উত্তরা, ঢাকা",
-      is_active_donor: true,
-      mahfil_invite_preferred: true,
-      willing_to_mentor: true,
-      notes_or_achievements: "আন্তর্জাতিক হিফজুল কুরআন প্রতিযোগিতায় জাতীয় পর্যায়ে রানারআপ। প্রতি রমজানে বিশেষ খতমে তারাবীহ পরিচালনা করেন।",
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      id: `alm_${madrasaId.substring(0, 6)}_03`,
-      madrasa_id: madrasaId,
-      name_bn: "মাওলানা তাওহীদুল ইসলাম",
-      name_en: "Maulana Tawhidul Islam",
-      graduation_type: "DAWRA_HADITH",
-      graduation_year_hijri: "১৪৪৫ হিজরি",
-      graduation_year_ce: "২০২৪",
-      phone: "01923456789",
-      blood_group: "B+",
-      present_address: "যাত্রাবাড়ী, ঢাকা",
-      permanent_address: "গফরগাঁও, ময়মনসিংহ",
-      district: "ময়মনসিংহ",
-      current_occupation_type: "MUHADDIS_TEACHER",
-      designation_title: "উস্তাদুল হাদিস ও আরবি প্রভাষক",
-      institution_or_org: "জামিয়া কুরআনিয়া আরাবিয়া, যাত্রাবাড়ী",
-      workplace_address: "যাত্রাবাড়ী মোড়, ঢাকা",
-      is_active_donor: false,
-      mahfil_invite_preferred: true,
-      willing_to_mentor: true,
-      notes_or_achievements: "আরবি ভাষা ও সাহিত্যে উচ্চতর ডিপ্লোমা সমাপ্তকারী।",
-      created_at: now,
-      updated_at: now,
+export type AlumniSortOption = "NEWEST" | "YEAR_DESC" | "YEAR_ASC" | "NAME_ASC";
+
+export const ALUMNI_GRADUATION_LABELS_BN: Record<AlumniMember["graduation_type"], string> = {
+  DAWRA_HADITH: "দাওরায়ে হাদিস ফারিগ",
+  HIFZ_COMPLETION: "হিফজ সমাপ্ত (হাফেজ)",
+  FAZILAT: "ফযীলত জামাত",
+  SANWIYA: "সানাবিয়া জামাত",
+  MUTAWASSITA: "মুতাওয়াসসিতা জামাত",
+  OTHER: "প্রাক্তন শিক্ষার্থী",
+};
+
+export const ALUMNI_OCCUPATION_LABELS_BN: Record<AlumniMember["current_occupation_type"], string> = {
+  IMAM_KHATIB: "ইমাম ও খতীব",
+  MUHADDIS_TEACHER: "মুহাদ্দিস / শিক্ষক",
+  HAFIZ_TEACHER: "হিফজ শিক্ষক",
+  BUSINESS: "ব্যবসা ও বাণিজ্য",
+  HIGHER_ISLAMIC_STUDIES: "উচ্চতর গবেষণা (ইফতা/আদব)",
+  ABROAD_KHEDMAT: "প্রবাসে দ্বীনি খেদমত",
+  OTHER: "অন্যান্য খেদমত",
+};
+
+export function getAlumniGraduationLabelBn(type?: string | null): string {
+  if (!type) return "";
+  return (
+    ALUMNI_GRADUATION_LABELS_BN[type as AlumniMember["graduation_type"]] ||
+    "প্রাক্তন শিক্ষার্থী"
+  );
+}
+
+export function getAlumniOccupationLabelBn(type?: string | null): string {
+  if (!type) return "";
+  return (
+    ALUMNI_OCCUPATION_LABELS_BN[type as AlumniMember["current_occupation_type"]] ||
+    "অন্যান্য খেদমত"
+  );
+}
+
+/**
+ * Parses a graduation year string that may contain Bangla or English digits
+ * (e.g. "২০২২", "2024", "২০২২ ইংরেজি") into a positive integer year.
+ * Returns null when empty, 0, or non-numeric.
+ */
+export function parseAlumniGraduationYear(year?: string | null): number | null {
+  const converted = banglaToEnglishDigits(year ?? "").trim();
+  if (!converted) return null;
+  const match = converted.match(/\d+/);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[0], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Sorts alumni members cleanly, converting Bangla digits for YEAR_ASC / YEAR_DESC.
+ * Records with missing or 0 graduation year are always placed at the END in both
+ * YEAR_ASC and YEAR_DESC modes.
+ */
+export function sortAlumniMembers(
+  members: AlumniMember[],
+  sortBy: AlumniSortOption,
+): AlumniMember[] {
+  return [...members].sort((a, b) => {
+    if (sortBy === "NEWEST") {
+      return (
+        new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      );
     }
+    if (sortBy === "YEAR_DESC" || sortBy === "YEAR_ASC") {
+      const ya = parseAlumniGraduationYear(a.graduation_year_ce);
+      const yb = parseAlumniGraduationYear(b.graduation_year_ce);
+      if (ya === null && yb === null) return 0;
+      if (ya === null) return 1;
+      if (yb === null) return -1;
+      return sortBy === "YEAR_DESC" ? yb - ya : ya - yb;
+    }
+    if (sortBy === "NAME_ASC") {
+      return (a.name_bn || "").localeCompare(b.name_bn || "", "bn");
+    }
+    return 0;
+  });
+}
+
+export interface AlumniKpis {
+  activeCount: number;
+  archivedCount: number;
+  totalWithArchived: number;
+  dawraCount: number;
+  hifzCount: number;
+  mahfilInviteCount: number;
+  donorsCount: number;
+}
+
+/**
+ * Computes Alumni KPI metrics strictly over active (non-archived) members,
+ * while also exposing `archivedCount` and `totalWithArchived` for filter labels
+ * and archived subtitle display.
+ */
+export function computeAlumniKpis(list: AlumniMember[]): AlumniKpis {
+  const activeMembers = list.filter((m) => !m.is_archived);
+  const activeCount = activeMembers.length;
+  const totalWithArchived = list.length;
+  const archivedCount = totalWithArchived - activeCount;
+
+  return {
+    activeCount,
+    archivedCount,
+    totalWithArchived,
+    dawraCount: activeMembers.filter((m) => m.graduation_type === "DAWRA_HADITH").length,
+    hifzCount: activeMembers.filter((m) => m.graduation_type === "HIFZ_COMPLETION").length,
+    mahfilInviteCount: activeMembers.filter((m) => Boolean(m.mahfil_invite_preferred)).length,
+    donorsCount: activeMembers.filter((m) => Boolean(m.is_active_donor)).length,
+  };
+}
+
+/**
+ * Produces 1–2 initials from an alumnus name for safe avatar fallback when
+ * `photo_url` is absent or fails to load.
+ */
+export function getAlumniInitials(name?: string | null): string {
+  const parts = String(name || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "ফ";
+  if (parts.length === 1) return Array.from(parts[0])[0] || "ফ";
+  const first = Array.from(parts[0])[0] || "";
+  const last = Array.from(parts[parts.length - 1])[0] || "";
+  return `${first}${last}` || "ফ";
+}
+
+export function buildAlumniCsvRows(records: AlumniMember[]): {
+  headers: string[];
+  rows: string[][];
+} {
+  const headers = [
+    "নাম (বাংলা)",
+    "নাম (ইংরেজি)",
+    "ফারেগীন বিভাগ",
+    "হিজরি সন",
+    "ইংরেজি সন",
+    "মোবাইল নম্বর",
+    "বিকল্প মোবাইল",
+    "ইমেইল",
+    "রক্তের গ্রুপ",
+    "পেশা / খেদমত",
+    "পদবি",
+    "প্রতিষ্ঠান / কর্মস্থল",
+    "জেলা",
+    "বর্তমান ঠিকানা",
+    "স্থায়ী ঠিকানা",
+    "বার্ষিক মাহফিলে আমন্ত্রণ",
+    "মাদরাসার নিয়মিত দাতা",
+    "পরামর্শ প্রদানে আগ্রহী",
+    "মন্তব্য ও অর্জন",
+    "স্ট্যাটাস",
   ];
+
+  const rows = records.map((m) => [
+    m.name_bn || "",
+    m.name_en || "",
+    getAlumniGraduationLabelBn(m.graduation_type),
+    m.graduation_year_hijri || "",
+    m.graduation_year_ce || "",
+    m.phone || "",
+    m.alternative_phone || "",
+    m.email || "",
+    m.blood_group || "",
+    getAlumniOccupationLabelBn(m.current_occupation_type),
+    (m.designation_title || "").trim(),
+    m.institution_or_org || "",
+    m.district || "",
+    m.present_address || m.workplace_address || "",
+    m.permanent_address || "",
+    m.mahfil_invite_preferred ? "হ্যাঁ" : "না",
+    m.is_active_donor ? "হ্যাঁ" : "না",
+    m.willing_to_mentor ? "হ্যাঁ" : "না",
+    m.notes_or_achievements || "",
+    m.is_archived ? "আর্কাইভকৃত" : "সক্রিয়",
+  ]);
+
+  return { headers, rows };
 }

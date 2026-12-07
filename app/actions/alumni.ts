@@ -1,11 +1,33 @@
 "use server";
 
 import { writeGuard } from "@/lib/action-authorization";
-import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
+import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
-import { AlumniMember, getDefaultAlumniSeed } from "@/lib/alumni";
+import { AlumniMember } from "@/lib/alumni";
 import { revalidatePath } from "next/cache";
+
+const INVALID_TENANT_ERROR = "প্রতিষ্ঠানের তথ্য যাচাই করা যায়নি।";
+
+async function resolveVerifiedTenantId(authz: {
+  madrasaId?: string | null;
+}): Promise<string | null> {
+  let tenantId = typeof authz.madrasaId === "string" ? authz.madrasaId.trim() : "";
+  if (!tenantId) {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    if (!user) return null;
+    tenantId = ((await getAuthMadrasaId(supabase, user)) || "").trim();
+  }
+  if (!tenantId || tenantId === "default_madrasa_id") {
+    return null;
+  }
+  return tenantId;
+}
+
+function readAlumniList(meta: Record<string, any> | null | undefined): AlumniMember[] {
+  return Array.isArray(meta?.alumni) ? [...meta.alumni] : [];
+}
 
 export async function getAlumniMembers(filters?: {
   graduation_type?: string;
@@ -15,25 +37,15 @@ export async function getAlumniMembers(filters?: {
 }): Promise<AlumniMember[]> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("generic");
+  if (!__authz.allowed) return [];
 
   try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const tenantId = await resolveVerifiedTenantId(__authz);
+    if (!tenantId) return [];
 
-    const safeMadrasaId = madrasaId || "default_madrasa_id";
-    const meta = await getMadrasaMetadata(safeMadrasaId);
-    let list: AlumniMember[] = meta.alumni || [];
-
-    if (!list || list.length === 0) {
-      list = getDefaultAlumniSeed(safeMadrasaId);
-      meta.alumni = list;
-      await saveMadrasaMetadata(safeMadrasaId, meta);
-    }
+    const meta = await getMadrasaMetadata(tenantId);
+    let list: AlumniMember[] = readAlumniList(meta);
 
     if (filters?.graduation_type && filters.graduation_type !== "ALL") {
       list = list.filter((m) => m.graduation_type === filters.graduation_type);
@@ -51,17 +63,19 @@ export async function getAlumniMembers(filters?: {
       const q = filters.search.toLowerCase().trim();
       list = list.filter(
         (m) =>
-          m.name_bn.toLowerCase().includes(q) ||
+          (m.name_bn || "").toLowerCase().includes(q) ||
           (m.name_en && m.name_en.toLowerCase().includes(q)) ||
-          m.phone.includes(q) ||
-          m.designation_title.toLowerCase().includes(q) ||
-          m.institution_or_org.toLowerCase().includes(q) ||
+          (m.phone || "").includes(q) ||
+          (m.email && m.email.toLowerCase().includes(q)) ||
+          (m.designation_title || "").toLowerCase().includes(q) ||
+          (m.institution_or_org || "").toLowerCase().includes(q) ||
           (m.district && m.district.toLowerCase().includes(q))
       );
     }
 
     return list.sort(
-      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      (a, b) =>
+        new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
     );
   } catch (err) {
     console.error("Error in getAlumniMembers:", err);
@@ -70,16 +84,23 @@ export async function getAlumniMembers(filters?: {
 }
 
 export async function getAlumniMemberById(id: string): Promise<AlumniMember | null> {
+  const __authz = await writeGuard("generic");
+  if (!__authz.allowed) return null;
+
   try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const tenantId = await resolveVerifiedTenantId(__authz);
+    if (!tenantId) return null;
 
-    const safeMadrasaId = madrasaId || "default_madrasa_id";
-    const meta = await getMadrasaMetadata(safeMadrasaId);
-    const list: AlumniMember[] = meta.alumni || getDefaultAlumniSeed(safeMadrasaId);
+    const cleanId = String(id || "").trim();
+    if (!cleanId) return null;
 
-    return list.find((m) => m.id === id) || null;
+    const meta = await getMadrasaMetadata(tenantId);
+    const list: AlumniMember[] = readAlumniList(meta);
+
+    const found = list.find(
+      (m) => m.id === cleanId && (!m.madrasa_id || m.madrasa_id === tenantId)
+    );
+    return found || null;
   } catch (err) {
     console.error("Error in getAlumniMemberById:", err);
     return null;
@@ -87,102 +108,176 @@ export async function getAlumniMemberById(id: string): Promise<AlumniMember | nu
 }
 
 export async function saveAlumniMember(
-  data: Partial<AlumniMember> & { name_bn: string; phone: string; graduation_type: AlumniMember["graduation_type"] }
-): Promise<{ success?: boolean; error?: string; id?: string }> {
+  data: Partial<AlumniMember> & {
+    name_bn: string;
+    phone: string;
+    graduation_type: AlumniMember["graduation_type"];
+  }
+): Promise<{ success?: boolean; error?: string; id?: string; member?: AlumniMember }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("generic");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const tenantId = await resolveVerifiedTenantId(__authz);
+    if (!tenantId) return { error: INVALID_TENANT_ERROR };
 
-    if (!user) return { error: "অননুমোদিত অনুরোধ।" };
+    const cleanNameBn = String(data.name_bn || "").trim();
+    const cleanPhone = String(data.phone || "").trim();
+    if (!cleanNameBn || !cleanPhone) {
+      return { error: "শিক্ষার্থীর পূর্ণ নাম (বাংলা) এবং মোবাইল নম্বর আবশ্যক।" };
+    }
 
-    const safeMadrasaId = madrasaId || "default_madrasa_id";
-    const meta = await getMadrasaMetadata(safeMadrasaId);
-    let list: AlumniMember[] = meta.alumni || getDefaultAlumniSeed(safeMadrasaId);
+    const meta = await getMadrasaMetadata(tenantId);
+    let list: AlumniMember[] = readAlumniList(meta);
 
     const now = new Date().toISOString();
+    let savedMember: AlumniMember;
 
     if (data.id) {
       // Update existing
       const index = list.findIndex((m) => m.id === data.id);
       if (index === -1) return { error: "ফারিগীন সদস্য পাওয়া যায়নি।" };
 
-      list[index] = {
-        ...list[index],
+      const existing = list[index];
+      savedMember = {
+        ...existing,
         ...data,
+        id: existing.id,
+        madrasa_id: tenantId,
+        name_bn: cleanNameBn,
+        name_en: (data.name_en ?? existing.name_en ?? "").trim(),
+        graduation_type: data.graduation_type || existing.graduation_type,
+        graduation_year_hijri: (
+          data.graduation_year_hijri ??
+          existing.graduation_year_hijri ??
+          ""
+        ).trim(),
+        graduation_year_ce: (
+          data.graduation_year_ce ??
+          existing.graduation_year_ce ??
+          ""
+        ).trim(),
+        phone: cleanPhone,
+        alternative_phone: (
+          data.alternative_phone ??
+          existing.alternative_phone ??
+          ""
+        ).trim(),
+        email: (data.email ?? existing.email ?? "").trim(),
+        blood_group: (data.blood_group ?? existing.blood_group ?? "").trim(),
+        present_address: (
+          data.present_address ??
+          existing.present_address ??
+          ""
+        ).trim(),
+        permanent_address: (
+          data.permanent_address ??
+          existing.permanent_address ??
+          ""
+        ).trim(),
+        district: (data.district ?? existing.district ?? "").trim(),
+        current_occupation_type:
+          data.current_occupation_type || existing.current_occupation_type || "OTHER",
+        designation_title: (
+          data.designation_title ??
+          existing.designation_title ??
+          ""
+        ).trim(),
+        institution_or_org: (
+          data.institution_or_org ??
+          existing.institution_or_org ??
+          ""
+        ).trim(),
+        workplace_address: (
+          data.workplace_address ??
+          existing.workplace_address ??
+          ""
+        ).trim(),
+        is_active_donor: Boolean(
+          data.is_active_donor ?? existing.is_active_donor
+        ),
+        mahfil_invite_preferred: Boolean(
+          data.mahfil_invite_preferred ?? existing.mahfil_invite_preferred
+        ),
+        willing_to_mentor: Boolean(
+          data.willing_to_mentor ?? existing.willing_to_mentor
+        ),
+        notes_or_achievements: (
+          data.notes_or_achievements ??
+          existing.notes_or_achievements ??
+          ""
+        ).trim(),
+        created_at: existing.created_at,
         updated_at: now,
       };
+      list[index] = savedMember;
     } else {
-      // Create new
-      const newMember: AlumniMember = {
+      // Create new — no fabricated defaults for blood group, graduation years, designation, or opt-ins
+      savedMember = {
         id: `alm_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        madrasa_id: safeMadrasaId,
-        name_bn: data.name_bn,
-        name_en: data.name_en || "",
+        madrasa_id: tenantId,
+        name_bn: cleanNameBn,
+        name_en: (data.name_en || "").trim(),
         graduation_type: data.graduation_type,
-        graduation_year_hijri: data.graduation_year_hijri || "১৪৪৬ হিজরি",
-        graduation_year_ce: data.graduation_year_ce || "২০২৫",
-        phone: data.phone,
-        alternative_phone: data.alternative_phone || "",
-        email: data.email || "",
-        blood_group: data.blood_group || "",
-        present_address: data.present_address || "",
-        permanent_address: data.permanent_address || "",
-        district: data.district || "",
+        graduation_year_hijri: (data.graduation_year_hijri || "").trim(),
+        graduation_year_ce: (data.graduation_year_ce || "").trim(),
+        phone: cleanPhone,
+        alternative_phone: (data.alternative_phone || "").trim(),
+        email: (data.email || "").trim(),
+        blood_group: (data.blood_group || "").trim(),
+        present_address: (data.present_address || "").trim(),
+        permanent_address: (data.permanent_address || "").trim(),
+        district: (data.district || "").trim(),
         current_occupation_type: data.current_occupation_type || "OTHER",
-        designation_title: data.designation_title || "খেদমতগুজার",
-        institution_or_org: data.institution_or_org || "",
-        workplace_address: data.workplace_address || "",
+        designation_title: (data.designation_title || "").trim(),
+        institution_or_org: (data.institution_or_org || "").trim(),
+        workplace_address: (data.workplace_address || "").trim(),
         is_active_donor: Boolean(data.is_active_donor),
-        mahfil_invite_preferred: data.mahfil_invite_preferred ?? true,
-        willing_to_mentor: data.willing_to_mentor ?? true,
-        notes_or_achievements: data.notes_or_achievements || "",
+        mahfil_invite_preferred: Boolean(data.mahfil_invite_preferred),
+        willing_to_mentor: Boolean(data.willing_to_mentor),
+        notes_or_achievements: (data.notes_or_achievements || "").trim(),
         created_at: now,
         updated_at: now,
       };
-      list = [newMember, ...list];
+      list = [savedMember, ...list];
     }
 
     meta.alumni = list;
-    const saved = await saveMadrasaMetadata(safeMadrasaId, meta);
+    const saved = await saveMadrasaMetadata(tenantId, meta);
     if (!saved) return { error: "তথ্য সংরক্ষণ করা যায়নি।" };
 
     revalidatePath("/dashboard/alumni");
-    return { success: true, id: data.id || list[0].id };
+    return { success: true, id: savedMember.id, member: savedMember };
   } catch (err: any) {
     console.error("Error saving alumni member:", err);
     return { error: err?.message || "সার্ভার এরর।" };
   }
 }
 
-export async function deleteAlumniMember(id: string): Promise<{ success?: boolean; error?: string }> {
+export async function deleteAlumniMember(
+  id: string
+): Promise<{ success?: boolean; error?: string }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("generic");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const tenantId = await resolveVerifiedTenantId(__authz);
+    if (!tenantId) return { error: INVALID_TENANT_ERROR };
 
-    if (!user) return { error: "অননুমোদিত অনুরোধ।" };
+    const meta = await getMadrasaMetadata(tenantId);
+    const list: AlumniMember[] = readAlumniList(meta);
+    const nextList = list.filter((m) => m.id !== id);
+    if (nextList.length === list.length) {
+      return { error: "ফারিগীন সদস্য পাওয়া যায়নি।" };
+    }
 
-    const safeMadrasaId = madrasaId || "default_madrasa_id";
-    const meta = await getMadrasaMetadata(safeMadrasaId);
-    let list: AlumniMember[] = meta.alumni || getDefaultAlumniSeed(safeMadrasaId);
-
-    meta.alumni = list.filter((m) => m.id !== id);
-    await saveMadrasaMetadata(safeMadrasaId, meta);
+    meta.alumni = nextList;
+    const saved = await saveMadrasaMetadata(tenantId, meta);
+    if (!saved) return { error: "মুছে ফেলা সম্ভব হয়নি।" };
 
     revalidatePath("/dashboard/alumni");
     return { success: true };
@@ -197,29 +292,29 @@ export async function toggleArchiveAlumniMember(
 ): Promise<{ success?: boolean; error?: string }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("generic");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const tenantId = await resolveVerifiedTenantId(__authz);
+    if (!tenantId) return { error: INVALID_TENANT_ERROR };
 
-    if (!user) return { error: "অননুমোদিত অনুরোধ।" };
+    const meta = await getMadrasaMetadata(tenantId);
+    const list: AlumniMember[] = readAlumniList(meta);
 
-    const safeMadrasaId = madrasaId || "default_madrasa_id";
-    const meta = await getMadrasaMetadata(safeMadrasaId);
-    let list: AlumniMember[] = meta.alumni || getDefaultAlumniSeed(safeMadrasaId);
+    const index = list.findIndex((m) => m.id === id);
+    if (index === -1) return { error: "সদস্য পাওয়া যায়নি।" };
 
-    const member = list.find((m) => m.id === id);
-    if (!member) return { error: "সদস্য পাওয়া যায়নি।" };
+    list[index] = {
+      ...list[index],
+      is_archived: isArchived,
+      updated_at: new Date().toISOString(),
+    };
 
-    member.is_archived = isArchived;
-    member.updated_at = new Date().toISOString();
+    meta.alumni = list;
+    const saved = await saveMadrasaMetadata(tenantId, meta);
+    if (!saved) return { error: "আর্কাইভ স্ট্যাটাস পরিবর্তন ব্যর্থ হয়েছে।" };
 
-    await saveMadrasaMetadata(safeMadrasaId, meta);
     revalidatePath("/dashboard/alumni");
     return { success: true };
   } catch (err: any) {
@@ -230,44 +325,69 @@ export async function toggleArchiveAlumniMember(
 export async function bulkUpdateAlumni(
   ids: string[],
   updates: Partial<AlumniMember>
-): Promise<{ success?: boolean; count?: number; error?: string }> {
+): Promise<{ success?: boolean; count?: number; failedCount?: number; error?: string }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("generic");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const tenantId = await resolveVerifiedTenantId(__authz);
+    if (!tenantId) return { error: INVALID_TENANT_ERROR };
 
-    if (!user) return { error: "অননুমোদিত অনুরোধ।" };
+    const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { error: "কোনো সদস্য নির্বাচন করা হয়নি।" };
+    }
 
-    const safeMadrasaId = madrasaId || "default_madrasa_id";
-    const meta = await getMadrasaMetadata(safeMadrasaId);
-    let list: AlumniMember[] = meta.alumni || getDefaultAlumniSeed(safeMadrasaId);
+    const {
+      id: _ignoreId,
+      madrasa_id: _ignoreTenant,
+      created_at: _ignoreCreatedAt,
+      ...safeUpdates
+    } = updates;
+
+    const meta = await getMadrasaMetadata(tenantId);
+    const list: AlumniMember[] = readAlumniList(meta);
+    const idSet = new Set(uniqueIds);
 
     const now = new Date().toISOString();
     let updatedCount = 0;
 
-    list = list.map((m) => {
-      if (ids.includes(m.id)) {
+    const nextList = list.map((m) => {
+      if (idSet.has(m.id)) {
         updatedCount++;
         return {
           ...m,
-          ...updates,
+          ...safeUpdates,
+          madrasa_id: tenantId,
           updated_at: now,
         };
       }
       return m;
     });
 
-    meta.alumni = list;
-    await saveMadrasaMetadata(safeMadrasaId, meta);
+    const failedCount = uniqueIds.length - updatedCount;
+    if (updatedCount === 0) {
+      return {
+        error: "নির্বাচিত কোনো সদস্য পাওয়া যায়নি।",
+        count: 0,
+        failedCount,
+      };
+    }
+
+    meta.alumni = nextList;
+    const saved = await saveMadrasaMetadata(tenantId, meta);
+    if (!saved) {
+      return {
+        error: "বাল্ক আপডেট সংরক্ষণ করা যায়নি।",
+        count: 0,
+        failedCount: uniqueIds.length,
+      };
+    }
+
     revalidatePath("/dashboard/alumni");
-    return { success: true, count: updatedCount };
+    return { success: true, count: updatedCount, failedCount };
   } catch (err: any) {
     return { error: err?.message || "বাল্ক আপডেট ব্যর্থ হয়েছে।" };
   }

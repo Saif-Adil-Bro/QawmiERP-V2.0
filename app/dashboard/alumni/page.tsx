@@ -1,4 +1,3 @@
-import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAlumniMembers } from "@/app/actions/alumni";
 import AlumniClient from "./AlumniClient";
 import { Metadata } from "next";
@@ -11,9 +10,6 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function AlumniPage() {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-
   const initialAlumni = await getAlumniMembers();
 
   return (

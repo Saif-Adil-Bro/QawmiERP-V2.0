@@ -35,7 +35,15 @@ import {
   CheckSquare,
   Square,
 } from "lucide-react";
-import { AlumniMember } from "@/lib/alumni";
+import {
+  AlumniMember,
+  AlumniSortOption,
+  buildAlumniCsvRows,
+  computeAlumniKpis,
+  getAlumniInitials,
+  getAlumniOccupationLabelBn,
+  sortAlumniMembers,
+} from "@/lib/alumni";
 import {
   saveAlumniMember,
   deleteAlumniMember,
@@ -43,6 +51,31 @@ import {
   bulkUpdateAlumni,
 } from "@/app/actions/alumni";
 import { toBanglaNumber } from "@/lib/numberToBangla";
+
+const PAGE_SIZE = 12;
+
+const EMPTY_ALUMNI_FORM: Partial<AlumniMember> = {
+  name_bn: "",
+  name_en: "",
+  graduation_type: "DAWRA_HADITH",
+  graduation_year_hijri: "",
+  graduation_year_ce: "",
+  phone: "",
+  alternative_phone: "",
+  email: "",
+  blood_group: "",
+  present_address: "",
+  permanent_address: "",
+  district: "",
+  current_occupation_type: "IMAM_KHATIB",
+  designation_title: "",
+  institution_or_org: "",
+  workplace_address: "",
+  is_active_donor: false,
+  mahfil_invite_preferred: false,
+  willing_to_mentor: false,
+  notes_or_achievements: "",
+};
 
 interface AlumniClientProps {
   initialAlumni: AlumniMember[];
@@ -55,12 +88,16 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
   const [filterOccupation, setFilterOccupation] = useState("ALL");
   const [filterArchiveStatus, setFilterArchiveStatus] = useState<"ACTIVE" | "ARCHIVED" | "ALL">("ACTIVE");
   const [filterMahfilOnly, setFilterMahfilOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<"NEWEST" | "YEAR_DESC" | "YEAR_ASC" | "NAME_ASC">("NEWEST");
+  const [sortBy, setSortBy] = useState<AlumniSortOption>("NEWEST");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [showAll, setShowAll] = useState(false);
   const [isPending, startTransition] = useTransition();
 
   // Selected for bulk actions
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
+  const [failedPhotoIds, setFailedPhotoIds] = useState<Record<string, boolean>>({});
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -72,91 +109,64 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
   const [formSuccess, setFormSuccess] = useState("");
 
   // Form Data
-  const [formData, setFormData] = useState<Partial<AlumniMember>>({
-    name_bn: "",
-    name_en: "",
-    graduation_type: "DAWRA_HADITH",
-    graduation_year_hijri: "১৪৪৬ হিজরি",
-    graduation_year_ce: "২০২৫",
-    phone: "",
-    alternative_phone: "",
-    email: "",
-    blood_group: "O+",
-    present_address: "",
-    permanent_address: "",
-    district: "",
-    current_occupation_type: "IMAM_KHATIB",
-    designation_title: "",
-    institution_or_org: "",
-    workplace_address: "",
-    is_active_donor: false,
-    mahfil_invite_preferred: true,
-    willing_to_mentor: true,
-    notes_or_achievements: "",
-  });
+  const [formData, setFormData] = useState<Partial<AlumniMember>>({ ...EMPTY_ALUMNI_FORM });
+
+  const showToast = (type: "success" | "error", message: string) => {
+    setToast({ type, message });
+    setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 4500);
+  };
 
   // Filtered & Sorted list
   const filteredAlumni = useMemo(() => {
-    return alumniList
-      .filter((member) => {
-        // Archive filter
-        if (filterArchiveStatus === "ACTIVE" && member.is_archived) return false;
-        if (filterArchiveStatus === "ARCHIVED" && !member.is_archived) return false;
+    const filtered = alumniList.filter((member) => {
+      // Archive filter
+      if (filterArchiveStatus === "ACTIVE" && member.is_archived) return false;
+      if (filterArchiveStatus === "ARCHIVED" && !member.is_archived) return false;
 
-        // Graduation filter
-        if (filterGraduation !== "ALL" && member.graduation_type !== filterGraduation) {
-          return false;
-        }
+      // Graduation filter
+      if (filterGraduation !== "ALL" && member.graduation_type !== filterGraduation) {
+        return false;
+      }
 
-        // Occupation filter
-        if (filterOccupation !== "ALL" && member.current_occupation_type !== filterOccupation) {
-          return false;
-        }
+      // Occupation filter
+      if (filterOccupation !== "ALL" && member.current_occupation_type !== filterOccupation) {
+        return false;
+      }
 
-        // Mahfil invitation filter
-        if (filterMahfilOnly && !member.mahfil_invite_preferred) {
-          return false;
-        }
+      // Mahfil invitation filter
+      if (filterMahfilOnly && !member.mahfil_invite_preferred) {
+        return false;
+      }
 
-        // Search query
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase().trim();
-          const match =
-            member.name_bn.toLowerCase().includes(q) ||
-            (member.name_en && member.name_en.toLowerCase().includes(q)) ||
-            member.phone.includes(q) ||
-            member.designation_title.toLowerCase().includes(q) ||
-            member.institution_or_org.toLowerCase().includes(q) ||
-            (member.district && member.district.toLowerCase().includes(q));
-          if (!match) return false;
-        }
+      // Search query
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const match =
+          (member.name_bn || "").toLowerCase().includes(q) ||
+          (member.name_en && member.name_en.toLowerCase().includes(q)) ||
+          (member.phone || "").includes(q) ||
+          (member.email && member.email.toLowerCase().includes(q)) ||
+          (member.designation_title || "").toLowerCase().includes(q) ||
+          (member.institution_or_org || "").toLowerCase().includes(q) ||
+          (member.district && member.district.toLowerCase().includes(q));
+        if (!match) return false;
+      }
 
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === "NEWEST") {
-          return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-        }
-        if (sortBy === "YEAR_DESC") {
-          return (Number(b.graduation_year_ce) || 0) - (Number(a.graduation_year_ce) || 0);
-        }
-        if (sortBy === "YEAR_ASC") {
-          return (Number(a.graduation_year_ce) || 0) - (Number(b.graduation_year_ce) || 0);
-        }
-        if (sortBy === "NAME_ASC") {
-          return a.name_bn.localeCompare(b.name_bn, "bn");
-        }
-        return 0;
-      });
+      return true;
+    });
+
+    return sortAlumniMembers(filtered, sortBy);
   }, [alumniList, filterArchiveStatus, filterGraduation, filterOccupation, filterMahfilOnly, searchQuery, sortBy]);
 
-  // Overall statistics
-  const totalAlumni = alumniList.length;
-  const activeCount = alumniList.filter((m) => !m.is_archived).length;
-  const dawraCount = alumniList.filter((m) => m.graduation_type === "DAWRA_HADITH").length;
-  const hifzCount = alumniList.filter((m) => m.graduation_type === "HIFZ_COMPLETION").length;
-  const mahfilInviteCount = alumniList.filter((m) => m.mahfil_invite_preferred).length;
-  const donorsCount = alumniList.filter((m) => m.is_active_donor).length;
+  const visibleAlumni = useMemo(
+    () => (showAll ? filteredAlumni : filteredAlumni.slice(0, visibleCount)),
+    [filteredAlumni, showAll, visibleCount],
+  );
+
+  // Active-only KPI statistics (archived members excluded from headline KPIs)
+  const kpis = useMemo(() => computeAlumniKpis(alumniList), [alumniList]);
 
   // Toggle selection for bulk actions
   const toggleSelect = (id: string) => {
@@ -176,15 +186,32 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
   // Bulk Mahfil Toggle
   const handleBulkMahfil = (enable: boolean) => {
     if (selectedIds.length === 0) return;
+    const targetIds = [...selectedIds];
     startTransition(async () => {
-      const res = await bulkUpdateAlumni(selectedIds, { mahfil_invite_preferred: enable });
+      const res = await bulkUpdateAlumni(targetIds, { mahfil_invite_preferred: enable });
       if (res.success) {
+        const succeeded = res.count ?? targetIds.length;
+        const failed = res.failedCount ?? Math.max(0, targetIds.length - succeeded);
         setAlumniList((prev) =>
           prev.map((m) =>
-            selectedIds.includes(m.id) ? { ...m, mahfil_invite_preferred: enable } : m
+            targetIds.includes(m.id) ? { ...m, mahfil_invite_preferred: enable } : m
           )
         );
         setSelectedIds([]);
+        const actionLabel = enable ? "মাহফিল তালিকায় যুক্ত" : "মাহফিল তালিকা থেকে বাদ";
+        if (failed > 0) {
+          showToast(
+            "success",
+            `${toBanglaNumber(succeeded)} জন ${actionLabel} হয়েছে, ${toBanglaNumber(failed)} জন ব্যর্থ হয়েছে।`
+          );
+        } else {
+          showToast("success", `${toBanglaNumber(succeeded)} জন সদস্য ${actionLabel} হয়েছে।`);
+        }
+      } else {
+        showToast(
+          "error",
+          `${res.error || "বাল্ক আপডেট ব্যর্থ হয়েছে।"} (${toBanglaNumber(targetIds.length)} জন ব্যর্থ)`
+        );
       }
     });
   };
@@ -192,15 +219,32 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
   // Bulk Archive / Restore
   const handleBulkArchive = (archive: boolean) => {
     if (selectedIds.length === 0) return;
+    const targetIds = [...selectedIds];
     startTransition(async () => {
-      const res = await bulkUpdateAlumni(selectedIds, { is_archived: archive });
+      const res = await bulkUpdateAlumni(targetIds, { is_archived: archive });
       if (res.success) {
+        const succeeded = res.count ?? targetIds.length;
+        const failed = res.failedCount ?? Math.max(0, targetIds.length - succeeded);
         setAlumniList((prev) =>
           prev.map((m) =>
-            selectedIds.includes(m.id) ? { ...m, is_archived: archive } : m
+            targetIds.includes(m.id) ? { ...m, is_archived: archive } : m
           )
         );
         setSelectedIds([]);
+        const actionLabel = archive ? "আর্কাইভ করা" : "পুনরুদ্ধার করা";
+        if (failed > 0) {
+          showToast(
+            "success",
+            `${toBanglaNumber(succeeded)} জন ${actionLabel} হয়েছে, ${toBanglaNumber(failed)} জন ব্যর্থ হয়েছে।`
+          );
+        } else {
+          showToast("success", `${toBanglaNumber(succeeded)} জন সদস্য ${actionLabel} হয়েছে।`);
+        }
+      } else {
+        showToast(
+          "error",
+          `${res.error || (archive ? "একসাথে আর্কাইভ ব্যর্থ হয়েছে।" : "একসাথে পুনরুদ্ধার ব্যর্থ হয়েছে।")} (${toBanglaNumber(targetIds.length)} জন ব্যর্থ)`
+        );
       }
     });
   };
@@ -214,6 +258,14 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
         setAlumniList((prev) =>
           prev.map((m) => (m.id === member.id ? { ...m, is_archived: nextState } : m))
         );
+        showToast(
+          "success",
+          nextState
+            ? `"${member.name_bn}" আর্কাইভ করা হয়েছে।`
+            : `"${member.name_bn}" পুনরুদ্ধার করা হয়েছে।`
+        );
+      } else {
+        showToast("error", res.error || "আর্কাইভ স্ট্যাটাস পরিবর্তন ব্যর্থ হয়েছে।");
       }
     });
   };
@@ -227,49 +279,7 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
 
   // CSV Export with Watermark + Audit Logging
   const handleExportCSV = async (recordsToExport: AlumniMember[] = filteredAlumni) => {
-    const headers = [
-      "নাম (বাংলা)",
-      "নাম (ইংরেজি)",
-      "ফারেগীন বিভাগ",
-      "হিজরি সন",
-      "ইংরেজি সন",
-      "মোবাইল নম্বর",
-      "বিকল্প মোবাইল",
-      "রক্তের গ্রুপ",
-      "পেশা / খেদমত",
-      "পদবি",
-      "প্রতিষ্ঠান / কর্মস্থল",
-      "জেলা",
-      "বর্তমান ঠিকানা",
-      "স্থায়ী ঠিকানা",
-      "বার্ষিক মাহফিলে আমন্ত্রণ",
-      "মাদরাসার নিয়মিত দাতা",
-      "পরামর্শ প্রদানে আগ্রহী",
-      "মন্তব্য ও অর্জন",
-      "স্ট্যাটাস",
-    ];
-
-    const rows = recordsToExport.map((m) => [
-      m.name_bn || "",
-      m.name_en || "",
-      m.graduation_type || "",
-      m.graduation_year_hijri || "",
-      m.graduation_year_ce || "",
-      m.phone || "",
-      m.alternative_phone || "",
-      m.blood_group || "",
-      m.current_occupation_type || "",
-      m.designation_title || "",
-      m.institution_or_org || "",
-      m.district || "",
-      m.present_address || m.workplace_address || "",
-      m.permanent_address || "",
-      m.mahfil_invite_preferred ? "হ্যাঁ" : "না",
-      m.is_active_donor ? "হ্যাঁ" : "না",
-      m.willing_to_mentor ? "হ্যাঁ" : "না",
-      m.notes_or_achievements || "",
-      m.is_archived ? "আর্কাইভকৃত" : "সক্রিয়",
-    ]);
+    const { headers, rows } = buildAlumniCsvRows(recordsToExport);
 
     const { triggerWatermarkedExport } = await import("@/lib/export-client");
     const res = await triggerWatermarkedExport({
@@ -281,35 +291,14 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
       rows,
     });
     if (!res.ok && res.error) {
-      alert(res.error);
+      showToast("error", res.error);
     }
   };
 
   // Open Create Modal
   const handleOpenCreate = () => {
     setSelectedMember(null);
-    setFormData({
-      name_bn: "",
-      name_en: "",
-      graduation_type: "DAWRA_HADITH",
-      graduation_year_hijri: "১৪৪৬ হিজরি",
-      graduation_year_ce: "২০২৫",
-      phone: "",
-      alternative_phone: "",
-      email: "",
-      blood_group: "O+",
-      present_address: "",
-      permanent_address: "",
-      district: "",
-      current_occupation_type: "IMAM_KHATIB",
-      designation_title: "ইমাম ও খতীব",
-      institution_or_org: "",
-      workplace_address: "",
-      is_active_donor: false,
-      mahfil_invite_preferred: true,
-      willing_to_mentor: true,
-      notes_or_achievements: "",
-    });
+    setFormData({ ...EMPTY_ALUMNI_FORM });
     setFormError("");
     setFormSuccess("");
     setIsModalOpen(true);
@@ -318,7 +307,14 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
   // Open Edit Modal
   const handleOpenEdit = (member: AlumniMember) => {
     setSelectedMember(member);
-    setFormData({ ...member });
+    setFormData({
+      ...EMPTY_ALUMNI_FORM,
+      ...member,
+      blood_group: member.blood_group || "",
+      email: member.email || "",
+      present_address: member.present_address || "",
+      permanent_address: member.permanent_address || "",
+    });
     setFormError("");
     setFormSuccess("");
     setIsModalOpen(true);
@@ -332,47 +328,72 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
       return;
     }
 
-    startTransition(async () => {
-      const res = await saveAlumniMember({
-        ...formData,
-        id: selectedMember?.id,
-        name_bn: formData.name_bn!,
-        phone: formData.phone!,
-        graduation_type: formData.graduation_type || "DAWRA_HADITH",
-      });
+    const payload = {
+      ...formData,
+      id: selectedMember?.id,
+      name_bn: formData.name_bn.trim(),
+      name_en: (formData.name_en || "").trim(),
+      graduation_type: formData.graduation_type || "DAWRA_HADITH",
+      graduation_year_hijri: (formData.graduation_year_hijri || "").trim(),
+      graduation_year_ce: (formData.graduation_year_ce || "").trim(),
+      phone: formData.phone.trim(),
+      alternative_phone: (formData.alternative_phone || "").trim(),
+      email: (formData.email || "").trim(),
+      blood_group: (formData.blood_group || "").trim(),
+      present_address: (formData.present_address || "").trim(),
+      permanent_address: (formData.permanent_address || "").trim(),
+      district: (formData.district || "").trim(),
+      current_occupation_type: formData.current_occupation_type || "OTHER",
+      designation_title: (formData.designation_title || "").trim(),
+      institution_or_org: (formData.institution_or_org || "").trim(),
+      workplace_address: (formData.workplace_address || "").trim(),
+      is_active_donor: Boolean(formData.is_active_donor),
+      mahfil_invite_preferred: Boolean(formData.mahfil_invite_preferred),
+      willing_to_mentor: Boolean(formData.willing_to_mentor),
+      notes_or_achievements: (formData.notes_or_achievements || "").trim(),
+    };
 
-      if (res.error) {
-        setFormError(res.error);
+    startTransition(async () => {
+      const res = await saveAlumniMember(payload);
+
+      if (res.error || !res.success) {
+        setFormError(res.error || "তথ্য সংরক্ষণ করা যায়নি।");
       } else {
         setFormSuccess("ফারিগীন সদস্যের তথ্য সফলভাবে সংরক্ষিত হয়েছে!");
         if (selectedMember) {
+          const updated: AlumniMember = res.member || ({
+            ...selectedMember,
+            ...payload,
+            id: selectedMember.id,
+            updated_at: new Date().toISOString(),
+          } as AlumniMember);
           setAlumniList((prev) =>
-            prev.map((m) => (m.id === selectedMember.id ? ({ ...m, ...formData } as AlumniMember) : m))
+            prev.map((m) => (m.id === selectedMember.id ? updated : m))
           );
         } else if (res.id) {
-          const newObj: AlumniMember = {
+          const newObj: AlumniMember = res.member || {
             id: res.id,
-            madrasa_id: "default",
-            name_bn: formData.name_bn!,
-            name_en: formData.name_en || "",
-            graduation_type: formData.graduation_type || "DAWRA_HADITH",
-            graduation_year_hijri: formData.graduation_year_hijri || "১৪৪৬ হিজরি",
-            graduation_year_ce: formData.graduation_year_ce || "২০২৫",
-            phone: formData.phone!,
-            alternative_phone: formData.alternative_phone || "",
-            email: formData.email || "",
-            blood_group: formData.blood_group || "",
-            present_address: formData.present_address || "",
-            permanent_address: formData.permanent_address || "",
-            district: formData.district || "",
-            current_occupation_type: formData.current_occupation_type || "OTHER",
-            designation_title: formData.designation_title || "খেদমতগুজার",
-            institution_or_org: formData.institution_or_org || "",
-            workplace_address: formData.workplace_address || "",
-            is_active_donor: Boolean(formData.is_active_donor),
-            mahfil_invite_preferred: formData.mahfil_invite_preferred ?? true,
-            willing_to_mentor: formData.willing_to_mentor ?? true,
-            notes_or_achievements: formData.notes_or_achievements || "",
+            madrasa_id: "",
+            name_bn: payload.name_bn,
+            name_en: payload.name_en,
+            graduation_type: payload.graduation_type,
+            graduation_year_hijri: payload.graduation_year_hijri,
+            graduation_year_ce: payload.graduation_year_ce,
+            phone: payload.phone,
+            alternative_phone: payload.alternative_phone,
+            email: payload.email,
+            blood_group: payload.blood_group,
+            present_address: payload.present_address,
+            permanent_address: payload.permanent_address,
+            district: payload.district,
+            current_occupation_type: payload.current_occupation_type,
+            designation_title: payload.designation_title,
+            institution_or_org: payload.institution_or_org,
+            workplace_address: payload.workplace_address,
+            is_active_donor: payload.is_active_donor,
+            mahfil_invite_preferred: payload.mahfil_invite_preferred,
+            willing_to_mentor: payload.willing_to_mentor,
+            notes_or_achievements: payload.notes_or_achievements,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
           };
@@ -386,12 +407,19 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
   // Confirm Delete
   const handleConfirmDelete = async () => {
     if (!memberToDelete) return;
+    const target = memberToDelete;
     startTransition(async () => {
-      const res = await deleteAlumniMember(memberToDelete.id);
+      const res = await deleteAlumniMember(target.id);
       if (res.success) {
-        setAlumniList((prev) => prev.filter((m) => m.id !== memberToDelete.id));
+        setAlumniList((prev) => prev.filter((m) => m.id !== target.id));
+        setSelectedIds((prev) => prev.filter((id) => id !== target.id));
         setIsDeleteModalOpen(false);
         setMemberToDelete(null);
+        showToast("success", `"${target.name_bn}"-এর রেকর্ড মুছে ফেলা হয়েছে।`);
+      } else {
+        setIsDeleteModalOpen(false);
+        setMemberToDelete(null);
+        showToast("error", res.error || "মুছে ফেলা সম্ভব হয়নি।");
       }
     });
   };
@@ -409,24 +437,8 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
     }
   };
 
-  const getOccupationBadge = (type: AlumniMember["current_occupation_type"]) => {
-    switch (type) {
-      case "IMAM_KHATIB":
-        return "ইমাম ও খতীব";
-      case "MUHADDIS_TEACHER":
-        return "মুহাদ্দিস / শিক্ষক";
-      case "HAFIZ_TEACHER":
-        return "হিফজ শিক্ষক";
-      case "BUSINESS":
-        return "ব্যবসা ও বাণিজ্য";
-      case "HIGHER_ISLAMIC_STUDIES":
-        return "উচ্চতর গবেষণা (ইফতা/আদব)";
-      case "ABROAD_KHEDMAT":
-        return "প্রবাসে দ্বীনি খেদমত";
-      default:
-        return "অন্যান্য খেদমত";
-    }
-  };
+  const getOccupationBadge = (type: AlumniMember["current_occupation_type"]) =>
+    getAlumniOccupationLabelBn(type);
 
   return (
     <div className="space-y-6">
@@ -475,7 +487,34 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
         </div>
       </div>
 
-      {/* KPI Stats */}
+      {/* Action Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-50 max-w-md rounded-2xl border px-4 py-3 text-xs sm:text-sm font-bold shadow-xl flex items-center gap-2.5 print:hidden ${
+            toast.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+              : "bg-rose-50 border-rose-200 text-rose-800"
+          }`}
+        >
+          {toast.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          )}
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="ml-2 text-slate-400 hover:text-slate-700"
+            aria-label="বন্ধ করুন"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* KPI Stats (Active / non-archived members only) */}
       <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 print:hidden">
         <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs">
           <div className="flex items-center gap-3">
@@ -484,7 +523,12 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             </div>
             <div>
               <p className="text-[11px] font-semibold text-slate-500 uppercase">মোট ফারিগীন</p>
-              <p className="text-xl sm:text-2xl font-bold text-slate-900">{toBanglaNumber(totalAlumni)} জন</p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900">{toBanglaNumber(kpis.activeCount)} জন</p>
+              {kpis.archivedCount > 0 && (
+                <p className="text-[10px] font-medium text-slate-400 mt-0.5">
+                  আর্কাইভ: {toBanglaNumber(kpis.archivedCount)} জন
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -496,7 +540,7 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             </div>
             <div>
               <p className="text-[11px] font-semibold text-slate-500 uppercase">হিফজ সম্পন্নকারী</p>
-              <p className="text-xl sm:text-2xl font-bold text-slate-900">{toBanglaNumber(hifzCount)} জন</p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900">{toBanglaNumber(kpis.hifzCount)} জন</p>
             </div>
           </div>
         </div>
@@ -508,7 +552,7 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             </div>
             <div>
               <p className="text-[11px] font-semibold text-slate-500 uppercase">দাওরায়ে হাদিস</p>
-              <p className="text-xl sm:text-2xl font-bold text-slate-900">{toBanglaNumber(dawraCount)} জন</p>
+              <p className="text-xl sm:text-2xl font-bold text-slate-900">{toBanglaNumber(kpis.dawraCount)} জন</p>
             </div>
           </div>
         </div>
@@ -520,7 +564,7 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             </div>
             <div>
               <p className="text-[11px] font-semibold text-slate-500 uppercase">মাহফিল আমন্ত্রণ তালিকা</p>
-              <p className="text-xl sm:text-2xl font-bold text-purple-700">{toBanglaNumber(mahfilInviteCount)} জন</p>
+              <p className="text-xl sm:text-2xl font-bold text-purple-700">{toBanglaNumber(kpis.mahfilInviteCount)} জন</p>
             </div>
           </div>
         </div>
@@ -532,7 +576,7 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             </div>
             <div>
               <p className="text-[11px] font-semibold text-slate-500 uppercase">নিয়মিত দাতা / শুভাকাঙ্ক্ষী</p>
-              <p className="text-xl sm:text-2xl font-bold text-amber-700">{toBanglaNumber(donorsCount)} জন</p>
+              <p className="text-xl sm:text-2xl font-bold text-amber-700">{toBanglaNumber(kpis.donorsCount)} জন</p>
             </div>
           </div>
         </div>
@@ -545,9 +589,13 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="নাম, ফোন, পদবি, প্রতিষ্ঠান বা জেলা দিয়ে খুঁজুন..."
+              placeholder="নাম, ফোন, ইমেইল, পদবি, প্রতিষ্ঠান বা জেলা দিয়ে খুঁজুন..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setVisibleCount(PAGE_SIZE);
+                setShowAll(false);
+              }}
               className="w-full pl-10 pr-4 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-500 focus:bg-white transition"
             />
           </div>
@@ -556,18 +604,27 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             {/* Status: Active / Archived / All */}
             <select
               value={filterArchiveStatus}
-              onChange={(e) => setFilterArchiveStatus(e.target.value as any)}
+              onChange={(e) => {
+                setFilterArchiveStatus(e.target.value as "ACTIVE" | "ARCHIVED" | "ALL");
+                setSelectedIds([]);
+                setVisibleCount(PAGE_SIZE);
+                setShowAll(false);
+              }}
               className="px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-500 font-medium"
             >
-              <option value="ACTIVE">সক্রিয় সদস্য ({toBanglaNumber(activeCount)})</option>
-              <option value="ARCHIVED">আর্কাইভকৃত সদস্য ({toBanglaNumber(totalAlumni - activeCount)})</option>
-              <option value="ALL">সকল সদস্য ({toBanglaNumber(totalAlumni)})</option>
+              <option value="ACTIVE">সক্রিয় সদস্য ({toBanglaNumber(kpis.activeCount)})</option>
+              <option value="ARCHIVED">আর্কাইভকৃত সদস্য ({toBanglaNumber(kpis.archivedCount)})</option>
+              <option value="ALL">সকল সদস্য ({toBanglaNumber(kpis.totalWithArchived)})</option>
             </select>
 
             {/* Graduation Type */}
             <select
               value={filterGraduation}
-              onChange={(e) => setFilterGraduation(e.target.value)}
+              onChange={(e) => {
+                setFilterGraduation(e.target.value);
+                setVisibleCount(PAGE_SIZE);
+                setShowAll(false);
+              }}
               className="px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
             >
               <option value="ALL">সকল ফারিগীন বিভাগ</option>
@@ -580,7 +637,11 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             {/* Occupation Filter */}
             <select
               value={filterOccupation}
-              onChange={(e) => setFilterOccupation(e.target.value)}
+              onChange={(e) => {
+                setFilterOccupation(e.target.value);
+                setVisibleCount(PAGE_SIZE);
+                setShowAll(false);
+              }}
               className="px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
             >
               <option value="ALL">সকল কর্মস্থল / খেদমত</option>
@@ -597,7 +658,7 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
               <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
               <select
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
+                onChange={(e) => setSortBy(e.target.value as AlumniSortOption)}
                 className="bg-transparent text-xs font-bold text-slate-700 focus:outline-hidden"
               >
                 <option value="NEWEST">নতুন সংযোজন (সর্বশেষ)</option>
@@ -610,7 +671,11 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             {/* Mahfil Toggle */}
             <button
               type="button"
-              onClick={() => setFilterMahfilOnly(!filterMahfilOnly)}
+              onClick={() => {
+                setFilterMahfilOnly(!filterMahfilOnly);
+                setVisibleCount(PAGE_SIZE);
+                setShowAll(false);
+              }}
               className={`px-3 py-2 rounded-xl text-xs sm:text-sm font-bold border transition flex items-center gap-1.5 ${
                 filterMahfilOnly
                   ? "bg-purple-600 text-white border-purple-600 shadow-xs"
@@ -663,14 +728,26 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
               >
                 মাহফিল তালিকা থেকে বাদ
               </button>
-              <button
-                type="button"
-                onClick={() => handleBulkArchive(filterArchiveStatus !== "ARCHIVED")}
-                disabled={isPending}
-                className="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 hover:text-amber-800 text-slate-700 rounded-lg font-bold transition disabled:opacity-50"
-              >
-                {filterArchiveStatus === "ARCHIVED" ? "পুনরুদ্ধার করুন" : "একসাথে আর্কাইভ"}
-              </button>
+              {filterArchiveStatus === "ACTIVE" && (
+                <button
+                  type="button"
+                  onClick={() => handleBulkArchive(true)}
+                  disabled={isPending}
+                  className="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 hover:text-amber-800 text-slate-700 rounded-lg font-bold transition disabled:opacity-50"
+                >
+                  একসাথে আর্কাইভ
+                </button>
+              )}
+              {filterArchiveStatus === "ARCHIVED" && (
+                <button
+                  type="button"
+                  onClick={() => handleBulkArchive(false)}
+                  disabled={isPending}
+                  className="px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-slate-700 rounded-lg font-bold transition disabled:opacity-50"
+                >
+                  পুনরুদ্ধার করুন
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -698,9 +775,15 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
       {filteredAlumni.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center print:hidden">
           <UserCheck className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-          <h3 className="font-bold text-slate-800 text-base">কোনো ফারিগীন সদস্য পাওয়া যায়নি</h3>
+          <h3 className="font-bold text-slate-800 text-base">
+            {alumniList.length === 0
+              ? "এখনো কোনো ফারিগীন সদস্য যুক্ত করা হয়নি"
+              : "কোনো ফারিগীন সদস্য পাওয়া যায়নি"}
+          </h3>
           <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-            আপনার অনুসন্ধান বা ফিল্টারের সাথে মিল রেখে কোনো রেকর্ড নেই। ফিল্টার পরিবর্তন করুন অথবা নতুন ফারিগীন সদস্য যুক্ত করুন।
+            {alumniList.length === 0
+              ? "নতুন ফারিগীন সদস্য যুক্ত করে আপনার মাদরাসার প্রাক্তন শিক্ষার্থী ডিরেক্টরি শুরু করুন।"
+              : "আপনার অনুসন্ধান বা ফিল্টারের সাথে মিল রেখে কোনো রেকর্ড নেই। ফিল্টার পরিবর্তন করুন অথবা নতুন ফারিগীন সদস্য যুক্ত করুন।"}
           </p>
           <button
             type="button"
@@ -712,13 +795,22 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
           </button>
         </div>
       ) : (
+        <>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredAlumni.map((member) => {
+          {filteredAlumni.map((member, index) => {
             const isSelected = selectedIds.includes(member.id);
+            const isHiddenByPagination = !showAll && index >= visibleCount;
+            const yearLabel = member.graduation_year_hijri?.trim()
+              ? member.graduation_year_hijri.trim()
+              : member.graduation_year_ce?.trim()
+                ? `${toBanglaNumber(member.graduation_year_ce.trim())} ইংরেজি`
+                : "";
             return (
               <div
                 key={member.id}
-                className={`bg-white rounded-2xl border transition shadow-xs hover:shadow-md p-5 flex flex-col justify-between group relative ${
+                className={`bg-white rounded-2xl border transition shadow-xs hover:shadow-md p-5 flex-col justify-between group relative ${
+                  isHiddenByPagination ? "hidden print:flex" : "flex"
+                } ${
                   isSelected ? "border-emerald-600 ring-2 ring-emerald-500/20 bg-emerald-50/10" : "border-slate-200 hover:border-emerald-500/60"
                 } ${member.is_archived ? "opacity-75 bg-slate-50/80" : ""}`}
               >
@@ -746,9 +838,11 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                           আর্কাইভ
                         </span>
                       )}
-                      <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-full">
-                        {member.graduation_year_hijri || `${toBanglaNumber(member.graduation_year_ce)} ইংরেজি`}
-                      </span>
+                      {yearLabel && (
+                        <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-full">
+                          {yearLabel}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -768,7 +862,9 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                     <div className="flex items-start gap-2 text-xs">
                       <Briefcase className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                       <div>
-                        <span className="font-bold text-slate-800">{member.designation_title}</span>
+                        {member.designation_title?.trim() && (
+                          <span className="font-bold text-slate-800 block">{member.designation_title.trim()}</span>
+                        )}
                         <span className="text-slate-500 block text-[11px]">
                           {getOccupationBadge(member.current_occupation_type)}
                         </span>
@@ -914,6 +1010,47 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
             );
           })}
         </div>
+
+        {/* Pagination / Show All Bar */}
+        {filteredAlumni.length > PAGE_SIZE && (
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 rounded-2xl border border-slate-200 text-xs print:hidden">
+            <span className="text-slate-600 font-medium">
+              দেখানো হচ্ছে {toBanglaNumber(visibleAlumni.length)} / {toBanglaNumber(filteredAlumni.length)} জন ফারিগীন
+            </span>
+            <div className="flex items-center gap-2">
+              {!showAll && visibleAlumni.length < filteredAlumni.length ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                    className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition"
+                  >
+                    আরও দেখুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAll(true)}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition"
+                  >
+                    সব দেখুন ({toBanglaNumber(filteredAlumni.length)})
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAll(false);
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition"
+                >
+                  সংকুচিত করুন
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        </>
       )}
 
       {/* VIEW FULL PROFILE MODAL */}
@@ -922,19 +1059,34 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
           <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-slate-200 my-8">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xl">
-                  {viewingMember.name_bn.slice(0, 1)}
-                </div>
+                {viewingMember.photo_url?.trim() && !failedPhotoIds[viewingMember.id] ? (
+                  <img
+                    src={viewingMember.photo_url.trim()}
+                    alt={viewingMember.name_bn}
+                    onError={() =>
+                      setFailedPhotoIds((prev) => ({ ...prev, [viewingMember.id]: true }))
+                    }
+                    className="w-12 h-12 rounded-2xl object-cover border border-emerald-200 shrink-0"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-lg shrink-0">
+                    {getAlumniInitials(viewingMember.name_bn)}
+                  </div>
+                )}
                 <div>
                   <h3 className="text-xl font-black text-slate-900">{viewingMember.name_bn}</h3>
                   {viewingMember.name_en && (
                     <p className="text-xs text-slate-400">{viewingMember.name_en}</p>
                   )}
-                  <div className="flex items-center gap-2 mt-1">
+                  <div className="flex items-center gap-2 mt-1 flex-wrap">
                     {getGraduationBadge(viewingMember.graduation_type)}
-                    <span className="text-xs font-bold text-slate-500">
-                      পাসের সন: {viewingMember.graduation_year_hijri || toBanglaNumber(viewingMember.graduation_year_ce)}
-                    </span>
+                    {(viewingMember.graduation_year_hijri?.trim() || viewingMember.graduation_year_ce?.trim()) && (
+                      <span className="text-xs font-bold text-slate-500">
+                        পাসের সন:{" "}
+                        {viewingMember.graduation_year_hijri?.trim() ||
+                          toBanglaNumber(viewingMember.graduation_year_ce.trim())}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -955,10 +1107,12 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                   <span>বর্তমান খেদমত ও কর্মস্থল</span>
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-slate-700">
-                  <div>
-                    <span className="text-slate-400 block text-[11px]">পদবি</span>
-                    <span className="font-bold text-slate-900">{viewingMember.designation_title}</span>
-                  </div>
+                  {viewingMember.designation_title?.trim() && (
+                    <div>
+                      <span className="text-slate-400 block text-[11px]">পদবি</span>
+                      <span className="font-bold text-slate-900">{viewingMember.designation_title.trim()}</span>
+                    </div>
+                  )}
                   <div>
                     <span className="text-slate-400 block text-[11px]">খেদমতের ধরণ</span>
                     <span className="font-semibold">{getOccupationBadge(viewingMember.current_occupation_type)}</span>
@@ -1196,11 +1350,10 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    ইংরেজি সন <span className="text-rose-500">*</span>
+                    ইংরেজি সন
                   </label>
                   <input
                     type="text"
-                    required
                     placeholder="উদাঃ ২০২৪"
                     value={formData.graduation_year_ce || ""}
                     onChange={(e) => setFormData({ ...formData, graduation_year_ce: e.target.value })}
@@ -1209,8 +1362,8 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                 </div>
               </div>
 
-              {/* Row 3: Contacts */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Row 3: Contacts (Phone, Alt Phone, Email, Blood Group) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     মোবাইল নম্বর <span className="text-rose-500">*</span>
@@ -1238,13 +1391,26 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
+                    ইমেইল (ঐচ্ছিক)
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="example@email.com"
+                    value={formData.email || ""}
+                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
                     রক্তের গ্রুপ
                   </label>
                   <select
-                    value={formData.blood_group || "O+"}
+                    value={formData.blood_group || ""}
                     onChange={(e) => setFormData({ ...formData, blood_group: e.target.value })}
                     className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500"
                   >
+                    <option value="">সিলেক্ট করুন</option>
                     <option value="A+">A+</option>
                     <option value="A-">A-</option>
                     <option value="B+">B+</option>
@@ -1279,11 +1445,10 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    বর্তমান পদবি <span className="text-rose-500">*</span>
+                    বর্তমান পদবি
                   </label>
                   <input
                     type="text"
-                    required
                     placeholder="উদাঃ ইমাম ও খতীব / মুহাদ্দিস"
                     value={formData.designation_title || ""}
                     onChange={(e) => setFormData({ ...formData, designation_title: e.target.value })}
@@ -1304,7 +1469,7 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                 </div>
               </div>
 
-              {/* Row 5: District & Present Address */}
+              {/* Row 5: District, Workplace, Present & Permanent Addresses */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1327,6 +1492,30 @@ export default function AlumniClient({ initialAlumni }: AlumniClientProps) {
                     placeholder="উদাঃ মিরপুর-১, ঢাকা"
                     value={formData.workplace_address || ""}
                     onChange={(e) => setFormData({ ...formData, workplace_address: e.target.value })}
+                    className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    বর্তমান ঠিকানা
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="উদাঃ বাসা/রোড, থানা, জেলা"
+                    value={formData.present_address || ""}
+                    onChange={(e) => setFormData({ ...formData, present_address: e.target.value })}
+                    className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    স্থায়ী ঠিকানা
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="উদাঃ গ্রাম, ডাকঘর, উপজেলা, জেলা"
+                    value={formData.permanent_address || ""}
+                    onChange={(e) => setFormData({ ...formData, permanent_address: e.target.value })}
                     className="w-full px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:bg-white"
                   />
                 </div>
