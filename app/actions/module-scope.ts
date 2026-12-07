@@ -1,0 +1,141 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { createClient, getWebAppSession } from "@/lib/supabase/server";
+import { requirePermission } from "@/lib/permissions-server";
+import { logAuditEvent } from "@/lib/audit-log";
+import {
+  getModuleClassScope,
+  normalizeModuleScopeIds,
+  saveModuleClassScope,
+  type ScopedModuleKey,
+} from "@/lib/module-scope";
+
+const PORTAL_ROLES = ["parent", "student", "guardian"];
+
+const MODULE_SCOPE_LABELS: Record<ScopedModuleKey, string> = {
+  noorani: "নূরানী ও তাজবীদ ট্র্যাকার",
+  hifz: "হিফজ মডিউল",
+};
+
+/**
+ * Returns the current tenant's class scope for a module (`null` = all classes)
+ * along with whether the signed-in user has permission to edit settings.
+ */
+export async function getModuleClassScopeAction(
+  module: ScopedModuleKey
+): Promise<{
+  classIds: string[] | null;
+  canEdit: boolean;
+}> {
+  try {
+    const supabase = await createClient();
+    const verified = await getWebAppSession(supabase);
+    const madrasaId = verified?.session?.madrasa_id as string | undefined;
+    if (!verified?.user || !madrasaId) {
+      return { classIds: null, canEdit: false };
+    }
+
+    const [classIds, perm] = await Promise.all([
+      getModuleClassScope(madrasaId, module),
+      requirePermission({
+        userId: verified.user.id,
+        madrasaId,
+        permissions: ["settings.edit", "settings.manage", "academic.manage"],
+        roles: ["super_admin", "admin", "muhtamim"],
+        denyRoles: PORTAL_ROLES,
+      }),
+    ]);
+
+    return {
+      classIds,
+      canEdit: Boolean(perm.allowed),
+    };
+  } catch (err) {
+    console.error("getModuleClassScopeAction error:", err);
+    return { classIds: null, canEdit: false };
+  }
+}
+
+/**
+ * Persists the class (jamaat) scope for Noorani or Hifz in `madrasa_settings`.
+ * Requires settings permission (super_admin / admin / muhtamim or settings.edit/manage).
+ */
+export async function saveModuleClassScopeAction(
+  module: ScopedModuleKey,
+  classIds: string[] | null
+): Promise<{
+  success?: boolean;
+  classIds?: string[] | null;
+  error?: string;
+}> {
+  try {
+    const supabase = await createClient();
+    const verified = await getWebAppSession(supabase);
+    const madrasaId = verified?.session?.madrasa_id as string | undefined;
+    if (!verified?.user || !madrasaId) {
+      return { error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে লগইন করুন।" };
+    }
+
+    const perm = await requirePermission({
+      userId: verified.user.id,
+      madrasaId,
+      permissions: ["settings.edit", "settings.manage", "academic.manage"],
+      roles: ["super_admin", "admin", "muhtamim"],
+      denyRoles: PORTAL_ROLES,
+      errorMessage: "মডিউল জামাত-স্কোপ পরিবর্তন করার অনুমতি আপনার নেই।",
+    });
+
+    if (!perm.allowed) {
+      return {
+        error: perm.error || "মডিউল জামাত-স্কোপ পরিবর্তন করার অনুমতি আপনার নেই।",
+      };
+    }
+
+    const normalized = normalizeModuleScopeIds(classIds);
+    const saved = await saveModuleClassScope(
+      madrasaId,
+      module,
+      normalized,
+      verified.user.id
+    );
+
+    if (!saved.ok) {
+      return { error: "সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
+
+    const label = MODULE_SCOPE_LABELS[module];
+    await logAuditEvent({
+      madrasaId,
+      actorId: verified.user.id,
+      actorName:
+        perm.context?.profile?.fullName || verified.user.email || "অ্যাডমিন",
+      actorEmail: verified.user.email || null,
+      actorRole: perm.context?.role || null,
+      module: "academic",
+      action: "MODULE_CLASS_SCOPE_UPDATED",
+      entityType: "module_scope",
+      entityId: module,
+      entityLabel: label,
+      summary: `${label}-এর জামাত-স্কোপ হালনাগাদ করা হয়েছে (${
+        normalized === null
+          ? "সকল জামাত (ডিফল্ট)"
+          : `${normalized.length}টি জামাত নির্বাচিত`
+      })।`,
+      newValue: { module, class_ids: normalized },
+      severity: "INFO",
+    }).catch(() => {});
+
+    revalidatePath("/dashboard/noorani");
+    revalidatePath("/dashboard/hifz");
+    revalidatePath("/dashboard/hifz/report");
+    revalidatePath("/teacher-portal/hifz");
+
+    return { success: true, classIds: normalized };
+  } catch (err: any) {
+    console.error("saveModuleClassScopeAction error:", err);
+    return {
+      error: err?.message || "সেটিংস সংরক্ষণ করতে সমস্যা হয়েছে।",
+    };
+  }
+}

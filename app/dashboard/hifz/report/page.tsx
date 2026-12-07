@@ -7,6 +7,7 @@ import { getDhakaYear } from "@/lib/date-utils";
 import { useState, useEffect } from "react";
 import { getMonthlyHifzSummary } from "@/app/actions/hifz";
 import { getClasses } from "@/app/actions/students";
+import { getModuleClassScopeAction } from "@/app/actions/module-scope";
 import Link from "next/link";
 import { ArrowLeft, BookOpen, Printer, Calendar, Award, CheckCircle2, AlertCircle, Sparkles } from "lucide-react";
 
@@ -21,8 +22,16 @@ export default function HifzReportPage() {
   useEffect(() => {
     async function fetchClasses() {
       try {
-        const cls = await getClasses();
-        const list = cls || [];
+        const [cls, scopeRes] = await Promise.all([
+          getClasses(),
+          getModuleClassScopeAction("hifz").catch(() => ({ classIds: null, canEdit: false })),
+        ]);
+        const rawList = cls || [];
+        const scopeIds = scopeRes?.classIds ?? null;
+        const list =
+          scopeIds === null
+            ? rawList
+            : rawList.filter((c: any) => scopeIds.includes(String(c.id)));
         setClasses(list);
         const hifzCls = list.find((c: any) =>
           /হিফ[জয]|হেফ[জয]|হাফে[জয]|তাহফি[জয]|hifz|tahfiz/i.test(String(c?.name || ""))

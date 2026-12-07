@@ -3,6 +3,11 @@ import { rows } from "@/lib/portal/queries";
 import { validDate } from "@/lib/portal/rules";
 import { readHifz } from "@/lib/hifz/read";
 import { toDhakaDateString } from "@/lib/date-utils";
+import {
+  filterClassesByModuleScope,
+  filterStudentsByModuleScope,
+  getModuleClassScope,
+} from "@/lib/module-scope";
 import HifzForm from "./HifzForm";
 export const dynamic = "force-dynamic";
 export default async function Page({
@@ -13,7 +18,7 @@ export default async function Page({
   const [t, params] = await Promise.all([webTeacher(true), searchParams]);
   if (!t) return null;
   const { i, scope } = t;
-  const [students, teachers] = await Promise.all([
+  const [allStudents, teachers, hifzScope] = await Promise.all([
     teacherStudents(i, scope),
     rows(() =>
       i.db
@@ -21,7 +26,10 @@ export default async function Page({
         .select("id,first_name,last_name")
         .eq("madrasa_id", i.tenant),
     ),
+    getModuleClassScope(i.tenant, "hifz").catch(() => null),
   ]);
+  const classes = filterClassesByModuleScope(scope.classes, hifzScope);
+  const students = filterStudentsByModuleScope(allStudents, hifzScope);
   const bundle = await readHifz(
     i.db,
     i.tenant,
@@ -42,14 +50,14 @@ export default async function Page({
         seed={{
           owner: `${i.tenant}:${i.user.id}:teacher`,
           asOf: Date.now(),
-          classes: scope.classes,
+          classes,
           students,
           teachers,
           bundle,
         }}
         currentClassId={
-          scope.classes.find((c) => c.id === params.class_id)?.id ||
-          scope.classes[0]?.id ||
+          classes.find((c) => c.id === params.class_id)?.id ||
+          classes[0]?.id ||
           ""
         }
         currentDate={validDate(params.date) ? params.date : toDhakaDateString()}

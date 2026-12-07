@@ -2,6 +2,12 @@ import { matchesSyncOwner, teacherClass } from "@/lib/portal/teacher-entry";
 import { authorizeApi } from "@/lib/api-auth";
 import { EntryError } from "@/lib/hifz/entries";
 import { writeHifz } from "@/lib/hifz/write";
+import {
+  filterStudentsByModuleScope,
+  getModuleClassScope,
+  HIFZ_OUT_OF_SCOPE_ERROR_BN,
+  isClassInModuleScope,
+} from "@/lib/module-scope";
 import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
 export async function POST(req: NextRequest) {
@@ -22,13 +28,19 @@ export async function POST(req: NextRequest) {
       t.current.id !== body.current_class_id
     )
       throw new EntryError("এই জামাতের অনুমতি নেই।", 403);
+    const hifzScope = await getModuleClassScope(t.i.tenant, "hifz").catch(
+      () => null,
+    );
+    if (!isClassInModuleScope(body.current_class_id, hifzScope)) {
+      throw new EntryError(HIFZ_OUT_OF_SCOPE_ERROR_BN, 403);
+    }
     const data = await writeHifz(
       {
         db: t.i.db,
         tenant: t.i.tenant,
         actor: t.i.user.id,
         teacherId: t.scope.teacher?.id,
-        roster: t.students,
+        roster: filterStudentsByModuleScope(t.students, hifzScope),
         legacy: t.scope.meta.student_profiles,
       },
       body,

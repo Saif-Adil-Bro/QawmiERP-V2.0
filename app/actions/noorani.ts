@@ -1,9 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient, getAuthUser } from "@/lib/supabase/server";
+import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import {
+  getModuleClassScope,
+  isClassInModuleScope,
+  NOORANI_OUT_OF_SCOPE_ERROR_BN,
+} from "@/lib/module-scope";
 import {
   NOORANI_TAKHTIS,
   MAKHRAJ_LIST,
@@ -62,7 +67,34 @@ export async function saveStudentNooraniProgress(
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   try {
-    const meta = await getMadrasaMetadata(madrasaId);
+    const [meta, nooraniScope] = await Promise.all([
+      getMadrasaMetadata(madrasaId),
+      getModuleClassScope(madrasaId, "noorani"),
+    ]);
+
+    if (nooraniScope !== null) {
+      let studentClassId: string | null = null;
+      try {
+        const adminClient = await createAdminClient();
+        const { data: stRow } = await adminClient
+          .from("students")
+          .select("class_id")
+          .eq("id", studentId)
+          .eq("madrasa_id", madrasaId)
+          .maybeSingle();
+        studentClassId = stRow?.class_id ? String(stRow.class_id) : null;
+      } catch {
+        // Fallback to metadata profile if SQL query fails
+      }
+      if (!studentClassId) {
+        const profileClassId = (meta as any)?.student_profiles?.[studentId]?.class_id;
+        studentClassId = profileClassId ? String(profileClassId) : null;
+      }
+      if (!isClassInModuleScope(studentClassId, nooraniScope)) {
+        return { success: false, error: NOORANI_OUT_OF_SCOPE_ERROR_BN };
+      }
+    }
+
     const allProgress = (meta as any)?.noorani_progress || {};
 
     const current = allProgress[studentId] || {
@@ -88,6 +120,8 @@ export async function saveStudentNooraniProgress(
       noorani_progress: allProgress,
     });
 
+    revalidatePath(`/dashboard/noorani/${studentId}`);
+    revalidatePath("/dashboard/noorani");
     revalidatePath(`/dashboard/hifz/${studentId}`);
     revalidatePath("/dashboard/hifz");
     revalidatePath("/teacher-portal/hifz");

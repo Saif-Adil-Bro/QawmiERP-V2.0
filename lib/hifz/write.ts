@@ -285,6 +285,27 @@ export async function writeHifz(
   body: any,
   options: { editId?: string; insertOnly?: boolean } = {},
 ) {
+  const {
+    filterStudentsByModuleScope,
+    getModuleClassScope,
+    HIFZ_OUT_OF_SCOPE_ERROR_BN,
+  } = await import("../module-scope");
+  const hifzScope = await getModuleClassScope(c.tenant, "hifz").catch(() => null);
+  if (hifzScope !== null) {
+    const scopedRoster = filterStudentsByModuleScope(c.roster, hifzScope);
+    const inScopeIds = new Set(scopedRoster.map((s) => s.id));
+    const targetStudentIds: string[] = [];
+    if (Array.isArray(body?.records)) {
+      for (const r of body.records) {
+        if (r?.student_id) targetStudentIds.push(String(r.student_id));
+      }
+    }
+    if (body?.student_id) targetStudentIds.push(String(body.student_id));
+    if (targetStudentIds.some((id) => !inScopeIds.has(id))) {
+      throw new EntryError(HIFZ_OUT_OF_SCOPE_ERROR_BN, 403);
+    }
+    c = { ...c, roster: scopedRoster };
+  }
   const kind = body?.kind || "daily";
   if (kind === "daily") return saveDaily(c, body, options);
   if (kind === "profile") {

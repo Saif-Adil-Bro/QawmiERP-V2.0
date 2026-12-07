@@ -11,6 +11,10 @@ import { getMadrasaMetadata } from "../sessions";
 import { MODULE_POLICIES } from "../action-authorization";
 import { EntryError } from "./entries";
 import type { WriteScope } from "./storage";
+import {
+  filterStudentsByModuleScope,
+  getModuleClassScope,
+} from "../module-scope";
 export async function staffScope(
   i: Identity | null,
   classId?: string,
@@ -30,23 +34,25 @@ export async function staffScope(
     throw new EntryError("হিফজ নথির অনুমতি নেই।", 403);
   const { tenant, db } = i;
   const matchClass = classId && classId !== "All" ? classId : undefined;
+  const hifzScope = await getModuleClassScope(tenant, "hifz").catch(() => null);
   if (hasRole(i, teacherRoles)) {
     const s = await teacherScope(i);
-    const roster = await teacherStudents(
+    const rawRoster = await teacherStudents(
       i,
       s,
       matchClass ? [matchClass] : undefined,
     );
+    const scopedRoster = filterStudentsByModuleScope(rawRoster, hifzScope);
     return {
       tenant,
       db,
       actor: i.user.id,
       teacherId: s.teacher?.id,
       legacy: s.meta.student_profiles,
-      roster: child ? roster.filter((r) => r.id === child) : roster,
+      roster: child ? scopedRoster.filter((r) => r.id === child) : scopedRoster,
     };
   }
-  const [roster, meta] = await Promise.all([
+  const [rawRoster, meta] = await Promise.all([
     rows(() => {
       let q = db
         .from("students")
@@ -59,6 +65,7 @@ export async function staffScope(
     }),
     getMadrasaMetadata(tenant, true),
   ]);
+  const roster = filterStudentsByModuleScope(rawRoster, hifzScope);
   return {
     tenant,
     db,

@@ -11,6 +11,10 @@ import {
 } from "../hifz-utils";
 import { toDhakaDateString } from "../date-utils";
 import { storedRows } from "./storage";
+import {
+  filterStudentsByModuleScope,
+  getModuleClassScope,
+} from "../module-scope";
 /** Caller supplies a verified roster or a single linked child, never request ids. */
 export async function readHifz(
   db: any,
@@ -19,7 +23,14 @@ export async function readHifz(
   legacy: Record<string, any> = {},
   family = false,
 ): Promise<HifzBundle> {
-  const ids = students.map((s) => s.id),
+  const hifzScope = family
+    ? null
+    : await getModuleClassScope(tenant, "hifz").catch(() => null);
+  const scopedStudents =
+    hifzScope === null
+      ? students
+      : filterStudentsByModuleScope(students, hifzScope);
+  const ids = scopedStudents.map((s) => s.id),
     allowed = new Set(ids);
   if (!ids.length)
     return {
@@ -56,7 +67,7 @@ export async function readHifz(
           p ||
           byId.has(id) ||
           participants.has(id) ||
-          isHifzStudent(students[index], legacy[id])
+          isHifzStudent(scopedStudents[index], legacy[id])
         ),
         completed_hifz_paras: legacy[id]?.completed_hifz_paras || [],
         ...khatamCycles(byId.get(id) || []),

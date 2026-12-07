@@ -1535,6 +1535,8 @@ export async function postGlForShopSale(
     amount: number;
     receiptNo?: string;
     itemSummary?: string;
+    fundId?: string;
+    fundName?: string;
     actorId?: string | null;
   },
   dbClient?: any
@@ -1555,16 +1557,20 @@ export async function postGlForShopSale(
   if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
 
   const accounts = [...seeded.accounts];
+  const effectiveFundId = params.fundId || "fund-general";
+  const effectiveFundName =
+    params.fundName ||
+    (effectiveFundId === "fund-general" ? "সাধারণ ফান্ড" : effectiveFundId);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
-      refKey: GL_REF_KEYS.cashForFund("fund-general"),
-      fallbackCodePrefix: "1001",
-      nameBn: "ক্যাশ — সাধারণ ফান্ড",
-      nameEn: "Cash — fund-general",
+      refKey: GL_REF_KEYS.cashForFund(effectiveFundId),
+      fallbackCodePrefix: effectiveFundId === "fund-general" ? "1001" : "1050",
+      nameBn: `ক্যাশ — ${effectiveFundName}`,
+      nameEn: `Cash — ${effectiveFundId}`,
       accountType: "asset",
-      fundId: "fund-general",
+      fundId: effectiveFundId,
     },
     db
   );

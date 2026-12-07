@@ -39,6 +39,82 @@ export interface ShopSaleVoidInfo {
   reason: string;
 }
 
+export const SHOP_POS_SETTINGS_NAMESPACE = "inventory";
+export const SHOP_POS_SETTINGS_KEY = "shop_pos";
+
+export const DEFAULT_SHOP_FUND = {
+  id: "fund-general",
+  name: "সাধারণ ফান্ড",
+} as const;
+
+export interface ShopPosSettings {
+  income_fund_id: string | null;
+}
+
+export function normalizeShopPosSettings(raw: unknown): ShopPosSettings {
+  if (!raw || typeof raw !== "object") {
+    return { income_fund_id: null };
+  }
+  const rawId = (raw as Record<string, unknown>).income_fund_id;
+  if (typeof rawId !== "string") {
+    return { income_fund_id: null };
+  }
+  const clean = rawId.trim();
+  return { income_fund_id: clean || null };
+}
+
+/**
+ * Resolves the destination fund for a Shop / Canteen POS sale:
+ * 1. If `configuredFundId` is set (and not "fund-general"), attempts `postingFundFn(madrasaId, configuredFundId, "deposit")`.
+ * 2. If absent, missing, archived, or disallowed, falls back to `postingFundFn(madrasaId, "fund-general", "deposit")`.
+ * 3. If that also throws (e.g. legacy test environment), falls back to canonical `DEFAULT_SHOP_FUND`.
+ * Guarantees a sale is NEVER blocked by fund configuration.
+ */
+export async function resolveShopSaleFund(
+  madrasaId: string,
+  configuredFundId: string | null | undefined,
+  postingFundFn: (
+    tenant: string,
+    id: unknown,
+    use: "deposit"
+  ) => Promise<{ id: string; name: string }>
+): Promise<{ id: string; name: string }> {
+  const cleanId =
+    typeof configuredFundId === "string" ? configuredFundId.trim() : "";
+
+  if (cleanId && cleanId !== DEFAULT_SHOP_FUND.id) {
+    try {
+      const resolved = await postingFundFn(madrasaId, cleanId, "deposit");
+      if (resolved?.id) {
+        return {
+          id: resolved.id,
+          name: resolved.name || resolved.id,
+        };
+      }
+    } catch {
+      // Configured fund missing, archived, or disallowed -> fall back to fund-general
+    }
+  }
+
+  try {
+    const fallback = await postingFundFn(
+      madrasaId,
+      DEFAULT_SHOP_FUND.id,
+      "deposit"
+    );
+    if (fallback?.id) {
+      return {
+        id: fallback.id,
+        name: fallback.name || DEFAULT_SHOP_FUND.name,
+      };
+    }
+  } catch {
+    // Fallback to canonical General fund id/name
+  }
+
+  return { id: DEFAULT_SHOP_FUND.id, name: DEFAULT_SHOP_FUND.name };
+}
+
 export interface ShopSale {
   id: string;
   receipt_no: string;
@@ -48,6 +124,8 @@ export interface ShopSale {
   recorded_by: string; // User ID string
   recorded_by_name?: string;
   payment_method?: string;
+  fund_id?: string | null;
+  fund_name?: string | null;
   fund_receipt_id?: string | null;
   gl_entry_id?: string | null;
   voided?: ShopSaleVoidInfo;
@@ -169,6 +247,8 @@ export function normalizeShopSales(raw: unknown): ShopSale[] {
         typeof r.recorded_by_name === "string" ? r.recorded_by_name : undefined,
       payment_method:
         typeof r.payment_method === "string" ? r.payment_method : "Cash",
+      fund_id: typeof r.fund_id === "string" ? r.fund_id : null,
+      fund_name: typeof r.fund_name === "string" ? r.fund_name : null,
       fund_receipt_id:
         typeof r.fund_receipt_id === "string" ? r.fund_receipt_id : null,
       gl_entry_id: typeof r.gl_entry_id === "string" ? r.gl_entry_id : null,

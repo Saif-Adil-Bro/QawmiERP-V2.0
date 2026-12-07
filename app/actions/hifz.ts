@@ -277,8 +277,18 @@ export async function saveStudentHifzEntry(
     if (body.kind !== "daily" && body.kind !== "profile")
       throw new EntryError("অজানা এন্ট্রি।");
     const c = await webScope();
-    if (!c.roster.some((s) => s.id === studentId))
-      throw new EntryError("অনুমতি নেই।", 403);
+    if (!c.roster.some((s) => s.id === studentId)) {
+      const { getModuleClassScope, HIFZ_OUT_OF_SCOPE_ERROR_BN } = await import(
+        "@/lib/module-scope"
+      );
+      const hifzScope = await getModuleClassScope(c.tenant, "hifz").catch(
+        () => null,
+      );
+      throw new EntryError(
+        hifzScope !== null ? HIFZ_OUT_OF_SCOPE_ERROR_BN : "অনুমতি নেই।",
+        403,
+      );
+    }
     if (
       body.kind === "profile"
         ? body.student_id !== studentId
@@ -350,7 +360,18 @@ export async function saveParaRevisionAction(
 
     const c = await webScope(undefined, studentId);
     if (!c.roster.some((s) => s.id === studentId)) {
-      throw new EntryError("এই শিক্ষার্থীর অনুমতি নেই।", 403);
+      const { getModuleClassScope, HIFZ_OUT_OF_SCOPE_ERROR_BN } = await import(
+        "@/lib/module-scope"
+      );
+      const hifzScope = await getModuleClassScope(c.tenant, "hifz").catch(
+        () => null,
+      );
+      throw new EntryError(
+        hifzScope !== null
+          ? HIFZ_OUT_OF_SCOPE_ERROR_BN
+          : "এই শিক্ষার্থীর অনুমতি নেই।",
+        403,
+      );
     }
 
     const { getStructuredMadrasaSetting, saveStructuredMadrasaSetting } = await import(

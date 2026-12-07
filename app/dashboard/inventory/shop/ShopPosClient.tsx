@@ -21,6 +21,8 @@ import {
   RotateCcw,
   Receipt,
   Package,
+  Wallet,
+  Save,
 } from "lucide-react";
 import {
   SHOP_PRODUCT_UNITS,
@@ -35,6 +37,7 @@ import {
   recordShopSale,
   voidShopSale,
   getShopPosData,
+  saveShopPosSettings,
   type ShopPosWorkspaceData,
 } from "@/app/actions/shop-pos";
 import { toBanglaNumber, formatCurrencyBangla } from "@/lib/numberToBangla";
@@ -60,6 +63,50 @@ export default function ShopPosClient({
   const [sales, setSales] = useState<ShopSale[]>(initialData.sales || []);
   const [madrasaName] = useState<string>(initialData.madrasaName);
   const [todayDate] = useState<string>(initialData.todayDate);
+
+  // Shop sale destination fund setting
+  const [availableFunds] = useState<Array<{ id: string; name: string }>>(
+    initialData.funds && initialData.funds.length > 0
+      ? initialData.funds
+      : [{ id: "fund-general", name: "সাধারণ ফান্ড" }]
+  );
+  const [selectedFundId, setSelectedFundId] = useState<string>(
+    initialData.incomeFundId || ""
+  );
+  const [savedFundName, setSavedFundName] = useState<string>(
+    initialData.resolvedFundName || "সাধারণ ফান্ড"
+  );
+  const [savingFund, setSavingFund] = useState(false);
+  const [fundFeedback, setFundFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const handleSaveFundSetting = async () => {
+    setFundFeedback(null);
+    setSavingFund(true);
+    try {
+      const nextFundId = selectedFundId.trim() || null;
+      const res = await saveShopPosSettings({ income_fund_id: nextFundId });
+      if (res?.error) {
+        setFundFeedback({ type: "error", text: res.error });
+        return;
+      }
+      const nextName = res?.fund_name || "সাধারণ ফান্ড";
+      setSavedFundName(nextName);
+      setFundFeedback({
+        type: "success",
+        text: `বিক্রির আয়ের ফান্ড সংরক্ষিত হয়েছে: ${nextName}`,
+      });
+    } catch {
+      setFundFeedback({
+        type: "error",
+        text: "ফান্ড সেটিংস সংরক্ষণ করা যায়নি।",
+      });
+    } finally {
+      setSavingFund(false);
+    }
+  };
 
   // Navigation tab
   const [activeTab, setActiveTab] = useState<"pos" | "products">("pos");
@@ -421,7 +468,7 @@ export default function ShopPosClient({
             </p>
           )}
           <p className="text-center text-[11px] mt-4 text-slate-600">
-            জাযাকাল্লাহু খাইরান — সাধারণ ফান্ডে জমা হয়েছে
+            জাযাকাল্লাহু খাইরান — {printableSale.fund_name || savedFundName}ে জমা হয়েছে
           </p>
         </div>
       )}
@@ -445,7 +492,8 @@ export default function ShopPosClient({
               <span>দোকান / ক্যান্টিন (POS)</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-500">
-              দৈনিক বিক্রয়, রসিদ প্রিন্ট ও স্টক ব্যবস্থাপনা — বিক্রয়ের টাকা সরাসরি সাধারণ ফান্ড ও লেজার (৪২২০) খাতে জমা হয়
+              দৈনিক বিক্রয়, রসিদ প্রিন্ট ও স্টক ব্যবস্থাপনা — বিক্রয়ের টাকা সরাসরি{" "}
+              <strong className="text-slate-700">{savedFundName}</strong> ও লেজার (৪২২০) খাতে জমা হয়
             </p>
           </div>
 
@@ -460,6 +508,68 @@ export default function ShopPosClient({
             </button>
           </div>
         </div>
+
+        {/* In-page Shop Sale Destination Fund Setting */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs sm:text-sm font-bold text-slate-800">
+                বিক্রির টাকা যে ফান্ডে জমা হবে
+              </p>
+              <p className="text-[11px] text-slate-500">
+                বর্তমান নির্ধারিত ফান্ড: <strong className="text-emerald-700">{savedFundName}</strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedFundId}
+              onChange={(e) => {
+                setSelectedFundId(e.target.value);
+                setFundFeedback(null);
+              }}
+              aria-label="বিক্রির টাকা যে ফান্ডে জমা হবে"
+              className="px-3 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500 min-w-[200px]"
+            >
+              <option value="">সাধারণ ফান্ড (ডিফল্ট)</option>
+              {availableFunds.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={savingFund}
+              onClick={handleSaveFundSetting}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingFund ? "সংরক্ষণ হচ্ছে..." : "সংরক্ষণ করুন"}</span>
+            </button>
+          </div>
+        </div>
+
+        {fundFeedback && (
+          <div
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold ${
+              fundFeedback.type === "success"
+                ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                : "bg-rose-50 text-rose-800 border border-rose-200"
+            }`}
+          >
+            {fundFeedback.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{fundFeedback.text}</span>
+          </div>
+        )}
 
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -532,7 +642,7 @@ export default function ShopPosClient({
                   সর্বশেষ বিক্রয় রসিদ: <span className="font-mono">{printableSale.receipt_no}</span>
                 </p>
                 <p className="text-xs text-emerald-700">
-                  মোট {formatCurrencyBangla(printableSale.total)} ({toBanglaNumber(printableSale.lines.length)}টি পণ্য) — সাধারণ ফান্ডে জমা হয়েছে
+                  মোট {formatCurrencyBangla(printableSale.total)} ({toBanglaNumber(printableSale.lines.length)}টি পণ্য) — {printableSale.fund_name || savedFundName}-এ জমা হয়েছে
                 </p>
               </div>
             </div>
@@ -1075,7 +1185,7 @@ export default function ShopPosClient({
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              নিশ্চিত করলে সাধারণ ফান্ড ও লেজারে (৪২২০ দোকান বিক্রয় আয়) টাকা জমা হবে এবং পণ্যের স্টক কমে যাবে।
+              নিশ্চিত করলে <strong>{savedFundName}</strong> ও লেজারে (৪২২০ দোকান বিক্রয় আয়) টাকা জমা হবে এবং পণ্যের স্টক কমে যাবে।
             </p>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -1116,7 +1226,8 @@ export default function ShopPosClient({
               </button>
             </div>
             <p className="text-xs text-slate-600">
-              মোট {formatCurrencyBangla(voidTarget.total)} টাকা সাধারণ ফান্ড ও লেজার থেকে রিভার্স হবে এবং বিক্রিত পণ্যের স্টক পুনরায় যোগ হবে।
+              মোট {formatCurrencyBangla(voidTarget.total)} টাকা{" "}
+              <strong>{voidTarget.fund_name || "সাধারণ ফান্ড"}</strong> ও লেজার থেকে রিভার্স হবে এবং বিক্রিত পণ্যের স্টক পুনরায় যোগ হবে।
             </p>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">

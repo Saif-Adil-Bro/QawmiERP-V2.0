@@ -2,37 +2,68 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { BookOpen, Search, Filter, ChevronRight } from "lucide-react";
+import {
+  BookOpen,
+  Search,
+  Filter,
+  ChevronRight,
+  Settings2,
+  CheckCircle2,
+  AlertTriangle,
+  Save,
+} from "lucide-react";
 import { getClasses, getStudents } from "@/app/actions/students";
 import { getAllNooraniProgressMap } from "@/app/actions/noorani";
+import {
+  getModuleClassScopeAction,
+  saveModuleClassScopeAction,
+} from "@/app/actions/module-scope";
 import { NOORANI_TAKHTIS } from "@/lib/noorani-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
 export default function NooraniTrackerPage() {
   const [classId, setClassId] = useState<string>("All");
   const [classes, setClasses] = useState<any[]>([]);
-  const [students, setStudents] = useState<any[]>([]);
+  const [allStudents, setAllStudents] = useState<any[]>([]);
   const [nooraniMap, setNooraniMap] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
-  useEffect(() => {
-    getClasses()
-      .then((cls) => setClasses(cls || []))
-      .catch(() => {});
-  }, []);
+  // Persistent class-scope state (`null` = unset = all classes)
+  const [scopeClassIds, setScopeClassIds] = useState<string[] | null>(null);
+  const [canEditScope, setCanEditScope] = useState(false);
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [draftSelectedIds, setDraftSelectedIds] = useState<string[]>([]);
+  const [confirmEmptyWarning, setConfirmEmptyWarning] = useState(false);
+  const [savingScope, setSavingScope] = useState(false);
+  const [scopeMsg, setScopeMsg] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([getStudents(), getAllNooraniProgressMap()])
-      .then(([allStudents, nMap]) => {
+    Promise.all([
+      getClasses(),
+      getStudents(),
+      getAllNooraniProgressMap(),
+      getModuleClassScopeAction("noorani"),
+    ])
+      .then(([cls, studs, nMap, scopeRes]) => {
         if (!active) return;
-        const list = Array.isArray(allStudents) ? allStudents : [];
-        const filteredByClass =
-          classId === "All" ? list : list.filter((s: any) => s.class_id === classId);
-        setStudents(filteredByClass);
+        const clsList = Array.isArray(cls) ? cls : [];
+        const savedScope = scopeRes?.classIds ?? null;
+        setClasses(clsList);
+        setAllStudents(Array.isArray(studs) ? studs : []);
         setNooraniMap(nMap || {});
+        setScopeClassIds(savedScope);
+        setCanEditScope(Boolean(scopeRes?.canEdit));
+        setDraftSelectedIds(
+          savedScope === null
+            ? clsList.map((c: any) => String(c.id))
+            : [...savedScope]
+        );
       })
       .catch(() => {})
       .finally(() => {
@@ -41,17 +72,93 @@ export default function NooraniTrackerPage() {
     return () => {
       active = false;
     };
-  }, [classId]);
+  }, []);
+
+  const visibleClasses = useMemo(() => {
+    if (scopeClassIds === null) return classes;
+    const allowed = new Set(scopeClassIds);
+    return classes.filter((c) => allowed.has(String(c.id)));
+  }, [classes, scopeClassIds]);
+
+  const inScopeStudents = useMemo(() => {
+    if (scopeClassIds === null) return allStudents;
+    if (scopeClassIds.length === 0) return [];
+    const allowed = new Set(scopeClassIds);
+    return allStudents.filter((s: any) => {
+      const cid =
+        s.class_id ||
+        (Array.isArray(s.classes) ? s.classes[0]?.id : s.classes?.id) ||
+        "";
+      return Boolean(cid && allowed.has(String(cid)));
+    });
+  }, [allStudents, scopeClassIds]);
 
   const filteredStudents = useMemo(() => {
+    const byClass =
+      classId === "All"
+        ? inScopeStudents
+        : inScopeStudents.filter((s: any) => s.class_id === classId);
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter((s) => {
+    if (!q) return byClass;
+    return byClass.filter((s) => {
       const name = `${s.first_name || ""} ${s.last_name || ""}`.toLowerCase();
       const roll = String(s.roll_number || "").toLowerCase();
       return name.includes(q) || roll.includes(q);
     });
-  }, [students, searchQuery]);
+  }, [inScopeStudents, classId, searchQuery]);
+
+  const toggleDraftClass = (id: string) => {
+    setConfirmEmptyWarning(false);
+    setScopeMsg(null);
+    setDraftSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleSaveScope = async (resetToAll = false) => {
+    setScopeMsg(null);
+    if (!resetToAll && draftSelectedIds.length === 0 && !confirmEmptyWarning) {
+      setConfirmEmptyWarning(true);
+      return;
+    }
+
+    setSavingScope(true);
+    try {
+      const payload = resetToAll ? null : draftSelectedIds;
+      const res = await saveModuleClassScopeAction("noorani", payload);
+      if (res?.error) {
+        setScopeMsg({ type: "error", text: res.error });
+        return;
+      }
+      const nextScope = res?.classIds ?? null;
+      setScopeClassIds(nextScope);
+      setConfirmEmptyWarning(false);
+      if (nextScope === null) {
+        setDraftSelectedIds(classes.map((c: any) => String(c.id)));
+      } else {
+        setDraftSelectedIds([...nextScope]);
+        if (classId !== "All" && !nextScope.includes(classId)) {
+          setClassId("All");
+        }
+      }
+      setScopeMsg({
+        type: "success",
+        text:
+          nextScope === null
+            ? "সকল জামাতের জন্য নূরানী ট্র্যাকার চালু করা হয়েছে।"
+            : `নূরানী ট্র্যাকারের জামাত-স্কোপ সংরক্ষিত হয়েছে (${toBanglaNumber(
+                nextScope.length
+              )}টি জামাত)।`,
+      });
+    } catch {
+      setScopeMsg({
+        type: "error",
+        text: "সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।",
+      });
+    } finally {
+      setSavingScope(false);
+    }
+  };
 
   const getClassName = (student: any) => {
     if (!student.classes) return "N/A";
@@ -68,7 +175,144 @@ export default function NooraniTrackerPage() {
             নূরানী কায়দার ২৭ তখতি ও ১৭ মাখরাজের অগ্রগতি আলাদাভাবে ট্র্যাকিং ও মূল্যায়ন
           </p>
         </div>
+
+        {canEditScope && (
+          <button
+            type="button"
+            onClick={() => {
+              setScopeOpen((o) => !o);
+              setScopeMsg(null);
+              setConfirmEmptyWarning(false);
+            }}
+            className="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+          >
+            <Settings2 className="w-4 h-4 text-emerald-600" />
+            <span>
+              জামাত-স্কোপ সেটিংস{" "}
+              {scopeClassIds === null
+                ? "(সকল জামাত)"
+                : `(${toBanglaNumber(scopeClassIds.length)}টি)`}
+            </span>
+          </button>
+        )}
       </div>
+
+      {/* In-page Class Scope Settings Card */}
+      {canEditScope && scopeOpen && (
+        <div className="bg-white p-5 rounded-2xl border border-emerald-200/80 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                কোন কোন জামাতে নূরানী ও তাজবীদ ট্র্যাকার চালু থাকবে
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                কেবল নির্বাচিত জামাতের শিক্ষার্থীরাই এই মডিউলে দেখা যাবে। পুরোনো কোনো অগ্রগতির ডেটা মুছে যাবে না।
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmEmptyWarning(false);
+                  setDraftSelectedIds(classes.map((c: any) => String(c.id)));
+                }}
+                className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+              >
+                সব টিক দিন
+              </button>
+              <span className="text-slate-300">|</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmEmptyWarning(false);
+                  setDraftSelectedIds([]);
+                }}
+                className="text-xs font-semibold text-slate-500 hover:underline cursor-pointer"
+              >
+                সব বাদ দিন
+              </button>
+            </div>
+          </div>
+
+          {classes.length === 0 ? (
+            <p className="text-xs text-slate-500">কোনো জামাত পাওয়া যায়নি।</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+              {classes.map((c: any) => {
+                const cid = String(c.id);
+                const checked = draftSelectedIds.includes(cid);
+                return (
+                  <label
+                    key={cid}
+                    className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                      checked
+                        ? "bg-emerald-50/70 border-emerald-300 text-emerald-900"
+                        : "bg-slate-50/60 border-slate-200 text-slate-700 hover:bg-slate-100/70"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleDraftClass(cid)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span className="truncate">{c.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+
+          {confirmEmptyWarning && (
+            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                সতর্কতা: কোনো জামাত নির্বাচন না করে সংরক্ষণ করলে নূরানী ট্র্যাকারে কোনো শিক্ষার্থী দেখাবে না। নিশ্চিত হলে আবার &ldquo;সংরক্ষণ করুন&rdquo; বাটনে ক্লিক করুন।
+              </span>
+            </div>
+          )}
+
+          {scopeMsg && (
+            <div
+              className={`flex items-center gap-2 p-3 rounded-xl text-xs font-semibold ${
+                scopeMsg.type === "success"
+                  ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                  : "bg-rose-50 text-rose-800 border border-rose-200"
+              }`}
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{scopeMsg.text}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              disabled={savingScope}
+              onClick={() => handleSaveScope(true)}
+              className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline cursor-pointer disabled:opacity-50"
+            >
+              ডিফল্ট (সকল জামাত চালু রাখুন)
+            </button>
+
+            <button
+              type="button"
+              disabled={savingScope}
+              onClick={() => handleSaveScope(false)}
+              className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>
+                {savingScope
+                  ? "সংরক্ষণ হচ্ছে..."
+                  : confirmEmptyWarning
+                    ? "নিশ্চিত করে সংরক্ষণ করুন"
+                    : "সংরক্ষণ করুন"}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -91,7 +335,7 @@ export default function NooraniTrackerPage() {
             className="border-none focus:outline-none text-xs font-semibold text-slate-800 bg-transparent"
           >
             <option value="All">সকল জামাত</option>
-            {classes.map((c) => (
+            {visibleClasses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>
@@ -105,9 +349,14 @@ export default function NooraniTrackerPage() {
         {loading ? (
           <div className="p-12 text-center text-slate-500">তথ্য লোড হচ্ছে...</div>
         ) : filteredStudents.length === 0 ? (
-          <div className="p-12 text-center text-slate-500">
+          <div className="p-12 text-center text-slate-500 space-y-1">
             <BookOpen className="w-10 h-10 mx-auto text-slate-300 mb-3" />
             <p className="font-semibold text-slate-700">কোনো শিক্ষার্থী পাওয়া যায়নি।</p>
+            {scopeClassIds !== null && scopeClassIds.length === 0 && (
+              <p className="text-xs text-slate-500">
+                নূরানী ট্র্যাকারের জন্য বর্তমানে কোনো জামাত নির্বাচিত নেই।
+              </p>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">

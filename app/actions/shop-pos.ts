@@ -10,14 +10,25 @@ import { postingFund } from "@/lib/finance/funds";
 import { changeVoucherStatus } from "@/lib/finance/voucher-status";
 import { logAuditEvent } from "@/lib/audit-log";
 import {
+  getStructuredMadrasaSetting,
+  saveStructuredMadrasaSetting,
+} from "@/lib/structured-config";
+import { getFundChoices } from "@/app/actions/zakat";
+import {
   applySaleStockDecrement,
   applySaleStockRestock,
+  DEFAULT_SHOP_FUND,
   nextShopReceiptNo,
+  normalizeShopPosSettings,
   normalizeShopProducts,
   normalizeShopSales,
+  resolveShopSaleFund,
   roundShopMoney,
+  SHOP_POS_SETTINGS_KEY,
+  SHOP_POS_SETTINGS_NAMESPACE,
   validateAndBuildSaleLines,
   type ShopCartItemInput,
+  type ShopPosSettings,
   type ShopProduct,
   type ShopSale,
   type ShopSaleLine,
@@ -32,6 +43,9 @@ export interface ShopPosWorkspaceData {
   sales: ShopSale[];
   todayDate: string;
   madrasaName: string;
+  incomeFundId?: string | null;
+  resolvedFundName?: string;
+  funds?: Array<{ id: string; name: string }>;
 }
 
 const POS_REVALIDATE_PATHS = [
@@ -62,8 +76,8 @@ function ensureInventoryBucket(meta: Record<string, any>) {
 }
 
 /**
- * Fetches shop products, sales history, Dhaka today date, and madrasa name
- * scoped strictly to the authenticated caller's madrasa metadata.
+ * Fetches shop products, sales history, Dhaka today date, madrasa name,
+ * configured income fund setting, and active fund choices.
  */
 export async function getShopPosData(): Promise<ShopPosWorkspaceData> {
   const guard = await writeGuard("inventory");
@@ -73,22 +87,53 @@ export async function getShopPosData(): Promise<ShopPosWorkspaceData> {
       sales: [],
       todayDate: toDhakaDateString(),
       madrasaName: "মাদ্রাসা দোকান / ক্যান্টিন",
+      incomeFundId: null,
+      resolvedFundName: DEFAULT_SHOP_FUND.name,
+      funds: [{ id: DEFAULT_SHOP_FUND.id, name: DEFAULT_SHOP_FUND.name }],
     };
   }
 
   try {
-    const meta = await getMadrasaMetadata(guard.madrasaId);
+    const [meta, settingRes, activeFunds] = await Promise.all([
+      getMadrasaMetadata(guard.madrasaId),
+      getStructuredMadrasaSetting<ShopPosSettings>(
+        guard.madrasaId,
+        SHOP_POS_SETTINGS_NAMESPACE,
+        SHOP_POS_SETTINGS_KEY
+      ).catch(() => ({ found: false, value: null, source: "fallback" as const })),
+      getFundChoices(false).catch(() => []),
+    ]);
+
     const products = normalizeShopProducts(meta.inventory?.shop_products);
     const sales = normalizeShopSales(meta.inventory?.shop_sales);
     const madrasaName =
       String(meta?.madrasa_name || meta?.name || "").trim() ||
       "মাদ্রাসা দোকান / ক্যান্টিন";
 
+    const settings = normalizeShopPosSettings(settingRes?.value);
+    const fundsList = (Array.isArray(activeFunds) ? activeFunds : [])
+      .filter((f) => f && f.id && f.name && f.is_active !== false)
+      .map((f) => ({ id: String(f.id), name: String(f.name) }));
+
+    if (!fundsList.some((f) => f.id === DEFAULT_SHOP_FUND.id)) {
+      fundsList.unshift({
+        id: DEFAULT_SHOP_FUND.id,
+        name: DEFAULT_SHOP_FUND.name,
+      });
+    }
+
+    const matchedFund = settings.income_fund_id
+      ? fundsList.find((f) => f.id === settings.income_fund_id)
+      : fundsList.find((f) => f.id === DEFAULT_SHOP_FUND.id);
+
     return {
       products,
       sales,
       todayDate: toDhakaDateString(),
       madrasaName,
+      incomeFundId: settings.income_fund_id,
+      resolvedFundName: matchedFund?.name || DEFAULT_SHOP_FUND.name,
+      funds: fundsList,
     };
   } catch (error) {
     console.error("Error fetching shop POS data:", error);
@@ -97,6 +142,86 @@ export async function getShopPosData(): Promise<ShopPosWorkspaceData> {
       sales: [],
       todayDate: toDhakaDateString(),
       madrasaName: "মাদ্রাসা দোকান / ক্যান্টিন",
+      incomeFundId: null,
+      resolvedFundName: DEFAULT_SHOP_FUND.name,
+      funds: [{ id: DEFAULT_SHOP_FUND.id, name: DEFAULT_SHOP_FUND.name }],
+    };
+  }
+}
+
+/**
+ * Persists the Shop / Canteen POS income fund choice in `madrasa_settings`
+ * (`namespace: "inventory"`, `setting_key: "shop_pos"`).
+ */
+export async function saveShopPosSettings(input: {
+  income_fund_id: string | null;
+}): Promise<{
+  success?: boolean;
+  income_fund_id?: string | null;
+  fund_name?: string;
+  error?: string;
+}> {
+  const guard = await writeGuard("inventory");
+  if (!guard.allowed) return guard.fallback as { error: string };
+  if (!guard.madrasaId) return { error: "অননুমোদিত অ্যাক্সেস।" };
+
+  const normalized = normalizeShopPosSettings(input);
+  let resolvedFundName: string = DEFAULT_SHOP_FUND.name;
+
+  if (normalized.income_fund_id) {
+    try {
+      const checked = await postingFund(
+        guard.madrasaId,
+        normalized.income_fund_id,
+        "deposit"
+      );
+      resolvedFundName = checked.name || normalized.income_fund_id;
+    } catch (err: any) {
+      return {
+        error:
+          err?.message ||
+          "নির্বাচিত ফান্ডটি সক্রিয় নয় বা জমা গ্রহণের জন্য অনুমোদিত নয়।",
+      };
+    }
+  }
+
+  try {
+    const saved = await saveStructuredMadrasaSetting(
+      guard.madrasaId,
+      SHOP_POS_SETTINGS_NAMESPACE,
+      SHOP_POS_SETTINGS_KEY,
+      normalized,
+      guard.userId || null
+    );
+    if (!saved.ok) {
+      return { error: "ফান্ড সেটিংস সংরক্ষণ করা যায়নি।" };
+    }
+
+    await logAuditEvent({
+      madrasaId: guard.madrasaId,
+      actorId: guard.userId || null,
+      actorEmail: guard.actorEmail || null,
+      module: "inventory",
+      action: "SHOP_POS_SETTINGS_UPDATED",
+      entityType: "shop_pos_settings",
+      entityId: SHOP_POS_SETTINGS_KEY,
+      entityLabel: resolvedFundName,
+      summary: `দোকান বিক্রির আয়ের ফান্ড হালনাগাদ করা হয়েছে: ${resolvedFundName}`,
+      newValue: {
+        income_fund_id: normalized.income_fund_id,
+        fund_name: resolvedFundName,
+      },
+    });
+
+    revalidatePath("/dashboard/inventory/shop");
+    return {
+      success: true,
+      income_fund_id: normalized.income_fund_id,
+      fund_name: resolvedFundName,
+    };
+  } catch (error: any) {
+    return {
+      error: error?.message || "ফান্ড সেটিংস সংরক্ষণ ব্যর্থ হয়েছে।",
     };
   }
 }
@@ -322,19 +447,30 @@ async function collectShopSaleInternal(params: {
   paymentMethod: string;
   actorId: string | null;
 }): Promise<
-  | { ok: true; fundReceiptId: string | null; glEntryId: string | null }
+  | {
+      ok: true;
+      fundId: string;
+      fundName: string;
+      fundReceiptId: string | null;
+      glEntryId: string | null;
+    }
   | { ok: false; error: string }
 > {
   const adminClient = await createAdminClient();
 
-  // 1. Resolve General fund & post ONCE into fund books via finance_receive_donation RPC
-  let fund = { id: "fund-general", name: "সাধারণ ফান্ড" };
-  try {
-    const resolved = await postingFund(params.madrasaId, "fund-general", "deposit");
-    if (resolved?.id) fund = { id: resolved.id, name: resolved.name };
-  } catch {
-    // Fallback to canonical General fund id/name when legacy RPC is absent in unit tests
-  }
+  // 1. Resolve configured shop income fund (falling back to fund-general if unset/missing/archived)
+  const settingRes = await getStructuredMadrasaSetting<ShopPosSettings>(
+    params.madrasaId,
+    SHOP_POS_SETTINGS_NAMESPACE,
+    SHOP_POS_SETTINGS_KEY
+  ).catch(() => ({ found: false, value: null, source: "fallback" as const }));
+  const shopSettings = normalizeShopPosSettings(settingRes?.value);
+
+  const fund = await resolveShopSaleFund(
+    params.madrasaId,
+    shopSettings.income_fund_id,
+    (tenant, id, use) => postingFund(tenant, id, use)
+  );
 
   const itemSummary = params.lines
     .map((l) => `${l.name} ×${l.qty}`)
@@ -374,7 +510,7 @@ async function collectShopSaleInternal(params: {
     ? String(posted.receipt.id)
     : null;
 
-  // 2. Post ONCE into double-entry GL (Dr Cash—General / Cr 4220 দোকান বিক্রয় আয়)
+  // 2. Post ONCE into double-entry GL (Dr Cash—<resolved fund> / Cr 4220 দোকান বিক্রয় আয়)
   const { postGlForShopSale } = await import("@/lib/finance/double-entry-server");
   const glRes = await postGlForShopSale(
     {
@@ -384,6 +520,8 @@ async function collectShopSaleInternal(params: {
       amount: params.total,
       receiptNo: params.receiptNo,
       itemSummary,
+      fundId: fund.id,
+      fundName: fund.name,
       actorId: params.actorId,
     },
     adminClient
@@ -398,6 +536,8 @@ async function collectShopSaleInternal(params: {
 
   return {
     ok: true,
+    fundId: fund.id,
+    fundName: fund.name,
     fundReceiptId,
     glEntryId: glRes.entryId || null,
   };
@@ -407,8 +547,8 @@ async function collectShopSaleInternal(params: {
  * Records a Shop / Canteen POS sale.
  * Strict posting order:
  *   1. Validate ALL cart lines (active, qty >= 1, stock sufficient) — refuse whole sale on any failure.
- *   2. Post to General fund via `finance_receive_donation` RPC (no custom `donation_type`).
- *   3. Post to GL via `postGlForShopSale` (`Dr Cash—General / Cr 4220`, `SHOP_SALE`).
+ *   2. Post to resolved fund via `finance_receive_donation` RPC (no custom `donation_type`).
+ *   3. Post to GL via `postGlForShopSale` (`Dr Cash—<fund> / Cr 4220`, `SHOP_SALE`).
  *   4. ONLY after BOTH postings succeed: decrement stock and append sale record in ONE metadata save.
  *   5. Emit `SHOP_SALE_RECORDED` audit log and revalidate paths.
  */
@@ -465,7 +605,7 @@ export async function recordShopSale(input: {
 
       const today = toDhakaDateString();
 
-      // 2 & 3. Post to General fund FIRST, then Double-Entry GL SECOND
+      // 2 & 3. Post to resolved fund FIRST, then Double-Entry GL SECOND
       const posted = await collectShopSaleInternal({
         madrasaId,
         saleId,
@@ -499,6 +639,8 @@ export async function recordShopSale(input: {
         recorded_by: actorId,
         recorded_by_name: guard.actorName || guard.actorEmail || undefined,
         payment_method: paymentMethod,
+        fund_id: posted.fundId,
+        fund_name: posted.fundName,
         fund_receipt_id: posted.fundReceiptId,
         gl_entry_id: posted.glEntryId,
       };
