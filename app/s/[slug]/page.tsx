@@ -13,6 +13,7 @@ import {
   Calendar,
   Image as ImageIcon,
   ArrowRight,
+  ShieldCheck,
 } from "lucide-react";
 import {
   PUBLIC_HOME_GALLERY_LIMIT,
@@ -28,6 +29,7 @@ import {
 } from "@/lib/public-website-motion";
 import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
+import { PublicHeroCarousel } from "@/components/public-website/PublicHeroCarousel";
 import { PublicReveal } from "@/components/public-website/PublicReveal";
 import { PublicCountUp } from "@/components/public-website/PublicCountUp";
 import {
@@ -94,6 +96,7 @@ export default async function PublicMadrasaWebsitePage({
     departments,
     notices,
     teachers,
+    committees,
     pages,
     gallery,
     stats,
@@ -110,6 +113,7 @@ export default async function PublicMadrasaWebsitePage({
   const studentsPreview = slicePublicSectionPreview(students, PUBLIC_HOME_STUDENTS_LIMIT);
   const galleryPreview = slicePublicSectionPreview(gallery, PUBLIC_HOME_GALLERY_LIMIT);
   const establishedYearNumeric = parseNumericStatValue(stats?.establishedYear);
+  const heroSlides = Array.isArray(config.hero_slides) ? config.hero_slides : [];
 
   return (
     <div
@@ -124,60 +128,75 @@ export default async function PublicMadrasaWebsitePage({
         theme={theme}
         config={config}
         hasGallery={gallery.length > 0}
+        hasCommittees={committees.length > 0}
         navPages={pages}
         isHome
         activeKey="home"
       />
 
-      {/* Hero Section */}
-      <section
-        id="home"
-        className={`relative overflow-hidden bg-gradient-to-br ${theme.heroBgClass} text-white`}
-      >
-        {config.banner_url && (
-          <img
-            src={config.banner_url}
-            alt=""
-            className="absolute inset-0 w-full h-full object-cover opacity-25"
-          />
-        )}
-        <PublicReveal
-          variant="hero"
-          className="relative max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24 text-center space-y-5"
+      {/* Hero Section (Carousel when slides configured, otherwise exact static hero) */}
+      {heroSlides.length > 0 ? (
+        <PublicHeroCarousel
+          slides={heroSlides}
+          effect={config.hero_carousel_effect}
+          autoplay={config.hero_carousel_autoplay}
+          intervalSec={config.hero_carousel_interval_sec}
+          madrasaName={madrasaName}
+          logoUrl={config.logo_url}
+          theme={theme}
+          admissionHref={admissionHref}
+          donateHref={donateHref}
+        />
+      ) : (
+        <section
+          id="home"
+          className={`relative overflow-hidden bg-gradient-to-br ${theme.heroBgClass} text-white`}
         >
-          {config.logo_url && (
+          {config.banner_url && (
             <img
-              src={config.logo_url}
-              alt={madrasaName}
-              className="w-20 h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
+              src={config.banner_url}
+              alt=""
+              className="absolute inset-0 w-full h-full object-cover opacity-25"
             />
           )}
-          <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-tight">
-            {madrasaName}
-          </h1>
-          {config.tagline && (
-            <p className="text-base sm:text-lg text-white/90 max-w-2xl mx-auto font-medium">
-              {config.tagline}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <Link
-              href={admissionHref}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white text-slate-900 hover:bg-slate-100 font-extrabold text-sm shadow-md transition"
-            >
-              <GraduationCap className="w-4 h-4" />
-              <span>অনলাইন ভর্তি</span>
-            </Link>
-            <Link
-              href={donateHref}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/30 font-extrabold text-sm backdrop-blur transition"
-            >
-              <HeartHandshake className="w-4 h-4" />
-              <span>দান করুন</span>
-            </Link>
-          </div>
-        </PublicReveal>
-      </section>
+          <PublicReveal
+            variant="hero"
+            className="relative max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24 text-center space-y-5"
+          >
+            {config.logo_url && (
+              <img
+                src={config.logo_url}
+                alt={madrasaName}
+                className="w-20 h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
+              />
+            )}
+            <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-tight">
+              {madrasaName}
+            </h1>
+            {config.tagline && (
+              <p className="text-base sm:text-lg text-white/90 max-w-2xl mx-auto font-medium">
+                {config.tagline}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <Link
+                href={admissionHref}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white text-slate-900 hover:bg-slate-100 font-extrabold text-sm shadow-md transition"
+              >
+                <GraduationCap className="w-4 h-4" />
+                <span>অনলাইন ভর্তি</span>
+              </Link>
+              <Link
+                href={donateHref}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/30 font-extrabold text-sm backdrop-blur transition"
+              >
+                <HeartHandshake className="w-4 h-4" />
+                <span>দান করুন</span>
+              </Link>
+            </div>
+          </PublicReveal>
+        </section>
+      )}
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-12 space-y-14">
         {/* Optional Stats Strip (stats and/or opt-in student count, animated count-up) */}
@@ -408,6 +427,55 @@ export default async function PublicMadrasaWebsitePage({
                   )}
                 </>
               )}
+            </section>
+          </PublicReveal>
+        )}
+
+        {/* কমিটি (Opt-in ONLY — committee name + member photo/initials, name, role; NEVER phone/staff_id/meetings) */}
+        {config.show_committee && committees.length > 0 && (
+          <PublicReveal>
+            <section id="committee" className="space-y-6">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className={`w-5 h-5 ${theme.accentTextClass}`} />
+                <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                  কমিটি
+                </h2>
+              </div>
+              <div className="space-y-6">
+                {committees.map((committee) => (
+                  <div key={committee.id} className="space-y-3">
+                    <h3 className={`text-base sm:text-lg font-extrabold ${theme.accentTextClass}`}>
+                      {committee.name}
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {committee.members.map((member, mIdx) => (
+                        <PublicReveal
+                          key={`${committee.id}-${member.name}-${mIdx}`}
+                          delayMs={computeStaggerDelayMs(mIdx)}
+                        >
+                          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:-translate-y-0.5 hover:shadow-md transition duration-200 flex items-center gap-3.5">
+                            <SafePublicStudentAvatar
+                              imageUrl={member.photo_url}
+                              name={member.name}
+                              swatchClass={theme.swatchClass}
+                            />
+                            <div className="min-w-0">
+                              <h4 className="font-extrabold text-slate-900 text-sm truncate">
+                                {member.name}
+                              </h4>
+                              {member.role && (
+                                <p className="text-xs text-slate-500 truncate">
+                                  {member.role}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </PublicReveal>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </section>
           </PublicReveal>
         )}

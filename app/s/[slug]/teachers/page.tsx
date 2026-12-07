@@ -58,6 +58,7 @@ export default async function PublicTeachersArchivePage({
         theme={theme}
         config={config}
         hasGallery={gallery.length > 0}
+        hasCommittees={site.committees.length > 0}
         navPages={pages}
         activeKey="teachers"
       />

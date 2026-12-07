@@ -5,6 +5,11 @@
  */
 
 import { sortStudentsByRoll } from "@/lib/student-utils";
+import {
+  parseClassDescription,
+  sortClassesBySequence,
+} from "@/lib/class-description";
+import { sanitizePublicPageHtml } from "@/lib/public-website-sanitizer";
 
 export type WebsiteThemeKey =
   | "emerald"
@@ -116,6 +121,9 @@ export const WEBSITE_THEME_KEYS = Object.keys(
 export const MAX_NAV_CUSTOM_PAGES = 6;
 export const MAX_CUSTOM_PAGES = 20;
 export const MAX_GALLERY_ITEMS = 24;
+export const MAX_HERO_SLIDES = 10;
+export const DEFAULT_HERO_CAROUSEL_EFFECT: HeroCarouselEffect = "fade";
+export const DEFAULT_HERO_CAROUSEL_INTERVAL_SEC = 5;
 
 export const RESERVED_WEBSITE_SLUGS = new Set([
   "api",
@@ -144,10 +152,13 @@ export const RESERVED_WEBSITE_SLUGS = new Set([
   "www",
 ]);
 
+export type PublicPageContentFormat = "text" | "html";
+
 export interface PublicWebsitePageItem {
   slug: string; // unique per site, URL-safe [a-z0-9-]
   title: string;
-  body: string; // plain text with paragraph breaks
+  body: string; // plain text with paragraph breaks OR sanitized HTML (when content_format === "html")
+  content_format?: PublicPageContentFormat; // default "text" for legacy pages
   is_published: boolean;
   sort_order: number;
 }
@@ -155,6 +166,16 @@ export interface PublicWebsitePageItem {
 export interface PublicWebsiteGalleryItem {
   image_url: string; // validated https:// URL
   caption?: string;
+}
+
+export type HeroCarouselEffect = "fade" | "slide";
+
+export interface PublicWebsiteHeroSlide {
+  image_url?: string; // optional validated https:// URL (omitted = text-only gradient slide)
+  title: string;
+  subtitle?: string;
+  cta_label?: string;
+  cta_href?: string; // validated https://, http://, /, or #
 }
 
 export interface PublicWebsiteStats {
@@ -178,12 +199,17 @@ export interface PublicWebsiteConfig {
   show_departments: boolean; // Default ON
   show_notices: boolean; // Default OFF
   show_teachers: boolean; // Default OFF
+  show_committee?: boolean; // Default OFF (opt-in whitelisted committee member list)
   show_stats?: boolean; // Default OFF
   show_student_count?: boolean; // Default OFF (opt-in exact count formatted as e.g. "১২+")
   show_student_list?: boolean; // Default OFF (opt-in whitelisted name + photo + class only)
   established_year?: string; // Optional year string (e.g. "১৯৯৫")
   pages?: PublicWebsitePageItem[];
   gallery?: PublicWebsiteGalleryItem[];
+  hero_slides?: PublicWebsiteHeroSlide[];
+  hero_carousel_effect?: HeroCarouselEffect;
+  hero_carousel_autoplay?: boolean;
+  hero_carousel_interval_sec?: number;
   updated_at?: string;
 }
 
@@ -191,6 +217,7 @@ export interface PublicDepartmentItem {
   id: string;
   name: string;
   description: string | null;
+  sequence?: number;
 }
 
 export interface PublicNoticeItem {
@@ -204,6 +231,26 @@ export interface PublicTeacherItem {
   id: string;
   name: string;
   designation: string | null;
+}
+
+/**
+ * Strictly whitelisted public committee member item.
+ * NEVER includes id, phone, staff_id, address, or any internal data.
+ */
+export interface PublicCommitteeMemberItem {
+  name: string;
+  role: string;
+  photo_url: string | null;
+}
+
+/**
+ * Strictly whitelisted public committee section item.
+ * NEVER includes meetings, decisions, created_by, formed_date, or internal fields.
+ */
+export interface PublicCommitteeItem {
+  id: string;
+  name: string;
+  members: PublicCommitteeMemberItem[];
 }
 
 /**
@@ -224,6 +271,8 @@ export interface ResolvedPublicWebsite {
   departments: PublicDepartmentItem[];
   notices: PublicNoticeItem[];
   teachers: PublicTeacherItem[];
+  /** Opt-in whitelisted committees (empty when show_committee is OFF or no active committees with members). */
+  committees: PublicCommitteeItem[];
   /** Strictly published custom pages sorted by sort_order asc. */
   pages: PublicWebsitePageItem[];
   /** Validated https:// gallery items. */
@@ -348,6 +397,8 @@ export function validateCustomPageSlug(rawSlug: string): {
 
 /**
  * Validates and normalizes custom pages array, enforcing per-site slug uniqueness.
+ * Legacy pages without `content_format` default to `"text"` (plain-text rendering).
+ * HTML pages (`content_format === "html"`) are sanitized through `sanitizePublicPageHtml`.
  */
 export function validateAndNormalizeCustomPages(
   raw: unknown
@@ -383,10 +434,19 @@ export function validateAndNormalizeCustomPages(
     }
     seenSlugs.add(slugCheck.normalized);
 
+    const contentFormat: PublicPageContentFormat =
+      r.content_format === "html" ? "html" : "text";
+    const rawBody = String(r.body || "");
+    const safeBody =
+      contentFormat === "html"
+        ? sanitizePublicPageHtml(rawBody).combined
+        : rawBody.trim().slice(0, 12000);
+
     out.push({
       slug: slugCheck.normalized,
       title,
-      body: String(r.body || "").trim().slice(0, 12000),
+      body: safeBody,
+      content_format: contentFormat,
       is_published: Boolean(r.is_published),
       sort_order: Number.isFinite(Number(r.sort_order))
         ? Math.floor(Number(r.sort_order))
@@ -443,6 +503,177 @@ export function sanitizeGalleryItems(raw: unknown): PublicWebsiteGalleryItem[] {
 }
 
 /**
+ * Validates an optional hero carousel CTA link (`https://`, `http://`, `/...`, or `#...`).
+ * Rejects `javascript:`, `data:`, `vbscript:`, `file:`, and protocol-relative `//`.
+ */
+export function validateHeroCtaHref(
+  rawHref: string
+): { ok: true; href: string } | { ok: false; error: string } {
+  const trimmed = String(rawHref || "").trim();
+  if (!trimmed) return { ok: true, href: "" };
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+    return { ok: false, error: "অনিরাপদ বাটন লিংক অনুমোদিত নয়।" };
+  }
+  if (trimmed.startsWith("#")) {
+    if (/^#[a-zA-Z0-9_-]{1,80}$/.test(trimmed)) {
+      return { ok: true, href: trimmed };
+    }
+    return { ok: false, error: "সঠিক সেকশন লিংক দিন (যেমন: #contact)।" };
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//")) {
+      return { ok: false, error: "সঠিক অভ্যন্তরীণ পাথ বা https:// লিংক দিন।" };
+    }
+    return { ok: true, href: trimmed.slice(0, 512) };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname) {
+      return { ok: true, href: parsed.toString() };
+    }
+  } catch {
+    // fall through
+  }
+  return {
+    ok: false,
+    error: "বাটন লিংক অবশ্যই https://, /পাথ অথবা #সেকশন হতে হবে।",
+  };
+}
+
+export function normalizeHeroCarouselEffect(raw: unknown): HeroCarouselEffect {
+  return raw === "slide" ? "slide" : DEFAULT_HERO_CAROUSEL_EFFECT;
+}
+
+export function normalizeHeroCarouselInterval(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_HERO_CAROUSEL_INTERVAL_SEC;
+  return Math.max(2, Math.min(15, Math.round(n)));
+}
+
+/**
+ * Validates and normalizes hero carousel slides on save.
+ * Supports image slides (`https://` only) AND text-only gradient slides (empty `image_url`).
+ */
+export function validateAndNormalizeHeroSlides(
+  raw: unknown
+):
+  | { ok: true; slides: PublicWebsiteHeroSlide[] }
+  | { ok: false; error: string } {
+  if (!Array.isArray(raw)) return { ok: true, slides: [] };
+  const out: PublicWebsiteHeroSlide[] = [];
+
+  for (let i = 0; i < Math.min(raw.length, MAX_HERO_SLIDES); i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const title = String(r.title || "").trim().slice(0, 160);
+    if (!title) {
+      return { ok: false, error: `হিরো স্লাইড #${i + 1}-এর শিরোনাম আবশ্যক।` };
+    }
+
+    let imageUrl: string | undefined;
+    const rawImg = String(r.image_url || "").trim();
+    if (rawImg) {
+      const imgCheck = validateGalleryImageUrl(rawImg);
+      if (!imgCheck.ok) {
+        return {
+          ok: false,
+          error: `হিরো স্লাইড #${i + 1}-এর ছবি অবশ্যই নিরাপদ https:// লিংক হতে হবে।`,
+        };
+      }
+      imageUrl = imgCheck.url;
+    }
+
+    const subtitle =
+      typeof r.subtitle === "string" && r.subtitle.trim()
+        ? r.subtitle.trim().slice(0, 300)
+        : undefined;
+
+    const ctaLabelRaw =
+      typeof r.cta_label === "string" ? r.cta_label.trim().slice(0, 60) : "";
+    const ctaHrefRaw =
+      typeof r.cta_href === "string" ? r.cta_href.trim() : "";
+
+    let ctaLabel: string | undefined;
+    let ctaHref: string | undefined;
+    if (ctaHrefRaw) {
+      const hrefCheck = validateHeroCtaHref(ctaHrefRaw);
+      if (!hrefCheck.ok) {
+        return {
+          ok: false,
+          error: `হিরো স্লাইড #${i + 1}: ${hrefCheck.error}`,
+        };
+      }
+      if (ctaLabelRaw) {
+        ctaLabel = ctaLabelRaw;
+        ctaHref = hrefCheck.href;
+      }
+    }
+
+    out.push({
+      ...(imageUrl ? { image_url: imageUrl } : {}),
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(ctaLabel && ctaHref ? { cta_label: ctaLabel, cta_href: ctaHref } : {}),
+    });
+  }
+
+  return { ok: true, slides: out };
+}
+
+/**
+ * Defensive read-time sanitizer for hero slides (drops invalid URLs/items silently).
+ */
+export function sanitizeHeroSlides(raw: unknown): PublicWebsiteHeroSlide[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PublicWebsiteHeroSlide[] = [];
+
+  for (const item of raw.slice(0, MAX_HERO_SLIDES)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const title = String(r.title || "").trim().slice(0, 160);
+    if (!title) continue;
+
+    let imageUrl: string | undefined;
+    const rawImg = String(r.image_url || "").trim();
+    if (rawImg) {
+      const imgCheck = validateGalleryImageUrl(rawImg);
+      if (imgCheck.ok) {
+        imageUrl = imgCheck.url;
+      }
+    }
+
+    const subtitle =
+      typeof r.subtitle === "string" && r.subtitle.trim()
+        ? r.subtitle.trim().slice(0, 300)
+        : undefined;
+
+    const ctaLabelRaw =
+      typeof r.cta_label === "string" ? r.cta_label.trim().slice(0, 60) : "";
+    const ctaHrefRaw =
+      typeof r.cta_href === "string" ? r.cta_href.trim() : "";
+    let ctaLabel: string | undefined;
+    let ctaHref: string | undefined;
+    if (ctaLabelRaw && ctaHrefRaw) {
+      const hrefCheck = validateHeroCtaHref(ctaHrefRaw);
+      if (hrefCheck.ok && hrefCheck.href) {
+        ctaLabel = ctaLabelRaw;
+        ctaHref = hrefCheck.href;
+      }
+    }
+
+    out.push({
+      ...(imageUrl ? { image_url: imageUrl } : {}),
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(ctaLabel && ctaHref ? { cta_label: ctaLabel, cta_href: ctaHref } : {}),
+    });
+  }
+
+  return out;
+}
+
+/**
  * Auto-suggests a URL-safe lowercase slug from a madrasa's name.
  * Falls back to `madrasa-<shortId>` if the name contains only non-ASCII characters.
  * Never touches or overloads the student-ID prefix.
@@ -489,12 +720,17 @@ export function defaultPublicWebsiteConfig(profile?: {
     show_departments: true,
     show_notices: false,
     show_teachers: false,
+    show_committee: false,
     show_stats: false,
     show_student_count: false,
     show_student_list: false,
     established_year: "",
     pages: [],
     gallery: [],
+    hero_slides: [],
+    hero_carousel_effect: DEFAULT_HERO_CAROUSEL_EFFECT,
+    hero_carousel_autoplay: true,
+    hero_carousel_interval_sec: DEFAULT_HERO_CAROUSEL_INTERVAL_SEC,
   };
 }
 
@@ -524,11 +760,19 @@ function sanitizePublicStudentPhotoUrl(raw: unknown): string | null {
   return null;
 }
 
+function sanitizePublicCommitteePhotoUrl(raw: unknown): string | null {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const check = validateGalleryImageUrl(s);
+  return check.ok ? check.url : null;
+}
+
 /**
  * Pure whitelist projector: guarantees NO sensitive fields (fees/dues, teacher
- * phones/emails/salaries, student phones/rolls/guardians/addresses/ids, branch
- * internals, or UNPUBLISHED custom page bodies) can ever leak into the public
- * site payload. Student count & student list are strictly opt-in (default OFF).
+ * phones/emails/salaries, student phones/rolls/guardians/addresses/ids, committee
+ * phones/staff_ids/meetings/decisions/created_by, branch internals, or UNPUBLISHED
+ * custom page bodies) can ever leak into the public site payload.
+ * Student count, student list, and committee section are strictly opt-in (default OFF).
  */
 export function projectPublicWebsiteData(params: {
   madrasaId: string;
@@ -537,6 +781,7 @@ export function projectPublicWebsiteData(params: {
   rawClasses?: Array<Record<string, any>>;
   rawNotices?: Array<Record<string, any>>;
   rawTeachers?: Array<Record<string, any>>;
+  rawCommittees?: Array<Record<string, any>>;
   rawStudents?: Array<Record<string, any>>;
   rawStudentCount?: number | null;
 }): ResolvedPublicWebsite {
@@ -547,6 +792,7 @@ export function projectPublicWebsiteData(params: {
     rawClasses = [],
     rawNotices = [],
     rawTeachers = [],
+    rawCommittees = [],
     rawStudents = [],
     rawStudentCount = null,
   } = params;
@@ -581,15 +827,26 @@ export function projectPublicWebsiteData(params: {
     })
     .filter((t) => Boolean(t.name));
 
+  // Strip internal `[seq:N]` prefix from class descriptions and sort by sequence ascending
   const departments: PublicDepartmentItem[] = config.show_departments
-    ? tenantClasses.map((c) => ({
-        id: String(c.id || c.name),
-        name: String(c.name).trim(),
-        description:
-          typeof c.description === "string" && c.description.trim()
-            ? c.description.trim().slice(0, 180)
-            : null,
-      }))
+    ? sortClassesBySequence(
+        tenantClasses.map((c) => {
+          const parsed = parseClassDescription(
+            typeof c.description === "string" ? c.description : null
+          );
+          const cleanDesc = parsed.actualDescription.trim();
+          const explicitSeq =
+            typeof c.sequence === "number" && Number.isFinite(c.sequence) && c.sequence > 0
+              ? Math.floor(c.sequence)
+              : parsed.sequence;
+          return {
+            id: String(c.id || c.name),
+            name: String(c.name).trim(),
+            description: cleanDesc ? cleanDesc.slice(0, 180) : null,
+            ...(explicitSeq > 0 ? { sequence: explicitSeq } : {}),
+          };
+        })
+      )
     : [];
 
   const notices: PublicNoticeItem[] = config.show_notices
@@ -611,6 +868,38 @@ export function projectPublicWebsiteData(params: {
     : [];
 
   const teachers: PublicTeacherItem[] = config.show_teachers ? tenantTeachers : [];
+
+  // Opt-in Committee section: strictly whitelist committee id, name, and member { name, role, photo_url } ONLY.
+  // Preserves saved order, excludes inactive or member-less committees, and strips phone/staff_id/meetings/decisions/created_by.
+  const showCommittee = Boolean(config.show_committee);
+  const committees: PublicCommitteeItem[] = showCommittee
+    ? rawCommittees
+        .filter(belongsToTenant)
+        .filter((c) => c && typeof c === "object" && c.is_active !== false)
+        .map((c, idx) => {
+          const name = String(c.name || "").trim();
+          const rawMembers = Array.isArray(c.members) ? c.members : [];
+          const members: PublicCommitteeMemberItem[] = rawMembers
+            .filter((m: any) => m && typeof m === "object")
+            .map((m: any) => {
+              const memberName = String(m.name || "").trim();
+              const memberRole = String(m.role || m.designation || "").trim();
+              return {
+                name: memberName,
+                role: memberRole,
+                photo_url: sanitizePublicCommitteePhotoUrl(m.photo_url),
+              };
+            })
+            .filter((m: PublicCommitteeMemberItem) => Boolean(m.name));
+
+          return {
+            id: String(c.id || `committee-${idx + 1}`),
+            name,
+            members,
+          };
+        })
+        .filter((c) => Boolean(c.name) && c.members.length > 0)
+    : [];
 
   // Opt-in student count & whitelisted student list (default OFF)
   const tenantStudents = rawStudents.filter(belongsToTenant);
@@ -688,6 +977,15 @@ export function projectPublicWebsiteData(params: {
     : [];
 
   const gallery = sanitizeGalleryItems(config.gallery);
+  const heroSlides = sanitizeHeroSlides(config.hero_slides);
+  const heroCarouselEffect = normalizeHeroCarouselEffect(config.hero_carousel_effect);
+  const heroCarouselAutoplay =
+    config.hero_carousel_autoplay !== undefined
+      ? Boolean(config.hero_carousel_autoplay)
+      : true;
+  const heroCarouselIntervalSec = normalizeHeroCarouselInterval(
+    config.hero_carousel_interval_sec
+  );
   const resolvedTheme = resolveWebsiteTheme(config.theme ?? config.theme_color);
 
   const stats: PublicWebsiteStats | null = config.show_stats
@@ -709,10 +1007,15 @@ export function projectPublicWebsiteData(params: {
     ...restConfig,
     theme_color: resolvedTheme.key,
     theme: resolvedTheme.key,
+    show_committee: showCommittee,
     ...(showStudentCount ? { show_student_count: true } : {}),
     ...(showStudentList ? { show_student_list: true } : {}),
     pages: publishedPages,
     gallery,
+    hero_slides: heroSlides,
+    hero_carousel_effect: heroCarouselEffect,
+    hero_carousel_autoplay: heroCarouselAutoplay,
+    hero_carousel_interval_sec: heroCarouselIntervalSec,
   };
 
   return {
@@ -723,6 +1026,7 @@ export function projectPublicWebsiteData(params: {
     departments,
     notices,
     teachers,
+    committees,
     pages: publishedPages,
     gallery,
     stats,

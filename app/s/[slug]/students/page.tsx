@@ -60,6 +60,7 @@ export default async function PublicStudentsArchivePage({
         theme={theme}
         config={config}
         hasGallery={gallery.length > 0}
+        hasCommittees={site.committees.length > 0}
         navPages={pages}
         activeKey="students"
       />

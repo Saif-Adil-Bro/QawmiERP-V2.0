@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Globe,
@@ -18,16 +18,30 @@ import {
   Image as ImageIcon,
   Edit3,
   Loader2,
+  Copy,
+  Check,
+  Upload,
+  SlidersHorizontal,
+  X,
 } from "lucide-react";
 import {
+  DEFAULT_HERO_CAROUSEL_EFFECT,
+  DEFAULT_HERO_CAROUSEL_INTERVAL_SEC,
   FEATURED_WEBSITE_THEME_KEYS,
+  MAX_HERO_SLIDES,
   deriveCustomPageSlug,
+  normalizeHeroCarouselEffect,
+  normalizeHeroCarouselInterval,
   normalizeWebsiteSlug,
   validateGalleryImageUrl,
+  validateHeroCtaHref,
   validateWebsiteSlug,
   WEBSITE_THEME_PRESETS,
+  type HeroCarouselEffect,
+  type PublicPageContentFormat,
   type PublicWebsiteConfig,
   type PublicWebsiteGalleryItem,
+  type PublicWebsiteHeroSlide,
   type PublicWebsitePageItem,
   type WebsiteThemeKey,
 } from "@/lib/public-website";
@@ -35,6 +49,8 @@ import {
   checkWebsiteSlugAvailabilityAction,
   saveWebsiteSettingsAction,
 } from "@/app/actions/public-website";
+import { uploadImageAuto } from "@/lib/uploadHelper";
+import WebsitePageEditor from "./WebsitePageEditor";
 
 interface WebsiteSettingsPanelProps {
   madrasaName: string;
@@ -74,6 +90,7 @@ export default function WebsiteSettingsPanel({
   const [showDepartments, setShowDepartments] = useState(initialConfig.show_departments);
   const [showNotices, setShowNotices] = useState(initialConfig.show_notices);
   const [showTeachers, setShowTeachers] = useState(initialConfig.show_teachers);
+  const [showCommittee, setShowCommittee] = useState(Boolean(initialConfig.show_committee));
   const [showStats, setShowStats] = useState(Boolean(initialConfig.show_stats));
   const [showStudentCount, setShowStudentCount] = useState(
     Boolean(initialConfig.show_student_count)
@@ -85,18 +102,44 @@ export default function WebsiteSettingsPanel({
     initialConfig.established_year || ""
   );
 
-  // Custom pages state
+  // Hero Carousel state (Part D)
+  const [heroSlides, setHeroSlides] = useState<PublicWebsiteHeroSlide[]>(
+    initialConfig.hero_slides || []
+  );
+  const [heroEffect, setHeroEffect] = useState<HeroCarouselEffect>(
+    normalizeHeroCarouselEffect(initialConfig.hero_carousel_effect ?? DEFAULT_HERO_CAROUSEL_EFFECT)
+  );
+  const [heroAutoplay, setHeroAutoplay] = useState<boolean>(
+    initialConfig.hero_carousel_autoplay !== undefined
+      ? Boolean(initialConfig.hero_carousel_autoplay)
+      : true
+  );
+  const [heroIntervalSec, setHeroIntervalSec] = useState<number>(
+    normalizeHeroCarouselInterval(
+      initialConfig.hero_carousel_interval_sec ?? DEFAULT_HERO_CAROUSEL_INTERVAL_SEC
+    )
+  );
+  const [uploadingSlideIdx, setUploadingSlideIdx] = useState<number | null>(null);
+  const [heroSlideError, setHeroSlideError] = useState<string | null>(null);
+
+  // Custom pages state (Part C & Part E)
   const [pages, setPages] = useState<PublicWebsitePageItem[]>(
     initialConfig.pages || []
+  );
+  const [savedPagesSnapshot, setSavedPagesSnapshot] = useState<string>(() =>
+    JSON.stringify(initialConfig.pages || [])
   );
   const [editingPageIdx, setEditingPageIdx] = useState<number | null>(null);
   const [pageTitle, setPageTitle] = useState("");
   const [pageSlug, setPageSlug] = useState("");
   const [pageSlugManual, setPageSlugManual] = useState(false);
   const [pageBody, setPageBody] = useState("");
+  const [pageContentFormat, setPageContentFormat] =
+    useState<PublicPageContentFormat>("html");
   const [pagePublished, setPagePublished] = useState(true);
   const [pageFormOpen, setPageFormOpen] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [copiedPageSlug, setCopiedPageSlug] = useState<string | null>(null);
 
   // Gallery state (URL-only with strict https:// check)
   const [gallery, setGallery] = useState<PublicWebsiteGalleryItem[]>(
@@ -115,6 +158,22 @@ export default function WebsiteSettingsPanel({
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
     null
   );
+  const [toastVisible, setToastVisible] = useState(false);
+
+  const pagesDirty = useMemo(
+    () => JSON.stringify(pages) !== savedPagesSnapshot,
+    [pages, savedPagesSnapshot]
+  );
+
+  useEffect(() => {
+    if (!feedback) {
+      setToastVisible(false);
+      return;
+    }
+    setToastVisible(true);
+    const timer = window.setTimeout(() => setToastVisible(false), 7000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
 
   const openNewPageForm = () => {
     setEditingPageIdx(null);
@@ -122,6 +181,7 @@ export default function WebsiteSettingsPanel({
     setPageSlug("");
     setPageSlugManual(false);
     setPageBody("");
+    setPageContentFormat("html");
     setPagePublished(true);
     setPageError(null);
     setPageFormOpen(true);
@@ -135,6 +195,7 @@ export default function WebsiteSettingsPanel({
     setPageSlug(p.slug);
     setPageSlugManual(true);
     setPageBody(p.body);
+    setPageContentFormat(p.content_format === "html" ? "html" : "text");
     setPagePublished(p.is_published);
     setPageError(null);
     setPageFormOpen(true);
@@ -169,6 +230,7 @@ export default function WebsiteSettingsPanel({
         title: cleanTitle,
         slug: candidateSlug,
         body: pageBody.trim(),
+        content_format: pageContentFormat,
         is_published: pagePublished,
       };
     } else {
@@ -176,6 +238,7 @@ export default function WebsiteSettingsPanel({
         title: cleanTitle,
         slug: candidateSlug,
         body: pageBody.trim(),
+        content_format: pageContentFormat,
         is_published: pagePublished,
         sort_order: nextList.length,
       });
@@ -202,6 +265,79 @@ export default function WebsiteSettingsPanel({
     setPages((prev) =>
       prev.filter((_, i) => i !== idx).map((p, i) => ({ ...p, sort_order: i }))
     );
+  };
+
+  // Hero Carousel slide handlers
+  const handleAddHeroSlide = () => {
+    setHeroSlideError(null);
+    if (heroSlides.length >= MAX_HERO_SLIDES) {
+      setHeroSlideError(`সর্বাধিক ${MAX_HERO_SLIDES}টি হিরো স্লাইড যোগ করা যাবে।`);
+      return;
+    }
+    setHeroSlides((prev) => [
+      ...prev,
+      {
+        title: prev.length === 0 ? madrasaName : "",
+        subtitle: prev.length === 0 ? tagline : "",
+        image_url: "",
+        cta_label: "",
+        cta_href: "",
+      },
+    ]);
+  };
+
+  const handleUpdateHeroSlide = (
+    idx: number,
+    patch: Partial<PublicWebsiteHeroSlide>
+  ) => {
+    setHeroSlideError(null);
+    setHeroSlides((prev) =>
+      prev.map((slide, i) => (i === idx ? { ...slide, ...patch } : slide))
+    );
+  };
+
+  const handleMoveHeroSlide = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= heroSlides.length) return;
+    const next = [...heroSlides];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    setHeroSlides(next);
+  };
+
+  const handleDeleteHeroSlide = (idx: number) => {
+    setHeroSlides((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleUploadSlideImage = async (idx: number, file: File) => {
+    setHeroSlideError(null);
+    if (!file.type.startsWith("image/")) {
+      setHeroSlideError("অনুগ্রহ করে একটি বৈধ ইমেজ ফাইল (JPG/PNG/WebP) নির্বাচন করুন।");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setHeroSlideError("ছবির সাইজ ৮ MB-এর কম হতে হবে।");
+      return;
+    }
+    setUploadingSlideIdx(idx);
+    try {
+      const res = await uploadImageAuto(file, "general");
+      if (res.success && res.url) {
+        const check = validateGalleryImageUrl(res.url);
+        if (!check.ok) {
+          setHeroSlideError(
+            "ক্লাউড আপলোড থেকে নিরাপদ https:// লিংক পাওয়া যায়নি। অনুগ্রহ করে সরাসরি https:// ছবির লিংক বসান।"
+          );
+        } else {
+          handleUpdateHeroSlide(idx, { image_url: check.url });
+        }
+      } else {
+        setHeroSlideError(res.error || "ছবি আপলোড করা যায়নি।");
+      }
+    } catch (err: any) {
+      setHeroSlideError(err?.message || "ছবি আপলোডে ত্রুটি হয়েছে।");
+    } finally {
+      setUploadingSlideIdx(null);
+    }
   };
 
   const handleAddGalleryItem = () => {
@@ -233,6 +369,40 @@ export default function WebsiteSettingsPanel({
       baseDomain ? `${cleanSlug}.${baseDomain}` : `/s/${cleanSlug}`,
     [baseDomain]
   );
+
+  const formatCustomPageUrl = useCallback(
+    (cleanSlug: string, targetPageSlug: string) => {
+      const safePage = encodeURIComponent(targetPageSlug);
+      return baseDomain
+        ? `https://${cleanSlug}.${baseDomain}/p/${safePage}`
+        : `/s/${encodeURIComponent(cleanSlug)}/p/${safePage}`;
+    },
+    [baseDomain]
+  );
+
+  const handleCopyPageUrl = async (targetPageSlug: string) => {
+    const cleanSlug = slug ? normalizeWebsiteSlug(slug) : "";
+    if (!cleanSlug) return;
+    const rawHref = formatCustomPageUrl(cleanSlug, targetPageSlug);
+    const fullUrl =
+      rawHref.startsWith("http://") || rawHref.startsWith("https://")
+        ? rawHref
+        : typeof window !== "undefined"
+          ? `${window.location.origin}${rawHref}`
+          : rawHref;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedPageSlug(targetPageSlug);
+      window.setTimeout(() => {
+        setCopiedPageSlug((curr) => (curr === targetPageSlug ? null : curr));
+      }, 2200);
+    } catch {
+      setFeedback({
+        type: "error",
+        text: `লিংক কপি করা যায়নি। ম্যানুয়ালি কপি করুন: ${fullUrl}`,
+      });
+    }
+  };
 
   const runSlugCheck = useCallback(
     async (candidate: string, options?: { syncInput?: boolean }) => {
@@ -339,6 +509,39 @@ export default function WebsiteSettingsPanel({
     e.preventDefault();
     setSaving(true);
     setFeedback(null);
+    setHeroSlideError(null);
+
+    // Quick client-side check for hero slides before submitting
+    for (let i = 0; i < heroSlides.length; i++) {
+      const s = heroSlides[i];
+      if (!String(s.title || "").trim()) {
+        const msg = `হিরো স্লাইড #${i + 1}-এর শিরোনাম আবশ্যক।`;
+        setHeroSlideError(msg);
+        setFeedback({ type: "error", text: msg });
+        setSaving(false);
+        return;
+      }
+      if (s.image_url && s.image_url.trim()) {
+        const imgCheck = validateGalleryImageUrl(s.image_url);
+        if (!imgCheck.ok) {
+          const msg = `হিরো স্লাইড #${i + 1}-এর ছবি অবশ্যই নিরাপদ https:// লিংক হতে হবে।`;
+          setHeroSlideError(msg);
+          setFeedback({ type: "error", text: msg });
+          setSaving(false);
+          return;
+        }
+      }
+      if (s.cta_href && s.cta_href.trim()) {
+        const ctaCheck = validateHeroCtaHref(s.cta_href);
+        if (!ctaCheck.ok) {
+          const msg = `হিরো স্লাইড #${i + 1}: ${ctaCheck.error}`;
+          setHeroSlideError(msg);
+          setFeedback({ type: "error", text: msg });
+          setSaving(false);
+          return;
+        }
+      }
+    }
 
     try {
       const cleanSlug = normalizeWebsiteSlug(slug);
@@ -359,12 +562,17 @@ export default function WebsiteSettingsPanel({
         show_departments: showDepartments,
         show_notices: showNotices,
         show_teachers: showTeachers,
+        show_committee: showCommittee,
         show_stats: showStats,
         show_student_count: showStudentCount,
         show_student_list: showStudentList,
         established_year: establishedYear,
         pages: pages.map((p, i) => ({ ...p, sort_order: i })),
         gallery,
+        hero_slides: heroSlides,
+        hero_carousel_effect: heroEffect,
+        hero_carousel_autoplay: heroAutoplay,
+        hero_carousel_interval_sec: heroIntervalSec,
       });
 
       if (!res.success || !res.config) {
@@ -373,8 +581,17 @@ export default function WebsiteSettingsPanel({
       }
 
       setSlug(res.config.slug);
-      setPages(res.config.pages || []);
+      const savedPages = res.config.pages || [];
+      setPages(savedPages);
+      setSavedPagesSnapshot(JSON.stringify(savedPages));
       setGallery(res.config.gallery || []);
+      setHeroSlides(res.config.hero_slides || []);
+      setHeroEffect(normalizeHeroCarouselEffect(res.config.hero_carousel_effect));
+      setHeroAutoplay(res.config.hero_carousel_autoplay !== false);
+      setHeroIntervalSec(
+        normalizeHeroCarouselInterval(res.config.hero_carousel_interval_sec)
+      );
+      setShowCommittee(Boolean(res.config.show_committee));
       const savedAddress = formatPrimaryHostLabel(res.config.slug);
       setSlugStatus({
         state: "available",
@@ -384,8 +601,8 @@ export default function WebsiteSettingsPanel({
       setFeedback({
         type: "success",
         text: res.config.enabled
-          ? `পাবলিক ওয়েবসাইট চালু ও সংরক্ষিত হয়েছে: ${formatPrimaryUrl(res.config.slug)}`
-          : "ওয়েবসাইট সেটিংস সংরক্ষিত হয়েছে (বর্তমানে বন্ধ আছে)।",
+          ? `সফলভাবে সংরক্ষিত হয়েছে! পাবলিক ওয়েবসাইট চালু আছে: ${formatPrimaryUrl(res.config.slug)}`
+          : "ওয়েবসাইট সেটিংস সফলভাবে সংরক্ষিত হয়েছে (বর্তমানে পাবলিক ওয়েবসাইট বন্ধ আছে)।",
       });
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.message || "সংরক্ষণে ত্রুটি হয়েছে।" });
@@ -451,13 +668,18 @@ export default function WebsiteSettingsPanel({
       {feedback && (
         <div
           role={feedback.type === "error" ? "alert" : "status"}
-          className={`rounded-2xl px-4 py-3 text-xs font-bold border ${
+          className={`rounded-2xl px-4 py-3 text-xs font-bold border flex items-center gap-2 ${
             feedback.type === "success"
               ? "bg-emerald-50 border-emerald-200 text-emerald-900"
               : "bg-rose-50 border-rose-200 text-rose-900"
           }`}
         >
-          {feedback.text}
+          {feedback.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
         </div>
       )}
 
@@ -785,6 +1007,21 @@ export default function WebsiteSettingsPanel({
               </span>
             </label>
 
+            <label className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showCommittee}
+                onChange={(e) => setShowCommittee(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 mt-0.5"
+              />
+              <span>
+                <strong className="block text-slate-900">কমিটি সেকশন দেখান</strong>
+                <span className="text-[11px] text-slate-500">
+                  ডিফল্ট বন্ধ — কমিটির নাম ও সদস্যদের নাম, পদবি ও ছবি (ফোন বা সভার বিবরণ নয়)
+                </span>
+              </span>
+            </label>
+
             <label className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-slate-200 cursor-pointer sm:col-span-2">
               <input
                 type="checkbox"
@@ -847,11 +1084,258 @@ export default function WebsiteSettingsPanel({
           </div>
         </div>
 
-        {/* পেজসমূহ (Custom Pages) */}
+        {/* হিরো ক্যারোসেল / স্লাইডার (Hero Carousel — Part D) */}
         <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
-          <div className="flex items-center justify-between gap-2">
-            <div className="font-bold text-slate-800 flex items-center gap-1.5">
-              <FileText className="w-4 h-4 text-emerald-600" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                <SlidersHorizontal className="w-4 h-4 text-emerald-600" />
+                <span>হিরো ক্যারোসেল / স্লাইডার (ঐচ্ছিক)</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                এক বা একাধিক স্লাইড যোগ করলে হোম পেজের উপরের হিরো ব্যানার ক্যারোসেল হিসেবে চলবে। কোনো স্লাইড না থাকলে সাধারণ স্ট্যাটিক হিরো দেখাবে।
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddHeroSlide}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>নতুন স্লাইড</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-3 rounded-xl border border-slate-200">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                স্লাইড ইফেক্ট (Preset)
+              </label>
+              <select
+                value={heroEffect}
+                onChange={(e) =>
+                  setHeroEffect(normalizeHeroCarouselEffect(e.target.value))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+              >
+                <option value="fade">Fade (মসৃণ ফেড)</option>
+                <option value="slide">Slide (ডান-বাম স্লাইড)</option>
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer self-end pb-1.5">
+              <input
+                type="checkbox"
+                checked={heroAutoplay}
+                onChange={(e) => setHeroAutoplay(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600"
+              />
+              <span className="font-bold text-slate-700">
+                অটোপ্লে চালু (Autoplay)
+              </span>
+            </label>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                স্লাইড ব্যবধান (২–১৫ সেকেন্ড)
+              </label>
+              <input
+                type="number"
+                min={2}
+                max={15}
+                value={heroIntervalSec}
+                onChange={(e) =>
+                  setHeroIntervalSec(normalizeHeroCarouselInterval(e.target.value))
+                }
+                disabled={!heroAutoplay}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs disabled:opacity-50"
+              />
+            </div>
+          </div>
+
+          {heroSlideError && (
+            <p className="text-xs font-semibold text-rose-600 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{heroSlideError}</span>
+            </p>
+          )}
+
+          {heroSlides.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              এখনো কোনো হিরো স্লাইড যোগ করা হয়নি।
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {heroSlides.map((slide, idx) => (
+                <div
+                  key={`hero-slide-${idx}`}
+                  className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-800">
+                      স্লাইড #{idx + 1}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMoveHeroSlide(idx, -1)}
+                        className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                        title="উপরে তুলুন"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === heroSlides.length - 1}
+                        onClick={() => handleMoveHeroSlide(idx, 1)}
+                        className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                        title="নিচে নামান"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteHeroSlide(idx)}
+                        className="p-1 rounded border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                        title="স্লাইড মুছুন"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        শিরোনাম *
+                      </label>
+                      <input
+                        type="text"
+                        value={slide.title}
+                        onChange={(e) =>
+                          handleUpdateHeroSlide(idx, { title: e.target.value })
+                        }
+                        placeholder="যেমন: ২০২৬ শিক্ষাবর্ষে ভর্তি চলছে"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        উপ-শিরোনাম (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="text"
+                        value={slide.subtitle || ""}
+                        onChange={(e) =>
+                          handleUpdateHeroSlide(idx, { subtitle: e.target.value })
+                        }
+                        placeholder="সংক্ষিপ্ত বিবরণ বা মূলমন্ত্র"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold text-slate-700">
+                      ব্যাকগ্রাউন্ড ছবি (ঐচ্ছিক — না দিলে থিমের গ্রেডিয়েন্ট ব্যাকগ্রাউন্ড ব্যবহৃত হবে)
+                    </label>
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                      <input
+                        type="url"
+                        value={slide.image_url || ""}
+                        onChange={(e) =>
+                          handleUpdateHeroSlide(idx, { image_url: e.target.value })
+                        }
+                        placeholder="https://... (খালি রাখলে টেক্সট-অনলি স্লাইড)"
+                        className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
+                      />
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer shrink-0">
+                        {uploadingSlideIdx === idx ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {uploadingSlideIdx === idx ? "আপলোড হচ্ছে..." : "ছবি আপলোড"}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/jpg,image/webp"
+                          disabled={uploadingSlideIdx === idx}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleUploadSlideImage(idx, f);
+                            e.target.value = "";
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                      {slide.image_url && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateHeroSlide(idx, { image_url: "" })
+                          }
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-rose-600 cursor-pointer shrink-0"
+                          title="ছবি সরান"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {slide.image_url && slide.image_url.startsWith("https://") && (
+                      <div className="pt-1">
+                        <img
+                          src={slide.image_url}
+                          alt={slide.title || `Slide ${idx + 1}`}
+                          className="h-20 w-36 object-cover rounded-lg border border-slate-200"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        বাটন টেক্সট — CTA (ঐচ্ছিক)
+                      </label>
+                      <input
+                        type="text"
+                        value={slide.cta_label || ""}
+                        onChange={(e) =>
+                          handleUpdateHeroSlide(idx, { cta_label: e.target.value })
+                        }
+                        placeholder="যেমন: ভর্তি আবেদন করুন"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        বাটন লিংক (ঐচ্ছিক — /পাথ, #সেকশন বা https://...)
+                      </label>
+                      <input
+                        type="text"
+                        value={slide.cta_href || ""}
+                        onChange={(e) =>
+                          handleUpdateHeroSlide(idx, { cta_href: e.target.value })
+                        }
+                        placeholder="/admission অথবা #contact"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* পেজসমূহ (Custom Pages — Part C & Part E) */}
+        <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-slate-800 flex flex-wrap items-center gap-2">
+              <FileText className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>
                 পেজসমূহ (কাস্টম পেজ —{" "}
                 {baseDomain
@@ -859,6 +1343,11 @@ export default function WebsiteSettingsPanel({
                   : `/s/${normalizedSlug || "slug"}/p/...`}
                 )
               </span>
+              {pagesDirty && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                  অসংরক্ষিত পরিবর্তন — নিচে সংরক্ষণ করুন
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -869,6 +1358,10 @@ export default function WebsiteSettingsPanel({
               <span>নতুন পেজ</span>
             </button>
           </div>
+
+          <p className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
+            নির্দেশনা: নতুন পেজ যোগ বা সম্পাদনা করলে তা শুধু নিচের তালিকায় যুক্ত হয় — স্থায়ীভাবে ওয়েবসাইটে প্রকাশ করতে নিচের <strong>‘ওয়েবসাইট সেটিংস সংরক্ষণ করুন’</strong> বাটনে ক্লিক করুন।
+          </p>
 
           {pageFormOpen && (
             <div className="bg-white rounded-xl border border-emerald-200 p-4 space-y-3">
@@ -907,18 +1400,14 @@ export default function WebsiteSettingsPanel({
                   />
                 </div>
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  বিবরণ (প্যারাগ্রাফ আলাদা করতে ফাঁকা লাইন দিন)
-                </label>
-                <textarea
-                  rows={4}
-                  value={pageBody}
-                  onChange={(e) => setPageBody(e.target.value)}
-                  placeholder="পেজের বিষয়বস্তু লিখুন..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
-                />
-              </div>
+
+              <WebsitePageEditor
+                value={pageBody}
+                format={pageContentFormat}
+                onChange={setPageBody}
+                onFormatChange={setPageContentFormat}
+              />
+
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
@@ -956,71 +1445,112 @@ export default function WebsiteSettingsPanel({
             </p>
           ) : (
             <div className="space-y-2">
-              {pages.map((p, idx) => (
-                <div
-                  key={`${p.slug}-${idx}`}
-                  className="bg-white rounded-xl border border-slate-200 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-900 text-xs">{p.title}</span>
-                      <span className="font-mono text-[11px] text-slate-500">/p/{p.slug}</span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          p.is_published
-                            ? "bg-emerald-100 text-emerald-700"
-                            : "bg-slate-100 text-slate-500"
-                        }`}
+              {pages.map((p, idx) => {
+                const pageLiveUrl = normalizedSlug
+                  ? formatCustomPageUrl(normalizedSlug, p.slug)
+                  : "";
+                const isCopied = copiedPageSlug === p.slug;
+                return (
+                  <div
+                    key={`${p.slug}-${idx}`}
+                    className="bg-white rounded-xl border border-slate-200 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900 text-xs">{p.title}</span>
+                        <span className="font-mono text-[11px] text-slate-500">/p/{p.slug}</span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            p.is_published
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-slate-100 text-slate-500"
+                          }`}
+                        >
+                          {p.is_published ? "প্রকাশিত" : "খসড়া"}
+                        </span>
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                          {p.content_format === "html" ? "HTML" : "টেক্সট"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {p.is_published && pageLiveUrl && (
+                        <>
+                          <a
+                            href={pageLiveUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 transition"
+                            title="পাবলিক পেজ খুলুন"
+                          >
+                            <span>খুলুন</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPageUrl(p.slug)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer transition"
+                            title="পেজ লিংক কপি করুন"
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span className="text-emerald-700">কপি হয়েছে</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>কপি</span>
+                              </>
+                            )}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMovePage(idx, -1)}
+                        className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                        title="উপরে তুলুন"
                       >
-                        {p.is_published ? "প্রকাশিত" : "খসড়া"}
-                      </span>
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === pages.length - 1}
+                        onClick={() => handleMovePage(idx, 1)}
+                        className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
+                        title="নিচে নামান"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePagePublish(idx)}
+                        className="px-2 py-1 rounded border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        {p.is_published ? "খসড়া করুন" : "প্রকাশ করুন"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditPageForm(idx)}
+                        className="p-1 rounded border border-slate-200 text-slate-600 cursor-pointer"
+                        title="সম্পাদনা"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePage(idx)}
+                        className="p-1 rounded border border-red-200 text-red-600 cursor-pointer"
+                        title="মুছুন"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => handleMovePage(idx, -1)}
-                      className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
-                      title="উপরে তুলুন"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === pages.length - 1}
-                      onClick={() => handleMovePage(idx, 1)}
-                      className="p-1 rounded border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
-                      title="নিচে নামান"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleTogglePagePublish(idx)}
-                      className="px-2 py-1 rounded border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
-                    >
-                      {p.is_published ? "খসড়া করুন" : "প্রকাশ করুন"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditPageForm(idx)}
-                      className="p-1 rounded border border-slate-200 text-slate-600 cursor-pointer"
-                      title="সম্পাদনা"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeletePage(idx)}
-                      className="p-1 rounded border border-red-200 text-red-600 cursor-pointer"
-                      title="মুছুন"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1090,23 +1620,79 @@ export default function WebsiteSettingsPanel({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-3 pt-2">
-          <Link
-            href="/dashboard/settings"
-            className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50"
+        {/* Prominent inline feedback near Save button so users never miss confirmation */}
+        {feedback && (
+          <div
+            role={feedback.type === "error" ? "alert" : "status"}
+            className={`rounded-2xl px-4 py-3 text-xs font-bold border flex items-center gap-2 ${
+              feedback.type === "success"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                : "bg-rose-50 border-rose-200 text-rose-900"
+            }`}
           >
-            সেটিংসে ফিরুন
-          </Link>
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 cursor-pointer"
-          >
-            {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>ওয়েবসাইট সেটিংস সংরক্ষণ করুন</span>
-          </button>
+            {feedback.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <div>
+            {pagesDirty && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                <span>কাস্টম পেজে অসংরক্ষিত পরিবর্তন আছে — সেভ করুন</span>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            <Link
+              href="/dashboard/settings"
+              className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50"
+            >
+              সেটিংসে ফিরুন
+            </Link>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-50 cursor-pointer shadow-xs"
+            >
+              {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              <span>{saving ? "সংরক্ষণ হচ্ছে..." : "ওয়েবসাইট সেটিংস সংরক্ষণ করুন"}</span>
+            </button>
+          </div>
         </div>
       </form>
+
+      {/* Dismissible floating toast notification visible at any scroll position */}
+      {toastVisible && feedback && (
+        <div
+          role={feedback.type === "error" ? "alert" : "status"}
+          className={`fixed bottom-5 right-5 z-50 max-w-md rounded-2xl px-4 py-3 text-xs font-bold border shadow-xl flex items-start gap-2.5 ${
+            feedback.type === "success"
+              ? "bg-emerald-900 border-emerald-700 text-white"
+              : "bg-rose-900 border-rose-700 text-white"
+          }`}
+        >
+          {feedback.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+          )}
+          <span className="flex-1 leading-relaxed">{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setToastVisible(false)}
+            aria-label="বন্ধ করুন"
+            className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

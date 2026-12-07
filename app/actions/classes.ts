@@ -7,24 +7,10 @@ import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { isTeachingStaff } from "@/lib/staff-management";
 import { logAuditEvent } from "@/lib/audit-log";
 
-// Helper to parse sequence and actual description from a stored description text
-function parseClassDescription(description: string | null): { sequence: number; actualDescription: string } {
-  if (!description) return { sequence: 0, actualDescription: "" };
-  const match = description.match(/^\[seq:(\d+)\]\s*(.*)/);
-  if (match) {
-    return {
-      sequence: parseInt(match[1], 10),
-      actualDescription: match[2] || "",
-    };
-  }
-  return { sequence: 0, actualDescription: description };
-}
-
-// Helper to format sequence and actual description into description text
-function formatClassDescription(sequence: number, actualDescription: string | null): string {
-  const cleanDesc = actualDescription ? actualDescription.replace(/^\[seq:\d+\]\s*/, "") : "";
-  return `[seq:${sequence}] ${cleanDesc}`;
-}
+import {
+  parseClassDescription,
+  formatClassDescription,
+} from "@/lib/class-description";
 
 export interface AvailableTeacher {
   id: string;

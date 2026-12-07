@@ -106,18 +106,29 @@ export const STANDARD_QAWMI_CLASSES = [
   { id: "cls_ifta", name: "ইফতা ও উচ্চতর গবেষণা", category: "kitab" },
 ];
 
+import { sortClassesBySequence } from "@/lib/class-description";
+
 /**
- * Filter and deduplicate class lists, removing corrupted/dummy names
+ * Filter and deduplicate class lists, removing corrupted/dummy names,
+ * ordered by stored `[seq:N]` sequence ascending when available.
  */
-export function curateClassList(rawClasses: Array<{ id?: string; name?: string }>): Array<{ id: string; name: string }> {
+export function curateClassList(
+  rawClasses: Array<{
+    id?: string;
+    name?: string;
+    description?: string | null;
+    sequence?: number | null;
+  }>
+): Array<{ id: string; name: string }> {
   if (!rawClasses || rawClasses.length === 0) {
     return STANDARD_QAWMI_CLASSES.map(c => ({ id: c.id, name: c.name }));
   }
 
+  const orderedClasses = sortClassesBySequence(rawClasses);
   const seen = new Set<string>();
   const curated: Array<{ id: string; name: string }> = [];
 
-  for (const c of rawClasses) {
+  for (const c of orderedClasses) {
     if (!c || !c.name) continue;
     const trimmed = c.name.trim();
     // Filter out invalid/raw test entries

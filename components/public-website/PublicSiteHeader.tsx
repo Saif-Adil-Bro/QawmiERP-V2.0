@@ -17,9 +17,14 @@ export interface PublicSiteHeaderProps {
   theme: WebsiteThemePreset;
   config: Pick<
     PublicWebsiteConfig,
-    "show_departments" | "show_notices" | "show_teachers" | "show_student_list"
+    | "show_departments"
+    | "show_notices"
+    | "show_teachers"
+    | "show_committee"
+    | "show_student_list"
   >;
   hasGallery: boolean;
+  hasCommittees?: boolean;
   navPages: Array<{ slug: string; title: string }>;
   /** True on the site home page so section links scroll via #hash; false on sub-pages so they link to /s/[slug]#hash. */
   isHome?: boolean;
@@ -44,6 +49,7 @@ export function PublicSiteHeader({
   theme,
   config,
   hasGallery,
+  hasCommittees = false,
   navPages,
   isHome = false,
   activeKey,
@@ -99,6 +105,16 @@ export function PublicSiteHeader({
             key: "teachers",
             label: "শিক্ষকবৃন্দ",
             href: sectionHref("teachers"),
+            useAnchor: isHome,
+          },
+        ]
+      : []),
+    ...(config.show_committee && hasCommittees
+      ? [
+          {
+            key: "committee",
+            label: "কমিটি",
+            href: sectionHref("committee"),
             useAnchor: isHome,
           },
         ]

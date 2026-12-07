@@ -3,9 +3,32 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { resolvePublicWebsitePageBySlug } from "@/lib/public-website-server";
+import {
+  CMS_PAGE_SCOPE_CLASS,
+  extractPlainTextFromHtml,
+  sanitizePublicPageHtml,
+} from "@/lib/public-website-sanitizer";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 
 export const dynamic = "force-dynamic";
+
+const CMS_BASE_SCOPED_STYLES = `
+.${CMS_PAGE_SCOPE_CLASS} { color: #334155; font-size: 0.95rem; line-height: 1.75; word-break: break-word; }
+.${CMS_PAGE_SCOPE_CLASS} h2 { font-size: 1.45rem; font-weight: 800; color: #0f172a; margin: 1.4rem 0 0.65rem; line-height: 1.3; }
+.${CMS_PAGE_SCOPE_CLASS} h3 { font-size: 1.18rem; font-weight: 700; color: #0f172a; margin: 1.15rem 0 0.5rem; line-height: 1.35; }
+.${CMS_PAGE_SCOPE_CLASS} h4, .${CMS_PAGE_SCOPE_CLASS} h5, .${CMS_PAGE_SCOPE_CLASS} h6 { font-weight: 700; color: #0f172a; margin: 1rem 0 0.4rem; }
+.${CMS_PAGE_SCOPE_CLASS} p { margin: 0.7rem 0; }
+.${CMS_PAGE_SCOPE_CLASS} ul { list-style-type: disc; padding-left: 1.5rem; margin: 0.75rem 0; }
+.${CMS_PAGE_SCOPE_CLASS} ol { list-style-type: decimal; padding-left: 1.5rem; margin: 0.75rem 0; }
+.${CMS_PAGE_SCOPE_CLASS} li { margin: 0.3rem 0; }
+.${CMS_PAGE_SCOPE_CLASS} blockquote { border-left: 4px solid #cbd5e1; padding: 0.5rem 1rem; margin: 1rem 0; color: #475569; background: #f8fafc; border-radius: 0 0.5rem 0.5rem 0; }
+.${CMS_PAGE_SCOPE_CLASS} a { color: #047857; text-decoration: underline; font-weight: 600; }
+.${CMS_PAGE_SCOPE_CLASS} img { max-width: 100%; height: auto; border-radius: 0.75rem; margin: 0.75rem 0; }
+.${CMS_PAGE_SCOPE_CLASS} hr { border: 0; border-top: 1px solid #e2e8f0; margin: 1.25rem 0; }
+.${CMS_PAGE_SCOPE_CLASS} table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.875rem; }
+.${CMS_PAGE_SCOPE_CLASS} th, .${CMS_PAGE_SCOPE_CLASS} td { border: 1px solid #cbd5e1; padding: 0.5rem 0.75rem; text-align: left; }
+.${CMS_PAGE_SCOPE_CLASS} th { background: #f1f5f9; font-weight: 700; color: #0f172a; }
+`.trim();
 
 export async function generateMetadata({
   params,
@@ -22,10 +45,15 @@ export async function generateMetadata({
     };
   }
 
+  const rawDesc =
+    resolved.page.content_format === "html"
+      ? extractPlainTextFromHtml(resolved.page.body)
+      : resolved.page.body;
+
   return {
     title: `${resolved.page.title} | ${resolved.site.madrasaName}`,
     description:
-      resolved.page.body.slice(0, 160) ||
+      rawDesc.slice(0, 160) ||
       `${resolved.page.title} — ${resolved.site.madrasaName}`,
   };
 }
@@ -42,14 +70,20 @@ export default async function PublicCustomPage({
   }
 
   const { site, page } = resolved;
-  const { madrasaId, madrasaName, config, theme, pages, gallery } = site;
+  const { madrasaId, madrasaName, config, theme, pages, gallery, committees } = site;
   const baseHref = `/s/${encodeURIComponent(slug)}`;
 
+  const isHtmlMode = page.content_format === "html";
+  // Defense-in-depth: always re-sanitize HTML server-side before rendering
+  const sanitizedHtml = isHtmlMode ? sanitizePublicPageHtml(page.body) : null;
+
   // Plain-text paragraphs split safely (no raw HTML injection — React escapes by construction)
-  const paragraphs = page.body
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+  const paragraphs = !isHtmlMode
+    ? page.body
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -61,6 +95,7 @@ export default async function PublicCustomPage({
         theme={theme}
         config={config}
         hasGallery={gallery.length > 0}
+        hasCommittees={committees.length > 0}
         navPages={pages}
         activeKey={page.slug}
       />
@@ -80,7 +115,27 @@ export default async function PublicCustomPage({
             {page.title}
           </h1>
 
-          {paragraphs.length === 0 ? (
+          {isHtmlMode ? (
+            sanitizedHtml && (sanitizedHtml.html || sanitizedHtml.scopedCss) ? (
+              <>
+                <style
+                  dangerouslySetInnerHTML={{
+                    __html: sanitizedHtml.scopedCss
+                      ? `${CMS_BASE_SCOPED_STYLES}\n${sanitizedHtml.scopedCss}`
+                      : CMS_BASE_SCOPED_STYLES,
+                  }}
+                />
+                <div
+                  className={CMS_PAGE_SCOPE_CLASS}
+                  dangerouslySetInnerHTML={{ __html: sanitizedHtml.html }}
+                />
+              </>
+            ) : (
+              <p className="text-sm text-slate-500">
+                এই পেজের বিস্তারিত তথ্য শীঘ্রই যুক্ত করা হবে।
+              </p>
+            )
+          ) : paragraphs.length === 0 ? (
             <p className="text-sm text-slate-500">
               এই পেজের বিস্তারিত তথ্য শীঘ্রই যুক্ত করা হবে।
             </p>

@@ -51,6 +51,7 @@ export default async function PublicIftaPage({
         theme={theme}
         config={config}
         hasGallery={gallery.length > 0}
+        hasCommittees={site.committees.length > 0}
         navPages={pages}
         activeKey="ifta"
         subtitle="দারুল ইফতা (ফতোয়া বিভাগ)"

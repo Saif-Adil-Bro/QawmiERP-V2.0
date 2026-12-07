@@ -6,12 +6,16 @@ import {
 import {
   buildSlugSuggestionCandidates,
   defaultPublicWebsiteConfig,
+  normalizeHeroCarouselEffect,
+  normalizeHeroCarouselInterval,
   projectPublicWebsiteData,
   projectSinglePublicNotice,
   RESERVED_WEBSITE_SLUGS,
   resolveWebsiteTheme,
   sanitizeGalleryItems,
+  sanitizeHeroSlides,
   validateAndNormalizeCustomPages,
+  validateAndNormalizeHeroSlides,
   validateCustomPageSlug,
   validateGalleryImageUrl,
   validateWebsiteSlug,
@@ -20,6 +24,7 @@ import {
   type PublicWebsitePageItem,
   type ResolvedPublicWebsite,
 } from "@/lib/public-website";
+import { normalizeCommitteeStore } from "@/lib/committees";
 
 const WEBSITE_NAMESPACE = "website";
 const WEBSITE_SETTING_KEY = "public_website_config";
@@ -131,6 +136,8 @@ export async function getMadrasaWebsiteConfig(
       val.show_notices !== undefined ? Boolean(val.show_notices) : false,
     show_teachers:
       val.show_teachers !== undefined ? Boolean(val.show_teachers) : false,
+    show_committee:
+      val.show_committee !== undefined ? Boolean(val.show_committee) : false,
     show_stats: val.show_stats !== undefined ? Boolean(val.show_stats) : false,
     show_student_count:
       val.show_student_count !== undefined ? Boolean(val.show_student_count) : false,
@@ -139,6 +146,15 @@ export async function getMadrasaWebsiteConfig(
     established_year: String(val.established_year || "").trim().slice(0, 20),
     pages: parsedPages.ok ? parsedPages.pages : [],
     gallery: sanitizeGalleryItems(val.gallery),
+    hero_slides: sanitizeHeroSlides(val.hero_slides),
+    hero_carousel_effect: normalizeHeroCarouselEffect(val.hero_carousel_effect),
+    hero_carousel_autoplay:
+      val.hero_carousel_autoplay !== undefined
+        ? Boolean(val.hero_carousel_autoplay)
+        : true,
+    hero_carousel_interval_sec: normalizeHeroCarouselInterval(
+      val.hero_carousel_interval_sec
+    ),
     updated_at: val.updated_at,
   };
 
@@ -221,7 +237,7 @@ export async function saveMadrasaWebsiteConfig(
     throw new Error(slugCheck.error || "অবৈধ বা ব্যবহৃত স্লাগ।");
   }
 
-  // Validate custom pages (slug uniqueness & URL-safe format)
+  // Validate custom pages (slug uniqueness, URL-safe format, and server-side HTML sanitization)
   let nextPages = current.pages || [];
   if (input.pages !== undefined) {
     const pagesCheck = validateAndNormalizeCustomPages(input.pages);
@@ -244,6 +260,19 @@ export async function saveMadrasaWebsiteConfig(
       }
     }
     nextGallery = sanitizeGalleryItems(input.gallery);
+  }
+
+  // Validate hero carousel slides (strict https:// for images, safe CTA hrefs, text-only allowed)
+  let nextHeroSlides = current.hero_slides || [];
+  if (input.hero_slides !== undefined) {
+    if (!Array.isArray(input.hero_slides)) {
+      throw new Error("হিরো স্লাইডের তথ্য সঠিক নয়।");
+    }
+    const slidesCheck = validateAndNormalizeHeroSlides(input.hero_slides);
+    if (!slidesCheck.ok) {
+      throw new Error(slidesCheck.error);
+    }
+    nextHeroSlides = slidesCheck.slides;
   }
 
   const nextThemeKey = resolveWebsiteTheme(
@@ -293,6 +322,10 @@ export async function saveMadrasaWebsiteConfig(
       input.show_teachers !== undefined
         ? Boolean(input.show_teachers)
         : current.show_teachers,
+    show_committee:
+      input.show_committee !== undefined
+        ? Boolean(input.show_committee)
+        : Boolean(current.show_committee),
     show_stats:
       input.show_stats !== undefined
         ? Boolean(input.show_stats)
@@ -311,6 +344,21 @@ export async function saveMadrasaWebsiteConfig(
         : String(current.established_year || ""),
     pages: nextPages,
     gallery: nextGallery,
+    hero_slides: nextHeroSlides,
+    hero_carousel_effect:
+      input.hero_carousel_effect !== undefined
+        ? normalizeHeroCarouselEffect(input.hero_carousel_effect)
+        : normalizeHeroCarouselEffect(current.hero_carousel_effect),
+    hero_carousel_autoplay:
+      input.hero_carousel_autoplay !== undefined
+        ? Boolean(input.hero_carousel_autoplay)
+        : current.hero_carousel_autoplay !== undefined
+          ? Boolean(current.hero_carousel_autoplay)
+          : true,
+    hero_carousel_interval_sec:
+      input.hero_carousel_interval_sec !== undefined
+        ? normalizeHeroCarouselInterval(input.hero_carousel_interval_sec)
+        : normalizeHeroCarouselInterval(current.hero_carousel_interval_sec),
     updated_at: new Date().toISOString(),
   };
 
@@ -384,7 +432,7 @@ export async function resolveTenantByWebsiteSlug(
  * Resolves a public madrasa website by its unique slug.
  * - Returns `null` if slug is invalid, unknown, OR if the madrasa's website is OFF.
  * - Strictly tenant-scoped: only queries classes, notices, and teachers with `.eq("madrasa_id", madrasaId)`.
- * - Projects through `projectPublicWebsiteData` so NO private/student/finance/staff-phone/unpublished-page data can leak.
+ * - Projects through `projectPublicWebsiteData` so NO private/student/finance/staff-phone/committee-private/unpublished-page data can leak.
  */
 export async function resolvePublicWebsiteBySlug(
   rawSlug: string,
@@ -423,8 +471,23 @@ export async function resolvePublicWebsiteBySlug(
 
   const needStudentList = Boolean(config.show_student_list);
   const needStudentCount = Boolean(config.show_student_count);
+  const needCommittee = Boolean(config.show_committee);
 
-  const fetchPublicStudents = async (): Promise<{
+  // Share a single metadata read when either student profiles or committees are enabled
+  const loadSharedMetadata = async (): Promise<Record<string, any> | null> => {
+    if (!needStudentList && !needCommittee) return null;
+    try {
+      const { getMadrasaMetadata } = await import("@/lib/sessions");
+      const meta = await getMadrasaMetadata(madrasaId);
+      return meta && typeof meta === "object" ? meta : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchPublicStudents = async (
+    metaPromise: Promise<Record<string, any> | null>
+  ): Promise<{
     rows: Array<Record<string, any>>;
     count: number | null;
   }> => {
@@ -459,8 +522,7 @@ export async function resolvePublicWebsiteBySlug(
     // Merge photo_url / class_id / class_name / roll_number from madrasa metadata profiles
     // (whitelisted fields ONLY — never guardian/phone/address/dob)
     try {
-      const { getMadrasaMetadata } = await import("@/lib/sessions");
-      const meta = await getMadrasaMetadata(madrasaId);
+      const meta = await metaPromise;
       const profiles = meta?.student_profiles || {};
       studentRows = studentRows.map((s) => {
         const profile = s?.id ? profiles[String(s.id)] : undefined;
@@ -483,8 +545,10 @@ export async function resolvePublicWebsiteBySlug(
     return { rows: studentRows, count: studentRows.length };
   };
 
+  const metaPromise = loadSharedMetadata();
+
   // Fetch ONLY whitelisted public-safe columns, strictly scoped to this madrasa_id
-  const [classesRes, noticesRes, teachersRes, studentsRes] = await Promise.all([
+  const [classesRes, noticesRes, teachersRes, studentsRes, sharedMeta] = await Promise.all([
     config.show_departments || config.show_stats || needStudentList
       ? db
           .from("classes")
@@ -508,8 +572,13 @@ export async function resolvePublicWebsiteBySlug(
           .eq("madrasa_id", madrasaId)
           .order("first_name", { ascending: true })
       : Promise.resolve({ data: [] }),
-    fetchPublicStudents(),
+    fetchPublicStudents(metaPromise),
+    metaPromise,
   ]);
+
+  const rawCommittees = needCommittee
+    ? normalizeCommitteeStore(sharedMeta?.committees).committees
+    : [];
 
   return projectPublicWebsiteData({
     madrasaId,
@@ -518,6 +587,7 @@ export async function resolvePublicWebsiteBySlug(
     rawClasses: Array.isArray(classesRes?.data) ? classesRes.data : [],
     rawNotices: Array.isArray(noticesRes?.data) ? noticesRes.data : [],
     rawTeachers: Array.isArray(teachersRes?.data) ? teachersRes.data : [],
+    rawCommittees,
     rawStudents: studentsRes.rows,
     rawStudentCount: studentsRes.count,
   });

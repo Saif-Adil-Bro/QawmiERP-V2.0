@@ -86,17 +86,19 @@ export async function saveWebsiteSettingsAction(
         show_departments: saved.show_departments,
         show_notices: saved.show_notices,
         show_teachers: saved.show_teachers,
+        show_committee: Boolean(saved.show_committee),
         show_student_count: Boolean(saved.show_student_count),
         show_student_list: Boolean(saved.show_student_list),
+        hero_slides_count: Array.isArray(saved.hero_slides) ? saved.hero_slides.length : 0,
       },
     });
 
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard/settings/website");
     if (prev.config.slug && prev.config.slug !== saved.slug) {
-      revalidatePath(`/s/${prev.config.slug}`);
+      revalidatePath(`/s/${prev.config.slug}`, "layout");
     }
-    revalidatePath(`/s/${saved.slug}`);
+    revalidatePath(`/s/${saved.slug}`, "layout");
 
     return { success: true, config: saved };
   } catch (err: any) {
