@@ -22,6 +22,7 @@ import {
 } from "@/lib/prayer-times";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
+import { useModuleAccess } from "@/components/permissions/ModuleAccessContext";
 
 function formatPrayerTime12Bn(time24: string): string {
   const [hStr, mStr] = String(time24 || "").split(":");
@@ -125,6 +126,7 @@ export function PrayerHijriWidget({
 }
 
 export function QuickActionsWidget() {
+  const { isRouteBlocked } = useModuleAccess();
   const actions = [
     {
       label: "নতুন শিক্ষার্থী ভর্তি",
@@ -150,7 +152,13 @@ export function QuickActionsWidget() {
       icon: ShieldCheck,
       color: "bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300",
     },
-  ];
+  ].filter((item) => !isRouteBlocked(item.href));
+
+  if (actions.length === 0) {
+    return null;
+  }
+
+  const showWidgetsManager = !isRouteBlocked("/dashboard/settings/widgets");
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
@@ -159,13 +167,15 @@ export function QuickActionsWidget() {
           <Puzzle className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           <span>দ্রুত অ্যাকশন ও শর্টকাট</span>
         </div>
-        <Link
-          href="/dashboard/settings/widgets"
-          className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
-        >
-          উইজেট ম্যানেজার
-          <ArrowRight className="w-3 h-3" />
-        </Link>
+        {showWidgetsManager && (
+          <Link
+            href="/dashboard/settings/widgets"
+            className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+          >
+            উইজেট ম্যানেজার
+            <ArrowRight className="w-3 h-3" />
+          </Link>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-2.5">

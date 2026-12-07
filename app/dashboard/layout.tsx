@@ -66,7 +66,13 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   const mode=i.user.user_metadata?.app_mode ?? cookieMode;
   if(mode==='basic' || mode==='advanced') initialMode=mode;
   return (
-    <DashboardShell initialMode={initialMode} blockedModules={effectiveBlocked}>
+    <DashboardShell
+      initialMode={initialMode}
+      blockedModules={effectiveBlocked}
+      initialSummary={i.perms.summary}
+      initialProfile={i.perms.profile}
+      initialRoles={i.perms.allRoles}
+    >
       {children}
     </DashboardShell>
   );

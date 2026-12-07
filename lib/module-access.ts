@@ -505,3 +505,92 @@ export function parseUserBlockedModulesMapValue(raw: unknown): Record<string, st
   }
   return out;
 }
+
+export interface DashboardWidgetAccess {
+  studentsCard: boolean;
+  staffCard: boolean;
+  classesCard: boolean;
+  attendanceCard: boolean;
+  financeSummary: boolean;
+  anomaliesWidget: boolean;
+  hifzWidget: boolean;
+  sickStudentsWidget: boolean;
+  earlyWarningWidget: boolean;
+  financeChart: boolean;
+  attendanceChart: boolean;
+  examsChart: boolean;
+  schedulerAlert: boolean;
+  backupAlert: boolean;
+  executiveBiLink: boolean;
+  approvalsLink: boolean;
+  assignmentsLink: boolean;
+  widgetsManagerLink: boolean;
+}
+
+/**
+ * Resolves which dashboard summary widgets/cards/charts are visible for a user
+ * strictly via the canonical `isRouteBlocked` logic in `lib/module-access.ts`.
+ * When `blockedModuleIds` is empty/null, every flag is `true` (byte-identical for unblocked users).
+ */
+export function getDashboardWidgetAccess(
+  blockedModuleIds: Iterable<string> | null | undefined
+): DashboardWidgetAccess {
+  const blocked = blockedModuleIds
+    ? blockedModuleIds instanceof Set
+      ? blockedModuleIds
+      : new Set(blockedModuleIds)
+    : null;
+
+  if (!blocked || blocked.size === 0) {
+    return {
+      studentsCard: true,
+      staffCard: true,
+      classesCard: true,
+      attendanceCard: true,
+      financeSummary: true,
+      anomaliesWidget: true,
+      hifzWidget: true,
+      sickStudentsWidget: true,
+      earlyWarningWidget: true,
+      financeChart: true,
+      attendanceChart: true,
+      examsChart: true,
+      schedulerAlert: true,
+      backupAlert: true,
+      executiveBiLink: true,
+      approvalsLink: true,
+      assignmentsLink: true,
+      widgetsManagerLink: true,
+    };
+  }
+
+  const allowed = (route: string) => !isRouteBlocked(route, blocked);
+  const studentsCard = allowed("/dashboard/students");
+  const attendanceCard = allowed("/dashboard/attendance/students");
+  const attendanceChart = allowed("/dashboard/attendance");
+  const examsChart = allowed("/dashboard/exams");
+  const earlyWarningRouteAllowed = allowed("/dashboard/analytics/early-warning");
+
+  return {
+    studentsCard,
+    staffCard: allowed("/dashboard/staff"),
+    classesCard: allowed("/dashboard/classes"),
+    attendanceCard,
+    financeSummary: allowed("/dashboard/accounting"),
+    anomaliesWidget: allowed("/dashboard/accounting/anomalies"),
+    hifzWidget: allowed("/dashboard/hifz"),
+    sickStudentsWidget: allowed("/dashboard/students/health"),
+    earlyWarningWidget:
+      earlyWarningRouteAllowed && studentsCard && (attendanceChart || examsChart),
+    financeChart: allowed("/dashboard/accounting"),
+    attendanceChart,
+    examsChart,
+    schedulerAlert: allowed("/dashboard/settings/automation"),
+    backupAlert: allowed("/dashboard/settings/backup"),
+    executiveBiLink: allowed("/dashboard/analytics/executive-bi"),
+    approvalsLink: allowed("/dashboard/approvals"),
+    assignmentsLink: allowed("/dashboard/assignments"),
+    widgetsManagerLink: allowed("/dashboard/settings/widgets"),
+  };
+}
+

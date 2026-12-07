@@ -28,6 +28,8 @@ import {
 } from "@/components/widgets/BuiltinExtraWidgets";
 import { DEFAULT_BUILTIN_WIDGETS } from "@/lib/widgets/registry";
 import type { ErpWidgetBridgeData, WidgetConfigItem } from "@/lib/widgets/types";
+import { useModuleAccess } from "@/components/permissions/ModuleAccessContext";
+import { getDashboardWidgetAccess } from "@/lib/module-access";
 
 export interface PremiumDashboardClientProps {
   profile: {
@@ -89,21 +91,25 @@ export default function PremiumDashboardClient({
   schedulerAlertNode,
   chartsNode,
 }: PremiumDashboardClientProps) {
+  const { blockedModules } = useModuleAccess();
+  const widgetAccess = getDashboardWidgetAccess(blockedModules);
+  const canShowFinance = showFinance && widgetAccess.financeSummary;
+
   const [financeScope, setFinanceScope] = useState<"total" | "today">("total");
   const [timeStr, setTimeStr] = useState<string>("");
   const [dateStr, setDateStr] = useState<string>("");
 
   const bridgeData: ErpWidgetBridgeData = {
     madrasaName: profile.madrasa_name,
-    studentsCount: stats.studentsCount,
-    teachersCount: stats.teachersCount,
-    classesCount: stats.classesCount,
-    todayPresent: stats.todayPresent,
-    todayAbsent: stats.todayAbsent,
-    todayIncome: stats.todayIncome,
-    todayExpense: stats.todayExpense,
-    totalIncome: stats.totalIncome,
-    totalExpense: stats.totalExpense,
+    studentsCount: widgetAccess.studentsCard ? stats.studentsCount : 0,
+    teachersCount: widgetAccess.staffCard ? stats.teachersCount : 0,
+    classesCount: widgetAccess.classesCard ? stats.classesCount : 0,
+    todayPresent: widgetAccess.attendanceCard ? stats.todayPresent : 0,
+    todayAbsent: widgetAccess.attendanceCard ? stats.todayAbsent : 0,
+    todayIncome: canShowFinance ? stats.todayIncome : 0,
+    todayExpense: canShowFinance ? stats.todayExpense : 0,
+    totalIncome: canShowFinance ? stats.totalIncome : 0,
+    totalExpense: canShowFinance ? stats.totalExpense : 0,
   };
 
   const activeWidgets = (
@@ -208,36 +214,49 @@ export default function PremiumDashboardClient({
           </div>
 
           {/* Interactive Quick Actions */}
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <Link
-              href="/dashboard/attendance/students"
-              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center gap-2"
-            >
-              <CheckSquare className="w-4 h-4" />
-              <span>হাজিরা গ্রহণ</span>
-            </Link>
-            <Link
-              href="/dashboard/assignments"
-              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm font-bold rounded-xl transition active:scale-95 flex items-center gap-2"
-            >
-              <BookOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>দৈনিক পড়া ও অ্যাসাইনমেন্ট</span>
-            </Link>
-            <Link
-              href="/dashboard/accounting/fees"
-              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm font-bold rounded-xl transition active:scale-95 flex items-center gap-2"
-            >
-              <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              <span>ফি আদায়</span>
-            </Link>
-            <Link
-              href="/dashboard/settings/widgets"
-              className="px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 text-xs sm:text-sm font-bold rounded-xl transition active:scale-95 flex items-center gap-2"
-            >
-              <Puzzle className="w-4 h-4" />
-              <span>উইজেট ম্যানেজ</span>
-            </Link>
-          </div>
+          {(widgetAccess.attendanceCard ||
+            widgetAccess.assignmentsLink ||
+            widgetAccess.financeSummary ||
+            widgetAccess.widgetsManagerLink) && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {widgetAccess.attendanceCard && (
+                <Link
+                  href="/dashboard/attendance/students"
+                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center gap-2"
+                >
+                  <CheckSquare className="w-4 h-4" />
+                  <span>হাজিরা গ্রহণ</span>
+                </Link>
+              )}
+              {widgetAccess.assignmentsLink && (
+                <Link
+                  href="/dashboard/assignments"
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm font-bold rounded-xl transition active:scale-95 flex items-center gap-2"
+                >
+                  <BookOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>দৈনিক পড়া ও অ্যাসাইনমেন্ট</span>
+                </Link>
+              )}
+              {widgetAccess.financeSummary && (
+                <Link
+                  href="/dashboard/accounting/fees"
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 text-xs sm:text-sm font-bold rounded-xl transition active:scale-95 flex items-center gap-2"
+                >
+                  <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  <span>ফি আদায়</span>
+                </Link>
+              )}
+              {widgetAccess.widgetsManagerLink && (
+                <Link
+                  href="/dashboard/settings/widgets"
+                  className="px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 text-xs sm:text-sm font-bold rounded-xl transition active:scale-95 flex items-center gap-2"
+                >
+                  <Puzzle className="w-4 h-4" />
+                  <span>উইজেট ম্যানেজ</span>
+                </Link>
+              )}
+            </div>
+          )}
         </div>
       </motion.section>
 
@@ -265,29 +284,39 @@ export default function PremiumDashboardClient({
             );
           }
           if (w.id === "builtin-hifz-tracker") {
-            return hifzSummaryNode ? <div key={w.id} className={spanClass}>{hifzSummaryNode}</div> : null;
+            return widgetAccess.hifzWidget && hifzSummaryNode ? (
+              <div key={w.id} className={spanClass}>
+                {hifzSummaryNode}
+              </div>
+            ) : null;
           }
-          if (w.id === "builtin-sick-students") return sickStudentsNode ? <div key={w.id} className={spanClass}>{sickStudentsNode}</div> : null;
+          if (w.id === "builtin-sick-students") {
+            return widgetAccess.sickStudentsWidget && sickStudentsNode ? (
+              <div key={w.id} className={spanClass}>
+                {sickStudentsNode}
+              </div>
+            ) : null;
+          }
           if (w.id === "builtin-early-warning") {
-            return (
+            return widgetAccess.earlyWarningWidget && earlyWarningNode ? (
               <div key={w.id} className={spanClass}>
                 {earlyWarningNode}
               </div>
-            );
+            ) : null;
           }
           if (w.id === "builtin-anomalies") {
-            return anomalyBannerNode ? (
+            return widgetAccess.anomaliesWidget && anomalyBannerNode ? (
               <div key={w.id} className={spanClass}>
                 {anomalyBannerNode}
               </div>
             ) : null;
           }
           if (w.id === "builtin-charts") {
-            return (
+            return chartsNode ? (
               <div key={w.id} className={spanClass}>
                 {chartsNode}
               </div>
-            );
+            ) : null;
           }
           if (w.id === "builtin-prayer-hijri") {
             return (
@@ -304,6 +333,14 @@ export default function PremiumDashboardClient({
             );
           }
           if (w.id === "builtin-kpi") {
+            const hasAnyInstitutionalCard =
+              widgetAccess.studentsCard ||
+              widgetAccess.staffCard ||
+              widgetAccess.classesCard ||
+              widgetAccess.attendanceCard;
+            if (!hasAnyInstitutionalCard && !canShowFinance) {
+              return null;
+            }
             return (
               <div key={w.id} className={spanClass}>
                 {/* 3. Academic & Attendance KPI Cards */}
@@ -314,7 +351,7 @@ export default function PremiumDashboardClient({
           </h2>
 
           {/* Interactive Finance Scope Toggle */}
-          {showFinance && <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-xs">
+          {canShowFinance && <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-xs">
             <button
               type="button"
               onClick={() => setFinanceScope("total")}
@@ -340,8 +377,10 @@ export default function PremiumDashboardClient({
           </div>}
         </div>
 
+        {hasAnyInstitutionalCard && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* Total Students */}
+          {widgetAccess.studentsCard && (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -374,8 +413,10 @@ export default function PremiumDashboardClient({
               </div>
             </Link>
           </motion.div>
+          )}
 
           {/* Teachers & Staff */}
+          {widgetAccess.staffCard && (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -408,8 +449,10 @@ export default function PremiumDashboardClient({
               </div>
             </Link>
           </motion.div>
+          )}
 
           {/* Active Classes */}
+          {widgetAccess.classesCard && (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -442,8 +485,10 @@ export default function PremiumDashboardClient({
               </div>
             </Link>
           </motion.div>
+          )}
 
           {/* Today Attendance */}
+          {widgetAccess.attendanceCard && (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -494,10 +539,12 @@ export default function PremiumDashboardClient({
               </div>
             </Link>
           </motion.div>
+          )}
         </div>
+        )}
 
         {/* 4. Financial Highlight Strip (3 Columns) */}
-        {showFinance && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {canShowFinance && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Income */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
@@ -656,37 +703,43 @@ export default function PremiumDashboardClient({
       </div>
 
       {/* Quick Intelligence Links */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Link
-          href="/dashboard/analytics/executive-bi"
-          className="flex items-center justify-between p-4 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-400 transition group"
-        >
-          <div>
-            <p className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-              এক্সিকিউটিভ BI ও ডাইজেস্ট রিপোর্ট
-            </p>
-            <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-              বোর্ডিং, যাকাত, বকেয়া অনুপাত ও সেশন তুলনা
-            </p>
-          </div>
-          <ArrowUpRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400 group-hover:translate-x-0.5 transition-transform" />
-        </Link>
+      {(widgetAccess.executiveBiLink || widgetAccess.approvalsLink) && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {widgetAccess.executiveBiLink && (
+            <Link
+              href="/dashboard/analytics/executive-bi"
+              className="flex items-center justify-between p-4 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-400 transition group"
+            >
+              <div>
+                <p className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                  এক্সিকিউটিভ BI ও ডাইজেস্ট রিপোর্ট
+                </p>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  বোর্ডিং, যাকাত, বকেয়া অনুপাত ও সেশন তুলনা
+                </p>
+              </div>
+              <ArrowUpRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400 group-hover:translate-x-0.5 transition-transform" />
+            </Link>
+          )}
 
-        <Link
-          href="/dashboard/approvals"
-          className="flex items-center justify-between p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/40 dark:to-orange-950/30 border border-amber-200/80 dark:border-amber-800/60 hover:border-amber-400 transition group"
-        >
-          <div>
-            <p className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
-              অনুমোদন ওয়ার্কফ্লো সেন্টার
-            </p>
-            <p className="text-[11px] text-amber-700 dark:text-amber-400">
-              বড় খরচ, ফি মওকুফ ও রেজাল্ট অনুমোদন দেখুন
-            </p>
-          </div>
-          <ArrowUpRight className="w-4 h-4 text-amber-600 dark:text-amber-400 group-hover:translate-x-0.5 transition-transform" />
-        </Link>
-      </div>
+          {widgetAccess.approvalsLink && (
+            <Link
+              href="/dashboard/approvals"
+              className="flex items-center justify-between p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/40 dark:to-orange-950/30 border border-amber-200/80 dark:border-amber-800/60 hover:border-amber-400 transition group"
+            >
+              <div>
+                <p className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                  অনুমোদন ওয়ার্কফ্লো সেন্টার
+                </p>
+                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                  বড় খরচ, ফি মওকুফ ও রেজাল্ট অনুমোদন দেখুন
+                </p>
+              </div>
+              <ArrowUpRight className="w-4 h-4 text-amber-600 dark:text-amber-400 group-hover:translate-x-0.5 transition-transform" />
+            </Link>
+          )}
+        </div>
+      )}
     </div>
   );
 }

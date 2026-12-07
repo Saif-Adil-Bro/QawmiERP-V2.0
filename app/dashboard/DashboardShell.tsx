@@ -33,6 +33,11 @@ import ArchivedSessionBanner from "@/components/sessions/ArchivedSessionBanner";
 import { BranchProvider } from "@/components/branches/BranchContext";
 import BranchSelector from "@/components/branches/BranchSelector";
 import { PermissionProvider, usePermissions } from "@/components/permissions/PermissionContext";
+import type {
+  EffectivePermissionSummary,
+  RoleDefinition,
+  UserSecurityProfile,
+} from "@/lib/permissions";
 import { ModuleAccessProvider, useModuleAccess } from "@/components/permissions/ModuleAccessContext";
 import ModuleBlockedNotice from "@/components/permissions/ModuleBlockedNotice";
 import { findFirstAllowedRoute, MODULE_BLOCKED_PATH, normalizePathname } from "@/lib/module-access";
@@ -71,8 +76,7 @@ const WindowsStartScreen = dynamic(
 );
 
 function HeaderUserProfile() {
-  const { profile, summary } = usePermissions();
-  const roleId = summary?.primaryRole || profile?.primaryRole || "super_admin";
+  const { profile, summary, loading } = usePermissions();
   const roleNameMap: Record<string, string> = {
     super_admin: "সুপার অ্যাডমিন",
     admin: "অ্যাডমিন",
@@ -92,12 +96,33 @@ function HeaderUserProfile() {
     student: "শিক্ষার্থী",
     staff: "স্টাফ",
   };
+
+  if (loading && !profile) {
+    return (
+      <div
+        data-testid="header-user-chip-loading"
+        aria-busy="true"
+        className="flex items-center space-x-1.5 sm:space-x-2 bg-slate-50 border border-slate-200/80 rounded-xl p-1 sm:px-2.5 sm:py-1 dark:bg-slate-800 dark:border-slate-700 sepia-mode:bg-[#F5EFE6] sepia-mode:border-[#E8DFD1]"
+      >
+        <div className="w-7 h-7 sm:w-8 sm:h-8 bg-slate-200 dark:bg-slate-700 rounded-lg animate-pulse shrink-0" />
+        <div className="hidden lg:flex flex-col gap-1 min-w-[72px]">
+          <span className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+          <span className="h-2.5 w-14 rounded bg-slate-200/80 dark:bg-slate-700/80 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  const roleId = summary?.primaryRole || profile?.primaryRole || "";
   const displayName = profile?.fullName || "ব্যবহারকারী";
-  const initialChar = displayName ? displayName.charAt(0) : "A";
-  const roleLabel = roleNameMap[roleId] || roleId;
+  const initialChar = displayName ? displayName.charAt(0) : "U";
+  const roleLabel = roleId ? roleNameMap[roleId] || roleId : "";
 
   return (
-    <div className="flex items-center space-x-1.5 sm:space-x-2 bg-slate-50 border border-slate-200/80 rounded-xl p-1 sm:px-2.5 sm:py-1 dark:bg-slate-800 dark:border-slate-700 sepia-mode:bg-[#F5EFE6] sepia-mode:border-[#E8DFD1]">
+    <div
+      data-testid="header-user-chip"
+      className="flex items-center space-x-1.5 sm:space-x-2 bg-slate-50 border border-slate-200/80 rounded-xl p-1 sm:px-2.5 sm:py-1 dark:bg-slate-800 dark:border-slate-700 sepia-mode:bg-[#F5EFE6] sepia-mode:border-[#E8DFD1]"
+    >
       <div className="w-7 h-7 sm:w-8 sm:h-8 bg-emerald-600 text-white rounded-lg flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
         {initialChar}
       </div>
@@ -105,10 +130,12 @@ function HeaderUserProfile() {
         <span className="font-bold text-slate-800 dark:text-slate-100 truncate max-w-[110px] leading-tight sepia-mode:text-[#2C1A0C]">
           {displayName}
         </span>
-        <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold truncate leading-tight flex items-center gap-1">
-          <Shield className="w-2.5 h-2.5 shrink-0" />
-          {roleLabel}
-        </span>
+        {roleLabel && (
+          <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold truncate leading-tight flex items-center gap-1">
+            <Shield className="w-2.5 h-2.5 shrink-0" />
+            {roleLabel}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -768,14 +795,24 @@ export default function DashboardShell({
   children,
   initialMode = "advanced",
   blockedModules = [],
+  initialSummary = null,
+  initialProfile = null,
+  initialRoles,
 }: {
   children: React.ReactNode;
   initialMode?: AppMode;
   blockedModules?: string[];
+  initialSummary?: EffectivePermissionSummary | null;
+  initialProfile?: UserSecurityProfile | null;
+  initialRoles?: RoleDefinition[];
 }) {
   return (
     <ModeProvider initialMode={initialMode}>
-      <PermissionProvider>
+      <PermissionProvider
+        initialSummary={initialSummary}
+        initialProfile={initialProfile}
+        initialRoles={initialRoles}
+      >
         <ModuleAccessProvider blockedModules={blockedModules}>
           <SessionProvider>
             <BranchProvider>

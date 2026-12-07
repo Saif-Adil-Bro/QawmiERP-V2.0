@@ -1,15 +1,17 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Layers,
+  Loader2,
   RotateCcw,
   Save,
   Search,
   ShieldAlert,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { MODULE_REGISTRY } from "@/lib/module-access";
 import { updateMadrasaModuleAccessAction } from "@/app/actions/platform";
@@ -21,8 +23,7 @@ export default function PlatformModuleAccessPanel({
   madrasaId: string;
   initialBlockedModules: string[];
 }) {
-  const router = useRouter();
-  const [isPending, startTransition] = useTransition();
+  const [isSaving, setIsSaving] = useState(false);
   const [blockedSet, setBlockedSet] = useState<Set<string>>(
     () => new Set(initialBlockedModules || [])
   );
@@ -30,8 +31,10 @@ export default function PlatformModuleAccessPanel({
     () => [...(initialBlockedModules || [])]
   );
   const [search, setSearch] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const filteredModules = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -59,7 +62,6 @@ export default function PlatformModuleAccessPanel({
   }, [blockedSet, savedSnapshot]);
 
   const toggleModule = (moduleId: string) => {
-    setError(null);
     setFeedback(null);
     setBlockedSet((prev) => {
       const next = new Set(prev);
@@ -73,34 +75,79 @@ export default function PlatformModuleAccessPanel({
   };
 
   const handleEnableAll = () => {
-    setError(null);
     setFeedback(null);
     setBlockedSet(new Set());
   };
 
-  const handleSave = () => {
-    setError(null);
+  const handleSave = async () => {
+    if (isSaving) return;
     setFeedback(null);
+    setIsSaving(true);
     const nextBlocked = Array.from(blockedSet);
-    startTransition(async () => {
+    try {
       const res = await updateMadrasaModuleAccessAction({
         madrasaId,
         blockedModules: nextBlocked,
       });
-      if (!res.success) {
-        setError(res.error || "মডিউল অ্যাক্সেস সংরক্ষণ করা যায়নি।");
+      if (!res?.success) {
+        setFeedback({
+          type: "error",
+          text: res?.error || "মডিউল অ্যাক্সেস সংরক্ষণ করা যায়নি।",
+        });
         return;
       }
       const persisted = res.blockedModules || [];
       setBlockedSet(new Set(persisted));
       setSavedSnapshot(persisted);
-      setFeedback(
-        persisted.length === 0
-          ? "সংরক্ষিত হয়েছে — এই মাদরাসার সকল মডিউল চালু আছে।"
-          : `সংরক্ষিত হয়েছে — ${persisted.length.toLocaleString("bn-BD")}টি মডিউল বন্ধ করা হয়েছে।`
-      );
-      router.refresh();
-    });
+      setFeedback({
+        type: "success",
+        text:
+          persisted.length === 0
+            ? "সফলভাবে সংরক্ষিত হয়েছে — এই মাদরাসার সকল মডিউল চালু আছে।"
+            : `সফলভাবে সংরক্ষিত হয়েছে — ${persisted.length.toLocaleString("bn-BD")}টি মডিউল বন্ধ করা হয়েছে।`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        text:
+          err?.message ||
+          "মডিউল অ্যাক্সেস সংরক্ষণে ত্রুটি হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।",
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const renderFeedbackBanner = (position: "top" | "bottom") => {
+    if (!feedback) return null;
+    return (
+      <div
+        role={feedback.type === "error" ? "alert" : "status"}
+        data-testid={`module-access-feedback-${position}`}
+        className={`rounded-2xl px-4 py-3 text-xs font-bold border flex items-center justify-between gap-2 ${
+          feedback.type === "success"
+            ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+            : "bg-rose-50 border-rose-200 text-rose-900"
+        }`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          {feedback.type === "success" ? (
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </span>
+        <button
+          type="button"
+          onClick={() => setFeedback(null)}
+          aria-label="বার্তা বন্ধ করুন"
+          className="p-0.5 rounded-md opacity-70 hover:opacity-100 transition cursor-pointer shrink-0"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -131,7 +178,7 @@ export default function PlatformModuleAccessPanel({
           {blockedSet.size > 0 && (
             <button
               type="button"
-              disabled={isPending}
+              disabled={isSaving}
               onClick={handleEnableAll}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
             >
@@ -141,15 +188,27 @@ export default function PlatformModuleAccessPanel({
           )}
           <button
             type="button"
-            disabled={isPending || !isDirty}
+            data-testid="platform-module-access-save"
+            disabled={isSaving || !isDirty}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
-            <Save className="h-3.5 w-3.5" />
-            {isPending ? "সংরক্ষণ হচ্ছে..." : "পরিবর্তন সংরক্ষণ করুন"}
+            {isSaving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            {isSaving ? "সংরক্ষণ হচ্ছে..." : "পরিবর্তন সংরক্ষণ করুন"}
           </button>
         </div>
       </div>
+
+      {/* Prominent F102-style feedback banner right next to the Save button */}
+      {feedback && (
+        <div className="border-b border-slate-100 px-5 py-3">
+          {renderFeedbackBanner("top")}
+        </div>
+      )}
 
       {/* At-a-glance blocked summary */}
       {blockedModulesList.length > 0 && (
@@ -213,7 +272,7 @@ export default function PlatformModuleAccessPanel({
                 role="switch"
                 aria-checked={!isBlocked}
                 aria-label={`${mod.label} ${isBlocked ? "বন্ধ" : "চালু"}`}
-                disabled={isPending}
+                disabled={isSaving}
                 onClick={() => toggleModule(mod.id)}
                 className={`shrink-0 inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition cursor-pointer border ${
                   isBlocked
@@ -228,23 +287,13 @@ export default function PlatformModuleAccessPanel({
         })}
       </div>
 
-      {(error || feedback) && (
+      {feedback && (
         <div className="border-t border-slate-100 px-5 py-3">
-          {error && (
-            <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
-              {error}
-            </p>
-          )}
-          {feedback && (
-            <p className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span>{feedback}</span>
-            </p>
-          )}
+          {renderFeedbackBanner("bottom")}
         </div>
       )}
 
-      {!error && !feedback && isDirty && (
+      {!feedback && isDirty && (
         <div className="flex items-center justify-between border-t border-amber-100 bg-amber-50/60 px-5 py-2.5 text-xs text-amber-900">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />

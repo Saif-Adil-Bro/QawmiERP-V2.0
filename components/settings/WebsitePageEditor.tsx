@@ -61,6 +61,565 @@ function combineStyleAndBody(styleBlocks: string, bodyHtml: string): string {
   return s || b;
 }
 
+export function clampColorChannel(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+export function hsvToRgb(
+  h: number,
+  s: number,
+  v: number
+): { r: number; g: number; b: number } {
+  const hh = ((Number.isFinite(h) ? h : 0) % 360 + 360) % 360;
+  const ss = clampColorChannel(s, 0, 100) / 100;
+  const vv = clampColorChannel(v, 0, 100) / 100;
+  const c = vv * ss;
+  const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+  const m = vv - c;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hh < 60) [r1, g1, b1] = [c, x, 0];
+  else if (hh < 120) [r1, g1, b1] = [x, c, 0];
+  else if (hh < 180) [r1, g1, b1] = [0, c, x];
+  else if (hh < 240) [r1, g1, b1] = [0, x, c];
+  else if (hh < 300) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  return {
+    r: Math.round((r1 + m) * 255),
+    g: Math.round((g1 + m) * 255),
+    b: Math.round((b1 + m) * 255),
+  };
+}
+
+export function rgbToHsv(
+  r: number,
+  g: number,
+  b: number
+): { h: number; s: number; v: number } {
+  const rn = clampColorChannel(r, 0, 255) / 255;
+  const gn = clampColorChannel(g, 0, 255) / 255;
+  const bn = clampColorChannel(b, 0, 255) / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  let h = 0;
+  if (d !== 0) {
+    if (max === rn) h = 60 * (((gn - bn) / d) % 6);
+    else if (max === gn) h = 60 * ((bn - rn) / d + 2);
+    else h = 60 * ((rn - gn) / d + 4);
+  }
+  if (h < 0) h += 360;
+  const s = max === 0 ? 0 : (d / max) * 100;
+  const v = max * 100;
+  return { h, s, v };
+}
+
+export function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (n: number) =>
+    Math.round(clampColorChannel(n, 0, 255))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+export function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
+  const clean = String(hex || "")
+    .trim()
+    .replace(/^#/, "");
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return {
+      r: parseInt(clean[0] + clean[0], 16),
+      g: parseInt(clean[1] + clean[1], 16),
+      b: parseInt(clean[2] + clean[2], 16),
+    };
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16),
+    };
+  }
+  return null;
+}
+
+const TEXT_COLOR_PRESETS = [
+  "#0f172a",
+  "#334155",
+  "#64748b",
+  "#047857",
+  "#059669",
+  "#0284c7",
+  "#1d4ed8",
+  "#7c3aed",
+  "#b91c1c",
+  "#e11d48",
+  "#d97706",
+  "#ffffff",
+] as const;
+
+const HIGHLIGHT_COLOR_PRESETS = [
+  "#fef08a",
+  "#fde68a",
+  "#fed7aa",
+  "#fecdd3",
+  "#bbf7d0",
+  "#a7f3d0",
+  "#bae6fd",
+  "#ddd6fe",
+  "#e2e8f0",
+  "#ffffff",
+] as const;
+
+interface VisualColorPickerPopoverProps {
+  label: string;
+  color: string;
+  presets: readonly string[];
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  onApply: (hex: string) => void;
+  onClose: () => void;
+}
+
+function VisualColorPickerPopover({
+  label,
+  color,
+  presets,
+  triggerRef,
+  onApply,
+  onClose,
+}: VisualColorPickerPopoverProps) {
+  const initialRgb = hexToRgb(color) ?? { r: 15, g: 23, b: 42 };
+  const initialHex = rgbToHex(initialRgb.r, initialRgb.g, initialRgb.b);
+  const [hsv, setHsv] = useState(() =>
+    rgbToHsv(initialRgb.r, initialRgb.g, initialRgb.b)
+  );
+  const [rgbDraft, setRgbDraft] = useState({
+    r: String(initialRgb.r),
+    g: String(initialRgb.g),
+    b: String(initialRgb.b),
+  });
+  const [hexDraft, setHexDraft] = useState(initialHex);
+
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const svRef = useRef<HTMLDivElement | null>(null);
+  const hueRef = useRef<HTMLDivElement | null>(null);
+  const draggingKindRef = useRef<"sv" | "hue" | null>(null);
+  const hsvRef = useRef(hsv);
+  hsvRef.current = hsv;
+  const dirtyRef = useRef(false);
+  const latestHexRef = useRef(initialHex);
+  const onApplyRef = useRef(onApply);
+  onApplyRef.current = onApply;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const commitHsv = (nextH: number, nextS: number, nextV: number) => {
+    const h = clampColorChannel(nextH, 0, 360);
+    const s = clampColorChannel(nextS, 0, 100);
+    const v = clampColorChannel(nextV, 0, 100);
+    const rgb = hsvToRgb(h, s, v);
+    const hex = rgbToHex(rgb.r, rgb.g, rgb.b);
+    hsvRef.current = { h, s, v };
+    dirtyRef.current = true;
+    latestHexRef.current = hex;
+    setHsv({ h, s, v });
+    setRgbDraft({ r: String(rgb.r), g: String(rgb.g), b: String(rgb.b) });
+    setHexDraft(hex);
+  };
+
+  const updateSvFromPointer = (clientX: number, clientY: number) => {
+    const el = svRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const s = clampColorChannel(((clientX - rect.left) / rect.width) * 100, 0, 100);
+    const v = clampColorChannel(
+      (1 - (clientY - rect.top) / rect.height) * 100,
+      0,
+      100
+    );
+    commitHsv(hsvRef.current.h, s, v);
+  };
+
+  const updateHueFromPointer = (clientX: number) => {
+    const el = hueRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const h = clampColorChannel(((clientX - rect.left) / rect.width) * 360, 0, 360);
+    commitHsv(h, hsvRef.current.s, hsvRef.current.v);
+  };
+
+  // Close ONLY on pointerdown truly outside the popover & its trigger button.
+  // Never closes when interacting with SV pad, hue slider, or RGB/Hex fields.
+  useEffect(() => {
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (dirtyRef.current) {
+        onApplyRef.current(latestHexRef.current);
+      }
+      onCloseRef.current();
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+      }
+    };
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      if (draggingKindRef.current === "sv") {
+        updateSvFromPointer(e.clientX, e.clientY);
+      } else if (draggingKindRef.current === "hue") {
+        updateHueFromPointer(e.clientX);
+      }
+    };
+
+    const handleWindowPointerUp = () => {
+      draggingKindRef.current = null;
+    };
+
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("pointermove", handleWindowPointerMove);
+    window.addEventListener("pointerup", handleWindowPointerUp);
+    window.addEventListener("pointercancel", handleWindowPointerUp);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pointermove", handleWindowPointerMove);
+      window.removeEventListener("pointerup", handleWindowPointerUp);
+      window.removeEventListener("pointercancel", handleWindowPointerUp);
+    };
+  }, [triggerRef]);
+
+  const handleRgbChannelChange = (channel: "r" | "g" | "b", rawValue: string) => {
+    const nextDraft = { ...rgbDraft, [channel]: rawValue };
+    setRgbDraft(nextDraft);
+    const trimmed = rawValue.trim();
+    if (trimmed === "") return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+
+    const currentRgb = hsvToRgb(hsv.h, hsv.s, hsv.v);
+    const nextRgb = {
+      r: channel === "r" ? Math.round(clampColorChannel(parsed, 0, 255)) : currentRgb.r,
+      g: channel === "g" ? Math.round(clampColorChannel(parsed, 0, 255)) : currentRgb.g,
+      b: channel === "b" ? Math.round(clampColorChannel(parsed, 0, 255)) : currentRgb.b,
+    };
+    const nextHsv = rgbToHsv(nextRgb.r, nextRgb.g, nextRgb.b);
+    const nextHex = rgbToHex(nextRgb.r, nextRgb.g, nextRgb.b);
+    hsvRef.current = nextHsv;
+    dirtyRef.current = true;
+    latestHexRef.current = nextHex;
+    setHsv(nextHsv);
+    setHexDraft(nextHex);
+  };
+
+  const normalizeRgbDraftOnBlur = () => {
+    const currentRgb = hsvToRgb(hsv.h, hsv.s, hsv.v);
+    setRgbDraft({
+      r: String(currentRgb.r),
+      g: String(currentRgb.g),
+      b: String(currentRgb.b),
+    });
+  };
+
+  const handleHexInputChange = (rawValue: string) => {
+    setHexDraft(rawValue);
+    const parsed = hexToRgb(rawValue);
+    if (!parsed) return;
+    const nextHsv = rgbToHsv(parsed.r, parsed.g, parsed.b);
+    const nextHex = rgbToHex(parsed.r, parsed.g, parsed.b);
+    hsvRef.current = nextHsv;
+    dirtyRef.current = true;
+    latestHexRef.current = nextHex;
+    setHsv(nextHsv);
+    setRgbDraft({
+      r: String(parsed.r),
+      g: String(parsed.g),
+      b: String(parsed.b),
+    });
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      onApply(latestHexRef.current);
+      onClose();
+    }
+  };
+
+  const currentRgb = hsvToRgb(hsv.h, hsv.s, hsv.v);
+  const currentHex = rgbToHex(currentRgb.r, currentRgb.g, currentRgb.b);
+
+  return (
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label={`${label} বাছাই করুন`}
+      data-testid="color-picker-popover"
+      className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-xl border border-slate-300 bg-white p-3 shadow-xl space-y-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-bold text-slate-700">{label}</span>
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-600">
+          <span
+            className="w-4 h-4 rounded border border-slate-300 inline-block shrink-0"
+            style={{ backgroundColor: currentHex }}
+          />
+          <span>{currentHex.toUpperCase()}</span>
+        </span>
+      </div>
+
+      {/* 2D Saturation / Brightness canvas */}
+      <div
+        ref={svRef}
+        data-testid="color-picker-sv"
+        role="slider"
+        tabIndex={0}
+        aria-label="রঙের গাঢ়ত্ব ও উজ্জ্বলতা"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(hsv.s)}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          draggingKindRef.current = "sv";
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Synthetic or unsupported pointer capture — window listener handles drag
+          }
+          updateSvFromPointer(e.clientX, e.clientY);
+        }}
+        onPointerMove={(e) => {
+          if (draggingKindRef.current !== "sv") return;
+          updateSvFromPointer(e.clientX, e.clientY);
+        }}
+        onPointerUp={() => {
+          draggingKindRef.current = null;
+        }}
+        onPointerCancel={() => {
+          draggingKindRef.current = null;
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            commitHsv(hsv.h, hsv.s + 5, hsv.v);
+          } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            commitHsv(hsv.h, hsv.s - 5, hsv.v);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            commitHsv(hsv.h, hsv.s, hsv.v + 5);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            commitHsv(hsv.h, hsv.s, hsv.v - 5);
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            onApply(latestHexRef.current);
+            onClose();
+          }
+        }}
+        className="relative h-32 w-full rounded-lg border border-slate-200 cursor-crosshair select-none touch-none overflow-hidden focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        style={{ backgroundColor: `hsl(${Math.round(hsv.h)}, 100%, 50%)` }}
+      >
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{ background: "linear-gradient(to right, #ffffff, transparent)" }}
+        />
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{ background: "linear-gradient(to top, #000000, transparent)" }}
+        />
+        <div
+          className="absolute w-3.5 h-3.5 -ml-[7px] -mt-[7px] rounded-full border-2 border-white shadow-md pointer-events-none"
+          style={{
+            left: `${hsv.s}%`,
+            top: `${100 - hsv.v}%`,
+            backgroundColor: currentHex,
+            boxShadow: "0 0 0 1px rgba(15,23,42,0.45), 0 1px 3px rgba(0,0,0,0.35)",
+          }}
+        />
+      </div>
+
+      {/* Hue slider */}
+      <div
+        ref={hueRef}
+        data-testid="color-picker-hue"
+        role="slider"
+        tabIndex={0}
+        aria-label="হিউ স্লাইডার (Hue)"
+        aria-valuemin={0}
+        aria-valuemax={360}
+        aria-valuenow={Math.round(hsv.h)}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          draggingKindRef.current = "hue";
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Synthetic or unsupported pointer capture — window listener handles drag
+          }
+          updateHueFromPointer(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (draggingKindRef.current !== "hue") return;
+          updateHueFromPointer(e.clientX);
+        }}
+        onPointerUp={() => {
+          draggingKindRef.current = null;
+        }}
+        onPointerCancel={() => {
+          draggingKindRef.current = null;
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+            e.preventDefault();
+            commitHsv(hsv.h + 5, hsv.s, hsv.v);
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+            e.preventDefault();
+            commitHsv(hsv.h - 5, hsv.s, hsv.v);
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            onApply(latestHexRef.current);
+            onClose();
+          }
+        }}
+        className="relative h-3.5 w-full rounded-full border border-slate-200 cursor-ew-resize select-none touch-none focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        style={{
+          background:
+            "linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)",
+        }}
+      >
+        <div
+          className="absolute top-1/2 w-3.5 h-3.5 -ml-[7px] -translate-y-1/2 rounded-full border-2 border-white bg-white shadow pointer-events-none"
+          style={{
+            left: `${(hsv.h / 360) * 100}%`,
+            boxShadow: "0 0 0 1px rgba(15,23,42,0.45), 0 1px 2px rgba(0,0,0,0.3)",
+          }}
+        />
+      </div>
+
+      {/* RGB + Hex inputs (mouse-clickable AND keyboard-Tabbable without closing popover) */}
+      <div className="grid grid-cols-4 gap-1.5">
+        <label className="space-y-0.5">
+          <span className="block text-[10px] font-bold text-slate-500 text-center">R</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={255}
+            aria-label="লাল (R)"
+            data-testid="color-picker-r"
+            value={rgbDraft.r}
+            onChange={(e) => handleRgbChannelChange("r", e.target.value)}
+            onBlur={normalizeRgbDraftOnBlur}
+            onKeyDown={handleInputKeyDown}
+            className="w-full rounded-md border border-slate-300 bg-white px-1 py-1 text-center text-[11px] font-mono text-slate-800 focus:border-emerald-500 focus:outline-none"
+          />
+        </label>
+        <label className="space-y-0.5">
+          <span className="block text-[10px] font-bold text-slate-500 text-center">G</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={255}
+            aria-label="সবুজ (G)"
+            data-testid="color-picker-g"
+            value={rgbDraft.g}
+            onChange={(e) => handleRgbChannelChange("g", e.target.value)}
+            onBlur={normalizeRgbDraftOnBlur}
+            onKeyDown={handleInputKeyDown}
+            className="w-full rounded-md border border-slate-300 bg-white px-1 py-1 text-center text-[11px] font-mono text-slate-800 focus:border-emerald-500 focus:outline-none"
+          />
+        </label>
+        <label className="space-y-0.5">
+          <span className="block text-[10px] font-bold text-slate-500 text-center">B</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={255}
+            aria-label="নীল (B)"
+            data-testid="color-picker-b"
+            value={rgbDraft.b}
+            onChange={(e) => handleRgbChannelChange("b", e.target.value)}
+            onBlur={normalizeRgbDraftOnBlur}
+            onKeyDown={handleInputKeyDown}
+            className="w-full rounded-md border border-slate-300 bg-white px-1 py-1 text-center text-[11px] font-mono text-slate-800 focus:border-emerald-500 focus:outline-none"
+          />
+        </label>
+        <label className="space-y-0.5">
+          <span className="block text-[10px] font-bold text-slate-500 text-center">HEX</span>
+          <input
+            type="text"
+            aria-label="হেক্স কোড"
+            data-testid="color-picker-hex"
+            value={hexDraft}
+            onChange={(e) => handleHexInputChange(e.target.value)}
+            onBlur={() => setHexDraft(currentHex)}
+            onKeyDown={handleInputKeyDown}
+            className="w-full rounded-md border border-slate-300 bg-white px-1 py-1 text-center text-[10px] font-mono text-slate-800 focus:border-emerald-500 focus:outline-none"
+          />
+        </label>
+      </div>
+
+      {/* Quick preset swatches */}
+      <div className="flex flex-wrap gap-1.5 pt-0.5">
+        {presets.map((swatch) => (
+          <button
+            key={swatch}
+            type="button"
+            aria-label={`রঙ ${swatch}`}
+            onClick={() => {
+              onApply(swatch);
+              onClose();
+            }}
+            className={`w-5 h-5 rounded-md border cursor-pointer transition hover:scale-110 ${
+              currentHex.toLowerCase() === swatch.toLowerCase()
+                ? "border-emerald-600 ring-2 ring-emerald-500/40"
+                : "border-slate-300"
+            }`}
+            style={{ backgroundColor: swatch }}
+            title={swatch}
+          />
+        ))}
+      </div>
+
+      {/* Apply / Cancel actions */}
+      <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-100">
+        <button
+          type="button"
+          data-testid="color-picker-cancel"
+          onClick={onClose}
+          className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 cursor-pointer"
+        >
+          বাতিল
+        </button>
+        <button
+          type="button"
+          data-testid="color-picker-apply"
+          onClick={() => {
+            onApply(latestHexRef.current);
+            onClose();
+          }}
+          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-[11px] font-bold text-white cursor-pointer"
+        >
+          প্রয়োগ করুন
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function WebsitePageEditor({
   value,
   format,
@@ -72,11 +631,16 @@ export default function WebsitePageEditor({
   );
   const [textColor, setTextColor] = useState("#0f172a");
   const [highlightColor, setHighlightColor] = useState("#fef08a");
+  const [activeColorPopover, setActiveColorPopover] = useState<
+    "foreColor" | "hiliteColor" | null
+  >(null);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("https://");
   const [linkError, setLinkError] = useState<string | null>(null);
 
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const textColorBtnRef = useRef<HTMLButtonElement | null>(null);
+  const highlightColorBtnRef = useRef<HTMLButtonElement | null>(null);
   const preservedStylesRef = useRef<string>("");
   const savedSelectionRef = useRef<Range | null>(null);
   const internalEditRef = useRef(false);
@@ -131,6 +695,7 @@ export default function WebsitePageEditor({
       onFormatChange("text");
       setActiveTab("text");
       setLinkPopoverOpen(false);
+      setActiveColorPopover(null);
       return;
     }
 
@@ -142,6 +707,7 @@ export default function WebsitePageEditor({
       preservedStylesRef.current = "";
       setActiveTab(nextTab);
       setLinkPopoverOpen(false);
+      setActiveColorPopover(null);
       return;
     }
 
@@ -151,6 +717,37 @@ export default function WebsitePageEditor({
     }
     setActiveTab(nextTab);
     setLinkPopoverOpen(false);
+    setActiveColorPopover(null);
+  };
+
+  const saveCurrentEditorSelection = () => {
+    const sel = window.getSelection();
+    if (
+      sel &&
+      sel.rangeCount > 0 &&
+      editorRef.current &&
+      editorRef.current.contains(sel.getRangeAt(0).commonAncestorContainer)
+    ) {
+      savedSelectionRef.current = sel.getRangeAt(0).cloneRange();
+    } else {
+      savedSelectionRef.current = null;
+    }
+  };
+
+  const restoreSavedEditorSelection = () => {
+    if (!editorRef.current) return;
+    editorRef.current.focus();
+    const sel = window.getSelection();
+    if (sel && savedSelectionRef.current) {
+      try {
+        if (editorRef.current.contains(savedSelectionRef.current.commonAncestorContainer)) {
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+        }
+      } catch {
+        // Ignore detached range
+      }
+    }
   };
 
   const execCmd = (command: string, commandValue?: string) => {
@@ -169,14 +766,30 @@ export default function WebsitePageEditor({
     flushVisualToParent();
   };
 
+  const handleToggleColorPopover = (mode: "foreColor" | "hiliteColor") => {
+    setLinkPopoverOpen(false);
+    if (activeColorPopover === mode) {
+      setActiveColorPopover(null);
+      return;
+    }
+    saveCurrentEditorSelection();
+    setActiveColorPopover(mode);
+  };
+
+  const handleApplyColor = (mode: "foreColor" | "hiliteColor", hex: string) => {
+    if (mode === "foreColor") {
+      setTextColor(hex);
+    } else {
+      setHighlightColor(hex);
+    }
+    restoreSavedEditorSelection();
+    execCmd(mode, hex);
+  };
+
   const handleOpenLinkPopover = () => {
     setLinkError(null);
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0) {
-      savedSelectionRef.current = sel.getRangeAt(0).cloneRange();
-    } else {
-      savedSelectionRef.current = null;
-    }
+    setActiveColorPopover(null);
+    saveCurrentEditorSelection();
     setLinkUrl("https://");
     setLinkPopoverOpen((prev) => !prev);
   };
@@ -288,8 +901,8 @@ export default function WebsitePageEditor({
 
       {/* Visual Rich-Text Mode */}
       {activeTab === "visual" && (
-        <div className="rounded-xl border border-slate-300 bg-white overflow-hidden">
-          <div className="flex flex-wrap items-center gap-1 p-2 bg-slate-50 border-b border-slate-200">
+        <div className="rounded-xl border border-slate-300 bg-white">
+          <div className="flex flex-wrap items-center gap-1 p-2 bg-slate-50 border-b border-slate-200 rounded-t-xl">
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
@@ -356,38 +969,75 @@ export default function WebsitePageEditor({
 
             <span className="w-px h-5 bg-slate-200 mx-0.5" aria-hidden="true" />
 
-            <label
-              className={`${toolBtnCls} gap-1 px-1.5`}
-              title="লেখার রঙ (Text Color)"
-            >
-              <Palette className="w-3.5 h-3.5" />
-              <input
-                type="color"
-                value={textColor}
-                onChange={(e) => {
-                  setTextColor(e.target.value);
-                  execCmd("foreColor", e.target.value);
-                }}
+            <div className="relative inline-flex">
+              <button
+                ref={textColorBtnRef}
+                type="button"
+                data-testid="text-color-trigger"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleToggleColorPopover("foreColor")}
+                className={`${toolBtnCls} gap-1.5 px-1.5 ${
+                  activeColorPopover === "foreColor"
+                    ? "border-emerald-500 ring-2 ring-emerald-500/20"
+                    : ""
+                }`}
+                title="লেখার রঙ (Text Color)"
                 aria-label="লেখার রঙ"
-                className="w-4 h-4 border-0 p-0 bg-transparent cursor-pointer"
-              />
-            </label>
-            <label
-              className={`${toolBtnCls} gap-1 px-1.5`}
-              title="হাইলাইট রঙ (Highlight Color)"
-            >
-              <Highlighter className="w-3.5 h-3.5" />
-              <input
-                type="color"
-                value={highlightColor}
-                onChange={(e) => {
-                  setHighlightColor(e.target.value);
-                  execCmd("hiliteColor", e.target.value);
-                }}
+                aria-expanded={activeColorPopover === "foreColor"}
+                aria-haspopup="dialog"
+              >
+                <Palette className="w-3.5 h-3.5" />
+                <span
+                  className="w-3.5 h-3.5 rounded-sm border border-slate-300 shrink-0"
+                  style={{ backgroundColor: textColor }}
+                />
+              </button>
+              {activeColorPopover === "foreColor" && (
+                <VisualColorPickerPopover
+                  label="লেখার রঙ"
+                  color={textColor}
+                  presets={TEXT_COLOR_PRESETS}
+                  triggerRef={textColorBtnRef}
+                  onApply={(hex) => handleApplyColor("foreColor", hex)}
+                  onClose={() => setActiveColorPopover(null)}
+                />
+              )}
+            </div>
+
+            <div className="relative inline-flex">
+              <button
+                ref={highlightColorBtnRef}
+                type="button"
+                data-testid="highlight-color-trigger"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleToggleColorPopover("hiliteColor")}
+                className={`${toolBtnCls} gap-1.5 px-1.5 ${
+                  activeColorPopover === "hiliteColor"
+                    ? "border-emerald-500 ring-2 ring-emerald-500/20"
+                    : ""
+                }`}
+                title="হাইলাইট রঙ (Highlight Color)"
                 aria-label="হাইলাইট রঙ"
-                className="w-4 h-4 border-0 p-0 bg-transparent cursor-pointer"
-              />
-            </label>
+                aria-expanded={activeColorPopover === "hiliteColor"}
+                aria-haspopup="dialog"
+              >
+                <Highlighter className="w-3.5 h-3.5" />
+                <span
+                  className="w-3.5 h-3.5 rounded-sm border border-slate-300 shrink-0"
+                  style={{ backgroundColor: highlightColor }}
+                />
+              </button>
+              {activeColorPopover === "hiliteColor" && (
+                <VisualColorPickerPopover
+                  label="হাইলাইট রঙ"
+                  color={highlightColor}
+                  presets={HIGHLIGHT_COLOR_PRESETS}
+                  triggerRef={highlightColorBtnRef}
+                  onApply={(hex) => handleApplyColor("hiliteColor", hex)}
+                  onClose={() => setActiveColorPopover(null)}
+                />
+              )}
+            </div>
 
             <span className="w-px h-5 bg-slate-200 mx-0.5" aria-hidden="true" />
 
@@ -526,7 +1176,7 @@ export default function WebsitePageEditor({
             aria-label="ভিজ্যুয়াল পেজ এডিটর"
             className={`${EDITOR_PREVIEW_SCOPE} min-h-[180px] max-h-[420px] overflow-y-auto px-3.5 py-3 focus:outline-none`}
           />
-          <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 rounded-b-xl text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
             <span>
               সুরক্ষিত HTML হিসেবে সংরক্ষিত হবে। কাস্টম CSS লিখতে ‘কোড (HTML/CSS)’ ট্যাবে যান।
             </span>

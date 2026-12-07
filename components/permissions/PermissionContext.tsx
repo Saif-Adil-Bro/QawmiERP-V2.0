@@ -50,11 +50,29 @@ export function PermissionProvider({
   const [summary, setSummary] = useState<EffectivePermissionSummary | null>(initialSummary);
   const [profile, setProfile] = useState<UserSecurityProfile | null>(initialProfile);
   const [allRoles, setAllRoles] = useState<RoleDefinition[]>(initialRoles);
-  const [loading, setLoading] = useState(!initialSummary);
+  const [loading, setLoading] = useState(!initialSummary || !initialProfile);
 
-  // Instant recovery from client cache on mount
+  // Keep state and localStorage aligned whenever server-verified props arrive or change (e.g. user switch)
   useEffect(() => {
-    if (typeof window !== "undefined" && !initialSummary) {
+    if (initialSummary && initialProfile) {
+      setSummary(initialSummary);
+      setProfile(initialProfile);
+      setAllRoles(initialRoles || DEFAULT_SYSTEM_ROLES);
+      setLoading(false);
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem("qawmi_perm_summary", JSON.stringify(initialSummary));
+          localStorage.setItem("qawmi_perm_profile", JSON.stringify(initialProfile));
+        } catch {
+          // Ignore quota errors
+        }
+      }
+      return;
+    }
+
+    // Without server-verified props, never flash an unverified previous user from localStorage.
+    // Only use cached permissions while strictly offline (so offline portal/PWA stays usable).
+    if (typeof window !== "undefined" && typeof navigator !== "undefined" && navigator.onLine === false) {
       try {
         const cachedSummary = localStorage.getItem("qawmi_perm_summary");
         const cachedProfile = localStorage.getItem("qawmi_perm_profile");
@@ -71,7 +89,7 @@ export function PermissionProvider({
         // Ignore JSON parse errors
       }
     }
-  }, [initialSummary]);
+  }, [initialSummary, initialProfile, initialRoles]);
 
   const fetchPermissions = async () => {
     try {
@@ -88,6 +106,17 @@ export function PermissionProvider({
             // Ignore quota errors
           }
         }
+      } else {
+        setSummary(null);
+        setProfile(null);
+        if (typeof window !== "undefined") {
+          try {
+            localStorage.removeItem("qawmi_perm_summary");
+            localStorage.removeItem("qawmi_perm_profile");
+          } catch {
+            // Ignore storage errors
+          }
+        }
       }
     } catch (err) {
       console.error("Error loading permissions context:", err);
@@ -98,7 +127,7 @@ export function PermissionProvider({
 
   useEffect(() => {
     fetchPermissions();
-  }, []);
+  }, [initialProfile?.userId]);
 
   const hasPermission = (permissionId: string): boolean => {
     if (!summary) return false;

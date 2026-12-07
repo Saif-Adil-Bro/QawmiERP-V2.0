@@ -40,6 +40,9 @@ interface ReportingChartsProps {
   attendanceData: any[];
   todayAttendanceData?: any[];
   examPassRateData: any[];
+  showFinance?: boolean;
+  showAttendance?: boolean;
+  showExams?: boolean;
 }
 
 function CustomFinanceTooltip({ active, payload, label }: any) {
@@ -88,6 +91,9 @@ export default function ReportingCharts({
   attendanceData,
   todayAttendanceData = [],
   examPassRateData,
+  showFinance = true,
+  showAttendance = true,
+  showExams = true,
 }: ReportingChartsProps) {
   const hasTodayData = todayAttendanceData && todayAttendanceData.length > 0;
   const has30DaysData = attendanceData && attendanceData.length > 0;
@@ -95,6 +101,10 @@ export default function ReportingCharts({
     hasTodayData ? "today" : has30DaysData ? "30days" : "today"
   );
   const [financeChartType, setFinanceChartType] = useState<"bar" | "area">("bar");
+
+  if (!showFinance && !showAttendance && !showExams) {
+    return null;
+  }
 
   const activeAttendanceData =
     attendanceView === "today" ? todayAttendanceData || [] : attendanceData || [];
@@ -112,6 +122,7 @@ export default function ReportingCharts({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
       {/* 1. Monthly Income vs Expense Chart */}
+      {showFinance && (
       <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm col-span-1 lg:col-span-2">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
@@ -261,8 +272,10 @@ export default function ReportingCharts({
           )}
         </div>
       </div>
+      )}
 
       {/* 2. Attendance Rate Donut */}
+      {showAttendance && (
       <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col justify-between">
         <div>
           <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
@@ -415,8 +428,10 @@ export default function ReportingCharts({
           </div>
         )}
       </div>
+      )}
 
       {/* 3. Exam Pass Rate Smooth Area Chart */}
+      {showExams && (
       <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col justify-between">
         <div className="mb-4 flex items-center justify-between gap-2">
           <div>
@@ -503,6 +518,7 @@ export default function ReportingCharts({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

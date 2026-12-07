@@ -90,6 +90,8 @@ export async function clearOfflineAuthSession(): Promise<void> {
   try {
     window.localStorage.removeItem(AUTH_PREF_KEY);
     window.localStorage.removeItem("qawmi_access_token");
+    window.localStorage.removeItem("qawmi_perm_summary");
+    window.localStorage.removeItem("qawmi_perm_profile");
   } catch {}
   try {
     await Preferences.remove({ key: AUTH_PREF_KEY });

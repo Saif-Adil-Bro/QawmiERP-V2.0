@@ -136,6 +136,12 @@ export default function LoginForm({ signupUrl = "/signup" }: { signupUrl?: strin
         });
       }
 
+      // Clear any previous user's cached header profile/permissions before loading the new session
+      try {
+        localStorage.removeItem("qawmi_perm_summary");
+        localStorage.removeItem("qawmi_perm_profile");
+      } catch {}
+
       // 3. Navigate directly to designated destination without blocking on full portal snapshot sync
       window.location.href = targetUrl;
     } catch (err: any) {

@@ -41,7 +41,7 @@ export function HeaderMoreMenuDropdown({
   const [loggingOut, setLoggingOut] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const { profile, summary } = usePermissions();
+  const { profile, summary, loading } = usePermissions();
   const { mode, setMode, openStartMenu } = useAppMode();
   const { theme, setTheme } = useTheme();
   const {
@@ -53,7 +53,7 @@ export function HeaderMoreMenuDropdown({
 
   const isBasic = mode === "basic";
 
-  const roleId = summary?.primaryRole || profile?.primaryRole || "super_admin";
+  const roleId = summary?.primaryRole || profile?.primaryRole || "";
   const roleNameMap: Record<string, string> = {
     super_admin: "সুপার অ্যাডমিন",
     admin: "অ্যাডমিন",
@@ -68,8 +68,8 @@ export function HeaderMoreMenuDropdown({
     student: "শিক্ষার্থী",
     staff: "স্টাফ",
   };
-  const displayName = profile?.fullName || "ব্যবহারকারী";
-  const roleLabel = roleNameMap[roleId] || roleId;
+  const displayName = loading && !profile ? "" : profile?.fullName || "ব্যবহারকারী";
+  const roleLabel = roleId ? roleNameMap[roleId] || roleId : "";
 
   // Close on outside click
   useEffect(() => {
