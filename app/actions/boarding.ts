@@ -1,5 +1,9 @@
 "use server";
-import { boardingCharge, boardingGross } from '@/lib/finance/boarding-charges';
+import {
+  boardingCharge,
+  boardingGross,
+  classifyBoardingCategory,
+} from '@/lib/finance/boarding-charges';
 import {billPeriodKey} from '@/lib/finance/bill-period';
 import {billingSession} from '@/lib/finance/billing-session';
 import {rows} from '@/lib/portal/queries';
@@ -513,6 +517,7 @@ export async function getMonthlyBoardingReport(year: string, month: string) {
       residential_status: residentialStatus,
       is_boarding: isBoarding,
       boarding_type: boardingType,
+      boarding_category: classifyBoardingCategory(boardingType),
       room_no: profile.room_no || "",
       meals_count: studentMealsCount,
       ...charge,

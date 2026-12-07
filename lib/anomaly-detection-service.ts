@@ -5,6 +5,7 @@ import {
   saveStructuredMadrasaSetting,
 } from "@/lib/structured-config";
 import { toDhakaDateString, toDhakaDateStringFrom } from "@/lib/date-utils";
+import { classifyBoardingCategory } from "@/lib/finance/boarding-charges";
 import {
   detectDueCalculationMismatches,
   detectDuplicateVouchers,
@@ -413,12 +414,11 @@ export async function runFinancialAnomalyScan(
     for (const entry of monthlyByStudentPeriod.values()) {
       const prof: any = studentProfiles[entry.studentId];
       if (prof) {
-        const boardingLabel = String(prof.boarding_type || "");
         const isFree =
           prof.is_free === true ||
           prof.free_student === true ||
           prof.student_status === "SCHOLARSHIP" ||
-          boardingLabel.includes("লিল্লাহ");
+          classifyBoardingCategory(prof.boarding_type) === "LILLAH";
         const agreedMonthlyTotal = isFree
           ? 0
           : prof.total_monthly_fee !== undefined &&

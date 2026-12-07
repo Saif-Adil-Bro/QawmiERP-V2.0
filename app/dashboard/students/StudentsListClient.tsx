@@ -1,6 +1,7 @@
 "use client";
 
 import { toDhakaDateString } from "@/lib/date-utils";
+import { classifyBoardingCategory } from "@/lib/finance/boarding-charges";
 import React, { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
@@ -271,6 +272,7 @@ export default function StudentsListClient({
   // Fee category classification helper (B09: detect Lillah Boarding & explicit 100% free students)
   const getStudentFeeCategory = (student: any): "লিল্লাহ_ফ্রি" | "মওকুফপ্রাপ্ত" | "পেইং" => {
     const bType = String(student.boarding_type || "");
+    const boardingCategory = classifyBoardingCategory(bType);
     const discount = Number(student.fee_discount || 0);
     const monthlyFee = Number(student.monthly_fee || 0);
     const khorakiFee = Number(student.khoraki_fee || 0);
@@ -279,7 +281,7 @@ export default function StudentsListClient({
         ? Number(student.total_monthly_fee)
         : Math.max(0, monthlyFee + khorakiFee - discount);
     const isFree =
-      bType.includes("লিল্লাহ") ||
+      boardingCategory === "LILLAH" ||
       bType.includes("সম্পূর্ণ ফ্রি") ||
       student.is_free === true ||
       student.free_student === true ||
@@ -287,7 +289,7 @@ export default function StudentsListClient({
       (monthlyFee === 0 && khorakiFee === 0 && totalFee === 0);
 
     if (isFree) return "লিল্লাহ_ফ্রি";
-    if (discount > 0 || bType.includes("হাফ") || bType.includes("মওকুফ")) return "মওকুফপ্রাপ্ত";
+    if (discount > 0 || boardingCategory === "HALF" || bType.includes("মওকুফ")) return "মওকুফপ্রাপ্ত";
     return "পেইং";
   };
 

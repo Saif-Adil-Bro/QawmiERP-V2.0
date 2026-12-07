@@ -1,7 +1,11 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import {boardingCharge} from "@/lib/finance/boarding-charges";
+import {
+  boardingCharge,
+  classifyBoardingCategory,
+  matchesBoardingReportFilter,
+} from "@/lib/finance/boarding-charges";
 import { getMonthlyBoardingReport, syncBoardingBillsToAccounting } from "@/app/actions/boarding";
 import { getMadrasaDetails } from "@/app/actions/tenant";
 import { format } from "date-fns";
@@ -142,24 +146,8 @@ export default function MonthlyReportsPage() {
           return false;
         }
 
-        // Boarding category filter
-        if (categoryFilter === "PAYING") {
-          return std.boarding_type === "সাধারণ পেইং";
-        }
-        if (categoryFilter === "LILLAH") {
-          return std.boarding_type === "লিল্লাহ বোর্ডিং (ফ্রি)";
-        }
-        if (categoryFilter === "HALF") {
-          return std.boarding_type === "হাফ-ফ্রি";
-        }
-        if (categoryFilter === "NON_RESIDENTIAL") {
-          return !std.is_boarding;
-        }
-        if (categoryFilter === "BOARDING_ONLY") {
-          return std.is_boarding;
-        }
-
-        return true;
+        // Boarding category filter (FOLLOWUP100: canonical tolerant classifier)
+        return matchesBoardingReportFilter(std, categoryFilter);
       });
   }, [report?.studentsReport, effectiveMealRate, customRateEnabled, search, selectedClass, categoryFilter]);
 
@@ -598,19 +586,26 @@ export default function MonthlyReportsPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3 font-medium text-slate-700">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              student.boarding_type === "লিল্লাহ বোর্ডিং (ফ্রি)"
-                                ? "bg-purple-50 text-purple-700 border border-purple-200"
-                                : student.boarding_type === "হাফ-ফ্রি"
-                                ? "bg-amber-50 text-amber-700 border border-amber-200"
-                                : student.boarding_type === "সাধারণ পেইং"
-                                ? "bg-slate-100 text-slate-800"
-                                : "text-slate-400"
-                            }`}
-                          >
-                            {student.boarding_type}
-                          </span>
+                          {(() => {
+                            const cat =
+                              student.boarding_category ||
+                              classifyBoardingCategory(student.boarding_type);
+                            return (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  cat === "LILLAH"
+                                    ? "bg-purple-50 text-purple-700 border border-purple-200"
+                                    : cat === "HALF"
+                                    ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                    : cat === "PAYING"
+                                    ? "bg-slate-100 text-slate-800"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                {student.boarding_type}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3 text-center text-slate-900 font-bold text-sm">
                           {student.meals_count}

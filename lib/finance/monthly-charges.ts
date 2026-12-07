@@ -3,6 +3,7 @@ import {
   type FeeType,
   type MadrasaFeeData,
 } from "@/lib/fee-management";
+import { classifyBoardingCategory } from "@/lib/finance/boarding-charges";
 
 // Price the same pupil the same way in the manual and scheduled generators.
 // An explicit manual type/amount overrides the schedule; an agreed profile rate
@@ -131,7 +132,6 @@ export function monthlyCharges(
       generalDiscountReason = generalDiscount.reason || "নির্ধারিত মাসিক ছাড়";
     }
   } else if (shouldSyncProfiles && studentProfile) {
-    const boardingLabel = String(studentProfile.boarding_type || "");
     const hasAnyDefinedFeeField =
       (studentProfile.monthly_fee !== undefined &&
         studentProfile.monthly_fee !== null &&
@@ -190,18 +190,20 @@ export function monthlyCharges(
       hydratedTransport === 0 &&
       hydratedOther === 0;
 
+    const isLillahBoarding =
+      classifyBoardingCategory(studentProfile.boarding_type) === "LILLAH";
     const isFreeStudent =
       studentProfile.is_free === true ||
       studentProfile.free_student === true ||
       studentProfile.student_status === "SCHOLARSHIP" ||
-      boardingLabel.includes("লিল্লাহ") ||
+      isLillahBoarding ||
       hasZeroHydratedAgreement;
 
     if (isFreeStudent) {
       isGeneralFullWaiver = true;
       generalDiscountReason =
         studentProfile.fee_discount_reason ||
-        (boardingLabel.includes("লিল্লাহ")
+        (isLillahBoarding
           ? "লিল্লাহ বোর্ডিং / ১০০% ফ্রি শিক্ষার্থী"
           : !hasAnyDefinedFeeField
             ? "প্রোফাইলে নির্ধারিত ফি ৳০ (চুক্তি অনুযায়ী মওকুফ)"
