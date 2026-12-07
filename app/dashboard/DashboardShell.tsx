@@ -33,6 +33,9 @@ import ArchivedSessionBanner from "@/components/sessions/ArchivedSessionBanner";
 import { BranchProvider } from "@/components/branches/BranchContext";
 import BranchSelector from "@/components/branches/BranchSelector";
 import { PermissionProvider, usePermissions } from "@/components/permissions/PermissionContext";
+import { ModuleAccessProvider, useModuleAccess } from "@/components/permissions/ModuleAccessContext";
+import ModuleBlockedNotice from "@/components/permissions/ModuleBlockedNotice";
+import { findFirstAllowedRoute, MODULE_BLOCKED_PATH, normalizePathname } from "@/lib/module-access";
 import GlobalNotificationBell from "@/components/notifications/GlobalNotificationBell";
 import dynamic from "next/dynamic";
 import { ThemeProvider } from "@/components/common/ThemeContext";
@@ -121,6 +124,7 @@ function MobileBottomNav({
   onOpenActionSheet: () => void;
 }) {
   const { summary, hasPermission } = usePermissions();
+  const { isRouteBlocked } = useModuleAccess();
   const { mode, openStartMenu } = useAppMode();
   const roles = summary?.roles || [];
   const isParentOrStudent = roles.includes("parent") || roles.includes("student");
@@ -152,7 +156,7 @@ function MobileBottomNav({
     ];
   }
 
-  const visibleItems = items.filter((i) => i.show);
+  const visibleItems = items.filter((i) => i.show && !isRouteBlocked(i.href));
 
   return (
     <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 py-1 flex items-center justify-between shadow-lg print:hidden dark:bg-slate-900/95 dark:border-slate-800 sepia-mode:bg-[#FCF8F2]/95 sepia-mode:border-[#E8DFD1]">
@@ -265,6 +269,8 @@ function MobileBottomNav({
 
 function DashboardShellContent({ children }: { children: React.ReactNode }) {
   const { mode, isStartMenuOpen, toggleStartMenu, openStartMenu } = useAppMode();
+  const { summary } = usePermissions();
+  const { blockedModules, isRouteBlocked } = useModuleAccess();
   const isBasic = mode === "basic";
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -277,6 +283,27 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
   const stayButtonRef = useRef<HTMLButtonElement | null>(null);
   const pathname = usePathname();
   const router = useRouter();
+
+  const normalizedPathname = normalizePathname(pathname);
+  const isCurrentRouteBlocked =
+    blockedModules.length > 0 &&
+    normalizedPathname !== MODULE_BLOCKED_PATH &&
+    isRouteBlocked(normalizedPathname);
+  const firstAllowedHref =
+    blockedModules.length > 0
+      ? findFirstAllowedRoute(
+          blockedModules,
+          summary
+            ? { roles: summary.roles, permissions: summary.effectivePermissions }
+            : undefined
+        )
+      : "/dashboard";
+
+  useEffect(() => {
+    if (isCurrentRouteBlocked && normalizedPathname === "/dashboard" && firstAllowedHref) {
+      router.replace(firstAllowedHref);
+    }
+  }, [isCurrentRouteBlocked, normalizedPathname, firstAllowedHref, router]);
 
   const handleLogout = async () => {
     try {
@@ -711,7 +738,17 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
 
           {/* Page Content: Dedicated smooth scrolling main viewport */}
           <main className="flex-1 w-full overflow-y-auto p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 print:p-0 print:overflow-visible">
-            {children}
+            {isCurrentRouteBlocked ? (
+              normalizedPathname === "/dashboard" && firstAllowedHref ? (
+                <div className="flex min-h-[40vh] items-center justify-center text-sm text-slate-500">
+                  অনুমোদিত মডিউলে নিয়ে যাওয়া হচ্ছে...
+                </div>
+              ) : (
+                <ModuleBlockedNotice firstAllowedHref={firstAllowedHref} />
+              )
+            ) : (
+              children
+            )}
           </main>
 
           {/* Mobile Bottom Navigation Bar */}
@@ -730,18 +767,22 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
 export default function DashboardShell({
   children,
   initialMode = "advanced",
+  blockedModules = [],
 }: {
   children: React.ReactNode;
   initialMode?: AppMode;
+  blockedModules?: string[];
 }) {
   return (
     <ModeProvider initialMode={initialMode}>
       <PermissionProvider>
-        <SessionProvider>
-          <BranchProvider>
-            <DashboardShellContent>{children}</DashboardShellContent>
-          </BranchProvider>
-        </SessionProvider>
+        <ModuleAccessProvider blockedModules={blockedModules}>
+          <SessionProvider>
+            <BranchProvider>
+              <DashboardShellContent>{children}</DashboardShellContent>
+            </BranchProvider>
+          </SessionProvider>
+        </ModuleAccessProvider>
       </PermissionProvider>
     </ModeProvider>
   );

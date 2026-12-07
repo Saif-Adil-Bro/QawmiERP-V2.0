@@ -63,9 +63,10 @@ export async function middleware(request: NextRequest) {
   const hostInfo = classifySubdomainHost(host, baseDomain);
   const subdomainSlug = hostInfo.role === "tenant" ? hostInfo.slug : null;
 
-  // Forward verified host role & resolved tenant subdomain slug to downstream Server Components
+  // Forward verified host role, resolved tenant subdomain slug & pathname to downstream Server Components
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(HOST_ROLE_HEADER_NAME, hostInfo.role);
+  requestHeaders.set("x-qawmi-pathname", pathname);
   if (subdomainSlug) {
     requestHeaders.set(SUBDOMAIN_HEADER_NAME, subdomainSlug);
   } else {

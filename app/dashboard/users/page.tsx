@@ -7,6 +7,7 @@ import AccessDeniedMessage from "@/components/permissions/AccessDeniedMessage";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { loadServerPermissions } from "@/lib/permissions-server";
+import { getMadrasaModuleAccessState } from "@/lib/module-access-server";
 
 export const dynamic = "force-dynamic";
 
@@ -46,12 +47,23 @@ export default async function UsersPage() {
     );
   }
 
+  const canManageUsers =
+    !!permissionCtx &&
+    (permissionCtx.roles.some((r) => ["super_admin", "admin", "muhtamim"].includes(r)) ||
+      ["super_admin", "admin", "muhtamim"].includes(permissionCtx.role || "") ||
+      permissionCtx.summary.effectivePermissions.some((p) =>
+        ["user.edit", "user.create", "role.assign"].includes(p)
+      ));
+
   // অনুমতি নিশ্চিত হওয়ার পরেই ডেটা লোড — এখন কোনো অতিরিক্ত ডেটা ব্রাউজারে যায় না।
-  const [usersRes, profilesRes, rolesRes, madrasaInfo] = await Promise.all([
+  const [usersRes, profilesRes, rolesRes, madrasaInfo, moduleAccessState] = await Promise.all([
     getMadrasaUsers(),
     getLinkableProfiles(),
     getMadrasaRolesAndPermissions(),
     getMadrasaInfo(),
+    madrasaId
+      ? getMadrasaModuleAccessState(madrasaId)
+      : Promise.resolve({ tenantBlocked: [], userBlockedByUserId: {} }),
   ]);
 
   return (
@@ -68,6 +80,10 @@ export default async function UsersPage() {
           initialApprovalRequests={rolesRes.approvalRequests || []}
           initialSecurityProfiles={rolesRes.userSecurityProfiles || {}}
           madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
+          currentUserId={authUser.id}
+          canManageUsers={canManageUsers}
+          initialPlatformBlockedModules={moduleAccessState.tenantBlocked}
+          initialUserBlockedModulesMap={moduleAccessState.userBlockedByUserId}
         />
       </div>
     </PermissionGuard>

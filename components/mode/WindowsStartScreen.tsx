@@ -14,6 +14,7 @@ import {
   LayoutDashboard,
 } from "lucide-react";
 import { usePermissions } from "@/components/permissions/PermissionContext";
+import { useModuleAccess } from "@/components/permissions/ModuleAccessContext";
 import { useAppMode } from "./ModeContext";
 import { BasicTileLibraryModal } from "./BasicTileLibraryModal";
 
@@ -30,7 +31,10 @@ interface WindowsStartScreenProps {
 export function WindowsStartScreen({ stats }: WindowsStartScreenProps) {
   const { isStartMenuOpen, closeStartMenu, pinnedTiles: allTiles, removeTile } = useAppMode();
   const {summary}=usePermissions();
-  const pinnedTiles=allTiles.filter(t=>!t.roles || t.roles.some(r=>summary?.roles.includes(r)));
+  const { isRouteBlocked } = useModuleAccess();
+  const pinnedTiles=allTiles.filter(
+    t => !isRouteBlocked(t.href) && (!t.roles || t.roles.some(r=>summary?.roles.includes(r)))
+  );
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
 

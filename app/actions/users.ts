@@ -619,6 +619,106 @@ export async function deleteUserAccount(userId: string) {
   }
 }
 
+/**
+ * FOLLOWUP99: Update per-user blocked modules within the current madrasa.
+ * - Requires user-management permission (`user.edit` / `user.create` / `role.assign` or admin roles).
+ * - Refuses self-modification (admin cannot block/edit themselves).
+ * - Never writes to the platform-only `platform_module_access` namespace (cannot unblock platform blocks).
+ */
+export async function updateUserBlockedModulesAction(
+  targetUserId: string,
+  blockedModules: string[]
+): Promise<{
+  success?: boolean;
+  userBlocked?: string[];
+  tenantBlocked?: string[];
+  effectiveBlocked?: string[];
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    if (!user) return { error: "অননুমোদিত অ্যাক্সেস" };
+
+    const madrasaId = await getAuthMadrasaId(supabase, user);
+    if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি" };
+
+    const guard = await requirePermission({
+      userId: user.id,
+      madrasaId,
+      permissions: ["user.edit", "user.create", "role.assign"],
+      roles: ["super_admin", "admin", "muhtamim"],
+    });
+    if (!guard.allowed) {
+      return { error: guard.error || "ইউজার মডিউল অ্যাক্সেস পরিবর্তনের অনুমতি নেই।" };
+    }
+
+    // Prevent self-modification / self-lockout
+    if (user.id === targetUserId) {
+      return { error: "আপনি নিজের মডিউল অ্যাক্সেস পরিবর্তন করতে পারবেন না।" };
+    }
+
+    // Enforce module access for `system_users` on the actor too
+    const { getEffectiveBlockedModulesForUser, setUserBlockedModulesForUser } = await import(
+      "@/lib/module-access-server"
+    );
+    const { isRouteBlocked, MODULE_BLOCKED_MESSAGE_BN } = await import("@/lib/module-access");
+    const actorAccess = await getEffectiveBlockedModulesForUser(madrasaId, user.id);
+    if (isRouteBlocked("/dashboard/users", actorAccess.effectiveBlocked)) {
+      return { error: `${MODULE_BLOCKED_MESSAGE_BN}।` };
+    }
+
+    const adminClient = await createAdminClient();
+    const { data: targetUser } = await adminClient
+      .from("users")
+      .select("id, role, full_name, email")
+      .eq("id", targetUserId)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
+
+    if (!targetUser) {
+      return { error: "ইউজার পাওয়া যায়নি বা অন্য মাদ্রাসার ইউজার।" };
+    }
+
+    const actorIsSuper = guard.context?.roles.includes("super_admin") === true;
+    if (targetUser.role === "super_admin" && !actorIsSuper) {
+      return { error: "সুপার অ্যাডমিনের মডিউল অ্যাক্সেস কেবল সুপার অ্যাডমিন পরিবর্তন করতে পারেন।" };
+    }
+
+    const saved = await setUserBlockedModulesForUser({
+      actor: {
+        userId: user.id,
+        fullName: guard.context?.profile?.fullName || user.email || "অ্যাডমিন",
+        email: user.email || null,
+        role: guard.context?.role || null,
+      },
+      madrasaId,
+      targetUserId,
+      targetUserLabel: `${targetUser.full_name || targetUser.email || targetUserId}`,
+      blockedModules: Array.isArray(blockedModules) ? blockedModules : [],
+    });
+
+    if (!saved.ok) {
+      return { error: saved.error || "মডিউল অ্যাক্সেস সংরক্ষণ করা যায়নি।" };
+    }
+
+    revalidatePath("/dashboard/users");
+    revalidatePath("/dashboard", "layout");
+
+    return {
+      success: true,
+      userBlocked: saved.userBlocked,
+      tenantBlocked: saved.tenantBlocked,
+      effectiveBlocked: saved.effectiveBlocked,
+      message: "ইউজারের মডিউল অ্যাক্সেস সফলভাবে সংরক্ষণ করা হয়েছে!",
+    };
+  } catch (err: any) {
+    console.error("Catch in updateUserBlockedModulesAction:", err);
+    return { error: err?.message || "মডিউল অ্যাক্সেস সংরক্ষণ ব্যর্থ হয়েছে।" };
+  }
+}
+
 async function validLinks(db:any,tenant:string,student?:string|null,teacher?:string|null) {
   if (student && !(await db.from('students').select('id').eq('madrasa_id',tenant).eq('id',student).maybeSingle()).data) return false;
   if (teacher && !(await db.from('teachers').select('id').eq('madrasa_id',tenant).eq('id',teacher).maybeSingle()).data) {

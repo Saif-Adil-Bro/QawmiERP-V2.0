@@ -59,6 +59,7 @@ import {
   Globe,
 } from "lucide-react";
 import { usePermissions } from "@/components/permissions/PermissionContext";
+import { useModuleAccess } from "@/components/permissions/ModuleAccessContext";
 import { useAppMode } from "@/components/mode/ModeContext";
 import { AdvancedMenuCustomizerModal } from "@/components/mode/AdvancedMenuCustomizerModal";
 import { getIconComponent } from "@/components/mode/iconRegistry";
@@ -1065,6 +1066,7 @@ interface DashboardNavProps {
 export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
   const pathname = usePathname();
   const { hasPermission, summary, loading } = usePermissions();
+  const { blockedModules, isNavItemBlocked } = useModuleAccess();
   const { customNavGroups } = useAppMode();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState("");
@@ -1170,7 +1172,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
     setOpenGroups(next);
   };
 
-  // Filter ordered blocks based on search query and permissions
+  // Filter ordered blocks based on module blocks, search query and permissions
   const visibleBlocks = useMemo(() => {
     const q = normalizeBengaliSearchText(searchQuery);
 
@@ -1198,11 +1200,21 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
 
     for (const block of activeNavBlocks) {
       if (block.kind === "item") {
+        // Module blocks apply to ALL users (including super_admin), evaluated before role/permission checks.
+        if (isNavItemBlocked({ blockId: block.id, itemId: block.id, href: block.href })) {
+          continue;
+        }
         if (isItemAllowed(block) && matchesItemSearch(block)) {
           result.push(block);
         }
       } else {
-        const allowedItems = block.items.filter(isItemAllowed);
+        if (isNavItemBlocked({ blockId: block.id })) {
+          continue;
+        }
+        const unblockedItems = block.items.filter(
+          (item) => !isNavItemBlocked({ blockId: block.id, itemId: item.id, href: item.href })
+        );
+        const allowedItems = unblockedItems.filter(isItemAllowed);
         const matchedItems = allowedItems.filter((item) => matchesItemSearch(item, block.title));
         if (matchedItems.length > 0) {
           result.push({
@@ -1216,7 +1228,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
     }
 
     return result;
-  }, [searchQuery, summary, loading, pathname, activeNavBlocks]);
+  }, [searchQuery, summary, loading, pathname, activeNavBlocks, blockedModules, isNavItemBlocked]);
 
   const isAllExpanded =
     activeGroupBlocks.length > 0 &&

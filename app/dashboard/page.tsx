@@ -53,6 +53,24 @@ export default async function DashboardPage() {
     redirect(targetUrl);
   }
 
+  const { getEffectiveBlockedModulesForUser } = await import("@/lib/module-access-server");
+  const { findFirstAllowedRoute, isRouteBlocked, MODULE_BLOCKED_PATH } = await import(
+    "@/lib/module-access"
+  );
+  const moduleAccess = await getEffectiveBlockedModulesForUser(identity.tenant, user.id);
+  if (isRouteBlocked("/dashboard", moduleAccess.effectiveBlocked)) {
+    const roles = [
+      profile.role,
+      identity.perms.profile.primaryRole,
+      ...identity.perms.roles,
+    ].filter(Boolean) as string[];
+    const firstAllowed = findFirstAllowedRoute(moduleAccess.effectiveBlocked, {
+      roles,
+      permissions: identity.perms.summary.effectivePermissions,
+    });
+    redirect(firstAllowed || MODULE_BLOCKED_PATH);
+  }
+
   const financeAllowed=canReadSchoolFinance([profile.role,identity.perms.profile.primaryRole,...identity.perms.roles],identity.perms.summary.effectivePermissions);
   let studentsCount = 0;
   let teachersCount = 0;

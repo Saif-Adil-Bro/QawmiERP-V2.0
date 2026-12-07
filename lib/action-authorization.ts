@@ -445,6 +445,30 @@ async function resolveGuardUncached(
       );
     }
 
+    // FOLLOWUP99: Enforce effective (platform ∪ user) module blocks for ALL tenant users (incl. super_admin)
+    const [{ getEffectiveBlockedModulesForUser }, { isActionModuleKeyBlocked, MODULE_BLOCKED_MESSAGE_BN }] =
+      await Promise.all([
+        import("@/lib/module-access-server"),
+        import("@/lib/module-access"),
+      ]);
+    const moduleAccess = await getEffectiveBlockedModulesForUser(madrasaId, user.id);
+    if (isActionModuleKeyBlocked(module, moduleAccess.effectiveBlocked)) {
+      logAuditEvent({
+        madrasaId,
+        actorId: user.id,
+        actorName: user.email || "সিস্টেম ব্যবহারকারী",
+        actorEmail: user.email || undefined,
+        module: "security",
+        action: "MODULE_ACCESS_BLOCKED",
+        entityType: module,
+        summary: `বন্ধ মডিউল "${module}"-এ অ্যাকশন চালানোর চেষ্টা ব্লক করা হয়েছে।`,
+        metadata: { target_module: module, effective_blocked: moduleAccess.effectiveBlocked },
+        severity: "WARNING",
+      }).catch(() => {});
+
+      return denied(`${MODULE_BLOCKED_MESSAGE_BN}।`, "FORBIDDEN");
+    }
+
     const policy = MODULE_POLICIES[module] || MODULE_POLICIES.generic;
 
     const sessionRole = (session as { role?: string }).role;

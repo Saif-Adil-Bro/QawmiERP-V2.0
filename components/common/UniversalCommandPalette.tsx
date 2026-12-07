@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 import { HEALTH_ROLES } from "@/lib/student-health/model";
 import { usePermissions } from "@/components/permissions/PermissionContext";
+import { useModuleAccess } from "@/components/permissions/ModuleAccessContext";
 import { searchUniversalCommand, UniversalSearchResultItem } from "@/app/actions/universal-search";
 
 interface QuickAction {
@@ -327,6 +328,7 @@ export function UniversalCommandPalette({
   onOpenExecutiveSummary?: () => void;
 }) {
   const {summary}=usePermissions();
+  const { isRouteBlocked } = useModuleAccess();
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<UniversalSearchResultItem[]>([]);
@@ -388,6 +390,7 @@ export function UniversalCommandPalette({
 
   // Filter static actions based on query
   const filteredQuickActions = STATIC_QUICK_ACTIONS.filter((act) => {
+    if (isRouteBlocked(act.href)) return false;
     if(act.roles && !act.roles.some(r=>summary?.roles.includes(r)))return false;
     if (!query.trim()) return true;
     const q = query.toLowerCase();

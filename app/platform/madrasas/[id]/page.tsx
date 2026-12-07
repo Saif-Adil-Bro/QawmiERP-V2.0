@@ -16,10 +16,12 @@ import {
   Shield,
 } from "lucide-react";
 import { getPlatformMadrasaDetail } from "@/lib/platform-admin-server";
+import { getPlatformBlockedModulesForMadrasa } from "@/lib/module-access-server";
 import { PLATFORM_STATUS_LABEL_BN } from "@/lib/platform-admin";
 import { getRequestHostRole } from "@/lib/subdomain-server";
 import { getSubdomainBaseDomain } from "@/lib/subdomain";
 import PlatformStatusToggle from "./PlatformStatusToggle";
+import PlatformModuleAccessPanel from "./PlatformModuleAccessPanel";
 
 function formatDateBn(iso: string | null): string {
   if (!iso) return "—";
@@ -41,9 +43,10 @@ export default async function PlatformMadrasaDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [hostRole, detail] = await Promise.all([
+  const [hostRole, detail, platformBlockedModules] = await Promise.all([
     getRequestHostRole(),
     getPlatformMadrasaDetail(id),
+    getPlatformBlockedModulesForMadrasa(id),
   ]);
   if (!detail) {
     notFound();
@@ -184,6 +187,12 @@ export default async function PlatformMadrasaDetailPage({
         madrasaName={madrasa.name}
         currentStatus={madrasa.platform_status}
         schemaReady={schemaReady}
+      />
+
+      {/* Module Access Control (Platform Level) */}
+      <PlatformModuleAccessPanel
+        madrasaId={madrasa.id}
+        initialBlockedModules={platformBlockedModules}
       />
 
       {/* Website & Backup Summary */}

@@ -122,3 +122,51 @@ export async function createMadrasaFromPlatformAction(input: {
     adminEmail: res.adminEmail,
   };
 }
+
+export interface UpdateMadrasaModuleAccessResult {
+  success: boolean;
+  status?: number;
+  blockedModules?: string[];
+  error?: string;
+}
+
+/**
+ * Platform-level action to configure custom blocked modules for a specific madrasa.
+ * Strictly gated by `users.is_platform_admin === true`; non-platform users receive 404.
+ * Writes exclusively to the platform-only `platform_module_access` namespace.
+ */
+export async function updateMadrasaModuleAccessAction(input: {
+  madrasaId: string;
+  blockedModules: string[];
+}): Promise<UpdateMadrasaModuleAccessResult> {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return { success: false, status: 404, error: "Not found" };
+  }
+
+  const { setPlatformBlockedModulesForMadrasa } = await import(
+    "@/lib/module-access-server"
+  );
+  const res = await setPlatformBlockedModulesForMadrasa({
+    actor: auth.actor,
+    madrasaId: input.madrasaId,
+    blockedModules: Array.isArray(input.blockedModules) ? input.blockedModules : [],
+  });
+
+  if (!res.ok) {
+    return {
+      success: false,
+      status: 400,
+      error: res.error || "মডিউল অ্যাক্সেস সংরক্ষণ করা যায়নি।",
+    };
+  }
+
+  revalidatePath(`/platform/madrasas/${input.madrasaId}`);
+  revalidatePath("/dashboard", "layout");
+  revalidatePath("/dashboard/users");
+
+  return {
+    success: true,
+    blockedModules: res.blockedModules,
+  };
+}

@@ -52,6 +52,7 @@ import { getStudentIdNumber, convertToBanglaNumber } from "@/lib/student-utils";
 import { resolveMadrasaPrefix } from "@/lib/madrasa-prefix";
 import RoleManagementView from "@/components/permissions/RoleManagementView";
 import UserSecurityModal from "@/components/permissions/UserSecurityModal";
+import UserModuleAccessModal from "@/components/permissions/UserModuleAccessModal";
 import ApprovalsCenterView from "@/components/permissions/ApprovalsCenterView";
 import SecurityAuditView from "@/components/permissions/SecurityAuditView";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
@@ -67,6 +68,10 @@ interface Props {
   initialApprovalRequests?: ApprovalRequest[];
   initialSecurityProfiles?: Record<string, Partial<UserSecurityProfile>>;
   madrasaInfo?: any;
+  currentUserId?: string;
+  canManageUsers?: boolean;
+  initialPlatformBlockedModules?: string[];
+  initialUserBlockedModulesMap?: Record<string, string[]>;
 }
 
 const roleBadgeMeta: Record<string, { label: string; bg: string; text: string; icon: any }> = {
@@ -104,6 +109,10 @@ export default function UserManagementClient({
   initialApprovalRequests = [],
   initialSecurityProfiles = {},
   madrasaInfo,
+  currentUserId,
+  canManageUsers = true,
+  initialPlatformBlockedModules = [],
+  initialUserBlockedModulesMap = {},
 }: Props) {
   const madrasaPrefix = resolveMadrasaPrefix(madrasaInfo);
 
@@ -118,6 +127,9 @@ export default function UserManagementClient({
   const [auditLogs, setAuditLogs] = useState<SecurityAuditLog[]>(initialAuditLogs);
   const [approvalRequests, setApprovalRequests] = useState<ApprovalRequest[]>(initialApprovalRequests);
   const [securityProfiles, setSecurityProfiles] = useState<Record<string, Partial<UserSecurityProfile>>>(initialSecurityProfiles);
+  const [userBlockedModulesMap, setUserBlockedModulesMap] = useState<Record<string, string[]>>(
+    initialUserBlockedModulesMap
+  );
 
   const [searchQuery, setSearchQuery] = useState("");
   const [userRoleFilter, setUserRoleFilter] = useState<string>("all");
@@ -130,6 +142,7 @@ export default function UserManagementClient({
   const [isResetPassOpen, setIsResetPassOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
+  const [isModuleAccessModalOpen, setIsModuleAccessModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<MadrasaUser | null>(null);
 
   // Form states
@@ -834,6 +847,15 @@ export default function UserManagementClient({
                                   মেয়াদী
                                 </span>
                               )}
+                              {(userBlockedModulesMap[u.id]?.length || 0) > 0 && (
+                                <span
+                                  className="text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200"
+                                  title="এই ইউজারের জন্য নির্দিষ্ট মডিউল বন্ধ আছে"
+                                >
+                                  <Layers className="w-2.5 h-2.5 inline mr-0.5" />
+                                  {toBanglaNumber(userBlockedModulesMap[u.id].length)}টি মডিউল বন্ধ
+                                </span>
+                              )}
                             </div>
                           </td>
 
@@ -883,6 +905,31 @@ export default function UserManagementClient({
                           {/* Actions */}
                           <td className="px-4 py-3 text-right">
                             <div className="flex items-center justify-end gap-1">
+                              {/* Per-user Module Access (FOLLOWUP99) */}
+                              {canManageUsers && (() => {
+                                const isSelfRow = Boolean(currentUserId && u.id === currentUserId);
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={isSelfRow}
+                                    onClick={() => {
+                                      if (isSelfRow) return;
+                                      setSelectedUser(u);
+                                      setIsModuleAccessModalOpen(true);
+                                    }}
+                                    title={
+                                      isSelfRow
+                                        ? "নিজের মডিউল অ্যাক্সেস পরিবর্তন করা যাবে না"
+                                        : "মডিউল অ্যাক্সেস (ব্লক/আনব্লক)"
+                                    }
+                                    className="p-1.5 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition cursor-pointer flex items-center gap-1 text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+                                  >
+                                    <Layers className="w-4 h-4" />
+                                    <span className="hidden xl:inline text-[11px]">মডিউল অ্যাক্সেস</span>
+                                  </button>
+                                );
+                              })()}
+
                               {/* Security & Permissions Inspector */}
                               <button
                                 type="button"
@@ -990,6 +1037,31 @@ export default function UserManagementClient({
             setSelectedUser(null);
           }}
           onSaved={refreshSecurityData}
+        />
+      )}
+
+      {/* PER-USER MODULE ACCESS MODAL (FOLLOWUP99) */}
+      {isModuleAccessModalOpen && selectedUser && (
+        <UserModuleAccessModal
+          user={selectedUser}
+          platformBlockedModules={initialPlatformBlockedModules}
+          initialUserBlockedModules={userBlockedModulesMap[selectedUser.id] || []}
+          onClose={() => {
+            setIsModuleAccessModalOpen(false);
+            setSelectedUser(null);
+          }}
+          onSaved={(savedUserId, nextUserBlocked) => {
+            setUserBlockedModulesMap((prev) => {
+              const next = { ...prev };
+              if (nextUserBlocked.length > 0) {
+                next[savedUserId] = nextUserBlocked;
+              } else {
+                delete next[savedUserId];
+              }
+              return next;
+            });
+            showToast("success", "ইউজারের মডিউল অ্যাক্সেস সফলভাবে সংরক্ষণ করা হয়েছে!");
+          }}
         />
       )}
 
