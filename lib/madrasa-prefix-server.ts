@@ -193,16 +193,25 @@ async function fetchAllMadrasasWithPrefixesFromDb(
   const adminClient = dbClient || (await createAdminClient());
   let { data: madrasas, error } = await adminClient
     .from("madrasas")
-    .select("id, name, registration_no, metadata, created_at")
+    .select("id, name, registration_no, metadata, created_at, platform_status")
     .order("created_at", { ascending: true });
 
   if (error && /column|schema cache|does not exist/i.test(error.message || "")) {
-    const fallback = await adminClient
+    const fallbackWithMeta = await adminClient
       .from("madrasas")
-      .select("id, name, registration_no, created_at")
+      .select("id, name, registration_no, metadata, created_at")
       .order("created_at", { ascending: true });
-    madrasas = fallback.data;
-    error = fallback.error;
+    madrasas = fallbackWithMeta.data;
+    error = fallbackWithMeta.error;
+
+    if (error && /column|schema cache|does not exist/i.test(error.message || "")) {
+      const fallbackMinimal = await adminClient
+        .from("madrasas")
+        .select("id, name, registration_no, created_at")
+        .order("created_at", { ascending: true });
+      madrasas = fallbackMinimal.data;
+      error = fallbackMinimal.error;
+    }
   }
 
   if (error || !madrasas) {

@@ -33,7 +33,9 @@ export default async function PublicDonatePage(props: {
       : undefined;
 
   if (!resolvedMadrasaId && precedence.effectiveIdentifier) {
-    const resolved = await resolveMadrasaForAdmission(precedence.effectiveIdentifier).catch(() => null);
+    const resolved = await resolveMadrasaForAdmission(precedence.effectiveIdentifier, {
+      allowFallback: false,
+    }).catch(() => null);
     if (resolved?.selectedMadrasa?.id) {
       resolvedMadrasaId = resolved.selectedMadrasa.id;
     }

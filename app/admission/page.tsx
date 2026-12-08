@@ -56,6 +56,7 @@ function PublicAdmissionContent() {
   const [currentMadrasa, setCurrentMadrasa] = useState<any>(null);
   const [availableMadrasas, setAvailableMadrasas] = useState<any[]>([]);
   const [isSubdomainLocked, setIsSubdomainLocked] = useState(false);
+  const [notFoundMadrasa, setNotFoundMadrasa] = useState(false);
   const [isLoadingMadrasa, setIsLoadingMadrasa] = useState(true);
 
   // Search State
@@ -109,12 +110,18 @@ function PublicAdmissionContent() {
     getMadrasaAdmissionProfile(madrasaParam)
       .then((res) => {
         if (!isMounted) return;
-        setCurrentMadrasa(res.selectedMadrasa);
+        setCurrentMadrasa(res.selectedMadrasa || null);
         setAvailableMadrasas(res.availableMadrasas || []);
         setIsSubdomainLocked(Boolean(res.isSubdomainLocked));
+        setNotFoundMadrasa(Boolean(res.notFound));
 
-        // Fetch classes specifically for the resolved madrasa
-        getClasses(res.selectedMadrasa?.id)
+        if (!res.selectedMadrasa?.id) {
+          setClasses([]);
+          return;
+        }
+
+        // Fetch classes specifically for the resolved active madrasa
+        getClasses(res.selectedMadrasa.id)
           .then((data) => {
             if (!isMounted) return;
             const clsList = curateClassList(data || []);
@@ -150,10 +157,12 @@ function PublicAdmissionContent() {
   }, [madrasaParam]);
 
   const handleMadrasaChange = (selectedId: string) => {
-    if (isSubdomainLocked) return;
+    if (isSubdomainLocked || !selectedId) return;
     const found = availableMadrasas.find((m) => m.id === selectedId);
     if (found) {
       setCurrentMadrasa({ ...found, isSpecificMatch: true });
+      setNotFoundMadrasa(false);
+      setErrorMessage(null);
       try {
         const url = new URL(window.location.href);
         url.searchParams.set("madrasa", found.prefix || found.short_code || found.id);
@@ -165,10 +174,18 @@ function PublicAdmissionContent() {
         setClasses(clsList);
         if (clsList.length > 0) {
           const firstCls = clsList[0];
+          const isHifz = firstCls.name.includes("হিফজ") || firstCls.name.includes("নাজেরা");
+          const isKitab =
+            firstCls.name.includes("মিযান") ||
+            firstCls.name.includes("কিতাব") ||
+            firstCls.name.includes("সানাবিয়া") ||
+            firstCls.name.includes("দাওরা");
+          const cat = isHifz ? "hifz" : isKitab ? "kitab" : "general";
           setFormData((prev) => ({
             ...prev,
             target_class_id: firstCls.id,
             target_class_name: firstCls.name,
+            department_category: cat,
           }));
         }
       });
@@ -249,6 +266,12 @@ function PublicAdmissionContent() {
     setIsSubmitting(true);
     setErrorMessage(null);
 
+    if (!currentMadrasa?.id) {
+      setErrorMessage("অনুগ্রহ করে প্রথমে মাদরাসা নির্বাচন করুন।");
+      setIsSubmitting(false);
+      return;
+    }
+
     if (!formData.applicant_name_bn.trim() || !formData.father_name.trim() || !formData.guardian_phone.trim() || !formData.present_address.trim()) {
       setErrorMessage("দয়া করে সকল বাধ্যতামূলক তথ্য (তারকাচিহ্নিত) সঠিকভাবে পূরণ করুন।");
       setIsSubmitting(false);
@@ -258,7 +281,7 @@ function PublicAdmissionContent() {
     try {
       const res = await submitAdmissionApplication({
         ...formData,
-        madrasa_id: currentMadrasa?.id,
+        madrasa_id: currentMadrasa.id,
         status: "PENDING", // By default stays in pending review
       });
 
@@ -276,10 +299,10 @@ function PublicAdmissionContent() {
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) return;
+    if (!searchQuery.trim() || !currentMadrasa?.id) return;
     setIsSearching(true);
     try {
-      const res = await searchAdmissionPublic(searchQuery, currentMadrasa?.id);
+      const res = await searchAdmissionPublic(searchQuery, currentMadrasa.id);
       setSearchResults(res.applications || []);
       setSearchOtherInfo(
         res.foundInOtherMadrasa
@@ -324,6 +347,86 @@ function PublicAdmissionContent() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-8 space-y-6">
+        {isLoadingMadrasa ? (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-10 text-center space-y-3">
+            <div className="w-9 h-9 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
+            <p className="text-sm font-semibold text-slate-600">মাদরাসার তথ্য লোড হচ্ছে...</p>
+          </div>
+        ) : !currentMadrasa ? (
+          isSubdomainLocked ? (
+            <div
+              data-testid="admission-not-found-card"
+              className="bg-white rounded-2xl border border-slate-200 shadow-sm p-8 sm:p-10 max-w-xl mx-auto text-center space-y-3"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                <AlertCircle className="w-7 h-7" />
+              </div>
+              <h2 className="text-xl font-bold text-slate-900">মাদরাসা পাওয়া যায়নি</h2>
+              <p className="text-sm text-slate-600">
+                এই ঠিকানায় বর্তমানে কোনো সক্রিয় মাদরাসা ভর্তি পোর্টাল চালু নেই।
+              </p>
+            </div>
+          ) : (
+            <div
+              data-testid="admission-madrasa-picker"
+              className="bg-white rounded-2xl border border-emerald-200/90 shadow-sm p-6 sm:p-10 max-w-2xl mx-auto space-y-6"
+            >
+              <div className="text-center space-y-2">
+                <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto border border-emerald-200">
+                  <Building className="w-7 h-7" />
+                </div>
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                  মাদরাসা বাছুন
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  ভর্তি আবেদন ফরম বা প্রবেশপত্র দেখতে নিচের তালিকা থেকে আপনার পছন্দের মাদরাসা নির্বাচন করুন।
+                </p>
+              </div>
+
+              {notFoundMadrasa && (
+                <div
+                  role="alert"
+                  data-testid="admission-not-found-notice"
+                  className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex items-start gap-2.5"
+                >
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    প্রদত্ত লিংকে কোনো সক্রিয় মাদরাসা পাওয়া যায়নি। অনুগ্রহ করে নিচের তালিকা থেকে মাদরাসা বাছুন।
+                  </span>
+                </div>
+              )}
+
+              {availableMadrasas.length > 0 ? (
+                <div className="space-y-2">
+                  <label
+                    htmlFor="public-admission-madrasa-select"
+                    className="block text-xs sm:text-sm font-bold text-slate-700"
+                  >
+                    মাদরাসা নির্বাচন করুন <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    id="public-admission-madrasa-select"
+                    value=""
+                    onChange={(e) => handleMadrasaChange(e.target.value)}
+                    className="w-full px-4 py-3 bg-white border-2 border-emerald-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer shadow-2xs"
+                  >
+                    <option value="">-- মাদরাসা বাছুন --</option>
+                    {availableMadrasas.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.prefix})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center text-sm text-slate-600">
+                  বর্তমানে কোনো সক্রিয় মাদরাসা পাওয়া যায়নি।
+                </div>
+              )}
+            </div>
+          )
+        ) : (
+          <>
         {/* Active Madrasa Branding Card */}
         <div className="bg-white rounded-2xl border border-emerald-200/90 shadow-xs p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
@@ -1182,6 +1285,8 @@ function PublicAdmissionContent() {
               </div>
             )}
           </div>
+        )}
+          </>
         )}
       </main>
     </div>

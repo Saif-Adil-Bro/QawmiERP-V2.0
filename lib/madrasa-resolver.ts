@@ -4,6 +4,7 @@ import { getAllMadrasasWithPrefixes } from "@/lib/madrasa-prefix-server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { resolveSubdomainTenantPrecedence } from "@/lib/subdomain";
 import { getRequestSubdomainContext } from "@/lib/subdomain-server";
+import { normalizePlatformStatus } from "@/lib/platform-admin";
 
 export interface MadrasaAdmissionInfo {
   id: string;
@@ -17,45 +18,104 @@ export interface MadrasaAdmissionInfo {
   isSpecificMatch: boolean;
 }
 
+export interface AvailableAdmissionMadrasa {
+  id: string;
+  name: string;
+  prefix: string;
+  short_code: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+}
+
 export interface ResolveAdmissionResult {
   selectedMadrasa: MadrasaAdmissionInfo;
-  availableMadrasas: Array<{
-    id: string;
-    name: string;
-    prefix: string;
-    short_code: string;
-    address?: string;
-  }>;
+  availableMadrasas: AvailableAdmissionMadrasa[];
   isSubdomainLocked?: boolean;
+  notFound?: boolean;
+}
+
+export interface ResolvePublicAdmissionResult {
+  selectedMadrasa: MadrasaAdmissionInfo | null;
+  availableMadrasas: AvailableAdmissionMadrasa[];
+  isSubdomainLocked?: boolean;
+  notFound?: boolean;
+}
+
+export interface ResolveMadrasaForAdmissionOptions {
+  /**
+   * When `false` (public admission / explicit-selection path), no tenant is
+   * preselected when neither a valid active identifier nor an active subdomain
+   * lock is present (`selectedMadrasa: null` — skips logged-in user and default
+   * tenant fallthrough).
+   * Defaults to `true` for legacy callers that expect a guaranteed fallback.
+   */
+  allowFallback?: boolean;
+}
+
+function isMadrasaRowActive(entry: { raw?: any }): boolean {
+  return normalizePlatformStatus(entry?.raw?.platform_status) === "active";
+}
+
+function safeParseMadrasaMeta(raw: any): Record<string, any> {
+  if (typeof raw?.registration_no === "string" && raw.registration_no.startsWith("{")) {
+    try {
+      return JSON.parse(raw.registration_no) || {};
+    } catch {
+      return raw?.metadata || {};
+    }
+  }
+  return raw?.metadata || {};
 }
 
 /**
  * Resolves which madrasa should receive the admission application.
- * On a tenant subdomain (`<slug>.qawmierp.shop`), the subdomain host always wins
- * over a missing or conflicting query parameter and locks the picker to that tenant.
- * On non-subdomain hosts, resolves by query parameter (?madrasa=xxx, ?madrasa_id=xxx, ?m=xxx),
- * or logged-in user context, or defaults to the primary active madrasa.
+ *
+ * - Filters strictly to `platform_status === 'active'` tenants (suspended, pending,
+ *   and rejected tenants never appear in `availableMadrasas` and never match).
+ * - On a tenant subdomain (`<slug>.qawmierp.shop`), the subdomain host wins over a
+ *   missing or conflicting query parameter and locks the picker to that active tenant.
+ *   If the subdomain's tenant is non-active (e.g. suspended), returns neutral not-found.
+ * - With `{ allowFallback: false }` (public `/admission` path): when no identifier is
+ *   provided (or identifier does not match an active tenant) and not subdomain-locked,
+ *   returns `selectedMadrasa: null` without falling through to a logged-in user or
+ *   default tenant.
  */
 export async function resolveMadrasaForAdmission(
-  identifier?: string | null
-): Promise<ResolveAdmissionResult> {
+  identifier: string | null | undefined,
+  options: { allowFallback: false }
+): Promise<ResolvePublicAdmissionResult>;
+export async function resolveMadrasaForAdmission(
+  identifier?: string | null,
+  options?: { allowFallback?: true }
+): Promise<ResolveAdmissionResult>;
+export async function resolveMadrasaForAdmission(
+  identifier?: string | null,
+  options?: ResolveMadrasaForAdmissionOptions
+): Promise<ResolveAdmissionResult | ResolvePublicAdmissionResult>;
+export async function resolveMadrasaForAdmission(
+  identifier?: string | null,
+  options: ResolveMadrasaForAdmissionOptions = {}
+): Promise<ResolveAdmissionResult | ResolvePublicAdmissionResult> {
+  const allowFallback = options.allowFallback !== false;
+
   try {
-    const [ , allMadrasas, subdomainCtx] = await Promise.all([
+    const [, allMadrasas, subdomainCtx] = await Promise.all([
       createAdminClient(),
       getAllMadrasasWithPrefixes(),
       getRequestSubdomainContext(),
     ]);
+
+    // Filter at admission resolver level ONLY (directory prefix uniqueness stays across all rows)
+    const activeMadrasas = allMadrasas.filter(isMadrasaRowActive);
 
     const precedence = resolveSubdomainTenantPrecedence(
       subdomainCtx.tenant?.madrasaId ?? null,
       identifier
     );
 
-    const availableMadrasas = allMadrasas.map((m) => {
-      const meta = m.raw?.registration_no?.startsWith("{")
-        ? JSON.parse(m.raw.registration_no)
-        : m.raw?.metadata || {};
-
+    const availableMadrasas: AvailableAdmissionMadrasa[] = activeMadrasas.map((m) => {
+      const meta = safeParseMadrasaMeta(m.raw);
       return {
         id: m.id,
         name: m.name,
@@ -67,30 +127,42 @@ export async function resolveMadrasaForAdmission(
       };
     });
 
+    // If subdomain host resolved to a tenant that exists in directory as non-active (suspended/pending/rejected),
+    // treat as neutral not-found and never expose or fall through to another tenant.
+    if (precedence.isSubdomainLocked && subdomainCtx.tenant?.madrasaId) {
+      const rawSubdomainEntry = allMadrasas.find(
+        (m) => m.id === subdomainCtx.tenant!.madrasaId
+      );
+      if (rawSubdomainEntry && !isMadrasaRowActive(rawSubdomainEntry)) {
+        return {
+          selectedMadrasa: null,
+          availableMadrasas: [],
+          isSubdomainLocked: true,
+          notFound: true,
+        };
+      }
+    }
+
     let cleanInput = (precedence.effectiveIdentifier || "").trim();
     try {
       cleanInput = decodeURIComponent(cleanInput).trim();
     } catch {}
     const lowerInput = cleanInput.toLowerCase();
 
-    // 1. Try matching with effective identifier (subdomain tenant ID on tenant subdomains, or query param otherwise)
+    // 1. Try matching with effective identifier against ACTIVE madrasas only
     if (lowerInput) {
       // a. Match full ID (exact 36-char UUID)
-      let match = allMadrasas.find((m) => m.id.toLowerCase() === lowerInput);
+      let match = activeMadrasas.find((m) => m.id.toLowerCase() === lowerInput);
 
       // b. Match Prefix (e.g. AHM, MSM, MT, ABH) - High priority to prevent short UUID collisions
       if (!match) {
-        match = allMadrasas.find(
-          (m) => m.prefix.toLowerCase() === lowerInput
-        );
+        match = activeMadrasas.find((m) => m.prefix.toLowerCase() === lowerInput);
       }
 
       // c. Match short_code, slug, or metadata code
       if (!match) {
-        match = allMadrasas.find((m) => {
-          const meta = m.raw?.registration_no?.startsWith("{")
-            ? JSON.parse(m.raw.registration_no)
-            : m.raw?.metadata || {};
+        match = activeMadrasas.find((m) => {
+          const meta = safeParseMadrasaMeta(m.raw);
           const sc = (meta.short_code || meta.slug || meta.code || "").toLowerCase();
           return sc === lowerInput;
         });
@@ -98,17 +170,15 @@ export async function resolveMadrasaForAdmission(
 
       // d. Match short UUID (ONLY if input is at least 8 characters and valid hex)
       if (!match && lowerInput.length >= 8 && /^[0-9a-f-]+$/i.test(lowerInput)) {
-        match = allMadrasas.find((m) => m.id.toLowerCase().startsWith(lowerInput));
+        match = activeMadrasas.find((m) => m.id.toLowerCase().startsWith(lowerInput));
       }
 
       // e. Match by exact name first, then name keyword (only if at least 3 chars)
       if (!match) {
-        match = allMadrasas.find((m) => m.name.toLowerCase() === lowerInput);
+        match = activeMadrasas.find((m) => m.name.toLowerCase() === lowerInput);
       }
       if (!match && lowerInput.length >= 3) {
-        match = allMadrasas.find((m) =>
-          m.name.toLowerCase().includes(lowerInput)
-        );
+        match = activeMadrasas.find((m) => m.name.toLowerCase().includes(lowerInput));
       }
 
       if (match) {
@@ -137,11 +207,12 @@ export async function resolveMadrasaForAdmission(
             ? availableMadrasas.filter((m) => m.id === match.id)
             : availableMadrasas,
           isSubdomainLocked: precedence.isSubdomainLocked,
+          notFound: false,
         };
       }
     }
 
-    // If locked to a tenant subdomain, never fall through to another signed-in user or default madrasa
+    // If locked to an active tenant subdomain, never fall through to another signed-in user or default madrasa
     if (precedence.isSubdomainLocked && subdomainCtx.tenant) {
       const fallbackPrefix = subdomainCtx.tenant.slug.slice(0, 4).toUpperCase();
       return {
@@ -161,17 +232,29 @@ export async function resolveMadrasaForAdmission(
           },
         ],
         isSubdomainLocked: true,
+        notFound: false,
       };
     }
 
-    // 2. If no identifier provided or no match, check if there is a logged in user
+    // FOLLOWUP120: Public admission path — never preselect logged-in user or default tenant.
+    // When an explicit identifier did not match any active tenant, flag `notFound: true` neutrally.
+    if (!allowFallback) {
+      return {
+        selectedMadrasa: null,
+        availableMadrasas,
+        isSubdomainLocked: false,
+        notFound: Boolean(lowerInput),
+      };
+    }
+
+    // 2. Legacy fallback: check logged-in user's madrasa (active only)
     try {
       const supabase = await createClient();
       const user = await getAuthUser(supabase);
       if (user?.id) {
         const userMadrasaId = await getAuthMadrasaId(supabase, user);
         if (userMadrasaId) {
-          const match = allMadrasas.find((m) => m.id === userMadrasaId);
+          const match = activeMadrasas.find((m) => m.id === userMadrasaId);
           if (match) {
             return {
               selectedMadrasa: {
@@ -191,14 +274,12 @@ export async function resolveMadrasaForAdmission(
       }
     } catch {}
 
-    // 3. Fallback: P2-Fix — hardcoded UUID সরানো হয়েছে; ডিফল্ট মাদরাসা এখন
-    // DEFAULT_MADRASA_ID env → সবচেয়ে পুরোনো মাদরাসা (lib/madrasa-default.ts)
+    // 3. Legacy fallback: DEFAULT_MADRASA_ID env → oldest active madrasa
     const defaultId = await getDefaultMadrasaId();
-    let defaultMatch = defaultId ? allMadrasas.find((m) => m.id === defaultId) : undefined;
+    let defaultMatch = defaultId ? activeMadrasas.find((m) => m.id === defaultId) : undefined;
 
-    // If not found, use first available
-    if (!defaultMatch && allMadrasas.length > 0) {
-      defaultMatch = allMadrasas[0];
+    if (!defaultMatch && activeMadrasas.length > 0) {
+      defaultMatch = activeMadrasas[0];
     }
 
     if (defaultMatch) {
@@ -217,7 +298,6 @@ export async function resolveMadrasaForAdmission(
       };
     }
 
-    // Ultimate fallback if no madrasas table
     return {
       selectedMadrasa: {
         id: "default_madrasa_id",
@@ -230,6 +310,14 @@ export async function resolveMadrasaForAdmission(
     };
   } catch (err) {
     console.error("Error in resolveMadrasaForAdmission:", err);
+    if (!allowFallback) {
+      return {
+        selectedMadrasa: null,
+        availableMadrasas: [],
+        isSubdomainLocked: false,
+        notFound: false,
+      };
+    }
     return {
       selectedMadrasa: {
         id: "default_madrasa_id",

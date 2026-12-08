@@ -20,10 +20,11 @@ import { getRequestSubdomainContext } from "@/lib/subdomain-server";
 import { revalidatePath } from "next/cache";
 
 /**
- * Public action: Resolve madrasa profile for admission page (?madrasa=xxx)
+ * Public action: Resolve madrasa profile for admission page (?madrasa=xxx).
+ * Uses `allowFallback: false` so generic public visits never preselect a default/logged-in tenant.
  */
 export async function getMadrasaAdmissionProfile(identifier?: string | null) {
-  return await resolveMadrasaForAdmission(identifier);
+  return await resolveMadrasaForAdmission(identifier, { allowFallback: false });
 }
 
 /**
@@ -174,11 +175,12 @@ export async function searchAdmissionPublic(query: string, targetMadrasaId?: str
     let madrasaId = precedence.effectiveIdentifier || undefined;
 
     if (!madrasaId) {
-      const resolved = await resolveMadrasaForAdmission(null);
-      madrasaId = resolved.selectedMadrasa.id;
+      return {
+        applications: [],
+      };
     }
 
-    const safeMadrasaId = madrasaId || "default_madrasa_id";
+    const safeMadrasaId = madrasaId;
     const meta = await getMadrasaMetadata(safeMadrasaId);
     let list: AdmissionApplication[] = meta.admissions || getDefaultAdmissionsSeed(safeMadrasaId);
 
@@ -300,11 +302,10 @@ export async function submitAdmissionApplication(formData: {
     }
 
     if (!safeMadrasaId) {
-      const resolved = await resolveMadrasaForAdmission(null);
-      safeMadrasaId = resolved.selectedMadrasa.id;
+      return { error: "অনুগ্রহ করে প্রথমে মাদরাসা নির্বাচন করুন।" };
     }
 
-    const finalMadrasaId = safeMadrasaId || "default_madrasa_id";
+    const finalMadrasaId = safeMadrasaId;
     const meta = await getMadrasaMetadata(finalMadrasaId);
     const currentList: AdmissionApplication[] = meta.admissions || getDefaultAdmissionsSeed(finalMadrasaId);
 
