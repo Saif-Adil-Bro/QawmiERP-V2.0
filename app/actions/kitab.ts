@@ -14,6 +14,10 @@ import {
   reconcileDeletedKitabSessionAction,
   type KitabSyllabusSyncResult,
 } from "./syllabus";
+import {
+  filterKitabStudents,
+  getKitabIncludeHifz,
+} from "@/lib/module-scope";
 
 async function resolveStudentClassInfo(
   admin: any,
@@ -131,30 +135,31 @@ async function syncDashboardKitabSession(params: {
   }
 }
 
-export async function getKitabStudents() {
+export async function getKitabStudents(explicitMadrasaId?: string) {
   try {
     const allStudents = await getStudents();
     if (!allStudents || allStudents.length === 0) {
       return [];
     }
 
-    // Filter out Hifz department students if department/class explicitly contains Hifz,
-    // while ensuring Kitab and General students are included.
-    const kitabStudents = allStudents.filter((s: any) => {
-      const clsName = (s.class_name || s.classes?.name || "").toLowerCase();
-      const dept = (s.department || s.section || "").toLowerCase();
-      
-      const isHifz =
-        clsName.includes("hifz") ||
-        clsName.includes("হিফজ") ||
-        dept.includes("hifz") ||
-        dept.includes("হিফজ");
+    let resolvedMadrasaId = explicitMadrasaId || null;
+    if (!resolvedMadrasaId) {
+      try {
+        const supabase = await createClient();
+        const user = await getAuthUser(supabase);
+        if (user) {
+          resolvedMadrasaId = await getAuthMadrasaId(supabase, user);
+        }
+      } catch {
+        resolvedMadrasaId = null;
+      }
+    }
 
-      return !isHifz;
-    });
+    const includeHifz = resolvedMadrasaId
+      ? await getKitabIncludeHifz(resolvedMadrasaId).catch(() => false)
+      : false;
 
-    // If all students happen to be under general or filtering resulted in 0, return all students as fallback
-    return kitabStudents.length > 0 ? kitabStudents : allStudents;
+    return filterKitabStudents(allStudents, includeHifz);
   } catch (err) {
     console.error("Error in getKitabStudents:", err);
     return [];

@@ -1,19 +1,22 @@
 /**
- * Shared per-tenant module class (jamaat) scope helper for Noorani Tajweed Tracker
- * and Hifz module (FOLLOWUP96 Part A).
+ * Shared per-tenant module class (jamaat) scope helper for Noorani Tajweed Tracker,
+ * Hifz module (FOLLOWUP96 Part A), and Kitab Hifz-inclusion toggle (FOLLOWUP115).
  *
  * Stored in `public.madrasa_settings` with:
  *   namespace   = "module_scope"
  *   setting_key = "module_scope"
  *   setting_value = {
  *     noorani_class_ids: string[] | null,
- *     hifz_class_ids: string[] | null
+ *     hifz_class_ids: string[] | null,
+ *     kitab_include_hifz: boolean
  *   }
  *
  * Semantics:
  * - `null` / absent = unset = all classes (exact backward-compatible default).
  * - `[]`            = deliberately no classes (module shows nobody).
  * - `["id1", ...]`  = only the selected classes are in scope.
+ * - `kitab_include_hifz`: `false` by default (excludes Hifz students from Kitab list
+ *   with 0-student fallback); `true` includes all students including Hifz.
  */
 
 import {
@@ -26,6 +29,7 @@ export type ScopedModuleKey = "noorani" | "hifz";
 export interface ModuleClassScopeSettings {
   noorani_class_ids: string[] | null;
   hifz_class_ids: string[] | null;
+  kitab_include_hifz: boolean;
 }
 
 export const MODULE_SCOPE_NAMESPACE = "module_scope";
@@ -35,6 +39,8 @@ export const NOORANI_OUT_OF_SCOPE_ERROR_BN =
   "এই শিক্ষার্থীর জামাত নূরানী ট্র্যাকারের আওতায় নেই";
 export const HIFZ_OUT_OF_SCOPE_ERROR_BN =
   "এই শিক্ষার্থীর জামাত হিফজ মডিউলের আওতায় নেই";
+export const KITAB_INCLUDE_HIFZ_LABEL_BN =
+  "হিফজ শিক্ষার্থীদেরও কিতাব তালিকায় দেখান";
 
 /**
  * Normalizes a raw class-id list:
@@ -64,6 +70,7 @@ export function normalizeModuleClassScopeSettings(
   return {
     noorani_class_ids: normalizeModuleScopeIds(obj.noorani_class_ids),
     hifz_class_ids: normalizeModuleScopeIds(obj.hifz_class_ids),
+    kitab_include_hifz: obj.kitab_include_hifz === true,
   };
 }
 
@@ -128,6 +135,55 @@ export function filterStudentsByModuleScope<
   return students.filter((s) => isStudentInModuleScope(s, scopeClassIds));
 }
 
+export type KitabStudentLike = {
+  class_name?: string | null;
+  classes?: { name?: string | null } | Array<{ name?: string | null }> | null;
+  department?: string | null;
+  section?: string | null;
+};
+
+/**
+ * Returns `true` when a student's class name or department/section explicitly
+ * indicates Hifz (`"hifz"` / `"হিফজ"`, case-insensitive).
+ */
+export function isHifzStudentForKitab(
+  student: KitabStudentLike | null | undefined
+): boolean {
+  if (!student) return false;
+  const nestedClassName = Array.isArray(student.classes)
+    ? student.classes[0]?.name
+    : student.classes?.name;
+  const clsName = String(student.class_name || nestedClassName || "").toLowerCase();
+  const dept = String(student.department || student.section || "").toLowerCase();
+
+  return (
+    clsName.includes("hifz") ||
+    clsName.includes("হিফজ") ||
+    dept.includes("hifz") ||
+    dept.includes("হিফজ")
+  );
+}
+
+/**
+ * Single source of truth for Kitab student list filtering (FOLLOWUP115):
+ * - `includeHifz === true`  => returns all students without Hifz exclusion.
+ * - `includeHifz === false` => excludes Hifz students, keeping the legacy fallback
+ *   of returning `allStudents` when filtering results in 0 students.
+ */
+export function filterKitabStudents<T extends KitabStudentLike>(
+  allStudents: T[],
+  includeHifz: boolean
+): T[] {
+  if (!Array.isArray(allStudents) || allStudents.length === 0) {
+    return [];
+  }
+  if (includeHifz) {
+    return allStudents;
+  }
+  const kitabStudents = allStudents.filter((s) => !isHifzStudentForKitab(s));
+  return kitabStudents.length > 0 ? kitabStudents : allStudents;
+}
+
 /**
  * Reads the full per-tenant module class scope record from `madrasa_settings`.
  */
@@ -135,7 +191,11 @@ export async function getModuleClassScopeSettings(
   madrasaId: string
 ): Promise<ModuleClassScopeSettings> {
   if (!madrasaId) {
-    return { noorani_class_ids: null, hifz_class_ids: null };
+    return {
+      noorani_class_ids: null,
+      hifz_class_ids: null,
+      kitab_include_hifz: false,
+    };
   }
   const stored = await getStructuredMadrasaSetting<ModuleClassScopeSettings>(
     madrasaId,
@@ -143,7 +203,11 @@ export async function getModuleClassScopeSettings(
     MODULE_SCOPE_SETTING_KEY
   );
   if (!stored.found || !stored.value) {
-    return { noorani_class_ids: null, hifz_class_ids: null };
+    return {
+      noorani_class_ids: null,
+      hifz_class_ids: null,
+      kitab_include_hifz: false,
+    };
   }
   return normalizeModuleClassScopeSettings(stored.value);
 }
@@ -165,7 +229,7 @@ export async function getModuleClassScope(
 
 /**
  * Updates ONLY the targeted module's class-id scope inside the shared `module_scope`
- * record in `madrasa_settings`, keeping the other module's list untouched.
+ * record in `madrasa_settings`, keeping the other settings untouched.
  */
 export async function saveModuleClassScope(
   madrasaId: string,
@@ -188,4 +252,40 @@ export async function saveModuleClassScope(
     updatedBy
   );
   return { ok: saved.ok, settings: next };
+}
+
+/**
+ * Reads the per-tenant `kitab_include_hifz` boolean setting from `madrasa_settings`
+ * (`namespace = "module_scope"`, `setting_key = "module_scope"`).
+ * Defaults to `false` when unset.
+ */
+export async function getKitabIncludeHifz(madrasaId: string): Promise<boolean> {
+  const settings = await getModuleClassScopeSettings(madrasaId);
+  return settings.kitab_include_hifz;
+}
+
+/**
+ * Updates ONLY `kitab_include_hifz` inside the shared `module_scope` record in
+ * `madrasa_settings`, preserving `noorani_class_ids` and `hifz_class_ids`.
+ */
+export async function saveKitabIncludeHifz(
+  madrasaId: string,
+  includeHifz: boolean,
+  updatedBy?: string | null
+): Promise<{ ok: boolean; kitab_include_hifz: boolean; settings: ModuleClassScopeSettings }> {
+  const current = await getModuleClassScopeSettings(madrasaId);
+  const normalized = Boolean(includeHifz);
+  const next: ModuleClassScopeSettings = {
+    ...current,
+    kitab_include_hifz: normalized,
+  };
+
+  const saved = await saveStructuredMadrasaSetting(
+    madrasaId,
+    MODULE_SCOPE_NAMESPACE,
+    MODULE_SCOPE_SETTING_KEY,
+    next,
+    updatedBy
+  );
+  return { ok: saved.ok, kitab_include_hifz: normalized, settings: next };
 }

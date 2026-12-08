@@ -1,7 +1,7 @@
 "use client";
 
 import { toDhakaDateString } from "@/lib/date-utils";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import { 
   BookOpen, 
@@ -21,7 +21,9 @@ import {
   ExternalLink,
   ChevronRight,
   TrendingUp,
-  Sparkles
+  Sparkles,
+  Loader2,
+  Settings2,
 } from "lucide-react";
 import { format } from "date-fns";
 import { AddKitabLogModal, EditKitabLogModal, KitabDeleteButton } from "./kitab-actions";
@@ -30,6 +32,8 @@ import {
   findActiveSyllabusForKitab,
   type Syllabus,
 } from "@/lib/syllabus";
+import { saveKitabIncludeHifzAction } from "@/app/actions/module-scope";
+import { KITAB_INCLUDE_HIFZ_LABEL_BN } from "@/lib/module-scope";
 import ModuleIntro from "@/components/common/ModuleIntro";
 
 interface KitabDashboardClientProps {
@@ -37,6 +41,8 @@ interface KitabDashboardClientProps {
   logs: any[];
   classes: any[];
   activeSyllabuses?: Syllabus[];
+  initialIncludeHifz?: boolean;
+  canEditKitabSettings?: boolean;
 }
 
 export default function KitabDashboardClient({
@@ -44,6 +50,8 @@ export default function KitabDashboardClient({
   logs,
   classes,
   activeSyllabuses = [],
+  initialIncludeHifz = false,
+  canEditKitabSettings = false,
 }: KitabDashboardClientProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<"students" | "logs" | "classes">("students");
@@ -57,6 +65,48 @@ export default function KitabDashboardClient({
   const [selectedStudentForLog, setSelectedStudentForLog] = useState<string | undefined>(undefined);
   const [editingLog, setEditingLog] = useState<any | null>(null);
   const [syllabusNotice, setSyllabusNotice] = useState<string | null>(null);
+
+  // Per-tenant Hifz inclusion setting (FOLLOWUP115)
+  const [includeHifz, setIncludeHifz] = useState<boolean>(Boolean(initialIncludeHifz));
+  const [savingIncludeHifz, setSavingIncludeHifz] = useState<boolean>(false);
+  const [includeHifzFeedback, setIncludeHifzFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setIncludeHifz(Boolean(initialIncludeHifz));
+  }, [initialIncludeHifz]);
+
+  const handleToggleIncludeHifz = async () => {
+    if (!canEditKitabSettings || savingIncludeHifz) return;
+    const nextValue = !includeHifz;
+    setSavingIncludeHifz(true);
+    setIncludeHifzFeedback(null);
+    try {
+      const res = await saveKitabIncludeHifzAction(nextValue);
+      if (res?.error) {
+        setIncludeHifzFeedback({ type: "error", text: res.error });
+        return;
+      }
+      const savedVal = res?.includeHifz ?? nextValue;
+      setIncludeHifz(savedVal);
+      setIncludeHifzFeedback({
+        type: "success",
+        text: savedVal
+          ? "হিফজ শিক্ষার্থীদের কিতাব তালিকায় অন্তর্ভুক্ত করা হয়েছে।"
+          : "হিফজ শিক্ষার্থীদের কিতাব তালিকা থেকে আলাদা রাখা হয়েছে।",
+      });
+      router.refresh();
+    } catch {
+      setIncludeHifzFeedback({
+        type: "error",
+        text: "সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।",
+      });
+    } finally {
+      setSavingIncludeHifz(false);
+    }
+  };
 
   // Filter students
   const filteredStudents = useMemo(() => {
@@ -183,6 +233,56 @@ export default function KitabDashboardClient({
           </button>
         </div>
       </div>
+
+      {/* Compact Per-Tenant Setting Toggle (Admin / Authorized Roles Only) */}
+      {canEditKitabSettings && (
+        <div className="bg-white px-4 py-3 rounded-xl border border-slate-200/80 shadow-xs flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Settings2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <label
+                htmlFor="kitab-include-hifz-toggle"
+                className="text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer select-none leading-snug"
+              >
+                {KITAB_INCLUDE_HIFZ_LABEL_BN}
+              </label>
+            </div>
+            <button
+              id="kitab-include-hifz-toggle"
+              type="button"
+              role="switch"
+              aria-checked={includeHifz}
+              aria-label={KITAB_INCLUDE_HIFZ_LABEL_BN}
+              disabled={savingIncludeHifz}
+              onClick={handleToggleIncludeHifz}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-1 cursor-pointer disabled:opacity-60 ${
+                includeHifz ? "bg-emerald-600" : "bg-slate-300"
+              }`}
+            >
+              <span
+                className={`inline-flex h-5 w-5 items-center justify-center transform rounded-full bg-white shadow-xs transition-transform ${
+                  includeHifz ? "translate-x-5" : "translate-x-0.5"
+                }`}
+              >
+                {savingIncludeHifz && (
+                  <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                )}
+              </span>
+            </button>
+          </div>
+          {includeHifzFeedback && (
+            <p
+              className={`text-xs font-medium ${
+                includeHifzFeedback.type === "error"
+                  ? "text-rose-600"
+                  : "text-emerald-700"
+              }`}
+            >
+              {includeHifzFeedback.text}
+            </p>
+          )}
+        </div>
+      )}
 
       {syllabusNotice && (
         <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs sm:text-sm font-medium flex items-center justify-between gap-2">
