@@ -30,6 +30,12 @@ import {
 import { StudentEnrollment } from "@/lib/sessions";
 import { convertToBanglaNumber, getStudentIdNumber, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
 import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
+import {
+  formatClassWithSection,
+  formatSectionLabel,
+  resolveStudentSectionName,
+  type ClassSection,
+} from "@/lib/class-sections";
 import { getStudentDigitalId, issueStudentIdCard } from "@/app/actions/id-card-management";
 import { getStudentCertificates } from "@/app/actions/certificates";
 import { getNextClassRoll, transferStudentClass } from "@/app/actions/students";
@@ -49,7 +55,7 @@ interface StudentProfileClientProps {
     authorizedPickups: any[];
     healthProfile: any;
   };
-  classes?: Array<{ id: string; name: string }>;
+  classes?: Array<{ id: string; name: string; sections?: ClassSection[] }>;
   initialClassTransfers?: ClassTransferRecord[];
 }
 
@@ -88,6 +94,7 @@ export default function StudentProfileClient({
     student.class_name ||
     "অনির্ধারিত";
   const currentClassId = currentEnrollment?.class_id || student.class_id || "";
+  const currentSectionName = resolveStudentSectionName(student, classes);
   const currentRollNumber = currentEnrollment?.roll_number || student.roll_number || "";
 
   const openTransferModal = () => {
@@ -328,9 +335,19 @@ export default function StudentProfileClient({
               <div className="flex items-center gap-1.5">
                 <BookOpen className="w-4 h-4 text-emerald-600" />
                 <span>
-                  বর্তমান জামাত: <strong>{currentEnrollment?.class_name || student.classes?.name || "অনির্ধারিত"}</strong>
+                  বর্তমান জামাত:{" "}
+                  <strong>{formatClassWithSection(currentClassName, currentSectionName)}</strong>
                 </span>
               </div>
+
+              {currentSectionName && (
+                <span
+                  data-testid="student-profile-section"
+                  className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                >
+                  শাখা: {formatSectionLabel(currentSectionName)}
+                </span>
+              )}
 
               <div className="flex items-center gap-1.5">
                 <Calendar className="w-4 h-4 text-emerald-600" />

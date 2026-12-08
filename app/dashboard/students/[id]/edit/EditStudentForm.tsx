@@ -5,6 +5,11 @@ import { updateStudent, getNextClassRoll, checkRollAvailability } from "@/app/ac
 import { useRouter } from "next/navigation";
 import { getStudentIdNumber, convertToBanglaNumber, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
 import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
+import {
+  parseClassSections,
+  formatSectionLabel,
+  normalizeSectionNameKey,
+} from "@/lib/class-sections";
 import ImageUploader from "@/components/ImageUploader";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { 
@@ -67,11 +72,29 @@ export default function EditStudentForm({
   }, [showStudentIdPrefix, madrasaPrefix]);
   const router = useRouter();
 
-  // Class & Roll tracking states
+  // Class, Section & Roll tracking states
   const [selectedClassId, setSelectedClassId] = useState<string>(student.class_id || "");
+  const [selectedSectionId, setSelectedSectionId] = useState<string>(() => {
+    const initialCls = (classes || []).find((c) => c.id === (student.class_id || ""));
+    const secs = parseClassSections(initialCls?.sections);
+    if (secs.length === 0) return "";
+    const directId = String(student.section_id || "").trim();
+    if (directId && secs.some((s) => s.id === directId)) return directId;
+    const snapKey = normalizeSectionNameKey(student.section);
+    if (snapKey) {
+      const byName = secs.find((s) => normalizeSectionNameKey(s.name) === snapKey);
+      if (byName) return byName.id;
+    }
+    return "";
+  });
   const [rollNumber, setRollNumber] = useState<string>(student.roll_number || "");
   const [isFetchingRoll, setIsFetchingRoll] = useState<boolean>(false);
   const [rollWarning, setRollWarning] = useState<string | null>(null);
+
+  const selectedClassSections = useMemo(() => {
+    const cls = (classes || []).find((c) => c.id === selectedClassId);
+    return parseClassSections(cls?.sections);
+  }, [classes, selectedClassId]);
 
   // Controlled states for residential and boarding synchronization
   const initialResidential = student.residential_status || "অনাবাসিক";
@@ -134,8 +157,11 @@ export default function EditStudentForm({
     }
   }, [state, router]);
 
-  // Handle Class Change with optional roll refresh
+  // Handle Class Change with optional roll refresh (drops old section assignment)
   const handleClassChange = async (classId: string) => {
+    if (classId !== selectedClassId) {
+      setSelectedSectionId("");
+    }
     setSelectedClassId(classId);
     if (classId && classId !== student.class_id) {
       setIsFetchingRoll(true);
@@ -335,7 +361,7 @@ export default function EditStudentForm({
               <label htmlFor="class_id" className="text-xs font-semibold text-slate-700">
                 জামাত / শ্রেণি <span className="text-red-500">*</span>
               </label>
-              <select
+                <select
                 id="class_id"
                 name="class_id"
                 required
@@ -351,6 +377,29 @@ export default function EditStudentForm({
                 ))}
               </select>
             </div>
+
+            {selectedClassSections.length > 0 && (
+              <div className="space-y-1.5">
+                <label htmlFor="section_id" className="text-xs font-semibold text-slate-700">
+                  শাখা (Section) <span className="text-red-500">*</span>
+                </label>
+                <select
+                  id="section_id"
+                  name="section_id"
+                  required
+                  value={selectedSectionId}
+                  onChange={(e) => setSelectedSectionId(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 transition bg-white font-medium"
+                >
+                  <option value="">শাখা নির্বাচন করুন</option>
+                  {selectedClassSections.map((sec) => (
+                    <option key={sec.id} value={sec.id}>
+                      {formatSectionLabel(sec.name)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">

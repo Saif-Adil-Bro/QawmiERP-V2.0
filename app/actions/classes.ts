@@ -11,6 +11,20 @@ import {
   parseClassDescription,
   formatClassDescription,
 } from "@/lib/class-description";
+import {
+  type ClassSection,
+  addSectionToList,
+  renameSectionInList,
+  removeSectionFromList,
+  parseClassSections,
+  isMissingSectionsColumnError,
+  isMissingStudentSectionColumnError,
+} from "@/lib/class-sections";
+import {
+  fetchClassWithSectionsFailSoft,
+  fetchSectionStudentCountsFailSoft,
+  countStudentsInSectionFailSoft,
+} from "@/lib/class-sections-server";
 
 export interface AvailableTeacher {
   id: string;
@@ -28,6 +42,8 @@ export interface EnrichedClassItem {
   sequence: number;
   madrasa_id?: string;
   created_at?: string;
+  sections?: ClassSection[];
+  section_student_counts?: Record<string, number>;
   class_teacher_id?: string | null;
   class_teacher_name?: string | null;
   class_teacher_code?: string | null;
@@ -146,16 +162,22 @@ export async function getClasses(): Promise<EnrichedClassItem[]> {
       rawData = adminData || [];
     }
 
-    // Load metadata to attach class teachers
+    // Load metadata to attach class teachers and fail-soft per-section student counts
     let meta: any = null;
     let classTeacherMap: Record<string, any> = {};
     const teachersMap = new Map<string, AvailableTeacher>();
+    let sectionCountsByClass: Record<string, Record<string, number>> = {};
 
     if (madrasaId) {
-      meta = await getMadrasaMetadata(madrasaId);
+      const [loadedMeta, teachers, counts] = await Promise.all([
+        getMadrasaMetadata(madrasaId),
+        getTeachersForClassAssignment(),
+        fetchSectionStudentCountsFailSoft(adminClient, madrasaId),
+      ]);
+      meta = loadedMeta;
       classTeacherMap = meta?.class_teachers || {};
+      sectionCountsByClass = counts;
 
-      const teachers = await getTeachersForClassAssignment();
       teachers.forEach((t) => {
         teachersMap.set(t.id, t);
       });
@@ -165,11 +187,14 @@ export async function getClasses(): Promise<EnrichedClassItem[]> {
       const { sequence, actualDescription } = parseClassDescription(cls.description);
       const assignment = classTeacherMap[cls.id];
       const teacher = assignment?.teacher_id ? teachersMap.get(assignment.teacher_id) : null;
+      const sections = parseClassSections(cls.sections);
 
       return {
         ...cls,
         sequence,
         description: actualDescription,
+        sections,
+        section_student_counts: sectionCountsByClass[cls.id] || {},
         class_teacher_id: teacher?.id || assignment?.teacher_id || null,
         class_teacher_name: teacher?.name || assignment?.teacher_name || null,
         class_teacher_code: teacher?.staff_id_code || assignment?.teacher_code || null,
@@ -302,38 +327,76 @@ export async function createClass(prevState: any, formData: FormData) {
     const description = (formData.get("description") as string)?.trim();
     const sequenceVal = formData.get("sequence") ? parseInt(formData.get("sequence") as string, 10) : 0;
     const classTeacherId = (formData.get("class_teacher_id") as string)?.trim();
+    const rawSectionsStr = (formData.get("sections") as string | null)?.trim() || "";
 
     if (!name) {
       return { error: "জামাতের নাম আবশ্যক।" };
     }
 
+    // Parse & validate optional initial sections (reject duplicates in the same class)
+    let initialSections: ClassSection[] = [];
+    if (rawSectionsStr) {
+      let parsedRaw: unknown;
+      try {
+        parsedRaw = JSON.parse(rawSectionsStr);
+      } catch {
+        return { error: "শাখার তালিকা সঠিক ফরম্যাটে নেই।" };
+      }
+      if (Array.isArray(parsedRaw)) {
+        for (const item of parsedRaw) {
+          const secName =
+            typeof item === "string"
+              ? item
+              : item && typeof item === "object" && typeof (item as any).name === "string"
+              ? (item as any).name
+              : "";
+          const added = addSectionToList(initialSections, secName);
+          if (!added.ok) {
+            return { error: added.error };
+          }
+          initialSections = added.sections;
+        }
+      }
+    }
+
     const formattedDescription = formatClassDescription(sequenceVal, description);
+
+    const insertPayload: Record<string, any> = {
+      madrasa_id: madrasaId,
+      name,
+      description: formattedDescription,
+      ...(initialSections.length > 0 ? { sections: initialSections } : {}),
+    };
 
     // Insert class
     const { data: newClassData, error: userError } = await supabase
       .from("classes")
-      .insert({
-        madrasa_id: madrasaId,
-        name,
-        description: formattedDescription,
-      })
+      .insert(insertPayload)
       .select("id")
       .single();
 
     let createdClassId = newClassData?.id;
 
     if (userError || !createdClassId) {
+      if (initialSections.length > 0 && isMissingSectionsColumnError(userError)) {
+        return {
+          error:
+            "শাখা সংরক্ষণের জন্য ডাটাবেজ মাইগ্রেশন (classes.sections) এখনো প্রয়োগ করা হয়নি।",
+        };
+      }
       const { data: adminCreated, error: adminError } = await adminClient
         .from("classes")
-        .insert({
-          madrasa_id: madrasaId,
-          name,
-          description: formattedDescription,
-        })
+        .insert(insertPayload)
         .select("id")
         .single();
 
       if (adminError) {
+        if (initialSections.length > 0 && isMissingSectionsColumnError(adminError)) {
+          return {
+            error:
+              "শাখা সংরক্ষণের জন্য ডাটাবেজ মাইগ্রেশন (classes.sections) এখনো প্রয়োগ করা হয়নি।",
+          };
+        }
         return { error: userError?.message || adminError.message };
       }
       createdClassId = adminCreated?.id;
@@ -353,11 +416,18 @@ export async function createClass(prevState: any, formData: FormData) {
       entityId: createdClassId || name,
       entityLabel: name,
       summary: `"${name}" জামাত তৈরি করা হয়েছে`,
-      newValue: { id: createdClassId, name, sequence: sequenceVal },
+      newValue: {
+        id: createdClassId,
+        name,
+        sequence: sequenceVal,
+        ...(initialSections.length > 0 ? { sections: initialSections } : {}),
+      },
     });
 
     revalidatePath("/dashboard/classes");
     revalidatePath("/dashboard/academic");
+    revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard/students/new");
     return { success: true };
   } catch (err: any) {
     return { error: err.message || "সার্ভার এরর হয়েছে।" };
@@ -584,3 +654,263 @@ export async function updateClassSequences(sequences: { id: string; sequence: nu
     return { error: err.message || "ক্রম সংরক্ষণ করা যায়নি।" };
   }
 }
+
+const SECTIONS_MIGRATION_MISSING_ERROR_BN =
+  "শাখা ব্যবস্থাপনার জন্য ডাটাবেজ মাইগ্রেশন (classes.sections) এখনো প্রয়োগ করা হয়নি।";
+
+async function persistClassSections(
+  supabase: any,
+  adminClient: any,
+  classId: string,
+  sections: ClassSection[]
+): Promise<{ error: string | null }> {
+  const { error: userErr } = await supabase
+    .from("classes")
+    .update({ sections })
+    .eq("id", classId);
+
+  if (!userErr) return { error: null };
+  if (isMissingSectionsColumnError(userErr)) {
+    return { error: SECTIONS_MIGRATION_MISSING_ERROR_BN };
+  }
+
+  const { error: adminErr } = await adminClient
+    .from("classes")
+    .update({ sections })
+    .eq("id", classId);
+
+  if (!adminErr) return { error: null };
+  if (isMissingSectionsColumnError(adminErr)) {
+    return { error: SECTIONS_MIGRATION_MISSING_ERROR_BN };
+  }
+
+  return { error: userErr?.message || adminErr?.message || "শাখা সংরক্ষণ করা যায়নি।" };
+}
+
+/**
+ * FOLLOWUP118 — Add a new section to a class (`classes.sections` jsonb).
+ * Rejects empty or duplicate names within the same class (same name allowed in other classes).
+ */
+export async function addClassSection(
+  classId: string,
+  sectionName: string
+): Promise<{ success?: boolean; section?: ClassSection; sections?: ClassSection[]; error?: string }> {
+  const __authz = await writeGuard("classes");
+  if (!__authz.allowed) return __authz.fallback;
+
+  try {
+    const supabase = await createClient();
+    const adminClient = await createAdminClient();
+    const madrasaId = __authz.madrasaId;
+    if (!madrasaId) return { error: "মাদরাসা পাওয়া যায়নি।" };
+
+    const lookup = await fetchClassWithSectionsFailSoft(adminClient, classId);
+    if (lookup.sectionsColumnMissing) {
+      return { error: SECTIONS_MIGRATION_MISSING_ERROR_BN };
+    }
+    if (lookup.error || !lookup.row) {
+      return { error: "জামাত খুঁজে পাওয়া যায়নি।" };
+    }
+    if (lookup.row.madrasa_id && lookup.row.madrasa_id !== madrasaId) {
+      return { error: "অন্য মাদরাসার জামাতে শাখা যোগ করা যাবে না।" };
+    }
+
+    const result = addSectionToList(lookup.sections, sectionName);
+    if (!result.ok) {
+      return { error: result.error };
+    }
+
+    const persisted = await persistClassSections(supabase, adminClient, classId, result.sections);
+    if (persisted.error) {
+      return { error: persisted.error };
+    }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: __authz.user?.id || null,
+      module: "settings",
+      action: "CLASS_SECTION_ADDED",
+      entityType: "class",
+      entityId: classId,
+      entityLabel: lookup.row.name,
+      summary: `"${lookup.row.name}" জামাতে "${result.section.name}" শাখা যোগ করা হয়েছে`,
+      newValue: { class_id: classId, section: result.section },
+    });
+
+    revalidatePath("/dashboard/classes");
+    revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard/students/new");
+    return { success: true, section: result.section, sections: result.sections };
+  } catch (err: any) {
+    console.error("Error in addClassSection:", err);
+    return { error: err?.message || "শাখা যোগ করতে ত্রুটি হয়েছে।" };
+  }
+}
+
+/**
+ * FOLLOWUP118 — Rename an existing section inside a class and propagate the
+ * updated section name snapshot to all students assigned to `(classId, sectionId)`.
+ */
+export async function renameClassSection(
+  classId: string,
+  sectionId: string,
+  newName: string
+): Promise<{
+  success?: boolean;
+  section?: ClassSection;
+  sections?: ClassSection[];
+  error?: string;
+}> {
+  const __authz = await writeGuard("classes");
+  if (!__authz.allowed) return __authz.fallback;
+
+  try {
+    const supabase = await createClient();
+    const adminClient = await createAdminClient();
+    const madrasaId = __authz.madrasaId;
+    if (!madrasaId) return { error: "মাদরাসা পাওয়া যায়নি।" };
+
+    const lookup = await fetchClassWithSectionsFailSoft(adminClient, classId);
+    if (lookup.sectionsColumnMissing) {
+      return { error: SECTIONS_MIGRATION_MISSING_ERROR_BN };
+    }
+    if (lookup.error || !lookup.row) {
+      return { error: "জামাত খুঁজে পাওয়া যায়নি।" };
+    }
+    if (lookup.row.madrasa_id && lookup.row.madrasa_id !== madrasaId) {
+      return { error: "অন্য মাদরাসার জামাতের শাখা পরিবর্তন করা যাবে না।" };
+    }
+
+    const result = renameSectionInList(lookup.sections, sectionId, newName);
+    if (!result.ok) {
+      return { error: result.error };
+    }
+
+    const persisted = await persistClassSections(supabase, adminClient, classId, result.sections);
+    if (persisted.error) {
+      return { error: persisted.error };
+    }
+
+    // Propagate renamed section snapshot to assigned students in SQL (fail-soft if student columns absent)
+    const { error: stuUpdErr } = await adminClient
+      .from("students")
+      .update({ section: result.section.name })
+      .eq("madrasa_id", madrasaId)
+      .eq("class_id", classId)
+      .eq("section_id", sectionId);
+
+    if (stuUpdErr && !isMissingStudentSectionColumnError(stuUpdErr)) {
+      console.warn("Student section snapshot update warning:", stuUpdErr);
+    }
+
+    // Sync cached student_profiles metadata snapshot as well
+    try {
+      const meta = ((await getMadrasaMetadata(madrasaId)) as any) || {};
+      const profiles = meta.student_profiles || {};
+      let touched = false;
+      for (const sid of Object.keys(profiles)) {
+        const p = profiles[sid];
+        if (p && p.class_id === classId && p.section_id === sectionId) {
+          p.section = result.section.name;
+          touched = true;
+        }
+      }
+      if (touched) {
+        await saveMadrasaMetadata(madrasaId, meta);
+      }
+    } catch (metaErr) {
+      console.warn("Metadata section rename sync warning:", metaErr);
+    }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: __authz.user?.id || null,
+      module: "settings",
+      action: "CLASS_SECTION_RENAMED",
+      entityType: "class",
+      entityId: classId,
+      entityLabel: lookup.row.name,
+      summary: `"${lookup.row.name}" জামাতের শাখার নাম "${result.previousName || ""}" থেকে "${result.section.name}" করা হয়েছে`,
+      newValue: {
+        class_id: classId,
+        section_id: sectionId,
+        previous_name: result.previousName || null,
+        new_name: result.section.name,
+      },
+    });
+
+    revalidatePath("/dashboard/classes");
+    revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard/students/new");
+    return { success: true, section: result.section, sections: result.sections };
+  } catch (err: any) {
+    console.error("Error in renameClassSection:", err);
+    return { error: err?.message || "শাখার নাম পরিবর্তন করতে ত্রুটি হয়েছে।" };
+  }
+}
+
+/**
+ * FOLLOWUP118 — Delete a section from a class.
+ * Refuses deletion when one or more students are assigned to that section (returns exact count).
+ */
+export async function deleteClassSection(
+  classId: string,
+  sectionId: string
+): Promise<{ success?: boolean; sections?: ClassSection[]; assignedCount?: number; error?: string }> {
+  const __authz = await writeGuard("classes");
+  if (!__authz.allowed) return __authz.fallback;
+
+  try {
+    const supabase = await createClient();
+    const adminClient = await createAdminClient();
+    const madrasaId = __authz.madrasaId;
+    if (!madrasaId) return { error: "মাদরাসা পাওয়া যায়নি।" };
+
+    const lookup = await fetchClassWithSectionsFailSoft(adminClient, classId);
+    if (lookup.sectionsColumnMissing) {
+      return { error: SECTIONS_MIGRATION_MISSING_ERROR_BN };
+    }
+    if (lookup.error || !lookup.row) {
+      return { error: "জামাত খুঁজে পাওয়া যায়নি।" };
+    }
+    if (lookup.row.madrasa_id && lookup.row.madrasa_id !== madrasaId) {
+      return { error: "অন্য মাদরাসার জামাতের শাখা মোছা যাবে না।" };
+    }
+
+    const countRes = await countStudentsInSectionFailSoft(adminClient, madrasaId, classId, sectionId);
+    if (countRes.error) {
+      return { error: "শাখায় নির্ধারিত শিক্ষার্থীর সংখ্যা যাচাই করা যায়নি।" };
+    }
+
+    const result = removeSectionFromList(lookup.sections, sectionId, countRes.count);
+    if (!result.ok) {
+      return { error: result.error, assignedCount: countRes.count };
+    }
+
+    const persisted = await persistClassSections(supabase, adminClient, classId, result.sections);
+    if (persisted.error) {
+      return { error: persisted.error };
+    }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: __authz.user?.id || null,
+      module: "settings",
+      action: "CLASS_SECTION_DELETED",
+      entityType: "class",
+      entityId: classId,
+      entityLabel: lookup.row.name,
+      summary: `"${lookup.row.name}" জামাত থেকে "${result.section.name}" শাখা মুছে ফেলা হয়েছে`,
+      newValue: { class_id: classId, removed_section: result.section },
+    });
+
+    revalidatePath("/dashboard/classes");
+    revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard/students/new");
+    return { success: true, sections: result.sections };
+  } catch (err: any) {
+    console.error("Error in deleteClassSection:", err);
+    return { error: err?.message || "শাখা মুছে ফেলতে ত্রুটি হয়েছে।" };
+  }
+}
+

@@ -41,6 +41,12 @@ import {
   validateSameSessionTransfer,
   type ClassTransferRecord,
 } from "@/lib/class-transfer";
+import {
+  parseClassSections,
+  validateStudentSectionAssignment,
+  isMissingStudentSectionColumnError,
+} from "@/lib/class-sections";
+import { fetchClassWithSectionsFailSoft } from "@/lib/class-sections-server";
 
 const SCOPED_STUDENT_SELECT =
   "id, madrasa_id, first_name, last_name, roll_number, class_id, class_name, created_at, classes(id, name)";
@@ -251,9 +257,14 @@ export async function getStudents(options?: GetStudentsOptions) {
 
 export async function getClasses(targetMadrasaId?: string) {
   const i = await webIdentity(); if (!i || (targetMadrasaId && targetMadrasaId!==i.tenant)) return [];
-  const teacher = await webTeacher(); if (teacher) return teacher.scope.classes;
-  if (hasRole(i,studentRoles)) return (await linkedStudents(i)).students.map(s=>s.classes).filter(Boolean);
-  return rows(()=>i.db.from('classes').select('*').eq('madrasa_id',i.tenant).order('name'));
+  const withSections = (list: any[]) =>
+    (list || []).map((c: any) =>
+      c && "sections" in c ? { ...c, sections: parseClassSections(c.sections) } : c
+    );
+  const teacher = await webTeacher(); if (teacher) return withSections(teacher.scope.classes || []);
+  if (hasRole(i,studentRoles)) return withSections((await linkedStudents(i)).students.map(s=>s.classes).filter(Boolean));
+  const list = await rows(()=>i.db.from('classes').select('*').eq('madrasa_id',i.tenant).order('name'));
+  return withSections(list || []);
 }
 
 export async function getStudentById(id: string) {
@@ -634,6 +645,23 @@ export async function createStudent(prevState: any, formData: FormData) {
     return { error: "শিক্ষার্থীর নাম এবং জামাত/শ্রেণি নির্বাচন আবশ্যকপরিষ্কার" };
   }
 
+  // FOLLOWUP118: Validate section assignment (fail-soft when classes.sections column is absent)
+  const requestedSectionId = (formData.get("section_id") as string | null)?.trim() || "";
+  const classSectionLookup = await fetchClassWithSectionsFailSoft(
+    await createAdminClient(),
+    classId,
+    finalMadrasaId
+  );
+  const sectionValidation = validateStudentSectionAssignment(
+    classSectionLookup.sections,
+    requestedSectionId
+  );
+  if (!sectionValidation.ok) {
+    return { error: sectionValidation.error };
+  }
+  const resolvedSectionId = sectionValidation.section_id;
+  const resolvedSectionName = sectionValidation.section;
+
   // Resolve target academic session (default: current session; invalid/archived/other-tenant falls back to current)
   const requestedSessionId = (formData.get("session_id") as string | null)?.trim() || "";
   let targetSession: any = null;
@@ -706,6 +734,9 @@ export async function createStudent(prevState: any, formData: FormData) {
     last_name: lastName,
     roll_number: isStagedAdmission ? null : rollNumber,
     class_id: isStagedAdmission ? null : classId,
+    ...( !isStagedAdmission && resolvedSectionId
+      ? { section_id: resolvedSectionId, section: resolvedSectionName }
+      : {} ),
     blood_group: bloodGroup,
     date_of_birth: dateOfBirth,
     gender: gender,
@@ -719,17 +750,52 @@ export async function createStudent(prevState: any, formData: FormData) {
   const { data: resData, error } = await supabase.from("students").insert(studentPayload).select("id").single();
   
   if (error) {
-    // If blood_group, date_of_birth or gender column doesn't exist in students table, retry without them
-    if (error.message?.includes("blood_group") || error.message?.includes("date_of_birth") || error.message?.includes("gender")) {
-      delete studentPayload.blood_group;
-      delete studentPayload.date_of_birth;
-      delete studentPayload.gender;
+    // If optional/new columns don't exist in physical students table yet, strip and retry cleanly
+    const isOptionalColErr =
+      error.message?.includes("blood_group") ||
+      error.message?.includes("date_of_birth") ||
+      error.message?.includes("gender") ||
+      isMissingStudentSectionColumnError(error);
+    if (isOptionalColErr) {
+      if (
+        error.message?.includes("blood_group") ||
+        error.message?.includes("date_of_birth") ||
+        error.message?.includes("gender")
+      ) {
+        delete studentPayload.blood_group;
+        delete studentPayload.date_of_birth;
+        delete studentPayload.gender;
+      }
+      if (isMissingStudentSectionColumnError(error)) {
+        delete studentPayload.section_id;
+        delete studentPayload.section;
+      }
       const { data: fallbackData, error: fallbackError } = await supabase.from("students").insert(studentPayload).select("id").single();
       if (fallbackError) {
-        console.error("Error creating student:", fallbackError);
-        return { error: fallbackError.message };
+        if (
+          isMissingStudentSectionColumnError(fallbackError) ||
+          fallbackError.message?.includes("blood_group") ||
+          fallbackError.message?.includes("date_of_birth") ||
+          fallbackError.message?.includes("gender")
+        ) {
+          delete studentPayload.blood_group;
+          delete studentPayload.date_of_birth;
+          delete studentPayload.gender;
+          delete studentPayload.section_id;
+          delete studentPayload.section;
+          const retry2 = await supabase.from("students").insert(studentPayload).select("id").single();
+          if (retry2.error) {
+            console.error("Error creating student:", retry2.error);
+            return { error: retry2.error.message };
+          }
+          insertedStudent = retry2.data;
+        } else {
+          console.error("Error creating student:", fallbackError);
+          return { error: fallbackError.message };
+        }
+      } else {
+        insertedStudent = fallbackData;
       }
-      insertedStudent = fallbackData;
     } else {
       console.error("Error creating student:", error);
       return { error: error.message };
@@ -790,6 +856,8 @@ export async function createStudent(prevState: any, formData: FormData) {
         last_name: lastName,
         roll_number: isStagedAdmission ? undefined : rollNumber,
         class_id: isStagedAdmission ? undefined : classId,
+        section_id: isStagedAdmission ? undefined : (resolvedSectionId || undefined),
+        section: isStagedAdmission ? undefined : (resolvedSectionName || undefined),
         father_name: fatherName,
         parent_phone: parentPhone,
         address: address,
@@ -842,6 +910,7 @@ export async function createStudent(prevState: any, formData: FormData) {
           session_id: enrollSession.id,
           class_id: classId,
           roll_number: rollNumber,
+          ...(resolvedSectionName ? { section: resolvedSectionName } : {}),
           status: "ACTIVE",
           enrollment_date: toDhakaDateString(),
           created_at: new Date().toISOString(),
@@ -1025,22 +1094,18 @@ export async function updateStudent(prevState: any, formData: FormData) {
     }
   }
 
-  // 1 & 2. Look up class details and existing student madrasa_id in parallel
+  // 1 & 2. Look up class details (including fail-soft sections) and existing student madrasa_id in parallel
+  const requestedSectionId = (formData.get("section_id") as string | null)?.trim() || "";
   let className = "";
   let classMadrasaId = "";
   let madrasaId = "";
   const [clsLookup, stdLookup] = await Promise.all([
     (async () => {
       try {
-        const { data: cls } = await adminClient
-          .from("classes")
-          .select("id, name, madrasa_id")
-          .eq("id", classId)
-          .single();
-        return cls || null;
+        return await fetchClassWithSectionsFailSoft(adminClient, classId);
       } catch (clsErr) {
         console.warn("Class lookup warning:", clsErr);
-        return null;
+        return { row: null, sections: [], sectionsColumnMissing: false, error: clsErr };
       }
     })(),
     (async () => {
@@ -1057,9 +1122,22 @@ export async function updateStudent(prevState: any, formData: FormData) {
     })(),
   ]);
 
-  if (clsLookup) {
-    className = clsLookup.name || "";
-    classMadrasaId = clsLookup.madrasa_id || "";
+  // FOLLOWUP118: Validate section assignment against target class sections.
+  // Changing to a sectionless class automatically clears old section_id/section;
+  // changing to a class with sections requires selecting a valid section of that class.
+  const sectionValidation = validateStudentSectionAssignment(
+    clsLookup.sections,
+    requestedSectionId
+  );
+  if (!sectionValidation.ok) {
+    return { error: sectionValidation.error };
+  }
+  const resolvedSectionId = sectionValidation.section_id;
+  const resolvedSectionName = sectionValidation.section;
+
+  if (clsLookup.row) {
+    className = clsLookup.row.name || "";
+    classMadrasaId = clsLookup.row.madrasa_id || "";
   }
   madrasaId = stdLookup?.madrasa_id || classMadrasaId;
 
@@ -1074,6 +1152,9 @@ export async function updateStudent(prevState: any, formData: FormData) {
     roll_number: rollNumber,
     class_id: classId,
     class_name: className,
+    ...(!clsLookup.sectionsColumnMissing
+      ? { section_id: resolvedSectionId, section: resolvedSectionName }
+      : {}),
     parent_phone: parentPhone,
     father_name: fatherName,
     address: address,
@@ -1089,11 +1170,20 @@ export async function updateStudent(prevState: any, formData: FormData) {
     .eq("id", id);
 
   if (updateError) {
-    // If blood_group, date_of_birth or gender do not exist in the physical students table
+    // Strip optional/new columns that may not exist in older physical students tables
     delete updatePayload.blood_group;
     delete updatePayload.date_of_birth;
     delete updatePayload.gender;
+    if (isMissingStudentSectionColumnError(updateError)) {
+      delete updatePayload.section_id;
+      delete updatePayload.section;
+    }
     let res = await adminClient.from("students").update(updatePayload).eq("id", id);
+    if (res.error && isMissingStudentSectionColumnError(res.error)) {
+      delete updatePayload.section_id;
+      delete updatePayload.section;
+      res = await adminClient.from("students").update(updatePayload).eq("id", id);
+    }
     if (res.error && res.error.message?.includes("class_name")) {
       delete updatePayload.class_name;
       res = await adminClient.from("students").update(updatePayload).eq("id", id);
@@ -1165,6 +1255,8 @@ export async function updateStudent(prevState: any, formData: FormData) {
         roll_number: rollNumber,
         class_id: classId,
         class_name: className,
+        section_id: resolvedSectionId || undefined,
+        section: resolvedSectionName || undefined,
         gender: gender,
         residential_status: residentialStatus as any,
         is_boarding: isBoarding,
@@ -1962,15 +2054,29 @@ export async function transferStudentClass(input: {
     }
     if (!fromClassName) fromClassName = "অনির্ধারিত";
 
-    // 1. Update live student row in `students` table
-    const { error: updErr } = await adminClient
+    // 1. Update live student row in `students` table (clear stale section from previous class, fail-soft)
+    let { error: updErr } = await adminClient
       .from("students")
       .update({
         class_id: targetClass!.id,
         roll_number: effectiveRoll,
+        section_id: null,
+        section: null,
       })
       .eq("id", studentId)
       .eq("madrasa_id", madrasaId);
+
+    if (updErr && isMissingStudentSectionColumnError(updErr)) {
+      const retry = await adminClient
+        .from("students")
+        .update({
+          class_id: targetClass!.id,
+          roll_number: effectiveRoll,
+        })
+        .eq("id", studentId)
+        .eq("madrasa_id", madrasaId);
+      updErr = retry.error;
+    }
 
     if (updErr) {
       return { error: updErr.message || "শিক্ষার্থীর জামাত আপডেট করা যায়নি।" };
@@ -1984,6 +2090,8 @@ export async function transferStudentClass(input: {
       class_id: targetClass!.id,
       class_name: targetClass!.name,
       roll_number: effectiveRoll,
+      section_id: undefined,
+      section: undefined,
       updated_at: new Date().toISOString(),
     };
 

@@ -5,6 +5,7 @@ import { createStudent, getClasses, getNextClassRoll, checkRollAvailability } fr
 import { getAcademicSessions } from "@/app/actions/sessions";
 import { isActiveAdmissionSession } from "@/lib/admission-session";
 import type { AcademicSession } from "@/lib/sessions";
+import { parseClassSections, formatSectionLabel } from "@/lib/class-sections";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import ImageUploader from "@/components/ImageUploader";
@@ -51,11 +52,17 @@ function NewStudentContent() {
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
   const [isDirty, setIsDirty] = useState(false);
 
-  // Class & Roll Auto-increment & Duplicate check states
+  // Class, Section & Roll Auto-increment & Duplicate check states
   const [selectedClassId, setSelectedClassId] = useState<string>("");
+  const [selectedSectionId, setSelectedSectionId] = useState<string>("");
   const [rollNumber, setRollNumber] = useState<string>("");
   const [isFetchingRoll, setIsFetchingRoll] = useState<boolean>(false);
   const [rollWarning, setRollWarning] = useState<string | null>(null);
+
+  const selectedClassSections = useMemo(() => {
+    const cls = classes.find((c) => c.id === selectedClassId);
+    return parseClassSections(cls?.sections);
+  }, [classes, selectedClassId]);
 
   // Residential & Boarding interactive state
   const [residentialStatus, setResidentialStatus] = useState<string>("অনাবাসিক");
@@ -99,6 +106,9 @@ function NewStudentContent() {
 
   // Handle Class Change with auto-roll generation
   const handleClassChange = async (classId: string) => {
+    if (classId !== selectedClassId) {
+      setSelectedSectionId("");
+    }
     setSelectedClassId(classId);
     if (classId) {
       setIsFetchingRoll(true);
@@ -357,6 +367,29 @@ function NewStudentContent() {
                   ))}
                 </select>
               </div>
+
+              {selectedClassSections.length > 0 && (
+                <div className="space-y-1.5">
+                  <label htmlFor="section_id" className="text-xs font-semibold text-slate-700">
+                    শাখা (Section) <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    id="section_id"
+                    name="section_id"
+                    required
+                    value={selectedSectionId}
+                    onChange={(e) => setSelectedSectionId(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 transition bg-white font-medium"
+                  >
+                    <option value="">শাখা নির্বাচন করুন</option>
+                    {selectedClassSections.map((sec) => (
+                      <option key={sec.id} value={sec.id}>
+                        {formatSectionLabel(sec.name)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {activeSessions.length > 0 && (
                 <div className="space-y-1.5">

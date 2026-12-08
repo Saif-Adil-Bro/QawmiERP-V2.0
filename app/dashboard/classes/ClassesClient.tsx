@@ -7,7 +7,8 @@ import {
   Settings, ArrowRight, UserCheck, AlertTriangle, RefreshCw, 
   CheckSquare, Square, CheckCircle2, ChevronRight, GraduationCap,
   Layers, Users, ShieldCheck, Edit, X, Save, Search,
-  Phone, Briefcase, Printer, UserX, UserPlus, Filter, Sparkles
+  Phone, Briefcase, Printer, UserX, UserPlus, Filter, Sparkles,
+  GitBranch, Check
 } from "lucide-react";
 import { 
   deleteClass, 
@@ -15,9 +16,19 @@ import {
   updateClassSequences, 
   getClasses,
   assignClassTeacher,
+  addClassSection,
+  renameClassSection,
+  deleteClassSection,
   AvailableTeacher,
   EnrichedClassItem
 } from "@/app/actions/classes";
+import {
+  DEFAULT_SECTION_PRESETS_BN,
+  formatSectionLabel,
+  normalizeSectionNameKey,
+  parseClassSections,
+  type ClassSection,
+} from "@/lib/class-sections";
 
 interface ClassesClientProps {
   initialClasses: EnrichedClassItem[];
@@ -42,6 +53,16 @@ export default function ClassesClient({ initialClasses, availableTeachers = [] }
     classTeacherId: "NONE",
   });
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  // Class Sections management state (inside Edit Class modal)
+  const [newSectionName, setNewSectionName] = useState("");
+  const [renamingSectionId, setRenamingSectionId] = useState<string | null>(null);
+  const [renamingSectionName, setRenamingSectionName] = useState("");
+  const [sectionBusy, setSectionBusy] = useState(false);
+  const [sectionFeedback, setSectionFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   // Quick In-Charge Assignment Modal State
   const [assignModalClass, setAssignModalClass] = useState<EnrichedClassItem | null>(null);
@@ -88,6 +109,102 @@ export default function ClassesClient({ initialClasses, availableTeachers = [] }
       sequence: cls.sequence ?? 0,
       classTeacherId: cls.class_teacher_id || "NONE",
     });
+    setNewSectionName("");
+    setRenamingSectionId(null);
+    setRenamingSectionName("");
+    setSectionFeedback(null);
+  };
+
+  // Helper to sync updated sections into local state
+  const syncClassSectionsLocal = (classId: string, updatedSections: ClassSection[]) => {
+    setClasses((prev) =>
+      prev.map((c) => (c.id === classId ? { ...c, sections: updatedSections } : c))
+    );
+    setEditingClass((prev) =>
+      prev && prev.id === classId ? { ...prev, sections: updatedSections } : prev
+    );
+  };
+
+  const handleAddSectionToClass = async (overrideName?: string) => {
+    if (!editingClass) return;
+    const raw = overrideName !== undefined ? overrideName : newSectionName;
+    if (!raw.trim()) {
+      setSectionFeedback({ type: "error", text: "শাখার নাম আবশ্যক।" });
+      return;
+    }
+    setSectionBusy(true);
+    setSectionFeedback(null);
+    try {
+      const res = await addClassSection(editingClass.id, raw);
+      if (res?.success && res.sections) {
+        syncClassSectionsLocal(editingClass.id, res.sections);
+        if (overrideName === undefined) setNewSectionName("");
+        setSectionFeedback({
+          type: "success",
+          text: `"${res.section?.name || raw.trim()}" শাখা সফলভাবে যোগ করা হয়েছে।`,
+        });
+      } else {
+        setSectionFeedback({ type: "error", text: res?.error || "শাখা যোগ করা যায়নি।" });
+      }
+    } catch (err: any) {
+      setSectionFeedback({ type: "error", text: err?.message || "শাখা যোগ করতে ত্রুটি হয়েছে।" });
+    } finally {
+      setSectionBusy(false);
+    }
+  };
+
+  const handleRenameSectionInClass = async (sectionId: string) => {
+    if (!editingClass) return;
+    if (!renamingSectionName.trim()) {
+      setSectionFeedback({ type: "error", text: "শাখার নতুন নাম আবশ্যক।" });
+      return;
+    }
+    setSectionBusy(true);
+    setSectionFeedback(null);
+    try {
+      const res = await renameClassSection(editingClass.id, sectionId, renamingSectionName);
+      if (res?.success && res.sections) {
+        syncClassSectionsLocal(editingClass.id, res.sections);
+        setRenamingSectionId(null);
+        setRenamingSectionName("");
+        setSectionFeedback({
+          type: "success",
+          text: `শাখার নাম "${res.section?.name}" হালনাগাদ হয়েছে (সংশ্লিষ্ট শিক্ষার্থীদের তথ্যসহ)।`,
+        });
+      } else {
+        setSectionFeedback({ type: "error", text: res?.error || "শাখার নাম পরিবর্তন করা যায়নি।" });
+      }
+    } catch (err: any) {
+      setSectionFeedback({ type: "error", text: err?.message || "নাম পরিবর্তনে ত্রুটি হয়েছে।" });
+    } finally {
+      setSectionBusy(false);
+    }
+  };
+
+  const handleDeleteSectionFromClass = async (section: ClassSection) => {
+    if (!editingClass) return;
+    setSectionBusy(true);
+    setSectionFeedback(null);
+    try {
+      const res = await deleteClassSection(editingClass.id, section.id);
+      if (res?.success && res.sections) {
+        syncClassSectionsLocal(editingClass.id, res.sections);
+        if (renamingSectionId === section.id) {
+          setRenamingSectionId(null);
+          setRenamingSectionName("");
+        }
+        setSectionFeedback({
+          type: "success",
+          text: `"${section.name}" শাখা মুছে ফেলা হয়েছে।`,
+        });
+      } else {
+        setSectionFeedback({ type: "error", text: res?.error || "শাখা মোছা যায়নি।" });
+      }
+    } catch (err: any) {
+      setSectionFeedback({ type: "error", text: err?.message || "শাখা মুছতে ত্রুটি হয়েছে।" });
+    } finally {
+      setSectionBusy(false);
+    }
   };
 
   // Save Edit Form
@@ -487,6 +604,31 @@ export default function ClassesClient({ initialClasses, availableTeachers = [] }
                         </td>
                         <td className="p-4">
                           <div className="font-bold text-slate-900 text-sm">{cls.name}</div>
+                          {(() => {
+                            const secList = parseClassSections(cls.sections);
+                            if (secList.length === 0) return null;
+                            return (
+                              <div className="flex flex-wrap items-center gap-1 mt-1">
+                                {secList.map((sec) => {
+                                  const cnt = cls.section_student_counts?.[sec.id] || 0;
+                                  return (
+                                    <span
+                                      key={sec.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                      title={`${formatSectionLabel(sec.name)}${cnt > 0 ? ` (${cnt} জন শিক্ষার্থী)` : ""}`}
+                                    >
+                                      <span>{formatSectionLabel(sec.name)}</span>
+                                      {cnt > 0 && (
+                                        <span className="text-[9px] text-emerald-600 font-mono">
+                                          ({cnt})
+                                        </span>
+                                      )}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
                           {cls.description && (
                             <div className="text-xs text-slate-400 truncate max-w-xs md:hidden mt-0.5">
                               {cls.description}
@@ -911,7 +1053,7 @@ export default function ClassesClient({ initialClasses, availableTeachers = [] }
       {/* ================= EDIT CLASS MODAL ================= */}
       {editingClass && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-200">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <Edit className="w-5 h-5 text-indigo-600" />
@@ -1000,6 +1142,212 @@ export default function ClassesClient({ initialClasses, availableTeachers = [] }
                 </button>
               </div>
             </form>
+
+            {/* ================= CLASS SECTIONS MANAGER (FOLLOWUP118) ================= */}
+            {(() => {
+              const currentSections = parseClassSections(editingClass.sections);
+              const counts = editingClass.section_student_counts || {};
+
+              return (
+                <div className="mt-5 pt-5 border-t border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-emerald-800">
+                      <GitBranch className="w-4 h-4 text-emerald-600" />
+                      <h4 className="font-bold text-slate-800 text-sm">শাখা ব্যবস্থাপনা (Sections)</h4>
+                    </div>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                      {currentSections.length} টি শাখা
+                    </span>
+                  </div>
+
+                  {sectionFeedback && (
+                    <div
+                      className={`p-2.5 rounded-xl text-xs font-semibold border ${
+                        sectionFeedback.type === "success"
+                          ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                          : "bg-rose-50 text-rose-700 border-rose-200"
+                      }`}
+                    >
+                      {sectionFeedback.text}
+                    </div>
+                  )}
+
+                  {/* Add new section */}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newSectionName}
+                      onChange={(e) => setNewSectionName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddSectionToClass();
+                        }
+                      }}
+                      disabled={sectionBusy}
+                      placeholder="নতুন শাখার নাম (যেমন: ক, খ, গ...)"
+                      className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={sectionBusy || !newSectionName.trim()}
+                      onClick={() => handleAddSectionToClass()}
+                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>যোগ করুন</span>
+                    </button>
+                  </div>
+
+                  {/* Quick presets */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500 font-medium">দ্রুত যোগ:</span>
+                    {DEFAULT_SECTION_PRESETS_BN.map((preset) => {
+                      const alreadyHas = currentSections.some(
+                        (s) => normalizeSectionNameKey(s.name) === normalizeSectionNameKey(preset)
+                      );
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={sectionBusy || alreadyHas}
+                          onClick={() => handleAddSectionToClass(preset)}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition ${
+                            alreadyHas
+                              ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed"
+                              : "bg-white hover:bg-emerald-50 text-emerald-700 border-emerald-200 cursor-pointer"
+                          }`}
+                        >
+                          + {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Existing sections list */}
+                  {currentSections.length === 0 ? (
+                    <p className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-xl p-3 text-center">
+                      এই জামাতে এখনো কোনো শাখা যোগ করা হয়নি। শাখা না থাকলে ভর্তিতে শাখা নির্বাচনের প্রয়োজন হবে না।
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {currentSections.map((sec) => {
+                        const assignedCount = counts[sec.id] || 0;
+                        const isRenaming = renamingSectionId === sec.id;
+                        const cannotDelete = assignedCount > 0;
+
+                        return (
+                          <div
+                            key={sec.id}
+                            className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              {isRenaming ? (
+                                <div className="flex items-center gap-1.5 flex-1">
+                                  <input
+                                    type="text"
+                                    value={renamingSectionName}
+                                    onChange={(e) => setRenamingSectionName(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        handleRenameSectionInClass(sec.id);
+                                      } else if (e.key === "Escape") {
+                                        setRenamingSectionId(null);
+                                        setRenamingSectionName("");
+                                      }
+                                    }}
+                                    disabled={sectionBusy}
+                                    className="flex-1 px-2.5 py-1 border border-emerald-400 rounded-lg bg-white text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={sectionBusy || !renamingSectionName.trim()}
+                                    onClick={() => handleRenameSectionInClass(sec.id)}
+                                    className="p-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg transition cursor-pointer"
+                                    title="নতুন নাম সংরক্ষণ করুন"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={sectionBusy}
+                                    onClick={() => {
+                                      setRenamingSectionId(null);
+                                      setRenamingSectionName("");
+                                    }}
+                                    className="p-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg transition cursor-pointer"
+                                    title="বাতিল"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="font-bold text-slate-900 text-xs sm:text-sm truncate">
+                                      {formatSectionLabel(sec.name)}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                        assignedCount > 0
+                                          ? "bg-amber-50 text-amber-800 border-amber-200"
+                                          : "bg-white text-slate-500 border-slate-200"
+                                      }`}
+                                    >
+                                      {assignedCount} জন শিক্ষার্থী
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={sectionBusy}
+                                      onClick={() => {
+                                        setRenamingSectionId(sec.id);
+                                        setRenamingSectionName(sec.name);
+                                        setSectionFeedback(null);
+                                      }}
+                                      className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition cursor-pointer disabled:opacity-40"
+                                      title="শাখার নাম পরিবর্তন করুন"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={sectionBusy || cannotDelete}
+                                      onClick={() => handleDeleteSectionFromClass(sec)}
+                                      className={`p-1.5 rounded-lg transition ${
+                                        cannotDelete
+                                          ? "text-slate-300 cursor-not-allowed"
+                                          : "text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      }`}
+                                      title={
+                                        cannotDelete
+                                          ? `এই শাখায় ${assignedCount} জন শিক্ষার্থী নির্ধারিত আছে — মোছা যাবে না`
+                                          : "শাখা মুছে ফেলুন"
+                                      }
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+
+                            {cannotDelete && !isRenaming && (
+                              <p className="text-[10px] text-amber-700 font-medium">
+                                {assignedCount} জন শিক্ষার্থী নির্ধারিত আছে — আগে শিক্ষার্থীদের শাখা পরিবর্তন না করা পর্যন্ত এটি মোছা যাবে না।
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

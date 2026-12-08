@@ -417,6 +417,7 @@ export function hydrateStudentWithMetadata(
     student_id_formatted: resolvedStudentId,
     roll_number: 'roll_number' in student ? (student.roll_number || '') : (profile.roll_number || ''),
     section: 'section' in student ? student.section || '' : sameClass && profile.section || '',
+    section_id: 'section_id' in student ? (student.section_id || null) : (sameClass ? (profile.section_id || null) : null),
     department_id: student.department_id ?? profile.department_id ?? null,
     class_id: resolvedClassId,
     class_name: resolvedClassName,

@@ -40,11 +40,20 @@ import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import { normalizeStudentFeeFilterParam } from "@/lib/search-normalize";
 import { deleteStudent } from "@/app/actions/students";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
+import {
+  type ClassSection,
+  parseClassSections,
+  formatClassWithSection,
+  formatSectionLabel,
+  resolveStudentSectionName,
+  normalizeSectionNameKey,
+} from "@/lib/class-sections";
 
 interface ClassItem {
   id: string;
   name: string;
   description?: string;
+  sections?: ClassSection[];
 }
 
 interface SessionItem {
@@ -113,6 +122,9 @@ export default function StudentsListClient({
   // Filter States initialized from URL or defaults
   const [searchQuery, setSearchQuery] = useState<string>(searchParams?.get("q") || "");
   const [selectedClass, setSelectedClass] = useState<string>(searchParams?.get("class") || "ALL");
+  const [selectedSection, setSelectedSection] = useState<string>(
+    searchParams?.get("section") || "ALL"
+  );
   const [selectedSession, setSelectedSession] = useState<string>(
     searchParams?.get("session") || "ALL"
   );
@@ -137,6 +149,23 @@ export default function StudentsListClient({
     searchParams?.get("blood") || "ALL"
   );
 
+  // Sections belonging to the currently selected class (shown only when that class has sections)
+  const selectedClassSections = useMemo(() => {
+    if (selectedClass === "ALL" || selectedClass === "UNASSIGNED") return [];
+    const matched = (classes || []).find(
+      (c) => c && (c.name?.trim() === selectedClass || c.id === selectedClass)
+    );
+    return parseClassSections(matched?.sections);
+  }, [classes, selectedClass]);
+
+  // Reset section filter when selected class changes or no longer contains that section
+  useEffect(() => {
+    if (selectedSection === "ALL") return;
+    if (!selectedClassSections.some((s) => s.id === selectedSection)) {
+      setSelectedSection("ALL");
+    }
+  }, [selectedClassSections, selectedSection]);
+
   // Sync ?fee= URL parameter changes (e.g., client navigation to ?fee=WAIVED or unknown value)
   const rawFeeParam = searchParams?.get("fee") || null;
   useEffect(() => {
@@ -159,6 +188,7 @@ export default function StudentsListClient({
     const params = new URLSearchParams();
     if (searchQuery) params.set("q", searchQuery);
     if (selectedClass !== "ALL") params.set("class", selectedClass);
+    if (selectedSection !== "ALL") params.set("section", selectedSection);
     if (selectedSystem !== "ALL") params.set("system", selectedSystem);
     if (selectedFeeCategory !== "ALL") params.set("fee", selectedFeeCategory);
     if (selectedSession !== "ALL") params.set("session", selectedSession);
@@ -173,6 +203,7 @@ export default function StudentsListClient({
   }, [
     searchQuery,
     selectedClass,
+    selectedSection,
     selectedSystem,
     selectedFeeCategory,
     selectedSession,
@@ -346,6 +377,7 @@ export default function StudentsListClient({
     let count = 0;
     if (searchQuery.trim()) count++;
     if (selectedClass !== "ALL") count++;
+    if (selectedSection !== "ALL") count++;
     if (selectedSystem !== "ALL") count++;
     if (selectedFeeCategory !== "ALL") count++;
     if (selectedSession !== "ALL") count++;
@@ -357,6 +389,7 @@ export default function StudentsListClient({
   }, [
     searchQuery,
     selectedClass,
+    selectedSection,
     selectedSystem,
     selectedFeeCategory,
     selectedSession,
@@ -370,6 +403,7 @@ export default function StudentsListClient({
   const resetFilters = () => {
     setSearchQuery("");
     setSelectedClass("ALL");
+    setSelectedSection("ALL");
     setSelectedSystem("ALL");
     setSelectedFeeCategory("ALL");
     setUnknownFeeFilterValue(null);
@@ -397,6 +431,7 @@ export default function StudentsListClient({
               student.class_name ||
               ""
           ).toLowerCase();
+          const sectionName = resolveStudentSectionName(student, classes).toLowerCase();
           const studentId = getStudentIdNumber(student, students, madrasaPrefix).toLowerCase();
 
           const matches =
@@ -405,6 +440,7 @@ export default function StudentsListClient({
             phone.includes(q) ||
             father.includes(q) ||
             className.includes(q) ||
+            sectionName.includes(q) ||
             studentId.includes(q);
 
           if (!matches) return false;
@@ -429,6 +465,20 @@ export default function StudentsListClient({
             (selectedClass === "UNASSIGNED" && !resolvedName && !cId);
 
           if (!matchesClass) return false;
+        }
+
+        // 2b. Section Filter (when a class with sections is selected)
+        if (selectedSection !== "ALL") {
+          const matchedSec = selectedClassSections.find((s) => s.id === selectedSection);
+          const stuSecId = String(student.section_id || "").trim();
+          const stuSecName = resolveStudentSectionName(student, classes);
+          const matchesById = Boolean(stuSecId && stuSecId === selectedSection);
+          const matchesByName = Boolean(
+            matchedSec &&
+              stuSecName &&
+              normalizeSectionNameKey(stuSecName) === normalizeSectionNameKey(matchedSec.name)
+          );
+          if (!matchesById && !matchesByName) return false;
         }
 
         // 3. System / Department Filter
@@ -519,6 +569,8 @@ export default function StudentsListClient({
     madrasaPrefix,
     searchQuery,
     selectedClass,
+    selectedSection,
+    selectedClassSections,
     selectedSystem,
     selectedFeeCategory,
     selectedSession,
@@ -620,12 +672,13 @@ export default function StudentsListClient({
         (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||
         s.class_name ||
         "অনির্ধারিত";
+      const sName = resolveStudentSectionName(s, classes);
       return [
         idx + 1,
         idNum,
         s.roll_number || "-",
         `${s.first_name || ""} ${s.last_name || ""}`.trim(),
-        cName,
+        formatClassWithSection(cName, sName),
         s.residential_status || (s.is_boarding ? "আবাসিক" : "অনাবাসিক"),
         s.father_name || "-",
         s.mother_name || "-",
@@ -853,6 +906,31 @@ export default function StudentsListClient({
                   <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
               </div>
+
+              {/* 1b. Section Filter Dropdown (appears only when selected class has sections) */}
+              {selectedClassSections.length > 0 && (
+                <div className="relative min-w-[130px] flex-1 sm:flex-initial">
+                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-0.5 ml-1">
+                    শাখা
+                  </label>
+                  <div className="relative">
+                    <select
+                      data-testid="students-section-filter"
+                      value={selectedSection}
+                      onChange={(e) => setSelectedSection(e.target.value)}
+                      className="w-full appearance-none pl-3 pr-8 py-2 text-xs sm:text-sm bg-white border border-emerald-300 rounded-xl font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs cursor-pointer"
+                    >
+                      <option value="ALL">সকল শাখা</option>
+                      {selectedClassSections.map((sec) => (
+                        <option key={sec.id} value={sec.id}>
+                          {formatSectionLabel(sec.name)}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+              )}
 
               {/* 2. Department / System Filter Dropdown */}
               <div className="relative min-w-[145px] flex-1 sm:flex-initial">
@@ -1304,6 +1382,23 @@ export default function StudentsListClient({
                   </span>
                 )}
 
+                {selectedSection !== "ALL" && (
+                  <span className="inline-flex items-center gap-1 bg-white border border-teal-300 text-teal-800 px-2 py-0.5 rounded-md font-semibold text-xs shadow-2xs">
+                    শাখা:{" "}
+                    {formatSectionLabel(
+                      selectedClassSections.find((s) => s.id === selectedSection)?.name ||
+                        selectedSection
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSection("ALL")}
+                      className="hover:text-rose-600"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                )}
+
                 {selectedSystem !== "ALL" && (
                   <span className="inline-flex items-center gap-1 bg-white border border-blue-300 text-blue-800 px-2 py-0.5 rounded-md font-semibold text-xs shadow-2xs">
                     বিভাগ:{" "}
@@ -1477,6 +1572,8 @@ export default function StudentsListClient({
                         : student.classes?.name) ||
                       student.class_name ||
                       "অনির্ধারিত";
+                    const sectionName = resolveStudentSectionName(student, classes);
+                    const classWithSectionLabel = formatClassWithSection(className, sectionName);
                     const isSelected = selectedStudentIds.has(student.id);
                     const isDeleting = deletingId === student.id;
 
@@ -1587,7 +1684,7 @@ export default function StudentsListClient({
                               className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition cursor-pointer"
                               title={`শুধুমাত্র "${className}" জামাতের তালিকা দেখুন`}
                             >
-                              {className}
+                              {classWithSectionLabel}
                             </button>
                           )}
                         </td>
@@ -1702,6 +1799,8 @@ export default function StudentsListClient({
                     : student.classes?.name) ||
                   student.class_name ||
                   "অনির্ধারিত";
+                const sectionName = resolveStudentSectionName(student, classes);
+                const classWithSectionLabel = formatClassWithSection(className, sectionName);
                 const isSelected = selectedStudentIds.has(student.id);
 
                 return (
@@ -1781,7 +1880,7 @@ export default function StudentsListClient({
                           onClick={() => setSelectedClass(className)}
                           className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0"
                         >
-                          {className}
+                          {classWithSectionLabel}
                         </button>
                       )}
                     </div>
@@ -1991,6 +2090,9 @@ export default function StudentsListClient({
                           : st.classes?.name) ||
                         st.class_name ||
                         "-";
+                      const secName = resolveStudentSectionName(st, classes);
+                      const classDisplay =
+                        className === "-" ? "-" : formatClassWithSection(className, secName);
                       return (
                         <tr key={st.id} className="border-b border-slate-200">
                           <td className="border border-slate-300 p-2 text-center font-mono">
@@ -2005,7 +2107,7 @@ export default function StudentsListClient({
                           <td className="border border-slate-300 p-2 font-bold text-slate-900">
                             {st.first_name} {st.last_name}
                           </td>
-                          <td className="border border-slate-300 p-2">{className}</td>
+                          <td className="border border-slate-300 p-2">{classDisplay}</td>
                           <td className="border border-slate-300 p-2">{st.father_name || "-"}</td>
                           <td className="border border-slate-300 p-2 text-center">
                             {st.residential_status || (st.is_boarding ? "আবাসিক" : "অনাবাসিক")}
