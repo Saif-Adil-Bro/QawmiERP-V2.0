@@ -1,7 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logAuditEvent, type AuditEventInput } from "@/lib/audit-log";
 import { toDhakaDateString } from "@/lib/date-utils";
-import type { FundItem } from "@/lib/fund-utils";
+import { DEFAULT_FUNDS, type FundItem } from "@/lib/fund-utils";
 import type { FeeType } from "@/lib/fee-management";
 import { formatJournalVoucherNo } from "./journal";
 import {
@@ -42,6 +42,301 @@ export interface PostJournalEntryResult {
   skippedPreMigration?: boolean;
   alreadyPosted?: boolean;
   error?: string;
+}
+
+const UUID_FUND_ID_RE = /^fund-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_EMBEDDED_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/**
+ * Returns true if `value` is blank or is a raw fund identifier placeholder
+ * (e.g. `fund-f7459826-...` or `ক্যাশ — fund-f7459826-...` or `Cash — fund-custom`).
+ */
+export function isRawFundIdPlaceholder(
+  value: string | null | undefined,
+  fundId?: string | null
+): boolean {
+  const raw = String(value || "").trim();
+  if (!raw) return true;
+  const fId = String(fundId || "").trim();
+  if (fId && raw === fId) return true;
+  if (UUID_FUND_ID_RE.test(raw)) return true;
+
+  const tail = raw.includes("—") ? raw.split("—").slice(1).join("—").trim() : raw;
+  if (!tail) return true;
+  if (fId && tail === fId) return true;
+  if (UUID_FUND_ID_RE.test(tail)) return true;
+  if (/^fund-/i.test(tail) && UUID_EMBEDDED_RE.test(tail)) return true;
+  return false;
+}
+
+function isUsableFundDisplayName(
+  value: string | null | undefined,
+  fundId?: string | null
+): boolean {
+  const s = String(value || "").trim();
+  if (!s) return false;
+  if (isRawFundIdPlaceholder(s, fundId)) return false;
+  if (/^fund-[a-z0-9_-]+$/i.test(s)) return false;
+  return true;
+}
+
+function extractFundIdFromAccount(acc: Pick<GlAccount, "fund_id" | "ref_key">): string | null {
+  if (acc.fund_id && String(acc.fund_id).trim()) return String(acc.fund_id).trim();
+  const ref = String(acc.ref_key || "").trim();
+  if (ref.startsWith("cash:")) return ref.slice(5) || null;
+  if (ref.startsWith("income:donation:")) return ref.slice(16) || null;
+  if (ref.startsWith("fund:") && ref !== GL_REF_KEYS.OPENING_AR_RESERVE) {
+    return ref.slice(5) || null;
+  }
+  return null;
+}
+
+function buildFundGlLabels(
+  refKey: string | null | undefined,
+  accountType: GlAccount["account_type"],
+  nameBn: string,
+  nameEn: string
+): { name_bn: string; name_en: string } | null {
+  const ref = String(refKey || "");
+  if (ref.startsWith("cash:") || accountType === "asset") {
+    return { name_bn: `ক্যাশ — ${nameBn}`, name_en: `Cash — ${nameEn}` };
+  }
+  if (ref.startsWith("income:donation:") || accountType === "income") {
+    return { name_bn: `অনুদান আয় — ${nameBn}`, name_en: `Donation Income — ${nameEn}` };
+  }
+  if (
+    (ref.startsWith("fund:") && ref !== GL_REF_KEYS.OPENING_AR_RESERVE) ||
+    accountType === "fund"
+  ) {
+    return { name_bn: `তহবিল স্থিতি — ${nameBn}`, name_en: `Fund Balance — ${nameEn}` };
+  }
+  return null;
+}
+
+async function loadTenantFundNameMapSafe(
+  madrasaId: string,
+  db: any,
+  extraFunds?: FundItem[]
+): Promise<Map<string, { nameBn: string; nameEn: string }>> {
+  const map = new Map<string, { nameBn: string; nameEn: string }>();
+
+  for (const f of DEFAULT_FUNDS) {
+    map.set(f.id, {
+      nameBn: f.name,
+      nameEn: f.code || f.category || f.name,
+    });
+  }
+  map.set(GL_REF_KEYS.BOARDING_FUND_ID, {
+    nameBn: "বোর্ডিং ফান্ড (আলাদা)",
+    nameEn: "Boarding Fund",
+  });
+
+  for (const f of extraFunds || []) {
+    if (f?.id && isUsableFundDisplayName(f.name, f.id)) {
+      map.set(f.id, {
+        nameBn: String(f.name).trim(),
+        nameEn: String(f.code || f.category || f.name).trim(),
+      });
+    }
+  }
+
+  if (typeof db?.from !== "function" || !madrasaId) return map;
+
+  try {
+    const q = db.from("zakat_funds")?.select?.("id, name, code, category");
+    if (q && typeof q.eq === "function") {
+      const { data } = await q.eq("madrasa_id", madrasaId);
+      if (Array.isArray(data)) {
+        for (const row of data) {
+          const id = String(row?.id || "").trim();
+          const name = String(row?.name || "").trim();
+          if (id && isUsableFundDisplayName(name, id)) {
+            map.set(id, {
+              nameBn: name,
+              nameEn: String(row?.code || row?.category || name).trim(),
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    // Isolated test doubles may omit zakat_funds table
+  }
+
+  try {
+    const mq = db.from("madrasas")?.select?.("registration_no");
+    if (mq && typeof mq.eq === "function") {
+      const res = await mq.eq("id", madrasaId).maybeSingle?.();
+      const rawMeta = res?.data?.registration_no;
+      if (typeof rawMeta === "string" && rawMeta.trim().startsWith("{")) {
+        const parsed = JSON.parse(rawMeta);
+        for (const listKey of ["zakat_funds", "funds"]) {
+          const list = parsed?.[listKey];
+          if (!Array.isArray(list)) continue;
+          for (const row of list) {
+            const id = String(row?.id || "").trim();
+            const name = String(row?.name || "").trim();
+            if (id && isUsableFundDisplayName(name, id) && !map.has(id)) {
+              map.set(id, {
+                nameBn: name,
+                nameEn: String(row?.code || row?.category || name).trim(),
+              });
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Isolated test doubles may omit madrasas table
+  }
+
+  return map;
+}
+
+async function resolveFundDisplayInfo(
+  madrasaId: string,
+  fundId: string,
+  providedName: string | null | undefined,
+  db: any,
+  extraFunds?: FundItem[]
+): Promise<{ nameBn: string; nameEn: string }> {
+  const fId = String(fundId || "fund-general").trim() || "fund-general";
+
+  // 1. Check built-in default / boarding funds first for canonical English code
+  if (fId === GL_REF_KEYS.BOARDING_FUND_ID) {
+    return { nameBn: "বোর্ডিং ফান্ড (আলাদা)", nameEn: "Boarding Fund" };
+  }
+  const defaultFund = DEFAULT_FUNDS.find((f) => f.id === fId);
+  if (defaultFund) {
+    return {
+      nameBn: isUsableFundDisplayName(providedName, fId)
+        ? String(providedName).trim()
+        : defaultFund.name,
+      nameEn: defaultFund.code || defaultFund.category || defaultFund.name,
+    };
+  }
+
+  // 2. Check extraFunds provided by caller
+  const extra = (extraFunds || []).find((f) => f?.id === fId);
+  if (extra && isUsableFundDisplayName(extra.name, fId)) {
+    return {
+      nameBn: String(extra.name).trim(),
+      nameEn: String(extra.code || extra.category || extra.name).trim(),
+    };
+  }
+
+  // 3. If caller supplied a clean display name, use it (never raw UUID)
+  if (isUsableFundDisplayName(providedName, fId)) {
+    const clean = String(providedName).trim();
+    return { nameBn: clean, nameEn: clean };
+  }
+
+  // 4. Look up custom fund in DB (`zakat_funds` or `madrasas` metadata)
+  const catalog = await loadTenantFundNameMapSafe(madrasaId, db, extraFunds);
+  const resolved = catalog.get(fId);
+  if (resolved) return resolved;
+
+  return { nameBn: fId, nameEn: fId };
+}
+
+async function safeUpdateGlAccountName(
+  madrasaId: string,
+  accountId: string,
+  nameBn: string,
+  nameEn: string,
+  db: any
+): Promise<void> {
+  try {
+    const tableRef = db?.from?.("gl_accounts");
+    if (typeof tableRef?.update !== "function") return;
+    await tableRef
+      .update({ name_bn: nameBn, name_en: nameEn })
+      .eq("id", accountId)
+      .eq("madrasa_id", madrasaId);
+  } catch {
+    // Non-fatal in minimal test doubles lacking `.update()`
+  }
+}
+
+async function healPlaceholderFundAccounts(
+  madrasaId: string,
+  accounts: GlAccount[],
+  db: any,
+  extraFunds?: FundItem[]
+): Promise<void> {
+  const needsHeal = accounts.filter((acc) => {
+    const fId = extractFundIdFromAccount(acc);
+    if (!fId) return false;
+    return (
+      isRawFundIdPlaceholder(acc.name_bn, fId) ||
+      isRawFundIdPlaceholder(acc.name_en, fId)
+    );
+  });
+  if (needsHeal.length === 0) return;
+
+  const fundMap = await loadTenantFundNameMapSafe(madrasaId, db, extraFunds);
+  for (const acc of needsHeal) {
+    const fId = extractFundIdFromAccount(acc);
+    if (!fId) continue;
+    const info = fundMap.get(fId);
+    if (!info) continue;
+    const nextLabels = buildFundGlLabels(acc.ref_key, acc.account_type, info.nameBn, info.nameEn);
+    if (!nextLabels) continue;
+
+    const updatedBn = isRawFundIdPlaceholder(acc.name_bn, fId)
+      ? nextLabels.name_bn
+      : acc.name_bn;
+    const updatedEn = isRawFundIdPlaceholder(acc.name_en, fId)
+      ? nextLabels.name_en
+      : String(acc.name_en || nextLabels.name_en);
+
+    if (updatedBn !== acc.name_bn || updatedEn !== acc.name_en) {
+      acc.name_bn = updatedBn;
+      acc.name_en = updatedEn;
+      await safeUpdateGlAccountName(madrasaId, acc.id, updatedBn, updatedEn, db);
+    }
+  }
+}
+
+/**
+ * Keeps a custom fund's GL account display names (`cash:<id>`, `fund:<id>`,
+ * `income:donation:<id>`) in sync when the fund is renamed in Fund Management.
+ * Pre-migration safe (no-op if GL tables are absent).
+ */
+export async function syncFundGlAccountNames(
+  madrasaId: string,
+  fundId: string,
+  fundName: string,
+  fundCode?: string | null,
+  dbClient?: any
+): Promise<void> {
+  if (!madrasaId || !fundId || !isUsableFundDisplayName(fundName, fundId)) return;
+  try {
+    const db = dbClient || (await createAdminClient());
+    if (typeof db?.from !== "function") return;
+    const refKeys = [
+      GL_REF_KEYS.cashForFund(fundId),
+      GL_REF_KEYS.fundBalanceForFund(fundId),
+      GL_REF_KEYS.donationIncomeForFund(fundId),
+    ];
+    const q = db.from("gl_accounts")?.select?.("id, ref_key, account_type, name_bn, name_en");
+    if (!q || typeof q.eq !== "function") return;
+    const { data, error } = await q.eq("madrasa_id", madrasaId);
+    if (error || !Array.isArray(data)) return;
+
+    const cleanBn = String(fundName).trim();
+    const cleanEn = String(fundCode || cleanBn).trim();
+    for (const acc of data) {
+      if (!refKeys.includes(String(acc?.ref_key || ""))) continue;
+      const labels = buildFundGlLabels(acc.ref_key, acc.account_type, cleanBn, cleanEn);
+      if (!labels) continue;
+      if (acc.name_bn !== labels.name_bn || acc.name_en !== labels.name_en) {
+        await safeUpdateGlAccountName(madrasaId, String(acc.id), labels.name_bn, labels.name_en, db);
+      }
+    }
+  } catch {
+    // Non-fatal pre-migration / test safety
+  }
 }
 
 /**
@@ -130,9 +425,12 @@ export async function ensureChartOfAccountsSeeded(
     if (reloadErr) {
       throw new Error(`চার্ট অব অ্যাকাউন্টস রি-লোড করা যায়নি: ${reloadErr.message}`);
     }
-    return { schemaReady: true, accounts: Array.isArray(reloaded) ? reloaded : [] };
+    const reloadedList: GlAccount[] = Array.isArray(reloaded) ? reloaded : [];
+    await healPlaceholderFundAccounts(madrasaId, reloadedList, db, seedContext?.funds);
+    return { schemaReady: true, accounts: reloadedList };
   }
 
+  await healPlaceholderFundAccounts(madrasaId, existingList, db, seedContext?.funds);
   return { schemaReady: true, accounts: existingList };
 }
 
@@ -321,12 +619,17 @@ export async function reverseGlForSource(
     return { ok: true, skippedPreMigration: true };
   }
 
-  const { data: original, error: origErr } = await db
+  const baseQuery = db
     .from("gl_journal_entries")
-    .select("id")
-    .eq("madrasa_id", params.madrasaId)
-    .eq("source_type", params.sourceType)
-    .eq("source_id", params.sourceId)
+    ?.select?.("id")
+    ?.eq?.("madrasa_id", params.madrasaId)
+    ?.eq?.("source_type", params.sourceType)
+    ?.eq?.("source_id", params.sourceId);
+  if (typeof baseQuery?.order !== "function") {
+    return { ok: true, skippedPreMigration: true };
+  }
+
+  const { data: original, error: origErr } = await baseQuery
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -395,12 +698,15 @@ async function findUnreversedGlEntryId(
 ): Promise<string | null> {
   if (!madrasaId || !sourceId || typeof db?.from !== "function") return null;
 
-  const { data: candidates, error } = await db
+  const baseQuery = db
     .from("gl_journal_entries")
-    .select("id")
-    .eq("madrasa_id", madrasaId)
-    .eq("source_type", sourceType)
-    .eq("source_id", sourceId)
+    ?.select?.("id")
+    ?.eq?.("madrasa_id", madrasaId)
+    ?.eq?.("source_type", sourceType)
+    ?.eq?.("source_id", sourceId);
+  if (typeof baseQuery?.order !== "function") return null;
+
+  const { data: candidates, error } = await baseQuery
     .order("created_at", { ascending: false })
     .limit(5);
 
@@ -437,7 +743,25 @@ async function resolveAccountByRef(
   db: any
 ): Promise<GlAccount | null> {
   const found = accounts.find((a) => a.ref_key === spec.refKey);
-  if (found) return found;
+  if (found) {
+    const fId = found.fund_id || spec.fundId || extractFundIdFromAccount(found);
+    if (fId) {
+      const nextBn =
+        isRawFundIdPlaceholder(found.name_bn, fId) && !isRawFundIdPlaceholder(spec.nameBn, fId)
+          ? spec.nameBn
+          : found.name_bn;
+      const nextEn =
+        isRawFundIdPlaceholder(found.name_en, fId) && !isRawFundIdPlaceholder(spec.nameEn, fId)
+          ? spec.nameEn
+          : String(found.name_en || spec.nameEn);
+      if (nextBn !== found.name_bn || nextEn !== found.name_en) {
+        found.name_bn = nextBn;
+        found.name_en = nextEn;
+        await safeUpdateGlAccountName(madrasaId, found.id, nextBn, nextEn, db);
+      }
+    }
+    return found;
+  }
 
   // Compute next free numeric code in the series
   const usedCodes = new Set(accounts.map((a) => a.code));
@@ -586,7 +910,8 @@ export async function postGlForFeePayment(
     studentName?: string;
     totalAmount: number;
     fallbackFundId?: string;
-    allocations?: Array<{ fund_id?: string; allocated_amount?: number }>;
+    fallbackFundName?: string;
+    allocations?: Array<{ fund_id?: string; fund_name?: string; allocated_amount?: number }>;
     actorId?: string | null;
   },
   dbClient?: any
@@ -612,6 +937,10 @@ export async function postGlForFeePayment(
 
   const fallbackFund = String(params.fallbackFundId || "fund-general");
   const cashByFund = new Map<string, number>();
+  const fundNameHintById = new Map<string, string>();
+  if (params.fallbackFundName && isUsableFundDisplayName(params.fallbackFundName, fallbackFund)) {
+    fundNameHintById.set(fallbackFund, params.fallbackFundName.trim());
+  }
   let allocatedPoisha = 0;
 
   for (const a of params.allocations || []) {
@@ -619,6 +948,9 @@ export async function postGlForFeePayment(
     if (p <= 0) continue;
     const fId = String(a.fund_id || fallbackFund);
     cashByFund.set(fId, (cashByFund.get(fId) || 0) + p);
+    if (a.fund_name && isUsableFundDisplayName(a.fund_name, fId) && !fundNameHintById.has(fId)) {
+      fundNameHintById.set(fId, a.fund_name.trim());
+    }
     allocatedPoisha += p;
   }
 
@@ -629,20 +961,26 @@ export async function postGlForFeePayment(
 
   const lines: GlPostingLineInput[] = [];
   for (const [fundId, poisha] of cashByFund.entries()) {
+    const fundDisplay = await resolveFundDisplayInfo(
+      params.madrasaId,
+      fundId,
+      fundNameHintById.get(fundId),
+      db
+    );
     const cashAcc = await resolveAccountByRef(
       params.madrasaId,
       accounts,
       {
         refKey: GL_REF_KEYS.cashForFund(fundId),
         fallbackCodePrefix: "1050",
-        nameBn: `ক্যাশ — ${fundId}`,
-        nameEn: `Cash — ${fundId}`,
+        nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+        nameEn: `Cash — ${fundDisplay.nameEn}`,
         accountType: "asset",
         fundId,
       },
       db
     );
-    if (!cashAcc) return { ok: false, error: `ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি (${fundId})।` };
+    if (!cashAcc) return { ok: false, error: `ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি (${fundDisplay.nameBn})।` };
     lines.push({
       accountId: cashAcc.id,
       debit: fromPoisha(poisha),
@@ -685,6 +1023,7 @@ export async function postGlForExpense(
     voucherNo?: string;
     category: string;
     fundId: string;
+    fundName?: string;
     amount: number;
     actorId?: string | null;
   },
@@ -720,16 +1059,18 @@ export async function postGlForExpense(
     },
     db
   );
+  const fId = params.fundId || "fund-general";
+  const fundDisplay = await resolveFundDisplayInfo(params.madrasaId, fId, params.fundName, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
-      refKey: GL_REF_KEYS.cashForFund(params.fundId || "fund-general"),
+      refKey: GL_REF_KEYS.cashForFund(fId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${params.fundId || "fund-general"}`,
-      nameEn: `Cash — ${params.fundId || "fund-general"}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
-      fundId: params.fundId || "fund-general",
+      fundId: fId,
     },
     db
   );
@@ -797,14 +1138,15 @@ export async function postGlForDonation(
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
+  const fundDisplay = await resolveFundDisplayInfo(params.madrasaId, fId, params.fundName, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(fId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${params.fundName || fId}`,
-      nameEn: `Cash — ${fId}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
       fundId: fId,
     },
@@ -816,8 +1158,8 @@ export async function postGlForDonation(
     {
       refKey: GL_REF_KEYS.donationIncomeForFund(fId),
       fallbackCodePrefix: "4050",
-      nameBn: `অনুদান আয় — ${params.fundName || fId}`,
-      nameEn: `Donation Income — ${fId}`,
+      nameBn: `অনুদান আয় — ${fundDisplay.nameBn}`,
+      nameEn: `Donation Income — ${fundDisplay.nameEn}`,
       accountType: "income",
       fundId: fId,
     },
@@ -858,7 +1200,9 @@ export async function postGlForFundTransfer(
     journalId: string;
     jvSeq?: number | string | null;
     fromFundId: string;
+    fromFundName?: string;
     toFundId: string;
+    toFundName?: string;
     amount: number;
     reason?: string;
     actorId?: string | null;
@@ -881,14 +1225,18 @@ export async function postGlForFundTransfer(
   if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
 
   const accounts = [...seeded.accounts];
+  const [fromDisplay, toDisplay] = await Promise.all([
+    resolveFundDisplayInfo(params.madrasaId, params.fromFundId, params.fromFundName, db),
+    resolveFundDisplayInfo(params.madrasaId, params.toFundId, params.toFundName, db),
+  ]);
   const fromCash = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(params.fromFundId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${params.fromFundId}`,
-      nameEn: `Cash — ${params.fromFundId}`,
+      nameBn: `ক্যাশ — ${fromDisplay.nameBn}`,
+      nameEn: `Cash — ${fromDisplay.nameEn}`,
       accountType: "asset",
       fundId: params.fromFundId,
     },
@@ -900,8 +1248,8 @@ export async function postGlForFundTransfer(
     {
       refKey: GL_REF_KEYS.cashForFund(params.toFundId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${params.toFundId}`,
-      nameEn: `Cash — ${params.toFundId}`,
+      nameBn: `ক্যাশ — ${toDisplay.nameBn}`,
+      nameEn: `Cash — ${toDisplay.nameEn}`,
       accountType: "asset",
       fundId: params.toFundId,
     },
@@ -923,8 +1271,8 @@ export async function postGlForFundTransfer(
       sourceId: params.journalId,
       createdBy: params.actorId || null,
       lines: [
-        { accountId: toCash.id, debit: amt, credit: 0, memo: `স্থানান্তর প্রাপ্তি (${params.fromFundId} → ${params.toFundId})` },
-        { accountId: fromCash.id, debit: 0, credit: amt, memo: `স্থানান্তর প্রদান (${params.fromFundId} → ${params.toFundId})` },
+        { accountId: toCash.id, debit: amt, credit: 0, memo: `স্থানান্তর প্রাপ্তি (${fromDisplay.nameBn} → ${toDisplay.nameBn})` },
+        { accountId: fromCash.id, debit: 0, credit: amt, memo: `স্থানান্তর প্রদান (${fromDisplay.nameBn} → ${toDisplay.nameBn})` },
       ],
     },
     db
@@ -942,6 +1290,7 @@ export async function postGlForBazarExpense(
     date: string;
     bazarId: string;
     fundId: string;
+    fundName?: string;
     amount: number;
     buyerName?: string;
     actorId?: string | null;
@@ -966,14 +1315,15 @@ export async function postGlForBazarExpense(
   const accounts = [...seeded.accounts];
   const bazarExp = accounts.find((a) => a.ref_key === GL_REF_KEYS.EXPENSE_BAZAR);
   const fId = params.fundId || "fund-lillah";
+  const fundDisplay = await resolveFundDisplayInfo(params.madrasaId, fId, params.fundName, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(fId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${fId}`,
-      nameEn: `Cash — ${fId}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
       fundId: fId,
     },
@@ -1018,6 +1368,7 @@ export async function postGlForJournalOpening(
     journalId: string;
     jvSeq?: number | string | null;
     fundId: string;
+    fundName?: string;
     amount: number;
     reason?: string;
     actorId?: string | null;
@@ -1042,14 +1393,15 @@ export async function postGlForJournalOpening(
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
+  const fundDisplay = await resolveFundDisplayInfo(params.madrasaId, fId, params.fundName, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(fId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${fId}`,
-      nameEn: `Cash — ${fId}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
       fundId: fId,
     },
@@ -1061,8 +1413,8 @@ export async function postGlForJournalOpening(
     {
       refKey: GL_REF_KEYS.fundBalanceForFund(fId),
       fallbackCodePrefix: "3050",
-      nameBn: `তহবিল স্থিতি — ${fId}`,
-      nameEn: `Fund Balance — ${fId}`,
+      nameBn: `তহবিল স্থিতি — ${fundDisplay.nameBn}`,
+      nameEn: `Fund Balance — ${fundDisplay.nameEn}`,
       accountType: "fund",
       fundId: fId,
     },
@@ -1077,12 +1429,12 @@ export async function postGlForJournalOpening(
   const lines: GlPostingLineInput[] =
     poisha > 0
       ? [
-          { accountId: cashAcc.id, debit: absAmt, credit: 0, memo: `প্রারম্ভিক স্থিতি (${fId})` },
-          { accountId: fundAcc.id, debit: 0, credit: absAmt, memo: `প্রারম্ভিক তহবিল (${fId})` },
+          { accountId: cashAcc.id, debit: absAmt, credit: 0, memo: `প্রারম্ভিক স্থিতি (${fundDisplay.nameBn})` },
+          { accountId: fundAcc.id, debit: 0, credit: absAmt, memo: `প্রারম্ভিক তহবিল (${fundDisplay.nameBn})` },
         ]
       : [
-          { accountId: fundAcc.id, debit: absAmt, credit: 0, memo: `প্রারম্ভিক তহবিল ঘাটতি (${fId})` },
-          { accountId: cashAcc.id, debit: 0, credit: absAmt, memo: `প্রারম্ভিক ক্যাশ ঘাটতি (${fId})` },
+          { accountId: fundAcc.id, debit: absAmt, credit: 0, memo: `প্রারম্ভিক তহবিল ঘাটতি (${fundDisplay.nameBn})` },
+          { accountId: cashAcc.id, debit: 0, credit: absAmt, memo: `প্রারম্ভিক ক্যাশ ঘাটতি (${fundDisplay.nameBn})` },
         ];
 
   const jvRef = formatJournalVoucherNo(params.journalId, params.jvSeq);
@@ -1113,6 +1465,7 @@ export async function postGlForJournalAdjustment(
     jvSeq?: number | string | null;
     direction: "ADJUST_IN" | "ADJUST_OUT";
     fundId: string;
+    fundName?: string;
     amount: number;
     reason?: string;
     actorId?: string | null;
@@ -1136,14 +1489,15 @@ export async function postGlForJournalAdjustment(
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
+  const fundDisplay = await resolveFundDisplayInfo(params.madrasaId, fId, params.fundName, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(fId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${fId}`,
-      nameEn: `Cash — ${fId}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
       fundId: fId,
     },
@@ -1181,7 +1535,7 @@ export async function postGlForJournalAdjustment(
         sourceId: params.journalId,
         createdBy: params.actorId || null,
         lines: [
-          { accountId: cashAcc.id, debit: amt, credit: 0, memo: `সমন্বয় জমা (${fId})` },
+          { accountId: cashAcc.id, debit: amt, credit: 0, memo: `সমন্বয় জমা (${fundDisplay.nameBn})` },
           { accountId: adjIncAcc.id, debit: 0, credit: amt, memo: params.reason || "সমন্বয় আয়" },
         ],
       },
@@ -1215,7 +1569,7 @@ export async function postGlForJournalAdjustment(
       createdBy: params.actorId || null,
       lines: [
         { accountId: adjExpAcc.id, debit: amt, credit: 0, memo: params.reason || "সমন্বয় ব্যয়" },
-        { accountId: cashAcc.id, debit: 0, credit: amt, memo: `সমন্বয় কর্তন (${fId})` },
+        { accountId: cashAcc.id, debit: 0, credit: amt, memo: `সমন্বয় কর্তন (${fundDisplay.nameBn})` },
       ],
     },
     db
@@ -1324,6 +1678,7 @@ export async function postGlForSalaryPayment(
     expenseId: string;
     payrollRecordId: string;
     fundId?: string;
+    fundName?: string;
     amount: number;
     description?: string;
     actorId?: string | null;
@@ -1347,14 +1702,15 @@ export async function postGlForSalaryPayment(
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
+  const fundDisplay = await resolveFundDisplayInfo(params.madrasaId, fId, params.fundName, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(fId),
       fallbackCodePrefix: "1050",
-      nameBn: `ক্যাশ — ${fId}`,
-      nameEn: `Cash — ${fId}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
       fundId: fId,
     },
@@ -1467,14 +1823,15 @@ export async function postGlForLibraryFine(
   if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
 
   const accounts = [...seeded.accounts];
+  const cashDisplay = await resolveFundDisplayInfo(params.madrasaId, "fund-general", undefined, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund("fund-general"),
       fallbackCodePrefix: "1001",
-      nameBn: "ক্যাশ — সাধারণ ফান্ড",
-      nameEn: "Cash — fund-general",
+      nameBn: `ক্যাশ — ${cashDisplay.nameBn}`,
+      nameEn: `Cash — ${cashDisplay.nameEn}`,
       accountType: "asset",
       fundId: "fund-general",
     },
@@ -1565,17 +1922,20 @@ export async function postGlForShopSale(
 
   const accounts = [...seeded.accounts];
   const effectiveFundId = params.fundId || "fund-general";
-  const effectiveFundName =
-    params.fundName ||
-    (effectiveFundId === "fund-general" ? "সাধারণ ফান্ড" : effectiveFundId);
+  const fundDisplay = await resolveFundDisplayInfo(
+    params.madrasaId,
+    effectiveFundId,
+    params.fundName,
+    db
+  );
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(effectiveFundId),
       fallbackCodePrefix: effectiveFundId === "fund-general" ? "1001" : "1050",
-      nameBn: `ক্যাশ — ${effectiveFundName}`,
-      nameEn: `Cash — ${effectiveFundId}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
       fundId: effectiveFundId,
     },
@@ -1668,14 +2028,15 @@ export async function postGlForLoanMovement(
 
   const accounts = [...seeded.accounts];
   const fundId = String(params.fundId || "fund-general").trim() || "fund-general";
+  const fundDisplay = await resolveFundDisplayInfo(params.madrasaId, fundId, params.fundName, db);
   const cashAcc = await resolveAccountByRef(
     params.madrasaId,
     accounts,
     {
       refKey: GL_REF_KEYS.cashForFund(fundId),
       fallbackCodePrefix: fundId === "fund-general" ? "1001" : "1090",
-      nameBn: `ক্যাশ — ${params.fundName || (fundId === "fund-general" ? "সাধারণ ফান্ড" : fundId)}`,
-      nameEn: `Cash — ${fundId}`,
+      nameBn: `ক্যাশ — ${fundDisplay.nameBn}`,
+      nameEn: `Cash — ${fundDisplay.nameEn}`,
       accountType: "asset",
       fundId,
     },

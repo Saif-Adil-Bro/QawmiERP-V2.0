@@ -363,6 +363,67 @@ export async function updateExpense(formData: FormData) {
     return { error: updated.error.message };
   }
 
+  const isVoidedExp =
+    String(existingExp?.status || "").toUpperCase() === "VOID" ||
+    String(existingExp?.description || "").includes("[VOID:");
+  if (!isVoidedExp) {
+    const glFieldsChanged =
+      Math.round(Number(existingExp?.amount || 0) * 100) !== Math.round(parsedAmount * 100) ||
+      String(existingExp?.category || "") !== String(category) ||
+      String(existingExp?.expense_date || "") !== String(expenseDate) ||
+      String(existingExp?.fund_id || "") !== String(fundId);
+    const { postGlForExpense, postGlForSalaryPayment, reverseGlForSource } = await import(
+      "@/lib/finance/double-entry-server"
+    );
+    if (glFieldsChanged) {
+      const glRev = await reverseGlForSource(
+        {
+          madrasaId: finalMadrasaId,
+          sourceType: "EXPENSE",
+          sourceId: id,
+          reason: "খরচ ভাউচার সংশোধন",
+          actorId: user.id,
+        },
+        db
+      );
+      if (!glRev.ok) {
+        return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+      }
+    }
+    const glPost = existingExp?.payroll_record_id
+      ? await postGlForSalaryPayment(
+          {
+            madrasaId: finalMadrasaId,
+            date: expenseDate,
+            expenseId: id,
+            payrollRecordId: String(existingExp.payroll_record_id),
+            fundId,
+            fundName,
+            amount: parsedAmount,
+            description: wrappedDescription,
+            actorId: user.id,
+          },
+          db
+        )
+      : await postGlForExpense(
+          {
+            madrasaId: finalMadrasaId,
+            date: expenseDate,
+            expenseId: id,
+            voucherNo: voucherNo || undefined,
+            category,
+            fundId,
+            fundName,
+            amount: parsedAmount,
+            actorId: user.id,
+          },
+          db
+        );
+    if (!glPost.ok) {
+      return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+    }
+  }
+
   await logAuditEvent({
     madrasaId: finalMadrasaId,
     actorId: user.id,
@@ -395,6 +456,9 @@ export async function updateExpense(formData: FormData) {
   revalidatePath("/dashboard/accounting/expenses");
   revalidatePath("/dashboard/accounting/reports");
   revalidatePath("/dashboard/accounting");
+  revalidatePath("/dashboard/accounting/chart-of-accounts");
+  revalidatePath("/dashboard/accounting/general-ledger");
+  revalidatePath("/dashboard/accounting/trial-balance");
 
   return {
     success: true,

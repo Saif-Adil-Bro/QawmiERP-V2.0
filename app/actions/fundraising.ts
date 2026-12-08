@@ -1544,13 +1544,30 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
     const prevTransportCost = previous
       ? Number(previous.transport_labour_cost ?? previous.transport_labor_cost ?? 0)
       : 0;
-    const saleAmountChanged = Boolean(previous && voucherId && prevSaleAmount > 0 && prevSaleAmount !== depositAmount);
-    const transportNeedsGl = transportCost > 0 || (Boolean(previous) && prevTransportCost > 0 && prevTransportCost !== transportCost);
-    if (saleAmountChanged || transportNeedsGl) {
+    const prevDate = previous
+      ? String(previous.sale_date || previous.collection_date || previous.date || "")
+      : "";
+    const saleGlChanged = Boolean(
+      previous &&
+        voucherId &&
+        prevSaleAmount > 0 &&
+        (prevSaleAmount !== depositAmount ||
+          String(previous.fund_id || "") !== String(fund.id) ||
+          prevDate !== String(recordDate))
+    );
+    const transportGlChanged = Boolean(
+      previous &&
+        prevTransportCost > 0 &&
+        (prevTransportCost !== transportCost ||
+          String(previous.fund_id || "") !== String(fund.id) ||
+          prevDate !== String(recordDate))
+    );
+    const transportNeedsGl = transportCost > 0 || transportGlChanged;
+    if (saleGlChanged || transportNeedsGl) {
       const { postGlForDonation, postGlForExpense, reverseGlForSource } = await import(
         "@/lib/finance/double-entry-server"
       );
-      if (saleAmountChanged && voucherId) {
+      if (saleGlChanged && voucherId) {
         const revRes = await reverseGlForSource({
           madrasaId: finalMadrasaId,
           sourceType: "DONATION",
@@ -1574,7 +1591,7 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
       }
       if (transportNeedsGl) {
         const transportSourceId = `leather_exp_${targetId}`;
-        if (previous && prevTransportCost > 0 && prevTransportCost !== transportCost) {
+        if (transportGlChanged) {
           const revTrans = await reverseGlForSource({
             madrasaId: finalMadrasaId,
             sourceType: "EXPENSE",
@@ -1592,6 +1609,7 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
             voucherNo: `EXP-LTH-${targetId}`,
             category: "চামড়া পরিবহন ও শ্রমিক মজুরি",
             fundId: fund.id,
+            fundName: fund.name,
             amount: transportCost,
             actorId: __authz.userId || null,
           });

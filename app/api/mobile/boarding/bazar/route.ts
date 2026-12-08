@@ -1,4 +1,4 @@
-import { validateMobilePosting } from "@/lib/finance/mobile-posting";
+import { syncMobilePostingGl, validateMobilePosting } from "@/lib/finance/mobile-posting";
 import { createMobileTableHandlers } from "@/lib/mobile-api";
 
 export const dynamic = "force-dynamic";
@@ -7,6 +7,7 @@ const { GET, POST } = createMobileTableHandlers({
   allowPortalRead:false,
   table: "bazar_expenses",
   beforeWrite: validateMobilePosting("bazar"),
+  afterCreate: syncMobilePostingGl("bazar", "create"),
   module: "finance",
   select: "*",
   searchColumns: ["items_details", "voucher_no", "buyer_name"],

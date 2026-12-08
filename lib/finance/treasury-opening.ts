@@ -18,6 +18,7 @@ export interface PostFundOpeningJournalParams {
   tenant: string;
   actor: string;
   fundId: string;
+  fundName?: string;
   amount: string | number;
   effectiveDate: string;
   memo: string;
@@ -48,6 +49,7 @@ export interface PostFundOpeningJournalDeps {
       journalId: string;
       jvSeq?: number | null;
       fundId: string;
+      fundName?: string;
       amount: number;
       reason?: string;
       actorId?: string | null;
@@ -129,6 +131,7 @@ export async function postFundOpeningJournal(
         journalId: voucherKey,
         ...(jvSeq !== null ? { jvSeq } : {}),
         fundId,
+        ...(params.fundName ? { fundName: params.fundName } : {}),
         amount: normalizedAmount,
         reason: cleanMemo,
         actorId: actor,

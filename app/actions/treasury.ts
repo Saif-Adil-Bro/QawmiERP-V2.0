@@ -251,6 +251,7 @@ export async function addFundOpeningBalance(input: {
         tenant,
         actor,
         fundId: String(input.fundId || "").trim(),
+        ...(input.fundName ? { fundName: String(input.fundName).trim() } : {}),
         amount: input.amount,
         effectiveDate,
         memo,

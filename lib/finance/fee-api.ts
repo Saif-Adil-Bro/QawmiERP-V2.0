@@ -109,5 +109,26 @@ export async function collectSingleFee(
     throw new Error(
       error ? postingError(error) : "রসিদ নিশ্চিত হয়নি। তালিকা যাচাই করুন।",
     );
+
+  const { postGlForFeePayment } = await import("./double-entry-server");
+  const glRes = await postGlForFeePayment(
+    {
+      madrasaId: tenant,
+      date: payment.payment_date,
+      paymentId: String(data.id),
+      receiptNo: data.receipt_no,
+      studentName: payment.student_name,
+      totalAmount: Number(data.total_amount_received ?? amount),
+      fallbackFundId: f.id,
+      fallbackFundName: f.name,
+      allocations: payment.allocations,
+      actorId: actor,
+    },
+    db,
+  );
+  if (!glRes.ok) {
+    throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+  }
+
   return data;
 }

@@ -1065,7 +1065,7 @@ export async function processSalaryPayment(payload: {
     if (!data.already_paid && typeof db?.from === "function") {
       const { data: expRow } = await db
         .from("expenses")
-        .select("id, amount, expense_date, fund_id, description")
+        .select("id, amount, expense_date, fund_id, fund_name, description")
         .eq("madrasa_id", guard.madrasaId)
         .eq("id", data.expense_id)
         .maybeSingle();
@@ -1078,6 +1078,7 @@ export async function processSalaryPayment(payload: {
             expenseId: String(data.expense_id),
             payrollRecordId: payload.recordId,
             fundId: expRow.fund_id || "fund-general",
+            fundName: expRow.fund_name || undefined,
             amount: Number(expRow.amount),
             description: expRow.description || undefined,
             actorId: guard.userId,
@@ -1089,7 +1090,7 @@ export async function processSalaryPayment(payload: {
         }
       }
     }
-    for (const path of ["/dashboard/staff", "/dashboard/teachers", "/dashboard/accounting", "/dashboard/accounting/expenses", "/dashboard/accounting/reports"]) revalidatePath(path);
+    for (const path of ["/dashboard/staff", "/dashboard/teachers", "/dashboard/accounting", "/dashboard/accounting/expenses", "/dashboard/accounting/reports", "/dashboard/accounting/chart-of-accounts", "/dashboard/accounting/general-ledger", "/dashboard/accounting/trial-balance"]) revalidatePath(path);
     return { success: true, expenseId: data.expense_id, alreadyPaid: data.already_paid };
   } catch (err: any) {
     return { error: err.message || "বেতন পরিশোধ নিশ্চিত হয়নি।" };

@@ -43,9 +43,67 @@ export const feeReceiptWrite: MobileWriteCheck = async ({
       p_status: status,
       p_reason: payload.reason.trim(),
     });
-    return error
-      ? mobileError(error.message, 409, "FEE_STATUS_ERROR")
-      : mobileSuccess({ id, status }, "Saved");
+    if (error) return mobileError(error.message, 409, "FEE_STATUS_ERROR");
+
+    if (status === "VOID") {
+      const { reverseGlForSource } = await import("./double-entry-server");
+      const glRev = await reverseGlForSource(
+        {
+          madrasaId: tenant,
+          sourceType: "FEE_PAYMENT",
+          sourceId: id,
+          reason: payload.reason.trim(),
+          actorId: actor,
+        },
+        db,
+      );
+      if (!glRev.ok) {
+        return mobileError(
+          glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।",
+          500,
+          "GL_REVERSAL_ERROR",
+        );
+      }
+    } else if (status === "COMPLETED") {
+      const { data: restoredPayment } = await db
+        .from("fee_payments")
+        .select("id, receipt_no, student_name, payment_date, total_amount_received, fund_id, fund_name")
+        .eq("madrasa_id", tenant)
+        .eq("id", id)
+        .maybeSingle();
+      if (restoredPayment && Number(restoredPayment.total_amount_received || 0) > 0) {
+        const { data: restoredAllocs } = await db
+          .from("fee_payment_allocations")
+          .select("fund_id, fund_name, allocated_amount")
+          .eq("payment_id", id);
+        const { postGlForFeePayment } = await import("./double-entry-server");
+        const { toDhakaDateString } = await import("@/lib/date-utils");
+        const glPost = await postGlForFeePayment(
+          {
+            madrasaId: tenant,
+            date: restoredPayment.payment_date || toDhakaDateString(),
+            paymentId: id,
+            receiptNo: restoredPayment.receipt_no || undefined,
+            studentName: restoredPayment.student_name || undefined,
+            totalAmount: Number(restoredPayment.total_amount_received || 0),
+            fallbackFundId: restoredPayment.fund_id || "fund-general",
+            fallbackFundName: restoredPayment.fund_name || undefined,
+            allocations: Array.isArray(restoredAllocs) ? restoredAllocs : [],
+            actorId: actor,
+          },
+          db,
+        );
+        if (!glPost.ok) {
+          return mobileError(
+            glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।",
+            500,
+            "GL_POST_ERROR",
+          );
+        }
+      }
+    }
+
+    return mobileSuccess({ id, status }, "Saved");
   } catch (e: any) {
     return mobileError(e.message, 400, "INVALID_FEE_RECEIPT");
   }

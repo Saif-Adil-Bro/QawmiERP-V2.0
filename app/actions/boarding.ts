@@ -323,24 +323,70 @@ export async function saveBazarExpense(expense: {
     fund_name: fundName,
   };
 
-  const table = (await createAdminClient()).from("bazar_expenses");
+  const adminDb = await createAdminClient();
+  let existingBazar: any = null;
+  if (expense.id) {
+    const { data: priorRow } = await adminDb
+      .from("bazar_expenses")
+      .select("id, amount, expense_date, fund_id, status, items_details")
+      .eq("id", expense.id)
+      .eq("madrasa_id", finalMadrasaId)
+      .maybeSingle();
+    existingBazar = priorRow || null;
+  }
+
+  const table = adminDb.from("bazar_expenses");
   const write = expense.id ? table.update(recordWithDirectCols).eq("id",expense.id).eq("madrasa_id",finalMadrasaId) : table.insert(recordWithDirectCols);
   const {data:savedRow,error} = await write.select().single();
   if (error) return {error:error.message};
 
-  if (!expense.id && savedRow?.id) {
-    const { postGlForBazarExpense } = await import("@/lib/finance/double-entry-server");
-    const glRes = await postGlForBazarExpense({
-      madrasaId: finalMadrasaId,
-      date: expense.expense_date,
-      bazarId: String(savedRow.id),
-      fundId,
-      amount: expense.amount,
-      buyerName,
-      actorId: user.id,
-    });
-    if (!glRes.ok) {
-      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+  if (savedRow?.id) {
+    const isVoidedBazar =
+      String(existingBazar?.status || "").toUpperCase() === "VOID" ||
+      String(existingBazar?.items_details || "").includes("[VOID:");
+    if (!expense.id || !isVoidedBazar) {
+      const { postGlForBazarExpense, reverseGlForSource } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      if (expense.id) {
+        const glFieldsChanged =
+          !existingBazar ||
+          Math.round(Number(existingBazar.amount || 0) * 100) !==
+            Math.round(Number(expense.amount || 0) * 100) ||
+          String(existingBazar.expense_date || "") !== String(expense.expense_date) ||
+          String(existingBazar.fund_id || "") !== String(fundId);
+        if (glFieldsChanged) {
+          const glRev = await reverseGlForSource(
+            {
+              madrasaId: finalMadrasaId,
+              sourceType: "BAZAR",
+              sourceId: String(savedRow.id),
+              reason: "বোর্ডিং বাজার ভাউচার সংশোধন",
+              actorId: user.id,
+            },
+            adminDb
+          );
+          if (!glRev.ok) {
+            return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+          }
+        }
+      }
+      const glRes = await postGlForBazarExpense(
+        {
+          madrasaId: finalMadrasaId,
+          date: expense.expense_date,
+          bazarId: String(savedRow.id),
+          fundId,
+          fundName,
+          amount: expense.amount,
+          buyerName,
+          actorId: user.id,
+        },
+        adminDb
+      );
+      if (!glRes.ok) {
+        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
     }
   }
 
@@ -348,6 +394,9 @@ export async function saveBazarExpense(expense: {
   revalidatePath("/dashboard/boarding");
   revalidatePath("/dashboard/accounting");
   revalidatePath("/dashboard/accounting/reports");
+  revalidatePath("/dashboard/accounting/chart-of-accounts");
+  revalidatePath("/dashboard/accounting/general-ledger");
+  revalidatePath("/dashboard/accounting/trial-balance");
 
   return {
     success: true,
@@ -638,9 +687,26 @@ export async function syncBoardingBillsToAccounting(year: string, month: string,
       syncedCount++;
     }
 
+    const previousBillIds = new Set((meta.student_fees || []).map((f: any) => f.id));
+    const newlyCreatedBoardingBills = currentFees.filter((f: any) => !previousBillIds.has(f.id));
+
     const saved = await saveBillChanges(madrasaId,meta.student_fees || [],currentFees);
     if (!saved) {
       return { error: "একাউন্টিং লেজারে বোর্ডিং বিল যুক্ত করা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
+
+    if (newlyCreatedBoardingBills.length > 0) {
+      const { postGlForFeeCharges } = await import("@/lib/finance/double-entry-server");
+      const glRes = await postGlForFeeCharges({
+        madrasaId,
+        date: toDhakaDateString(),
+        billingPeriod,
+        bills: newlyCreatedBoardingBills,
+        actorId: user?.id || null,
+      });
+      if (!glRes.ok) {
+        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
     }
 
     const { logAuditEvent } = await import("@/lib/audit-log");
@@ -663,6 +729,9 @@ export async function syncBoardingBillsToAccounting(year: string, month: string,
 
     revalidatePath("/dashboard/accounting");
     revalidatePath("/dashboard/accounting/due");
+    revalidatePath("/dashboard/accounting/chart-of-accounts");
+    revalidatePath("/dashboard/accounting/general-ledger");
+    revalidatePath("/dashboard/accounting/trial-balance");
     revalidatePath("/dashboard/boarding/reports");
 
     return {

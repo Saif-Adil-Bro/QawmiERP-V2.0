@@ -266,6 +266,7 @@ export async function cashierPayment(
         studentName: studentFullName,
         totalAmount: Number(totals.total_amount_received || 0),
         fallbackFundId: candidate.fund_id,
+        fallbackFundName: candidate.fund_name,
         allocations: plan.allocations,
         actorId: user.id,
       },

@@ -258,6 +258,7 @@ export async function createFund(formData: FormData): Promise<{
             tenant: treasuryTenant,
             actor: treasuryActor,
             fundId: newFund.id,
+            fundName: name,
             amount: openingBalanceAmount,
             effectiveDate: rawOpeningDate,
             memo: formatOpeningBalanceMemo(name),
@@ -362,6 +363,9 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
       }
     }
 
+    const { syncFundGlAccountNames } = await import("@/lib/finance/double-entry-server");
+    await syncFundGlAccountNames(finalMadrasaId, fundId, name, code, adminClient);
+
     await logAuditEvent({
       madrasaId: finalMadrasaId,
       actorId: user.id,
@@ -376,6 +380,9 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
 
     revalidatePath("/dashboard/zakat/funds");
     revalidatePath("/dashboard/zakat/collection");
+    revalidatePath("/dashboard/accounting/chart-of-accounts");
+    revalidatePath("/dashboard/accounting/general-ledger");
+    revalidatePath("/dashboard/accounting/trial-balance");
     return { success: true, message: `ফান্ড "${name}" সফলভাবে হালনাগাদ হয়েছে।` };
   } catch (err: any) {
     return { error: err.message || "আপডেট ব্যর্থ হয়েছে" };
@@ -666,6 +673,103 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
           actorId: guard.userId,
         });
         if (!glRev.ok) return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+      } else {
+        const db = await createAdminClient();
+        const {
+          postGlForBazarExpense,
+          postGlForDonation,
+          postGlForExpense,
+          postGlForSalaryPayment,
+        } = await import("@/lib/finance/double-entry-server");
+        const isBazar = type === "EXPENSE" && id.startsWith("bazar_");
+        if (type === "INCOME") {
+          const { data: donRow } = await db
+            .from("donations")
+            .select("id, amount, donation_date, fund_id, fund_name, receipt_no, notes")
+            .eq("madrasa_id", guard.madrasaId)
+            .eq("id", id)
+            .maybeSingle();
+          if (donRow && Number(donRow.amount || 0) > 0) {
+            const glPost = await postGlForDonation(
+              {
+                madrasaId: guard.madrasaId,
+                date: donRow.donation_date || toDhakaDateString(),
+                donationId: String(donRow.id),
+                receiptNo: donRow.receipt_no || undefined,
+                fundId: donRow.fund_id || "fund-general",
+                fundName: donRow.fund_name || undefined,
+                amount: Number(donRow.amount),
+                donorLabel: donRow.notes ? String(donRow.notes).slice(0, 120) : "সম্মানিত দাতা",
+                actorId: guard.userId,
+              },
+              db
+            );
+            if (!glPost.ok) return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+          }
+        } else if (isBazar) {
+          const bazarId = id.slice(6);
+          const { data: bazarRow } = await db
+            .from("bazar_expenses")
+            .select("id, amount, expense_date, fund_id, fund_name, buyer_name")
+            .eq("madrasa_id", guard.madrasaId)
+            .eq("id", bazarId)
+            .maybeSingle();
+          if (bazarRow && Number(bazarRow.amount || 0) > 0) {
+            const glPost = await postGlForBazarExpense(
+              {
+                madrasaId: guard.madrasaId,
+                date: bazarRow.expense_date || toDhakaDateString(),
+                bazarId: String(bazarRow.id),
+                fundId: bazarRow.fund_id || "fund-lillah",
+                fundName: bazarRow.fund_name || undefined,
+                amount: Number(bazarRow.amount),
+                buyerName: bazarRow.buyer_name || undefined,
+                actorId: guard.userId,
+              },
+              db
+            );
+            if (!glPost.ok) return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+          }
+        } else {
+          const { data: expRow } = await db
+            .from("expenses")
+            .select("id, amount, expense_date, category, fund_id, fund_name, voucher_no, description, payroll_record_id")
+            .eq("madrasa_id", guard.madrasaId)
+            .eq("id", id)
+            .maybeSingle();
+          if (expRow && Number(expRow.amount || 0) > 0) {
+            const glPost = expRow.payroll_record_id
+              ? await postGlForSalaryPayment(
+                  {
+                    madrasaId: guard.madrasaId,
+                    date: expRow.expense_date || toDhakaDateString(),
+                    expenseId: String(expRow.id),
+                    payrollRecordId: String(expRow.payroll_record_id),
+                    fundId: expRow.fund_id || "fund-general",
+                    fundName: expRow.fund_name || undefined,
+                    amount: Number(expRow.amount),
+                    description: expRow.description || undefined,
+                    actorId: guard.userId,
+                  },
+                  db
+                )
+              : await postGlForExpense(
+                  {
+                    madrasaId: guard.madrasaId,
+                    date: expRow.expense_date || toDhakaDateString(),
+                    expenseId: String(expRow.id),
+                    voucherNo: expRow.voucher_no || undefined,
+                    category: expRow.category || "সাধারণ ব্যয়",
+                    fundId: expRow.fund_id || "fund-general",
+                    fundName: expRow.fund_name || undefined,
+                    amount: Number(expRow.amount),
+                    actorId: guard.userId,
+                  },
+                  db
+                );
+            if (!glPost.ok) return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+          }
+        }
       }
     }
     await logAuditEvent({
@@ -679,7 +783,7 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
       newValue: { id, type, reason, voiding },
       severity: voiding ? "WARNING" : "INFO",
     });
-    for (const path of ['zakat','zakat/funds','zakat/collection','zakat/reports','accounting','accounting/income','accounting/reports','accounting/expenses','fundraising/collections','fundraising/online-donations']) revalidatePath(`/dashboard/${path}`);
+    for (const path of ['zakat','zakat/funds','zakat/collection','zakat/reports','accounting','accounting/income','accounting/reports','accounting/expenses','accounting/chart-of-accounts','accounting/general-ledger','accounting/trial-balance','fundraising/collections','fundraising/online-donations']) revalidatePath(`/dashboard/${path}`);
     return {success:true,message:voiding ? "ভাউচার বাতিল হয়েছে।" : "ভাউচার পুনরায় সক্রিয় হয়েছে।"};
   } catch (err:any) {return {error:err.message || "ভাউচার পরিবর্তন হয়নি।"};}
 }

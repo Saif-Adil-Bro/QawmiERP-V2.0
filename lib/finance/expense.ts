@@ -266,6 +266,7 @@ export async function postExpenseForActor(
     voucherNo,
     category,
     fundId,
+    fundName,
     amount: parsedAmount,
     actorId: actor,
   });

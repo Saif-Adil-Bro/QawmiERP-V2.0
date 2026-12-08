@@ -261,6 +261,7 @@ export async function postCollection(
           voucherNo: row.receipt_no,
           category: "মাহফিল ঘাটতি সমন্বয়",
           fundId: row.fund_id,
+          fundName: row.fund_name,
           amount: row.amount,
           actorId: row.tender?.operator || null,
         },

@@ -174,9 +174,9 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
       transaction_id: txn.transaction_id,
       student_id: txn.student_id,
     };
-    if (data.already_paid) return { ...confirmed, already_paid: true };
     const paymentDate = toDhakaDateStringFrom(new Date().toISOString());
-    // Mirror the committed online fee receipt into the double-entry GL (idempotent on paymentId).
+    // Mirror the committed online fee receipt into the double-entry GL (idempotent on paymentId,
+    // so retries / IPN replays self-heal if an earlier attempt exited before GL without double-posting).
     try {
       const { postGlForFeePayment } = await import("./finance/double-entry-server");
       const glRes = await postGlForFeePayment(
@@ -190,6 +190,7 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
           fallbackFundId: "fund-general",
           allocations: (txn.allocations || []).map((a) => ({
             fund_id: (a as { fund_id?: string }).fund_id,
+            fund_name: (a as { fund_name?: string }).fund_name,
             allocated_amount: a.allocated_amount,
           })),
           actorId: identity?.user || null,
@@ -202,6 +203,7 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
     } catch {
       console.warn("Online fee receipt committed; GL posting unavailable.");
     }
+    if (data.already_paid) return { ...confirmed, already_paid: true };
     // Ancillary delivery cannot turn a committed receipt into a payment failure.
     try {
       for (const path of [

@@ -394,8 +394,31 @@ export async function recordMaintenance(data: {
     const db=await createAdminClient();
     const {data:record,error}=await db.rpc("finance_record_maintenance",{p_tenant:madrasaId,p_record:newRecord,p_operator:__authz.userId,p_method:data.payment_method||"Unknown"});
     if (error) return {error:postingError(error)};
+    if (posting && record?.expense_id) {
+      const { postGlForExpense } = await import("@/lib/finance/double-entry-server");
+      const glRes = await postGlForExpense(
+        {
+          madrasaId,
+          date: newRecord.maintenance_date,
+          expenseId: String(record.expense_id),
+          voucherNo: newRecord.voucher_no || undefined,
+          category: "Maintenance",
+          fundId: fund?.id || "fund-general",
+          fundName: fund?.name || undefined,
+          amount: cost,
+          actorId: __authz.userId || null,
+        },
+        db
+      );
+      if (!glRes.ok) {
+        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
+    }
     revalidatePath("/dashboard/inventory");
     revalidatePath("/dashboard/accounting/expenses");
+    revalidatePath("/dashboard/accounting/chart-of-accounts");
+    revalidatePath("/dashboard/accounting/general-ledger");
+    revalidatePath("/dashboard/accounting/trial-balance");
     return {success:true,record:record as MaintenanceRecord};
   } catch (error: any) {
     return { error: error.message || "রক্ষণাবেক্ষণ খরচ রেকর্ড করতে ব্যর্থ হয়েছে" };

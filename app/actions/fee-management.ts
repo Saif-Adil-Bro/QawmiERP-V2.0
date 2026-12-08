@@ -980,10 +980,40 @@ async function changeFeeReceipt(id:string,reason:string,status:'REVERSED'|'VOID'
         db
       );
       if (!glRev.ok) return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+    } else if (status === "COMPLETED") {
+      const { data: restoredPayment } = await db
+        .from("fee_payments")
+        .select("id, receipt_no, student_name, payment_date, total_amount_received, fund_id, fund_name")
+        .eq("madrasa_id", tenant)
+        .eq("id", id)
+        .maybeSingle();
+      if (restoredPayment && Number(restoredPayment.total_amount_received || 0) > 0) {
+        const { data: restoredAllocs } = await db
+          .from("fee_payment_allocations")
+          .select("fund_id, fund_name, allocated_amount")
+          .eq("payment_id", id);
+        const { postGlForFeePayment } = await import("@/lib/finance/double-entry-server");
+        const glPost = await postGlForFeePayment(
+          {
+            madrasaId: tenant,
+            date: restoredPayment.payment_date || toDhakaDateString(),
+            paymentId: id,
+            receiptNo: restoredPayment.receipt_no || undefined,
+            studentName: restoredPayment.student_name || undefined,
+            totalAmount: Number(restoredPayment.total_amount_received || 0),
+            fallbackFundId: restoredPayment.fund_id || "fund-general",
+            fallbackFundName: restoredPayment.fund_name || undefined,
+            allocations: Array.isArray(restoredAllocs) ? restoredAllocs : [],
+            actorId: user.id,
+          },
+          db
+        );
+        if (!glPost.ok) return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      }
     }
     await logAuditEvent({madrasaId:tenant,actorId:user.id,actorEmail:user.email || null,actorRole:guard.context?.role || null,module:'fees',action:`FEE_PAYMENT_${status==='COMPLETED'?'RESTORED':status==='VOID'?'VOIDED':'REVERSED'}`,
       entityType:'fee_payment',entityId:id,summary:reason.trim(),newValue:{status},severity:'CRITICAL'});
-    for (const path of ['','/accounting','/accounting/payments','/accounting/due','/accounting/income','/accounting/receipts','/zakat/funds']) revalidatePath(`/dashboard${path}`);
+    for (const path of ['','/accounting','/accounting/payments','/accounting/due','/accounting/income','/accounting/receipts','/accounting/chart-of-accounts','/accounting/general-ledger','/accounting/trial-balance','/zakat/funds']) revalidatePath(`/dashboard${path}`);
     revalidatePath('/portal','layout');
     return {success:true,message:status==='COMPLETED'?'ফি রসিদ পুনরায় সক্রিয় হয়েছে।':'ফি রসিদ বাতিল হয়েছে।'};
   } catch(e:any) {return {error:e.message || 'ফি রসিদ পরিবর্তন হয়নি।'};}

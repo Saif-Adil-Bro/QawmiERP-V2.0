@@ -7,6 +7,7 @@ import { getMadrasaMetadata } from "@/lib/sessions";
 import {
   mobileSuccess,
   mobileError,
+  type MobileAuthContext,
   type MobileWriteCheck,
 } from "@/lib/mobile-api";
 import { postingFund, type FundUse } from "./funds";
@@ -23,12 +24,30 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
           String(payload.reason || ""),
           true,
         );
-        return done
-          ? mobileSuccess(
-              { id, status: "VOID", deleted: false },
-              "Posting voided",
-            )
-          : mobileError("Posting not found", 404, "NOT_FOUND");
+        if (!done) return mobileError("Posting not found", 404, "NOT_FOUND");
+        const { reverseGlForSource } = await import("./double-entry-server");
+        const glRev = await reverseGlForSource(
+          {
+            madrasaId: tenant,
+            sourceType:
+              use === "deposit" ? "DONATION" : use === "bazar" ? "BAZAR" : "EXPENSE",
+            sourceId: id,
+            reason: String(payload.reason || "মোবাইল থেকে বাতিল"),
+            actorId: actor,
+          },
+          db,
+        );
+        if (!glRev.ok) {
+          return mobileError(
+            glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।",
+            500,
+            "GL_REVERSAL_ERROR",
+          );
+        }
+        return mobileSuccess(
+          { id, status: "VOID", deleted: false },
+          "Posting voided",
+        );
       }
       if ('operator_id' in payload || 'head_name' in payload) throw Error('Operator and head label are server assigned');
       if(!id && use!=='expense') {payload.operator_id=actor;payload.payment_method=payload.payment_method||'Unknown';}
@@ -151,5 +170,103 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
     } catch (e: any) {
       return mobileError(e.message, 400, "INVALID_FUND");
     }
+  };
+}
+
+/**
+ * Mirrors mobile CRUD creates and updates on `donations`, `expenses`, and
+ * `bazar_expenses` into the double-entry General Ledger.
+ * - Create: idempotent GL posting.
+ * - Update: reverses prior GL entry for the row (if any) and re-posts updated amounts/fund/category.
+ * - Voided rows are skipped so cancelled vouchers are never re-posted.
+ */
+export function syncMobilePostingGl(
+  use: FundUse,
+  mode: "create" | "update",
+): (row: any, ctx: MobileAuthContext, db?: any) => Promise<boolean> {
+  return async (row, ctx, db) => {
+    if (!row?.id || !ctx?.madrasaId) return true;
+    const isVoid =
+      String(row.status || "").toUpperCase() === "VOID" ||
+      String(row.description || row.items_details || row.notes || "").includes("[VOID:");
+    if (isVoid) return true;
+
+    const {
+      postGlForBazarExpense,
+      postGlForDonation,
+      postGlForExpense,
+      reverseGlForSource,
+    } = await import("./double-entry-server");
+
+    if (mode === "update") {
+      const rev = await reverseGlForSource(
+        {
+          madrasaId: ctx.madrasaId,
+          sourceType:
+            use === "deposit" ? "DONATION" : use === "bazar" ? "BAZAR" : "EXPENSE",
+          sourceId: String(row.id),
+          reason:
+            use === "deposit"
+              ? "মোবাইল থেকে অনুদান সংশোধন"
+              : use === "bazar"
+                ? "মোবাইল থেকে বাজার সংশোধন"
+                : "মোবাইল থেকে খরচ সংশোধন",
+          actorId: ctx.userId,
+        },
+        db,
+      );
+      if (!rev.ok) return false;
+    }
+
+    if (use === "deposit") {
+      const res = await postGlForDonation(
+        {
+          madrasaId: ctx.madrasaId,
+          date: row.donation_date || toDhakaDateString(),
+          donationId: String(row.id),
+          receiptNo: row.receipt_no || undefined,
+          fundId: row.fund_id || "fund-general",
+          fundName: row.fund_name || row.donation_type || undefined,
+          amount: Number(row.amount || 0),
+          donorLabel: row.donors?.name || "সম্মানিত দাতা",
+          actorId: ctx.userId,
+        },
+        db,
+      );
+      return res.ok;
+    }
+
+    if (use === "bazar") {
+      const res = await postGlForBazarExpense(
+        {
+          madrasaId: ctx.madrasaId,
+          date: row.expense_date || toDhakaDateString(),
+          bazarId: String(row.id),
+          fundId: row.fund_id || "fund-lillah",
+          fundName: row.fund_name || undefined,
+          amount: Number(row.amount || 0),
+          buyerName: row.buyer_name || undefined,
+          actorId: ctx.userId,
+        },
+        db,
+      );
+      return res.ok;
+    }
+
+    const res = await postGlForExpense(
+      {
+        madrasaId: ctx.madrasaId,
+        date: row.expense_date || toDhakaDateString(),
+        expenseId: String(row.id),
+        voucherNo: row.voucher_no || undefined,
+        category: row.category || "সাধারণ ব্যয়",
+        fundId: row.fund_id || "fund-general",
+        fundName: row.fund_name || undefined,
+        amount: Number(row.amount || 0),
+        actorId: ctx.userId,
+      },
+      db,
+    );
+    return res.ok;
   };
 }

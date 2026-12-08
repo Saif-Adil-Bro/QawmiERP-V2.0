@@ -427,7 +427,8 @@ export type MobileWriteCheck = (input: {
 }) => Promise<NextResponse | undefined>;
 
 export interface TableCrudConfig {
-  afterCreate?: (row:any,ctx:MobileAuthContext)=>Promise<boolean>;
+  afterCreate?: (row:any,ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
+  afterUpdate?: (row:any,ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
   beforeRead?: (input:{req:NextRequest; db:Awaited<ReturnType<typeof createAdminClient>>;tenant:string;id?:string;config:TableCrudConfig})=>Promise<NextResponse|undefined>;
   beforeWrite?: MobileWriteCheck;
   presentRow?: (row:any,ctx:MobileAuthContext)=>any;
@@ -566,7 +567,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
         return mobileError(error.message, 400, "DB_INSERT_ERROR");
       }
 
-      const audited=await config.afterCreate?.(data,auth.ctx);
+      const audited=await config.afterCreate?.(data,auth.ctx,auth.adminClient);
       return mobileSuccess(config.presentRow?config.presentRow(data,auth.ctx):data, audited===false?"Created; audit needs review (do not resubmit)":"Created successfully", undefined, 201, req);
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
@@ -654,7 +655,8 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       if (error) return mobileError(error.message, 400, "DB_UPDATE_ERROR");
       if (!data) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
-      return mobileSuccess(config.presentRow?config.presentRow(data,auth.ctx):data, "Updated successfully", undefined, 200, req);
+      const synced = await config.afterUpdate?.(data, auth.ctx, auth.adminClient);
+      return mobileSuccess(config.presentRow?config.presentRow(data,auth.ctx):data, synced===false?"Updated; ledger sync needs review":"Updated successfully", undefined, 200, req);
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
     }
