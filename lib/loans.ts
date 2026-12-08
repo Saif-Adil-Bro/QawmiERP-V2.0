@@ -32,6 +32,7 @@ export interface LoanRecord {
   created_by: string; // user ID string
   fund_txn_ref?: string | null;
   gl_entry_id?: string | null;
+  void_reversal_ref?: string | null;
   notes?: string;
   voided?: LoanVoidInfo;
   created_at?: string;
@@ -326,6 +327,9 @@ export function normalizeLoanStore(raw: unknown): LoanStoreMetadata {
       fund_txn_ref:
         typeof r.fund_txn_ref === "string" ? r.fund_txn_ref : null,
       gl_entry_id: typeof r.gl_entry_id === "string" ? r.gl_entry_id : null,
+      ...(typeof r.void_reversal_ref === "string" && r.void_reversal_ref.trim()
+        ? { void_reversal_ref: r.void_reversal_ref.trim() }
+        : {}),
       notes: typeof r.notes === "string" ? r.notes : "",
       voided:
         rawVoided && typeof rawVoided.at === "string"

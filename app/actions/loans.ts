@@ -25,6 +25,7 @@ import {
   allocateLockedTenantSerial,
   withTenantSerialLock,
 } from "@/lib/document-serials";
+import { formatCurrencyBangla, toBanglaNumber } from "@/lib/numberToBangla";
 
 export interface LoanStaffOption {
   id: string;
@@ -166,7 +167,7 @@ async function postLoanMoneyOut(params: {
   if (available < params.amount) {
     return {
       ok: false,
-      error: `ফান্ডে পর্যাপ্ত স্থিতি নেই (উপলব্ধ: ৳${available}, প্রয়োজন: ৳${params.amount})।`,
+      error: `ফান্ডে পর্যাপ্ত স্থিতি নেই (উপলব্ধ: ৳${formatCurrencyBangla(available)}, প্রয়োজন: ৳${formatCurrencyBangla(params.amount)})।`,
     };
   }
 
@@ -192,6 +193,92 @@ async function postLoanMoneyOut(params: {
   }
 
   return { ok: true, fundTxnRef: String(key || params.journalId) };
+}
+
+/**
+ * Derives an RFC 4122 v5-shaped deterministic UUID from a namespace and seed parts.
+ * Used as the idempotent `k` key for `treasury_post_journal` reversals and rollbacks
+ * so retries can never generate a second journal ID or double-move funds.
+ */
+function deterministicLoanUuid(namespace: string, ...parts: string[]): string {
+  const hash = crypto
+    .createHash("sha256")
+    .update([namespace, ...parts].join(":"))
+    .digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+async function findExistingTreasuryJournal(
+  adminClient: any,
+  madrasaId: string,
+  journalId: string
+): Promise<string | null> {
+  if (typeof adminClient?.from !== "function" || !journalId) return null;
+  try {
+    const { data, error } = await adminClient
+      .from("treasury_journals")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", journalId)
+      .maybeSingle();
+    if (!error && data?.id) return String(data.id);
+  } catch {
+    // Ignore when table is absent in minimal mocks
+  }
+  return null;
+}
+
+/**
+ * Posts a symmetric compensating treasury journal when a downstream step (GL posting
+ * or metadata persistence) fails after a loan/repayment fund movement already committed,
+ * leaving net zero orphan movement in the fund book.
+ */
+async function compensateLoanFundMovement(params: {
+  adminClient: any;
+  madrasaId: string;
+  actorId: string;
+  originalKind: "ADJUST_IN" | "ADJUST_OUT";
+  rollbackJournalId: string;
+  fundId: string;
+  amount: number;
+  date: string;
+  memo: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const already = await findExistingTreasuryJournal(
+    params.adminClient,
+    params.madrasaId,
+    params.rollbackJournalId
+  );
+  if (already) return { ok: true };
+
+  if (params.originalKind === "ADJUST_OUT") {
+    const res = await postLoanMoneyIn({
+      adminClient: params.adminClient,
+      madrasaId: params.madrasaId,
+      actorId: params.actorId,
+      journalId: params.rollbackJournalId,
+      fundId: params.fundId,
+      amount: params.amount,
+      date: params.date,
+      memo: params.memo,
+    });
+    return res.ok ? { ok: true } : { ok: false, error: res.error };
+  }
+
+  const res = await postLoanMoneyOut({
+    adminClient: params.adminClient,
+    madrasaId: params.madrasaId,
+    actorId: params.actorId,
+    journalId: params.rollbackJournalId,
+    fundId: params.fundId,
+    amount: params.amount,
+    date: params.date,
+    memo: params.memo,
+  });
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
 }
 
 /**
@@ -339,7 +426,7 @@ export async function createLoan(input: {
 
   const madrasaId = guard.madrasaId;
   try {
-    return await withTenantSerialLock(`${madrasaId}:LN`, async () => {
+    return await withTenantSerialLock(`${madrasaId}:LOANS`, async () => {
       const meta = await getMadrasaMetadata(madrasaId);
       const store = normalizeLoanStore(meta.loans);
 
@@ -368,6 +455,8 @@ export async function createLoan(input: {
       const receiptNo = allocated.number;
 
       // 1. Fund book movement FIRST
+      const originalKind: "ADJUST_OUT" | "ADJUST_IN" =
+        direction === "given" ? "ADJUST_OUT" : "ADJUST_IN";
       let fundTxnRef: string | null = null;
       if (direction === "given") {
         const outRes = await postLoanMoneyOut({
@@ -397,8 +486,8 @@ export async function createLoan(input: {
         fundTxnRef = inRes.fundTxnRef;
       }
 
-      // 2. Double-entry GL movement SECOND
-      const { postGlForLoanMovement } = await import(
+      // 2. Double-entry GL movement SECOND (compensate fund journal if GL fails so no orphan remains)
+      const { postGlForLoanMovement, reverseGlForSource } = await import(
         "@/lib/finance/double-entry-server"
       );
       const glRes = await postGlForLoanMovement(
@@ -417,6 +506,17 @@ export async function createLoan(input: {
         adminClient
       );
       if (!glRes.ok) {
+        await compensateLoanFundMovement({
+          adminClient,
+          madrasaId,
+          actorId,
+          originalKind,
+          rollbackJournalId: deterministicLoanUuid("loan-create-rollback", madrasaId, loanId),
+          fundId: fund.id,
+          amount: principal,
+          date: disbursedDate,
+          memo: `[স্বয়ংক্রিয় বাতিল: লেজার ব্যর্থ] ${partyName} (${receiptNo})`,
+        });
         return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
       }
 
@@ -451,7 +551,32 @@ export async function createLoan(input: {
         ...(meta.document_counters || {}),
         LN: Math.max(Number(meta.document_counters?.LN || 0), allocated.nextCounter),
       };
-      await saveMadrasaMetadata(madrasaId, meta);
+      try {
+        await saveMadrasaMetadata(madrasaId, meta);
+      } catch (saveErr) {
+        await reverseGlForSource(
+          {
+            madrasaId,
+            sourceType: direction === "given" ? "LOAN_GIVEN" : "LOAN_TAKEN",
+            sourceId: loanId,
+            reason: `মেটাডাটা সংরক্ষণ ব্যর্থ হওয়ায় স্বয়ংক্রিয় রিভার্সাল (${receiptNo})`,
+            actorId,
+          },
+          adminClient
+        ).catch(() => {});
+        await compensateLoanFundMovement({
+          adminClient,
+          madrasaId,
+          actorId,
+          originalKind,
+          rollbackJournalId: deterministicLoanUuid("loan-create-rollback", madrasaId, loanId),
+          fundId: fund.id,
+          amount: principal,
+          date: disbursedDate,
+          memo: `[স্বয়ংক্রিয় বাতিল: সংরক্ষণ ব্যর্থ] ${partyName} (${receiptNo})`,
+        }).catch(() => {});
+        throw saveErr;
+      }
 
       // 4. Audit log
       await logAuditEvent({
@@ -463,7 +588,7 @@ export async function createLoan(input: {
         entityType: "loan",
         entityId: loan.id,
         entityLabel: `${direction === "given" ? "প্রদত্ত ঋণ" : "গৃহীত ঋণ"} — ${partyName} (${receiptNo})`,
-        summary: `${direction === "given" ? "ঋণ প্রদান" : "ঋণ গ্রহণ"}: ${partyName}, মূলধন ৳${principal} (${receiptNo})`,
+        summary: `${direction === "given" ? "ঋণ প্রদান" : "ঋণ গ্রহণ"}: ${partyName}, মূলধন ৳${formatCurrencyBangla(principal)} (${receiptNo})`,
         newValue: {
           id: loan.id,
           receipt_no: receiptNo,
@@ -487,6 +612,7 @@ export async function createLoan(input: {
 
 /**
  * Records a principal repayment for an active/overdue loan:
+ *   - Refuses payment dated before loan's `disbursed_date` or in the future.
  *   - Refuses overpayment (`amount > current balance`).
  *   - For `given` loan (repayment IN):
  *       1. `treasury_post_journal` (`ADJUST_IN`, memo `"[ঋণ পরিশোধ]"`) — no income misclassification
@@ -494,7 +620,8 @@ export async function createLoan(input: {
  *   - For `taken` loan (repayment OUT):
  *       1. `treasury_post_journal` (`ADJUST_OUT`) — no expense misclassification
  *       2. GL `LOAN_REPAYMENT_OUT`: Dr 2210 ঋণ দায় / Cr Cash—<fund>
- *   3. Persists payment to `meta.loans.payments` and emits `LOAN_PAYMENT_RECORDED`.
+ *   - Compensates the fund journal if GL or metadata persistence fails (zero orphan movements).
+ *   - Persists payment to `meta.loans.payments` and emits `LOAN_PAYMENT_RECORDED`.
  */
 export async function recordLoanPayment(input: {
   id?: string;
@@ -524,12 +651,20 @@ export async function recordLoanPayment(input: {
 
   const madrasaId = guard.madrasaId;
   try {
-    return await withTenantSerialLock(`${madrasaId}:LP`, async () => {
+    return await withTenantSerialLock(`${madrasaId}:LOANS`, async () => {
       const meta = await getMadrasaMetadata(madrasaId);
       const store = normalizeLoanStore(meta.loans);
       const loan = store.loans.find((l) => l.id === loanId);
       if (!loan) return { error: "ঋণ রেকর্ড খুঁজে পাওয়া যায়নি।" };
       if (loan.voided) return { error: "বাতিলকৃত ঋণে পরিশোধ যোগ করা যাবে না।" };
+      if (loan.void_reversal_ref) {
+        return { error: "এই ঋণটির বাতিল প্রক্রিয়া চলমান; আগে বাতিল সম্পন্ন করুন।" };
+      }
+      if (loan.disbursed_date && payDate < loan.disbursed_date) {
+        return {
+          error: `পরিশোধের তারিখ (${toBanglaNumber(payDate)}) ঋণের তারিখ (${toBanglaNumber(loan.disbursed_date)})-এর আগে হতে পারবে না।`,
+        };
+      }
 
       const paymentId = String(input?.id || "").trim() || crypto.randomUUID();
       const existingPay = store.payments.find((p) => p.id === paymentId);
@@ -543,7 +678,7 @@ export async function recordLoanPayment(input: {
       }
       if (amount > summary.balance) {
         return {
-          error: `পরিশোধের পরিমাণ (৳${amount}) বকেয়া স্থিতির (৳${summary.balance}) চেয়ে বেশি হতে পারবে না।`,
+          error: `পরিশোধের পরিমাণ (৳${formatCurrencyBangla(amount)}) বকেয়া স্থিতির (৳${formatCurrencyBangla(summary.balance)}) চেয়ে বেশি হতে পারবে না।`,
         };
       }
 
@@ -566,6 +701,8 @@ export async function recordLoanPayment(input: {
       const receiptNo = allocated.number;
 
       // 1. Fund book movement FIRST
+      const originalKind: "ADJUST_IN" | "ADJUST_OUT" =
+        loan.direction === "given" ? "ADJUST_IN" : "ADJUST_OUT";
       let fundTxnRef: string | null = null;
       if (loan.direction === "given") {
         // Repayment received (money IN via treasury_post_journal ADJUST_IN)
@@ -597,16 +734,17 @@ export async function recordLoanPayment(input: {
         fundTxnRef = outRes.fundTxnRef;
       }
 
-      // 2. Double-entry GL movement SECOND
-      const { postGlForLoanMovement } = await import(
+      // 2. Double-entry GL movement SECOND (compensate fund journal if GL fails so no orphan remains)
+      const { postGlForLoanMovement, reverseGlForSource } = await import(
         "@/lib/finance/double-entry-server"
       );
+      const movementType =
+        loan.direction === "given" ? "LOAN_REPAYMENT_IN" : "LOAN_REPAYMENT_OUT";
       const glRes = await postGlForLoanMovement(
         {
           madrasaId,
           date: payDate,
-          movementType:
-            loan.direction === "given" ? "LOAN_REPAYMENT_IN" : "LOAN_REPAYMENT_OUT",
+          movementType,
           sourceId: paymentId,
           fundId: fund.id,
           fundName: fund.name,
@@ -618,6 +756,17 @@ export async function recordLoanPayment(input: {
         adminClient
       );
       if (!glRes.ok) {
+        await compensateLoanFundMovement({
+          adminClient,
+          madrasaId,
+          actorId,
+          originalKind,
+          rollbackJournalId: deterministicLoanUuid("loan-pay-rollback", madrasaId, paymentId),
+          fundId: fund.id,
+          amount,
+          date: payDate,
+          memo: `[স্বয়ংক্রিয় বাতিল: লেজার ব্যর্থ] ${loan.party_name} (${receiptNo})`,
+        });
         return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
       }
 
@@ -648,7 +797,32 @@ export async function recordLoanPayment(input: {
         ...(meta.document_counters || {}),
         LP: Math.max(Number(meta.document_counters?.LP || 0), allocated.nextCounter),
       };
-      await saveMadrasaMetadata(madrasaId, meta);
+      try {
+        await saveMadrasaMetadata(madrasaId, meta);
+      } catch (saveErr) {
+        await reverseGlForSource(
+          {
+            madrasaId,
+            sourceType: movementType,
+            sourceId: paymentId,
+            reason: `মেটাডাটা সংরক্ষণ ব্যর্থ হওয়ায় স্বয়ংক্রিয় রিভার্সাল (${receiptNo})`,
+            actorId,
+          },
+          adminClient
+        ).catch(() => {});
+        await compensateLoanFundMovement({
+          adminClient,
+          madrasaId,
+          actorId,
+          originalKind,
+          rollbackJournalId: deterministicLoanUuid("loan-pay-rollback", madrasaId, paymentId),
+          fundId: fund.id,
+          amount,
+          date: payDate,
+          memo: `[স্বয়ংক্রিয় বাতিল: সংরক্ষণ ব্যর্থ] ${loan.party_name} (${receiptNo})`,
+        }).catch(() => {});
+        throw saveErr;
+      }
 
       // 4. Audit log
       await logAuditEvent({
@@ -660,7 +834,7 @@ export async function recordLoanPayment(input: {
         entityType: "loan_payment",
         entityId: payment.id,
         entityLabel: `${loan.party_name} (${receiptNo})`,
-        summary: `${loan.direction === "given" ? "প্রদত্ত ঋণ আদায়" : "গৃহীত ঋণ পরিশোধ"}: ${loan.party_name}, ৳${amount} (${receiptNo})`,
+        summary: `${loan.direction === "given" ? "প্রদত্ত ঋণ আদায়" : "গৃহীত ঋণ পরিশোধ"}: ${loan.party_name}, ৳${formatCurrencyBangla(amount)} (${receiptNo})`,
         newValue: {
           loan_id: loan.id,
           payment_id: payment.id,
@@ -683,9 +857,12 @@ export async function recordLoanPayment(input: {
 
 /**
  * Voids a loan ONLY when it has ZERO payments.
- *   - Refuses if any payment exists against the loan.
+ *   - Serialized per tenant via `withTenantSerialLock` to block concurrent void/payment races.
+ *   - Uses a deterministic UUID (`loan-void:<madrasaId>:<loan.id>`) + `void_reversal_ref`
+ *     checkpoint + `treasury_journals` lookup so retrying after a mid-flight GL failure
+ *     NEVER posts a second fund reversal and never falsely fails spendable checks on retry.
  *   - Reverses BOTH the fund-book leg (offsetting `ADJUST_OUT` guarded by spendable balance for taken,
- *     offsetting `ADJUST_IN` for given) AND the GL entry (`reverseGlForSource`).
+ *     offsetting `ADJUST_IN` for given) AND the GL entry (`reverseGlForSource`, idempotent).
  *   - Marks the loan voided in `meta.loans` and logs `LOAN_VOIDED`.
  */
 export async function voidLoan(
@@ -701,113 +878,141 @@ export async function voidLoan(
   if (!id) return { error: "ঋণ আইডি আবশ্যক।" };
   if (!cleanReason) return { error: "বাতিলের কারণ উল্লেখ করুন।" };
 
+  const madrasaId = guard.madrasaId;
   try {
-    const meta = await getMadrasaMetadata(guard.madrasaId);
-    const store = normalizeLoanStore(meta.loans);
-    const idx = store.loans.findIndex((l) => l.id === id);
-    if (idx === -1) return { error: "ঋণ রেকর্ড খুঁজে পাওয়া যায়নি।" };
+    return await withTenantSerialLock(`${madrasaId}:LOANS`, async () => {
+      const meta = await getMadrasaMetadata(madrasaId);
+      const store = normalizeLoanStore(meta.loans);
+      const idx = store.loans.findIndex((l) => l.id === id);
+      if (idx === -1) return { error: "ঋণ রেকর্ড খুঁজে পাওয়া যায়নি।" };
 
-    const loan = store.loans[idx];
-    if (loan.voided) return { error: "এই ঋণটি ইতিমধ্যেই বাতিল করা হয়েছে।" };
+      const loan = store.loans[idx];
+      if (loan.voided) return { error: "এই ঋণটি ইতিমধ্যেই বাতিল করা হয়েছে।" };
 
-    const hasPayments = store.payments.some((p) => p.loan_id === loan.id);
-    if (hasPayments) {
-      return {
-        error:
-          "এই ঋণের বিপরীতে ইতিমধ্যেই পরিশোধ রেকর্ড আছে, তাই এটি বাতিল বা মুছে ফেলা যাবে না।",
+      const hasPayments = store.payments.some((p) => p.loan_id === loan.id);
+      if (hasPayments) {
+        return {
+          error:
+            "এই ঋণের বিপরীতে ইতিমধ্যেই পরিশোধ রেকর্ড আছে, তাই এটি বাতিল বা মুছে ফেলা যাবে না।",
+        };
+      }
+
+      if (!loan.fund_txn_ref) {
+        return {
+          error:
+            "মূল ফান্ড লেনদেনের রেফারেন্স না থাকায় এই ঋণ স্বয়ংক্রিয়ভাবে বাতিল করা যাচ্ছে না।",
+        };
+      }
+
+      const actorId = String(guard.userId);
+      const adminClient = await createAdminClient();
+      const today = toDhakaDateString();
+
+      // 1. Idempotent fund-book reversal FIRST (deterministic UUID + checkpoint + DB lookup)
+      const reversalJournalId =
+        loan.void_reversal_ref || deterministicLoanUuid("loan-void", madrasaId, loan.id);
+      let reversedFundRef: string | null =
+        loan.void_reversal_ref ||
+        (await findExistingTreasuryJournal(adminClient, madrasaId, reversalJournalId));
+
+      if (!reversedFundRef) {
+        if (loan.direction === "taken") {
+          // Offsetting ADJUST_OUT (guarded by spendable balance — refuses if borrowed cash was already spent)
+          const revRes = await postLoanMoneyOut({
+            adminClient,
+            madrasaId,
+            actorId,
+            journalId: reversalJournalId,
+            fundId: loan.fund_id,
+            amount: loan.principal,
+            date: today,
+            memo: `[ঋণ গ্রহণ বাতিল] ${loan.party_name}: ${cleanReason}`,
+          });
+          if (!revRes.ok) return { error: revRes.error };
+          reversedFundRef = revRes.fundTxnRef;
+        } else {
+          // Offsetting ADJUST_IN to restore fund cash balance without inflating totalIncome
+          const revRes = await postLoanMoneyIn({
+            adminClient,
+            madrasaId,
+            actorId,
+            journalId: reversalJournalId,
+            fundId: loan.fund_id,
+            amount: loan.principal,
+            date: today,
+            memo: `[ঋণ প্রদান বাতিল] ${loan.party_name}: ${cleanReason}`,
+          });
+          if (!revRes.ok) return { error: revRes.error };
+          reversedFundRef = revRes.fundTxnRef;
+        }
+
+        // Persist fund-reversal checkpoint before GL reversal so any retry skips step 1 cleanly
+        store.loans[idx] = {
+          ...loan,
+          void_reversal_ref: reversedFundRef,
+        };
+        meta.loans = store;
+        try {
+          await saveMadrasaMetadata(madrasaId, meta);
+        } catch {
+          // Even if checkpoint write fails, deterministic `reversalJournalId` + DB lookup prevent double posting
+        }
+      }
+
+      // 2. Reverse GL entry SECOND (idempotent via `reversal_of`)
+      const { reverseGlForSource } = await import(
+        "@/lib/finance/double-entry-server"
+      );
+      const glRev = await reverseGlForSource(
+        {
+          madrasaId,
+          sourceType: loan.direction === "given" ? "LOAN_GIVEN" : "LOAN_TAKEN",
+          sourceId: loan.id,
+          reason: `ঋণ বাতিল (${loan.party_name}): ${cleanReason}`,
+          actorId,
+        },
+        adminClient
+      );
+      if (!glRev.ok) {
+        return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+      }
+
+      // 3. Mark loan voided in metadata
+      const updatedLoan: LoanRecord = {
+        ...loan,
+        void_reversal_ref: reversedFundRef,
+        voided: {
+          at: new Date().toISOString(),
+          by: actorId,
+          reason: cleanReason,
+        },
       };
-    }
+      store.loans[idx] = updatedLoan;
+      meta.loans = store;
+      await saveMadrasaMetadata(madrasaId, meta);
 
-    if (!loan.fund_txn_ref) {
-      return {
-        error:
-          "মূল ফান্ড লেনদেনের রেফারেন্স না থাকায় এই ঋণ স্বয়ংক্রিয়ভাবে বাতিল করা যাচ্ছে না।",
-      };
-    }
-
-    const actorId = String(guard.userId);
-    const adminClient = await createAdminClient();
-    const today = toDhakaDateString();
-
-    // 1. Reverse fund-book leg FIRST (symmetric treasury journal offsets)
-    const reversalJournalId = crypto.randomUUID();
-    if (loan.direction === "taken") {
-      // Offsetting ADJUST_OUT (guarded by spendable balance — refuses if borrowed cash was already spent)
-      const revRes = await postLoanMoneyOut({
-        adminClient,
-        madrasaId: guard.madrasaId,
+      // 4. Audit log
+      await logAuditEvent({
+        madrasaId,
         actorId,
-        journalId: reversalJournalId,
-        fundId: loan.fund_id,
-        amount: loan.principal,
-        date: today,
-        memo: `[ঋণ গ্রহণ বাতিল] ${loan.party_name}: ${cleanReason}`,
+        actorEmail: guard.actorEmail || null,
+        module: "finance",
+        action: "LOAN_VOIDED",
+        entityType: "loan",
+        entityId: updatedLoan.id,
+        entityLabel: `${loan.direction === "given" ? "প্রদত্ত ঋণ" : "গৃহীত ঋণ"} — ${loan.party_name}`,
+        summary: `ঋণ বাতিল: ${loan.party_name}, ৳${formatCurrencyBangla(loan.principal)} — কারণ: ${cleanReason}`,
+        oldValue: { principal: loan.principal, voided: null },
+        newValue: {
+          voided: updatedLoan.voided,
+          void_reversal_ref: reversedFundRef,
+        },
+        severity: "WARNING",
       });
-      if (!revRes.ok) return { error: revRes.error };
-    } else {
-      // Offsetting ADJUST_IN to restore fund cash balance without inflating totalIncome
-      const revRes = await postLoanMoneyIn({
-        adminClient,
-        madrasaId: guard.madrasaId,
-        actorId,
-        journalId: reversalJournalId,
-        fundId: loan.fund_id,
-        amount: loan.principal,
-        date: today,
-        memo: `[ঋণ প্রদান বাতিল] ${loan.party_name}: ${cleanReason}`,
-      });
-      if (!revRes.ok) return { error: revRes.error };
-    }
 
-    // 2. Reverse GL entry SECOND
-    const { reverseGlForSource } = await import(
-      "@/lib/finance/double-entry-server"
-    );
-    const glRev = await reverseGlForSource(
-      {
-        madrasaId: guard.madrasaId,
-        sourceType: loan.direction === "given" ? "LOAN_GIVEN" : "LOAN_TAKEN",
-        sourceId: loan.id,
-        reason: `ঋণ বাতিল (${loan.party_name}): ${cleanReason}`,
-        actorId,
-      },
-      adminClient
-    );
-    if (!glRev.ok) {
-      return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
-    }
-
-    // 3. Mark loan voided in metadata
-    const updatedLoan: LoanRecord = {
-      ...loan,
-      voided: {
-        at: new Date().toISOString(),
-        by: actorId,
-        reason: cleanReason,
-      },
-    };
-    store.loans[idx] = updatedLoan;
-    meta.loans = store;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
-
-    // 4. Audit log
-    await logAuditEvent({
-      madrasaId: guard.madrasaId,
-      actorId,
-      actorEmail: guard.actorEmail || null,
-      module: "finance",
-      action: "LOAN_VOIDED",
-      entityType: "loan",
-      entityId: updatedLoan.id,
-      entityLabel: `${loan.direction === "given" ? "প্রদত্ত ঋণ" : "গৃহীত ঋণ"} — ${loan.party_name}`,
-      summary: `ঋণ বাতিল: ${loan.party_name}, ৳${loan.principal} — কারণ: ${cleanReason}`,
-      oldValue: { principal: loan.principal, voided: null },
-      newValue: { voided: updatedLoan.voided },
-      severity: "WARNING",
+      revalidateLoanPaths();
+      return { success: true, loan: updatedLoan };
     });
-
-    revalidateLoanPaths();
-    return { success: true, loan: updatedLoan };
   } catch (error: any) {
     return { error: error?.message || "ঋণ বাতিল ব্যর্থ হয়েছে।" };
   }

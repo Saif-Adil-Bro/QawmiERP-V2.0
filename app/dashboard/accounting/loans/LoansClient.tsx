@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   HeartHandshake,
   Plus,
@@ -36,6 +36,8 @@ import {
 } from "@/app/actions/loans";
 import { toBanglaNumber, formatCurrencyBangla } from "@/lib/numberToBangla";
 
+export const LOAN_TOAST_AUTO_DISMISS_MS = 6000;
+
 export default function LoansClient({
   initialData,
 }: {
@@ -58,6 +60,14 @@ export default function LoansClient({
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => {
+      setToast(null);
+    }, LOAN_TOAST_AUTO_DISMISS_MS);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   // Create Loan Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -213,7 +223,7 @@ export default function LoansClient({
       setPayNotes("");
       setToast({
         type: "success",
-        text: `পরিশোধ সংরক্ষিত হয়েছে (${payTarget.party_name} — ${formatCurrencyBangla(Number(payAmount))})।`,
+        text: `পরিশোধ সংরক্ষিত হয়েছে (${payTarget.party_name} — ৳${formatCurrencyBangla(Number(payAmount))})।`,
       });
       await refreshData();
     } finally {
@@ -245,6 +255,36 @@ export default function LoansClient({
 
   return (
     <div className="space-y-6 pb-12">
+      {/* Floating Toast (above z-50 modals so server-action errors remain visible and auto-dismiss) */}
+      {toast && (
+        <div
+          role={toast.type === "error" ? "alert" : "status"}
+          aria-live={toast.type === "error" ? "assertive" : "polite"}
+          className={`fixed top-4 right-4 z-[60] max-w-md w-[calc(100vw-2rem)] shadow-lg flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm font-medium print:hidden ${
+            toast.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-800"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {toast.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="বিজ্ঞপ্তি বন্ধ করুন"
+            onClick={() => setToast(null)}
+            className="p-1 hover:bg-black/5 rounded-lg shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Print-only statement per loan */}
       {printableItem && (
         <div className="hidden print:block p-8 max-w-2xl mx-auto text-black bg-white space-y-4">
@@ -273,20 +313,20 @@ export default function LoansClient({
             </div>
             <div>
               <span className="font-bold">মূলধন:</span>{" "}
-              {formatCurrencyBangla(printableItem.loan.principal)}
+              ৳{formatCurrencyBangla(printableItem.loan.principal)}
             </div>
             <div>
               <span className="font-bold">মোট পরিশোধ:</span>{" "}
-              {formatCurrencyBangla(printableItem.summary.paid)}
+              ৳{formatCurrencyBangla(printableItem.summary.paid)}
             </div>
             <div>
               <span className="font-bold">অবশিষ্ট বকেয়া:</span>{" "}
-              {formatCurrencyBangla(printableItem.summary.balance)}
+              ৳{formatCurrencyBangla(printableItem.summary.balance)}
             </div>
             {printableItem.loan.instalment_amount && (
               <div>
                 <span className="font-bold">মাসিক কিস্তি:</span>{" "}
-                {formatCurrencyBangla(printableItem.loan.instalment_amount)} (প্রতি মাসের{" "}
+                ৳{formatCurrencyBangla(printableItem.loan.instalment_amount)} (প্রতি মাসের{" "}
                 {toBanglaNumber(printableItem.loan.instalment_day || 1)} তারিখ)
               </div>
             )}
@@ -311,7 +351,7 @@ export default function LoansClient({
                       <td className="border border-slate-300 p-1.5">{p.date}</td>
                       <td className="border border-slate-300 p-1.5">{p.notes || "—"}</td>
                       <td className="border border-slate-300 p-1.5 text-right font-semibold">
-                        {formatCurrencyBangla(p.amount)}
+                        ৳{formatCurrencyBangla(p.amount)}
                       </td>
                     </tr>
                   ))}
@@ -380,7 +420,7 @@ export default function LoansClient({
               মোট প্রাপ্য বকেয়া (প্রদত্ত ঋণ — ১২১০)
             </p>
             <p className="text-2xl font-bold text-indigo-700 mt-1">
-              {formatCurrencyBangla(kpis.receivable)}
+              ৳{formatCurrencyBangla(kpis.receivable)}
             </p>
             <p className="text-xs text-slate-400 mt-0.5">
               সক্রিয় প্রদত্ত ঋণ:{" "}
@@ -399,7 +439,7 @@ export default function LoansClient({
               মোট দায় বকেয়া (গৃহীত ঋণ — ২২১০)
             </p>
             <p className="text-2xl font-bold text-rose-700 mt-1">
-              {formatCurrencyBangla(kpis.payable)}
+              ৳{formatCurrencyBangla(kpis.payable)}
             </p>
             <p className="text-xs text-slate-400 mt-0.5">
               সক্রিয় গৃহীত ঋণ:{" "}
@@ -425,33 +465,6 @@ export default function LoansClient({
             </p>
           </div>
         </div>
-
-        {/* Toast */}
-        {toast && (
-          <div
-            className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm font-medium ${
-              toast.type === "success"
-                ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                : "bg-red-50 border-red-200 text-red-800"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {toast.type === "success" ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 shrink-0" />
-              )}
-              <span>{toast.text}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              className="p-1 hover:bg-black/5 rounded-lg"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
 
         {/* Section Tabs */}
         <div className="flex items-center gap-2 border-b border-slate-200">
@@ -543,7 +556,7 @@ export default function LoansClient({
                           <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
                             <AlertTriangle className="w-3 h-3" />
                             <span>
-                              বকেয়া কিস্তি ({formatCurrencyBangla(summary.overdueAmount)})
+                              বকেয়া কিস্তি (৳{formatCurrencyBangla(summary.overdueAmount)})
                             </span>
                           </span>
                         )}
@@ -571,7 +584,7 @@ export default function LoansClient({
                         <p className="text-xs text-slate-500 flex items-center gap-1">
                           <Calendar className="w-3.5 h-3.5" />
                           <span>
-                            মাসিক কিস্তি: {formatCurrencyBangla(loan.instalment_amount)} (প্রতি মাসের{" "}
+                            মাসিক কিস্তি: ৳{formatCurrencyBangla(loan.instalment_amount)} (প্রতি মাসের{" "}
                             {toBanglaNumber(loan.instalment_day || 1)} তারিখ)
                           </span>
                         </p>
@@ -588,19 +601,19 @@ export default function LoansClient({
                         <div>
                           <p className="text-slate-400">মূলধন</p>
                           <p className="font-bold text-slate-800">
-                            {formatCurrencyBangla(loan.principal)}
+                            ৳{formatCurrencyBangla(loan.principal)}
                           </p>
                         </div>
                         <div>
                           <p className="text-slate-400">পরিশোধ</p>
                           <p className="font-bold text-emerald-700">
-                            {formatCurrencyBangla(summary.paid)}
+                            ৳{formatCurrencyBangla(summary.paid)}
                           </p>
                         </div>
                         <div>
                           <p className="text-slate-400">বকেয়া</p>
                           <p className="font-bold text-indigo-700 text-sm">
-                            {formatCurrencyBangla(summary.balance)}
+                            ৳{formatCurrencyBangla(summary.balance)}
                           </p>
                         </div>
                       </div>
@@ -619,7 +632,11 @@ export default function LoansClient({
                                     : summary.balance
                                 )
                               );
-                              setPayDate(todayDate);
+                              setPayDate(
+                                loan.disbursed_date && todayDate < loan.disbursed_date
+                                  ? loan.disbursed_date
+                                  : todayDate
+                              );
                               setPayNotes("");
                             }}
                             className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -707,7 +724,7 @@ export default function LoansClient({
                                     {p.notes || "—"}
                                   </td>
                                   <td className="py-1.5 text-right font-bold text-emerald-700">
-                                    {formatCurrencyBangla(p.amount)}
+                                    ৳{formatCurrencyBangla(p.amount)}
                                   </td>
                                 </tr>
                               ))}
@@ -974,7 +991,7 @@ export default function LoansClient({
             <p className="text-xs text-slate-600">
               পক্ষ: <span className="font-bold">{payTarget.party_name}</span> • অবশিষ্ট বকেয়া:{" "}
               <span className="font-bold text-indigo-700">
-                {formatCurrencyBangla(
+                ৳{formatCurrencyBangla(
                   computeLoanSummary(payTarget, payments, todayDate).balance
                 )}
               </span>
@@ -1002,6 +1019,7 @@ export default function LoansClient({
                 <input
                   type="date"
                   required
+                  min={payTarget.disbursed_date || undefined}
                   max={todayDate}
                   value={payDate}
                   onChange={(e) => setPayDate(e.target.value)}
@@ -1061,7 +1079,7 @@ export default function LoansClient({
               </button>
             </div>
             <p className="text-xs text-slate-600">
-              মূলধন {formatCurrencyBangla(voidTarget.principal)} এর ফান্ড লেনদেন এবং লেজার জার্নাল রিভার্স করা হবে। কোনো পরিশোধ না থাকায় এটি নিরাপদে বাতিল করা যাচ্ছে।
+              মূলধন ৳{formatCurrencyBangla(voidTarget.principal)} এর ফান্ড লেনদেন এবং লেজার জার্নাল রিভার্স করা হবে। কোনো পরিশোধ না থাকায় এটি নিরাপদে বাতিল করা যাচ্ছে।
             </p>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
