@@ -1616,10 +1616,13 @@ export function projectPublicWebsiteData(params: {
   const publishedExams: PublicPublishedExamItem[] = showResults
     ? rawPublishedExams
         .filter(belongsToTenant)
-        .filter((e) => e && e.is_published === true && Boolean(String(e.name || "").trim()))
+        .filter((e) => {
+          const label = String(e?.name || e?.title || "").trim();
+          return Boolean(e) && e.is_published === true && Boolean(label);
+        })
         .map((e) => ({
           id: String(e.id || "").trim(),
-          name: String(e.name || "").trim(),
+          name: String(e.name || e.title || "").trim(),
           start_date: e.start_date ? String(e.start_date) : null,
           published_at: e.published_at ? String(e.published_at) : null,
         }))

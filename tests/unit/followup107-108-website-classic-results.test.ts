@@ -797,4 +797,153 @@ describe("FOLLOWUP108 — Notice publishing label & public exam results section"
       ].sort()
     );
   });
+
+  it("FOLLOWUP122: resolves exam label from DB `title` column in both projectPublicWebsiteData and lookupPublicStudentExamResult", async () => {
+    const cfg = {
+      ...defaultPublicWebsiteConfig({ name: "জামিয়া মুসআব" }),
+      enabled: true,
+      slug: "muse",
+      show_results: true,
+    };
+
+    // Real DB exam rows carry `title` (no `name` property)
+    const projectedSite = projectPublicWebsiteData({
+      madrasaId: "madrasa-muse",
+      madrasaName: "জামিয়া মুসআব",
+      config: cfg,
+      rawPublishedExams: [
+        {
+          id: "exam-db-1",
+          madrasa_id: "madrasa-muse",
+          title: "বার্ষিক পরীক্ষা ২০২৬ (তালিমাত)",
+          is_published: true,
+          start_date: "2026-11-20",
+        },
+        {
+          id: "exam-db-draft",
+          madrasa_id: "madrasa-muse",
+          title: "খসড়া পরীক্ষা",
+          is_published: false,
+        },
+        {
+          id: "exam-db-other-tenant",
+          madrasa_id: "madrasa-other",
+          title: "অন্য মাদরাসার পরীক্ষা",
+          is_published: true,
+        },
+      ],
+    });
+
+    expect(projectedSite.publishedExams).toEqual([
+      {
+        id: "exam-db-1",
+        name: "বার্ষিক পরীক্ষা ২০২৬ (তালিমাত)",
+        start_date: "2026-11-20",
+        published_at: null,
+      },
+    ]);
+
+    // End-to-end through lookupPublicStudentExamResult with real DB-shaped exam row
+    const fixtures = {
+      madrasa: {
+        id: "madrasa-muse",
+        name: "জামিয়া মুসআব",
+        slug: "muse",
+        prefix: "MUSE",
+        platform_status: "active",
+        registration_no: JSON.stringify({
+          prefix: "MUSE",
+          show_student_id_prefix: true,
+        }),
+      },
+      madrasaSettings: [
+        {
+          madrasa_id: "madrasa-muse",
+          namespace: "website",
+          setting_key: "public_website_config",
+          setting_value: cfg,
+        },
+      ],
+      classes: [{ id: "cls-1", madrasa_id: "madrasa-muse", name: "শরহে বেকায়া" }],
+      exams: [
+        {
+          id: "exam-db-1",
+          madrasa_id: "madrasa-muse",
+          class_id: "cls-1",
+          title: "বার্ষিক পরীক্ষা ২০২৬ (তালিমাত)",
+          is_published: true,
+          start_date: "2026-11-20",
+          status: "Published",
+          ranking_method: "points",
+          classes: { name: "শরহে বেকায়া" },
+        },
+      ],
+      subjects: [
+        {
+          id: "sub-1",
+          madrasa_id: "madrasa-muse",
+          exam_id: "exam-db-1",
+          class_id: "cls-1",
+          name: "হিদায়া",
+          subject_name: "হিদায়া",
+          total_marks: 100,
+          pass_marks: 33,
+        },
+      ],
+      examResults: [
+        {
+          id: "res-1",
+          madrasa_id: "madrasa-muse",
+          exam_id: "exam-db-1",
+          student_id: "stu-1",
+          class_id: "cls-1",
+          subject_id: "sub-1",
+          subject_name: "হিদায়া",
+          total_marks: 100,
+          marks_obtained: 90,
+        },
+      ],
+      students: [
+        {
+          id: "stu-1",
+          madrasa_id: "madrasa-muse",
+          first_name: "মুহাম্মাদ",
+          last_name: "ওমর",
+          roll_number: "১",
+          class_id: "cls-1",
+          class_name: "শরহে বেকায়া",
+          student_id: "MUSE-480001",
+          created_at: "2026-01-01T00:00:00Z",
+          classes: { id: "cls-1", name: "শরহে বেকায়া" },
+        },
+      ],
+    };
+
+    const db = createInMemoryResultDb(fixtures);
+    const metaOverride = {
+      examsIsPublished: true,
+      examsRankingMethod: true,
+      examResultsMadrasaId: true,
+      subjectsPassMarks: true,
+    };
+
+    const lookup = await lookupPublicStudentExamResult({
+      slug: "muse",
+      examId: "exam-db-1",
+      studentIdentifier: "MUSE-480001",
+      dbClient: db as never,
+      metaOverride,
+    });
+
+    expect(lookup.allowed).toBe(true);
+    expect(lookup.exams).toEqual([
+      {
+        id: "exam-db-1",
+        name: "বার্ষিক পরীক্ষা ২০২৬ (তালিমাত)",
+        start_date: "2026-11-20",
+        published_at: null,
+      },
+    ]);
+    expect(lookup.result?.examName).toBe("বার্ষিক পরীক্ষা ২০২৬ (তালিমাত)");
+  });
 });

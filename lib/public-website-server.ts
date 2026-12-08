@@ -910,7 +910,7 @@ export async function lookupPublicStudentExamResult(params: {
 
   const exams: PublicPublishedExamItem[] = publishedRawExams.map((e: any) => ({
     id: String(e.id).trim(),
-    name: String(e.name || "").trim(),
+    name: String(e.name || e.title || "").trim(),
     start_date: e.start_date ? String(e.start_date) : null,
     published_at: e.published_at ? String(e.published_at) : null,
   }));
@@ -1071,7 +1071,10 @@ export async function lookupPublicStudentExamResult(params: {
   }
 
   const card = projectSingleStudentPublicExamResult({
-    exam: { id: String(targetExam.id), name: String(targetExam.name || "") },
+    exam: {
+      id: String(targetExam.id),
+      name: String(targetExam.name || targetExam.title || "").trim(),
+    },
     student: {
       first_name: matched.student.first_name,
       last_name: matched.student.last_name,
