@@ -237,18 +237,70 @@ export function normalizeFundName(input?: string | null, customFunds?: FundItem[
 
 // Exact IDs are the posting identity. Labels below are ONLY for reading old rows and
 // picking a unique catalog entry in name-based legacy forms; never guess from free text.
+const nfcKey = (value?: string | null) =>
+  String(value ?? "").normalize("NFC").trim().toLowerCase();
+
+const GENERIC_DONATION_TYPES = new Set(["অনুদান", "donation"]);
+
 const legacyLabels: Record<string, string[]> = {
-  "fund-general": ["General", "সাধারণ", "সাধারণ ফান্ড", "সাধারণ তহবিল"],
-  "fund-zakat": ["Zakat", "যাকাত", "যাকাত ফান্ড", "জাকাত ফান্ড"],
-  "fund-lillah": ["Lillah", "লিল্লাহ", "লিল্লাহ ফান্ড", "লিল্লাহ বোর্ডিং ফান্ড", "লিল্লাহ বোর্ডিং ফান্ড (Lillah Boarding Fund)"],
-  "fund-dev": ["Development", "fund-building", "উন্নয়ন ফান্ড", "মসজিদ ও নির্মাণ ফান্ড", "উন্নয়ন ও মেরামত ফান্ড", "মসজিদ ও উন্নয়ন ফান্ড"],
-  "fund-fitra": ["Fitra", "ফিতরা", "ফিতরা ও সদকা ফান্ড"],
-  "fund-orphan": ["Orphan", "এতিম কল্যাণ ফান্ড"],
+  "fund-general": [
+    "General",
+    "General Fund",
+    "সাধারণ",
+    "সাধারণ ফান্ড",
+    "সাধারণ তহবিল",
+    "সাধারণ ফান্ড (General Fund)",
+  ],
+  "fund-zakat": [
+    "Zakat",
+    "Zakat Fund",
+    "যাকাত",
+    "যাকাত ফান্ড",
+    "জাকাত ফান্ড",
+    "যাকাত ফান্ড (Zakat Fund)",
+  ],
+  "fund-lillah": [
+    "Lillah",
+    "Lillah Fund",
+    "লিল্লাহ",
+    "লিল্লাহ ফান্ড",
+    "লিল্লাহ বোর্ডিং ফান্ড",
+    "লিল্লাহ বোর্ডিং ফান্ড (Lillah Fund)",
+    "লিল্লাহ বোর্ডিং ফান্ড (Lillah Boarding Fund)",
+  ],
+  "fund-dev": [
+    "Development",
+    "Development Fund",
+    "fund-building",
+    "উন্নয়ন ফান্ড",
+    "মসজিদ ও নির্মাণ ফান্ড",
+    "উন্নয়ন ও মেরামত ফান্ড",
+    "মসজিদ ও উন্নয়ন ফান্ড",
+    "মসজিদ ও উন্নয়ন ফান্ড (Development Fund)",
+  ],
+  "fund-fitra": [
+    "Fitra",
+    "Fitra Fund",
+    "ফিতরা",
+    "ফিতরা ও সদকা ফান্ড",
+    "ফিতরা ও সদকা ফান্ড (Fitra & Sadaqah)",
+  ],
+  "fund-orphan": [
+    "Orphan",
+    "Orphan Fund",
+    "Orphan Welfare Fund",
+    "এতিম কল্যাণ ফান্ড",
+    "এতিম কল্যাণ ফান্ড (Orphan Welfare Fund)",
+  ],
 };
 export function exactFundLabel(funds: FundItem[], label?: string | null) {
-  const key = label?.trim().toLowerCase();
+  const key = nfcKey(label);
   if (!key) return undefined;
-  const matches = funds.filter(f => [f.name, f.code, f.id, ...(legacyLabels[f.id] || [])].some(s => s?.toLowerCase() === key));
+  const matches = funds.filter((f) =>
+    [f.name, f.code, f.id, ...(legacyLabels[f.id] || [])].some(
+      (s) => s && nfcKey(s) === key,
+    ),
+  );
   return matches.length === 1 ? matches[0] : undefined;
 }
 export function isRestrictedFund(f?: Pick<FundItem, "id" | "category" | "name" | "code">) {
@@ -288,10 +340,33 @@ export function storedFund(funds: FundItem[], row: StoredFundFields, ...sourceLa
   const tags = fundTags(row);
   const ids = new Set(tags.ids);
   if (row.fund_id) ids.add(row.fund_id);
-  const labels = [...tags.labels, ...[row.fund_name, row.donation_type, ...sourceLabels].filter((s): s is string => !!s)];
+  const explicitConfirmLabels = [
+    ...tags.labels,
+    ...[row.fund_name, ...sourceLabels].filter((s): s is string => !!s),
+  ];
+  const rawDonationType = row.donation_type?.trim() || "";
+  // Ignore generic non-fund donation_type ("অনুদান" / "Donation") ONLY when explicit fund_id + fund_name/tag already confirm the fund.
+  const includeDonationType =
+    Boolean(rawDonationType) &&
+    !(
+      ids.size === 1 &&
+      (explicitConfirmLabels.length > 0 || tags.ids.length > 0) &&
+      GENERIC_DONATION_TYPES.has(nfcKey(rawDonationType))
+    );
+  const labels = [
+    ...explicitConfirmLabels,
+    ...(includeDonationType ? [rawDonationType] : []),
+  ];
   const chosen = ids.size === 1 ? funds.find(f => ids.has(f.id)) : undefined;
   if (ids.size && !chosen) return undefined;
-  const labelled = labels.map(label => chosen && [chosen.name, chosen.code, chosen.id].includes(label) ? chosen : exactFundLabel(funds, label));
+  const matchesChosen = (label: string) => {
+    if (!chosen) return false;
+    const key = nfcKey(label);
+    return [chosen.name, chosen.code, chosen.id].some((s) => s && nfcKey(s) === key);
+  };
+  const labelled = labels.map((label) =>
+    matchesChosen(label) ? chosen : exactFundLabel(funds, label),
+  );
   if (chosen) {
     if (labelled.some(f => f?.id !== chosen.id)) return undefined;
     // The old SQL default alone is not evidence of a General posting.

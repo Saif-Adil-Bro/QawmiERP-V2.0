@@ -64,6 +64,8 @@ export async function activateDoubleEntryOpeningBalancesAction(): Promise<{
       meta: books.meta,
       payments: books.payments,
       journals: books.journals,
+      bills: books.bills,
+      feeTypes: books.feeTypes,
     });
 
     const fundNets = statementLines

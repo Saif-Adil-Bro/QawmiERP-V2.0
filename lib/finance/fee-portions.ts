@@ -10,7 +10,15 @@ type Portion = {
   feeTypeId?: string;
   fund?: FundItem;
 };
-export function feePortions(p: any, funds: FundItem[]): Portion[] {
+export interface FeePortionRefs {
+  bills?: any[];
+  feeTypes?: any[];
+}
+export function feePortions(
+  p: any,
+  funds: FundItem[],
+  refs?: FeePortionRefs,
+): Portion[] {
   const total = Math.round(Number(p.total_amount_received || 0) * 100);
   const parts: Portion[] = [];
   if (!Number.isFinite(total) || total <= 0) return parts;
@@ -23,17 +31,56 @@ export function feePortions(p: any, funds: FundItem[]): Portion[] {
         fund: undefined,
       },
     ];
+  const billById = new Map<string, any>(
+    (refs?.bills || [])
+      .filter((b: any) => b?.id)
+      .map((b: any) => [String(b.id), b]),
+  );
+  const feeTypeById = new Map<string, any>(
+    (refs?.feeTypes || [])
+      .filter((ft: any) => ft?.id)
+      .map((ft: any) => [String(ft.id), ft]),
+  );
   const allocations: any[] = p.allocations || [];
-  const identify = (a: any) => {
+  const identify = (a: any, allowLinkFallback = false) => {
     const id = a.fund_id || p.fund_id,
       name =
         a.fund_name ||
-        (!a.fund_id || a.fund_id === p.fund_id ? p.fund_name : undefined);
-    return storedFund(funds, {
+        (!a.fund_id || a.fund_id === p.fund_id ? p.fund_name : undefined),
+      notes = a.notes || (!a.fund_id && !a.fund_name ? p.notes : undefined);
+    const direct = storedFund(funds, {
       fund_id: id,
       fund_name: name,
-      notes: a.notes || (!a.fund_id && !a.fund_name ? p.notes : undefined),
+      notes,
     });
+    if (direct || !allowLinkFallback) return direct;
+    // Never mask explicit fund contradictions or unknown custom fund IDs.
+    // Only resolve via explicit foreign-key links (student_fee_id -> bill, fee_type_id -> fee_type)
+    // when the allocation lacks fund metadata or only carries the bare SQL default `fund-general` with no label.
+    const hasExplicitTag = Boolean(notes && /\bFUND(?:_NAME)?:/i.test(notes));
+    if (name || hasExplicitTag || (id && id !== "fund-general")) {
+      return undefined;
+    }
+    const bill = a.student_fee_id
+      ? billById.get(String(a.student_fee_id))
+      : undefined;
+    if (bill) {
+      const billFund = storedFund(funds, {
+        fund_id: bill.fund_id,
+        fund_name: bill.fund_name,
+      });
+      if (billFund && (!id || billFund.id === id)) return billFund;
+    }
+    const ftId = a.fee_type_id || bill?.fee_type_id;
+    const ft = ftId ? feeTypeById.get(String(ftId)) : undefined;
+    if (ft) {
+      const ftFund = storedFund(funds, {
+        fund_id: ft.fund_id,
+        fund_name: ft.fund_name,
+      });
+      if (ftFund && (!id || ftFund.id === id)) return ftFund;
+    }
+    return undefined;
   };
   if (!allocations.length)
     return [
@@ -57,7 +104,7 @@ export function feePortions(p: any, funds: FundItem[]): Portion[] {
         id: `${p.id}_fee_${index}`,
         amount: cents / 100,
         label: a.fee_type_name || "ছাত্র ফি",
-        fund: identify(a),
+        fund: identify(a, true),
         billId: a.student_fee_id,
         feeTypeId: a.fee_type_id,
       });
@@ -76,12 +123,16 @@ export function feePortions(p: any, funds: FundItem[]): Portion[] {
 
 // Both copies of a money receipt must say where its *cash* was attributed, not
 // turn a noncash waiver into a deposit or name the first fund for a split.
-export function receiptFunds(p: any, funds: FundItem[]) {
+export function receiptFunds(
+  p: any,
+  funds: FundItem[],
+  refs?: FeePortionRefs,
+) {
   const groups = new Map<
     string,
     { id: string; name: string; amount: number }
   >();
-  for (const line of feePortions(p, funds)) {
+  for (const line of feePortions(p, funds, refs)) {
     const fund = line.fund || REVIEW_FUND,
       group = groups.get(fund.id) || {
         id: fund.id,
@@ -89,7 +140,7 @@ export function receiptFunds(p: any, funds: FundItem[]) {
         amount: 0,
       };
     group.amount = Math.round(100 * (group.amount + line.amount)) / 100;
-    groups.set(group.id, group);
+    groups.set(fund.id, group);
   }
   return [...groups.values()];
 }

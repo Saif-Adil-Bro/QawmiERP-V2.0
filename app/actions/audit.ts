@@ -177,9 +177,9 @@ export async function getAnnualAuditStatement(
     {};
 
   const [catalog,donations,expenses,bazar,legacyFees,journals] = await Promise.all([
-    fundCatalog(madrasaId,true),financeRows(adminClient,madrasaId,"donations","*",endDate),financeRows(adminClient,madrasaId,"expenses","*",endDate),financeRows(adminClient,madrasaId,"bazar_expenses","*",endDate),financeRows(adminClient,madrasaId,"fees","*",endDate),financeRows(adminClient,madrasaId,"treasury_journals","*",endDate),
+    fundCatalog(madrasaId,true),financeRows(adminClient,madrasaId,"donations","*",endDate),financeRows(adminClient,madrasaId,"expenses","*",endDate),financeRows(adminClient,madrasaId,"bazar_expenses","*",endDate),financeRows(adminClient,madrasaId,"fees","*"),financeRows(adminClient,madrasaId,"treasury_journals","*",endDate),
   ]);
-  const fundLines = auditLines(periodLines({journals,funds:catalog,start:startDate,end:endDate,donations,expenses,bazar,meta,payments:reconcilePayments(feeMeta.payments || [],legacyFees,true)}),auditSettings.openingBalances || {});
+  const fundLines = auditLines(periodLines({journals,funds:catalog,start:startDate,end:endDate,donations,expenses,bazar,meta,bills:feeMeta.student_fees ?? [],feeTypes:feeMeta.fee_types ?? [],payments:reconcilePayments(feeMeta.payments || [],legacyFees,true)}),auditSettings.openingBalances || {});
   const [generalFund,lillahFund,zakatFund,buildingFund] = fundLines;
   const totalOpening = fundLines.reduce((a,l)=>a+l.openingBalance,0);
   const totalIn = fundLines.reduce((a,l)=>a+l.totalIncome,0), totalEx = fundLines.reduce((a,l)=>a+l.totalExpense,0);

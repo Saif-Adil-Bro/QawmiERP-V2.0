@@ -160,7 +160,7 @@ export async function getMonthlyExecutiveSummary(
     getMadrasaInfo(madrasaId),
     getMadrasaMetadata(madrasaId,true),
     getFeeMetadata(madrasaId),
-    fundCatalog(madrasaId,true),financeRows(adminClient,madrasaId,"fees","*",monthEndDate),
+    fundCatalog(madrasaId,true),financeRows(adminClient,madrasaId,"fees","*"),
     getStudents().catch(() => []),
     getClasses().catch(() => []),
     getStaffRoster().catch(() => []),
@@ -529,7 +529,7 @@ export async function getMonthlyExecutiveSummary(
   // Build executive KPIs and fund reserves from the same postings as the monthly statement.
   let feeCollection = 0, mahfilCollection = 0, zakatCollection = 0, generalDonations = 0, boardingBazarExpense = 0;
   const lines = periodLines({journals:await financeRows(adminClient,madrasaId,"treasury_journals","*",monthEndDate),funds:allFundsList,start:monthStartDate,end:monthEndDate,donations:allDbDonations,
-    expenses:allDbExpenses,bazar:allDbBazar,meta,payments:reconcilePayments(feeMeta.payments || [],legacyFees,true),
+    expenses:allDbExpenses,bazar:allDbBazar,meta,bills:feeMeta.student_fees ?? [],feeTypes:feeMeta.fee_types ?? [],payments:reconcilePayments(feeMeta.payments || [],legacyFees,true),
     onCurrent(kind,source,fund,amount) {
       if (kind==='out') { if (source==='bazar') boardingBazarExpense += amount; return; }
       if (source==='fee') feeCollection += amount;

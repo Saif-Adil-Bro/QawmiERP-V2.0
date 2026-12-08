@@ -49,6 +49,8 @@ export function periodLines({
   payments,
   onCurrent,
   journals,
+  bills,
+  feeTypes,
 }: {
   funds: FundItem[];
   start: string;
@@ -59,6 +61,8 @@ export function periodLines({
   meta: Record<string, any>;
   payments: any[];
   journals?: Journal[];
+  bills?: any[];
+  feeTypes?: any[];
   onCurrent?: (
     kind: "in" | "out",
     source: "donation" | "fee" | "mahfil" | "bazar" | "expense",
@@ -102,6 +106,8 @@ export function periodLines({
     bazar,
     meta,
     payments,
+    bills,
+    feeTypes,
   })) {
     if (e.status === "VOID") continue;
     const source =

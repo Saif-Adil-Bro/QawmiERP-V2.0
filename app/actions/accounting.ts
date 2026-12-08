@@ -478,15 +478,37 @@ export async function getAccountingReport(month: string, year: string, fundId?: 
   const db=await createAdminClient();
   const [catalog,donations,expenses,bazar,meta,feeMeta,legacyFees,journals] = await Promise.all([
     fundCatalog(finalMadrasaId,true),financeRows(db,finalMadrasaId,"donations","*",endDate),financeRows(db,finalMadrasaId,"expenses","*",endDate),
-    financeRows(db,finalMadrasaId,"bazar_expenses","*",endDate),getMadrasaMetadata(finalMadrasaId,true),getFeeMetadata(finalMadrasaId),financeRows(db,finalMadrasaId,"fees","*",endDate),financeRows(db,finalMadrasaId,"treasury_journals","*",endDate),
+    financeRows(db,finalMadrasaId,"bazar_expenses","*",endDate),getMadrasaMetadata(finalMadrasaId,true),getFeeMetadata(finalMadrasaId),financeRows(db,finalMadrasaId,"fees","*"),financeRows(db,finalMadrasaId,"treasury_journals","*",endDate),
   ]);
-  const fundStats = periodLines({journals,funds:catalog,start:startDate,end:endDate,donations,expenses,bazar,meta,payments:reconcilePayments(feeMeta.payments || [],legacyFees,true)})
+  const allLines = periodLines({
+    journals,
+    funds: catalog,
+    start: startDate,
+    end: endDate,
+    donations,
+    expenses,
+    bazar,
+    meta,
+    bills: feeMeta.student_fees ?? [],
+    feeTypes: feeMeta.fee_types ?? [],
+    payments: reconcilePayments(feeMeta.payments || [], legacyFees, true),
+  });
+  const hasReviewBucket = allLines.some(
+    (f) =>
+      f.fundId === REVIEW_FUND.id &&
+      (f.openingBalance !== 0 ||
+        f.totalIncome !== 0 ||
+        f.totalExpense !== 0 ||
+        (f.movement || 0) !== 0 ||
+        f.closingBalance !== 0),
+  );
+  const fundStats = allLines
     .filter(f => !fundId || fundId === "all" || f.fundId === fundId)
     .map(f => ({fund_id:f.fundId,fund_name:f.fundName,previousBalance:f.openingBalance,income:f.totalIncome,expense:f.totalExpense,
       movement:f.movement||0,balance:f.totalIncome-f.totalExpense,closingBalance:f.closingBalance}));
   const totalIncome = fundStats.reduce((a,f) => a+f.income,0), totalExpense = fundStats.reduce((a,f) => a+f.expense,0);
   const previousBalance = fundStats.reduce((a,f) => a+f.previousBalance,0), netBalance = totalIncome-totalExpense;
-  return {totalIncome,totalExpense,netBalance,previousBalance,isDebt:previousBalance<0,adjustedClosingBalance:money(fundStats.reduce((sum,f)=>sum+f.closingBalance,0)),fundStats};
+  return {totalIncome,totalExpense,netBalance,previousBalance,isDebt:previousBalance<0,adjustedClosingBalance:money(fundStats.reduce((sum,f)=>sum+f.closingBalance,0)),fundStats,hasReviewBucket};
 }
 
 export interface UnifiedIncomeTransaction {

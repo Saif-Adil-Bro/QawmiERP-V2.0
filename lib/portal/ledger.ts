@@ -38,7 +38,11 @@ export function reconcilePayments(
       .toUpperCase();
   const stored=payments.map(p=>({...p,allocations:receiptAllocations(p)}));
   const byId=new Map<string,Set<any>>(), byNumber=new Map<string,Set<any>>(),legacyIds=new Map<string,number>(), legacyNumbers=new Map<string,number>();
-  const numberOf=(f:any)=>f.receipt_no || f.receipt_number || f.notes?.match(/\[(?:রিসিট|রসিদ|অনলাইন পেমেন্ট|Receipt):\s*([^|\]]+)/i)?.[1]?.trim();
+  const numberOf=(f:any)=>f.receipt_no || f.receipt_number || f.notes?.match(/\[(?:রিসিট(?:\s*নং)?|রসিদ(?:\s*নং)?|অনলাইন পেমেন্ট|Receipt(?:\s*No\.?)?):\s*([^|\]]+)/i)?.[1]?.trim();
+  const isCancelledRow = (r: any) =>
+    ["VOID", "VOIDED", "REVERSED"].includes(String(r?.status || "").trim().toUpperCase()) ||
+    /\[VOID:/i.test(String(r?.notes || ""));
+  const poisha = (n: unknown) => Math.round(Number(n || 0) * 100);
   const add=(m:Map<string,Set<any>>,k:string,row:any)=>{if(k){if(!m.has(k))m.set(k,new Set());m.get(k)!.add(row);}};
   const mark=(r:any)=>{r.finance_review_reason='ফি রসিদ ও পুরোনো খাতার পরিচয় যাচাই প্রয়োজন';};
   for (const p of stored){add(byId,key(p.id),p);add(byId,key(p.db_fee_id),p);add(byNumber,key(p.receipt_no),p);}
@@ -77,7 +81,7 @@ export function reconcilePayments(
       num = key(number),
       id = key(f.id);
     const amount = Number(f.amount_paid ?? f.amount ?? 0),
-      cancelled = ["VOID", "VOIDED", "REVERSED"].includes(f.status);
+      cancelled = isCancelledRow(f);
     const directOwners = id
       ? [...(byId.get(id) || [])].filter(
           (p) => p.db_fee_id && key(p.db_fee_id) === id,
@@ -89,12 +93,53 @@ export function reconcilePayments(
         (!number || !p.receipt_no || num === key(p.receipt_no)) &&
         (!f.madrasa_id || !p.madrasa_id || f.madrasa_id === p.madrasa_id) &&
         (!f.student_id || !p.student_id || f.student_id === p.student_id) &&
-        Number(p.total_amount_received) === amount;
+        poisha(p.total_amount_received) === poisha(amount);
       if (directCompatible) {
-        if (f.status && (p.status === "COMPLETED") === cancelled) mark(p);
+        if (f.status && isCancelledRow(p) !== cancelled) mark(p);
         matchedLegacyIdx.add(idx);
         directMatchedStored.add(p);
       }
+    }
+  }
+  // Pass 1.5: Multi-head legacy mirrors — pre-migration cashier writes inserted one `fees` row
+  // per fee head sharing the same `[রিসিট: MR-...]` whose exact sum equals `p.total_amount_received`.
+  const remLegacyByNum = new Map<string, number[]>();
+  for (let idx = 0; idx < legacy.length; idx++) {
+    if (matchedLegacyIdx.has(idx)) continue;
+    const num = key(numberOf(legacy[idx]));
+    if (!num) continue;
+    const list = remLegacyByNum.get(num) || [];
+    list.push(idx);
+    remLegacyByNum.set(num, list);
+  }
+  for (const [num, indices] of remLegacyByNum) {
+    if (indices.length < 2) continue;
+    const candidates = [...(byNumber.get(num) || [])].filter(
+      (p) => !directMatchedStored.has(p),
+    );
+    if (candidates.length !== 1) continue;
+    const [p] = candidates;
+    if (p.db_fee_id) continue;
+    const rowsForNum = indices.map((i) => legacy[i]);
+    const allDistinctIds = rowsForNum.every(
+      (f) => key(f.id) && (legacyIds.get(key(f.id)) || 0) === 1,
+    );
+    const pCancelled = isCancelledRow(p);
+    const allCompatible =
+      allDistinctIds &&
+      rowsForNum.every(
+        (f) =>
+          (!f.madrasa_id || !p.madrasa_id || f.madrasa_id === p.madrasa_id) &&
+          (!f.student_id || !p.student_id || f.student_id === p.student_id) &&
+          (!f.status || isCancelledRow(f) === pCancelled),
+      );
+    const totalPoisha = rowsForNum.reduce(
+      (sum, f) => sum + poisha(f.amount_paid ?? f.amount ?? 0),
+      0,
+    );
+    if (allCompatible && totalPoisha === poisha(p.total_amount_received)) {
+      for (const i of indices) matchedLegacyIdx.add(i);
+      directMatchedStored.add(p);
     }
   }
   // Pass 2: Reconcile remaining unmatched legacy rows against remaining unmatched stored payments.
@@ -112,7 +157,7 @@ export function reconcilePayments(
       num = key(number),
       id = key(f.id);
     const amount = Number(f.amount_paid ?? f.amount ?? 0),
-      cancelled = ["VOID", "VOIDED", "REVERSED"].includes(f.status);
+      cancelled = isCancelledRow(f);
     const candidates = new Set(
       [...(byId.get(id) || []), ...(byNumber.get(num) || [])].filter(
         (p) => !directMatchedStored.has(p),
@@ -140,10 +185,10 @@ export function reconcilePayments(
         (!number || !p.receipt_no || num === key(p.receipt_no)) &&
         (!f.madrasa_id || !p.madrasa_id || f.madrasa_id === p.madrasa_id) &&
         (!f.student_id || !p.student_id || f.student_id === p.student_id) &&
-        Number(p.total_amount_received) === amount;
+        poisha(p.total_amount_received) === poisha(amount);
       // In old books the legacy copy often had no status. Do not revive a cancelled receipt.
       if (compatible) {
-        if (f.status && (p.status === "COMPLETED") === cancelled) mark(p);
+        if (f.status && isCancelledRow(p) !== cancelled) mark(p);
         continue;
       }
     }
@@ -153,8 +198,13 @@ export function reconcilePayments(
     }
     others.push(row);
   }
+  const isActivePayment = (r: any) => {
+    if (isCancelledRow(r)) return false;
+    const st = String(r?.status || "").trim().toUpperCase();
+    return !st || st === "COMPLETED" || st === "PAID" || st === "SUCCESS";
+  };
   const merged = [...stored, ...others].filter(
-    (p) => includeCancelled || (p.status === "COMPLETED" && !p.finance_review_reason),
+    (p) => includeCancelled || (isActivePayment(p) && !p.finance_review_reason),
   );
   return merged.sort(
     (a, b) =>

@@ -90,6 +90,8 @@ export function ledgerEntries({
   bazar,
   meta,
   payments,
+  bills,
+  feeTypes,
 }: Books): Entry[] {
   const entries: Entry[] = [];
   const settlements = settlementIndex(meta.mahfils, funds),
@@ -283,7 +285,7 @@ export function ledgerEntries({
       !p.status ||
       ["COMPLETED", "VOID", "REVERSED", "VOIDED"].includes(p.status),
   ))
-    for (const part of feePortions(p, funds)) {
+    for (const part of feePortions(p, funds, { bills, feeTypes })) {
       add(
         p,
         part.amount,

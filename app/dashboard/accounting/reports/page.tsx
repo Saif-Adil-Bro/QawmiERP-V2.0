@@ -4,7 +4,7 @@ import { getDhakaYear } from "@/lib/date-utils";
 import { useState, useEffect } from "react";
 import { getAccountingReport } from "@/app/actions/accounting";
 import { getFundChoices } from "@/app/actions/zakat";
-import { FundItem } from "@/lib/fund-utils";
+import { FundItem, REVIEW_FUND } from "@/lib/fund-utils";
 import { ArrowLeft, FileText, TrendingUp, TrendingDown, Wallet, Landmark } from "lucide-react";
 import Link from "next/link";
 import { getMadrasaProfileWithLogo } from "@/app/actions/tenant";
@@ -21,7 +21,7 @@ export default function AccountingReportPage() {
   const [selectedFundId, setSelectedFundId] = useState<string>("all");
   const [funds, setFunds] = useState<FundItem[]>([]);
   
-  const [report, setReport] = useState<{ totalIncome: number; totalExpense: number; netBalance: number; previousBalance?: number; isDebt?: boolean; adjustedClosingBalance?: number; fundStats?: any[] } | null>(null);
+  const [report, setReport] = useState<{ totalIncome: number; totalExpense: number; netBalance: number; previousBalance?: number; isDebt?: boolean; adjustedClosingBalance?: number; fundStats?: any[]; hasReviewBucket?: boolean } | null>(null);
   const [reportError,setReportError] = useState("");
   const [loading, setLoading] = useState(false);
   
@@ -59,6 +59,16 @@ export default function AccountingReportPage() {
     return () => { current = false; };
   }, [month, year, selectedFundId]);
 
+  const hasReviewOption =
+    Boolean(report?.hasReviewBucket) ||
+    Boolean(report?.fundStats?.some((f) => f.fund_id === REVIEW_FUND.id)) ||
+    selectedFundId === REVIEW_FUND.id;
+
+  const filterFunds: FundItem[] =
+    hasReviewOption && !funds.some((f) => f.id === REVIEW_FUND.id)
+      ? [...funds, REVIEW_FUND]
+      : funds;
+
   const handlePrint = () => {
     printElementIsolated("accounting-report-print-root", "মাসিক_আয়_ব্যয়_হিসাবরক্ষণ_রিপোর্ট");
   };
@@ -89,7 +99,7 @@ export default function AccountingReportPage() {
               className="w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900 transition font-semibold text-slate-800"
             >
               <option value="all">সকল ফান্ড একনজরে (All Funds)</option>
-              {funds.map((f) => (
+              {filterFunds.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
                 </option>
@@ -148,7 +158,7 @@ export default function AccountingReportPage() {
             <div className="mb-6 text-center border-b border-slate-100 pb-4">
             <h2 className="text-xl sm:text-2xl font-bold text-slate-800">
               {selectedFundId !== "all" 
-                ? `${funds.find(f => f.id === selectedFundId)?.name || "ফান্ড"} - আয়-ব্যয় রিপোর্ট`
+                ? `${filterFunds.find(f => f.id === selectedFundId)?.name || "ফান্ড"} - আয়-ব্যয় রিপোর্ট`
                 : "মাসিক সাধারণ ও ফান্ডভিত্তিক হিসাবরক্ষণ রিপোর্ট"}
             </h2>
             <p className="text-slate-500 font-semibold text-xs mt-1.5">
@@ -235,7 +245,7 @@ export default function AccountingReportPage() {
                       <Landmark className="w-4 h-4 text-emerald-700 print:hidden" />
                       <h3 className="font-bold text-slate-800 text-sm sm:text-base print:text-black">
                         {selectedFundId !== "all"
-                          ? `${funds.find((f) => f.id === selectedFundId)?.name || "নির্দিষ্ট ফান্ড"} - আয়-ব্যয় সমন্বয়`
+                          ? `${filterFunds.find((f) => f.id === selectedFundId)?.name || "নির্দিষ্ট ফান্ড"} - আয়-ব্যয় সমন্বয়`
                           : "ফান্ডভিত্তিক আয়-ব্যয়ের পুঙ্খানুপুঙ্খ সমন্বয় (Fund Reconciliation)"}
                       </h3>
                     </div>
