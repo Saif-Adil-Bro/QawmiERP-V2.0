@@ -33,7 +33,7 @@ import {
   type Syllabus,
 } from "@/lib/syllabus";
 import { saveKitabIncludeHifzAction } from "@/app/actions/module-scope";
-import { KITAB_INCLUDE_HIFZ_LABEL_BN } from "@/lib/module-scope";
+import { KITAB_INCLUDE_HIFZ_LABEL_BN } from "@/lib/kitab-labels";
 import ModuleIntro from "@/components/common/ModuleIntro";
 
 interface KitabDashboardClientProps {

@@ -81,8 +81,8 @@ vi.mock("@/app/actions/students", () => ({
 }));
 
 // Import modules under test AFTER mocks
+import { KITAB_INCLUDE_HIFZ_LABEL_BN } from "@/lib/kitab-labels";
 import {
-  KITAB_INCLUDE_HIFZ_LABEL_BN,
   MODULE_SCOPE_NAMESPACE,
   MODULE_SCOPE_SETTING_KEY,
   filterKitabStudents,

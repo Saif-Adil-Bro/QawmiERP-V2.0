@@ -39,8 +39,6 @@ export const NOORANI_OUT_OF_SCOPE_ERROR_BN =
   "এই শিক্ষার্থীর জামাত নূরানী ট্র্যাকারের আওতায় নেই";
 export const HIFZ_OUT_OF_SCOPE_ERROR_BN =
   "এই শিক্ষার্থীর জামাত হিফজ মডিউলের আওতায় নেই";
-export const KITAB_INCLUDE_HIFZ_LABEL_BN =
-  "হিফজ শিক্ষার্থীদেরও কিতাব তালিকায় দেখান";
 
 /**
  * Normalizes a raw class-id list:
