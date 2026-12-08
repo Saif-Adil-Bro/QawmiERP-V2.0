@@ -45,6 +45,7 @@ export interface Entry extends FundTransactionRecord {
   receipt_number?: string;
   subscription_month?: string;
   donor_id?: string;
+  donor_type?: string;
   donor_phone?: string;
   donor_address?: string;
   reason?: string;
@@ -174,6 +175,10 @@ export function ledgerEntries({
           link?.key === "donor_subscription_payments" ? src.month : undefined,
         receipt_number: row.receipt_no || src?.receipt_no || undefined,
         donor_id: row.donor_id || row.member_id || src?.donor_id,
+        donor_type:
+          row.donors?.donor_type ||
+          members.get(row.donor_id || row.member_id || src?.donor_id)?.member_type ||
+          undefined,
         donor_phone: row.donors?.phone || src?.phone,
         donor_address: row.donors?.address,
         is_mahfil_settlement: event,
@@ -207,6 +212,7 @@ export function ledgerEntries({
             subscription_month:
               key === "donor_subscription_payments" ? row.month : undefined,
             donor_id: row.donor_id,
+            donor_type: members.get(row.donor_id)?.member_type || undefined,
             donor_phone: row.phone,
             reason: links.reasons.get(row),
           },

@@ -14,8 +14,20 @@ import {
   Clock,
   PieChart
 } from "lucide-react";
-import { FundItem, DonorItem, DonationItem, getFundCategoryBadge, getDonorTypeBadge } from "@/lib/fund-utils";
-import { isDonationVoided, summarizeZakatReportDonations } from "@/lib/zakat-report-totals";
+import {
+  FundItem,
+  DonorItem,
+  DonationItem,
+  REVIEW_FUND,
+  getFundCategoryBadge,
+  getDonorTypeBadge,
+} from "@/lib/fund-utils";
+import {
+  isDonationVoided,
+  normalizeDonorType,
+  resolveDonationDonorType,
+  summarizeZakatReportDonations,
+} from "@/lib/zakat-report-totals";
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
 import { printElementIsolated } from "@/lib/printUtils";
 import { getActiveMadrasaHeaderInfo } from "@/app/actions/zakat";
@@ -68,30 +80,56 @@ export default function ReportsClient({
 
   const madrasaInfo = liveMadrasaInfo || initialMadrasaInfo;
 
-  const filteredDonations = donations.filter(d => {
+  const donorTypeById = new Map(
+    donors.map((d) => [d.id, normalizeDonorType(d.donor_type)]),
+  );
+
+  const hasReviewEntries =
+    donations.some((d) => d.fund_id === REVIEW_FUND.id) ||
+    (stats?.fundBreakdown || []).some((fb: any) => fb.id === REVIEW_FUND.id);
+
+  const filterFunds: FundItem[] =
+    hasReviewEntries && !funds.some((f) => f.id === REVIEW_FUND.id)
+      ? [...funds, REVIEW_FUND]
+      : funds;
+
+  const filteredDonations = donations.filter((d) => {
     const matchesFund = selectedFund === "ALL" || d.fund_id === selectedFund;
-    const matchesType = selectedDonorType === "ALL" || (d.donors?.donor_type || "OneTime") === selectedDonorType;
+    const matchesType =
+      selectedDonorType === "ALL" ||
+      resolveDonationDonorType(d, donorTypeById) === selectedDonorType;
     const matchesStart = !startDate || d.donation_date >= startDate;
     const matchesEnd = !endDate || d.donation_date <= endDate;
     return matchesFund && matchesType && matchesStart && matchesEnd;
   });
 
-  const allSummary = summarizeZakatReportDonations(donations);
-  const filteredSummary = summarizeZakatReportDonations(filteredDonations);
+  const allSummary = summarizeZakatReportDonations(donations, donorTypeById);
+  const filteredSummary = summarizeZakatReportDonations(filteredDonations, donorTypeById);
   const totalFilteredAmount = filteredSummary.totalAmount;
 
-  const isFiltered = selectedFund !== "ALL" || selectedDonorType !== "ALL" || Boolean(startDate) || Boolean(endDate);
+  const isFiltered =
+    selectedFund !== "ALL" ||
+    selectedDonorType !== "ALL" ||
+    Boolean(startDate) ||
+    Boolean(endDate);
 
-  const displayTotal = isFiltered ? totalFilteredAmount : (stats?.grandTotal ?? allSummary.totalAmount);
-  const displayCount = isFiltered ? filteredSummary.activeCount : allSummary.activeCount;
+  const displayTotal = isFiltered
+    ? totalFilteredAmount
+    : (stats?.grandTotal ?? allSummary.totalAmount);
+  const displayCount = isFiltered
+    ? filteredSummary.activeCount
+    : (stats?.totalCollectionsCount ?? allSummary.activeCount);
 
-  const filteredMonthly = filteredSummary.monthlyAmount;
-  const filteredAnnual = filteredSummary.annualAmount;
-  const filteredOneTime = filteredSummary.oneTimeAmount;
-
-  const displayMonthly = isFiltered ? filteredMonthly : (stats?.donorTypeStats?.monthly?.collected || 0);
-  const displayAnnual = isFiltered ? filteredAnnual : (stats?.donorTypeStats?.annual?.collected || 0);
-  const displayOneTime = isFiltered ? filteredOneTime : (stats?.donorTypeStats?.oneTime?.collected || 0);
+  const displayMonthly = isFiltered
+    ? filteredSummary.monthlyAmount
+    : (stats?.donorTypeStats?.monthly?.collected ?? allSummary.monthlyAmount);
+  const displayAnnual = isFiltered
+    ? filteredSummary.annualAmount
+    : (stats?.donorTypeStats?.annual?.collected ?? allSummary.annualAmount);
+  const displayOneTime = isFiltered
+    ? filteredSummary.oneTimeAmount
+    : (stats?.donorTypeStats?.oneTime?.collected ?? allSummary.oneTimeAmount);
+  const totalMovement = Number(stats?.totalMovement || 0);
 
   const handlePrint = () => {
     printElementIsolated("zakat-reports-print-root", "যাকাত_ও_ফান্ড_কালেকশন_রিপোর্ট");
@@ -254,6 +292,12 @@ export default function ReportsClient({
             <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-bold">
               মোট ব্যয়: ৳ {formatBanglaCurrency(stats?.totalExpense || 0)}
             </span>
+            {totalMovement !== 0 && (
+              <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                জার্নাল সমন্বয়: {totalMovement > 0 ? "+" : "−"}৳{" "}
+                {formatBanglaCurrency(Math.abs(totalMovement))}
+              </span>
+            )}
             <span
               className={`px-2.5 py-1 rounded-lg border font-black ${
                 (stats?.netBalance ?? 0) < 0
@@ -271,12 +315,15 @@ export default function ReportsClient({
             const grand = stats?.grandTotal || 1;
             const percentage = Math.round((fb.total / (grand > 0 ? grand : 1)) * 100);
             const expense = Number(fb.expense || 0);
+            const netMovement = Number(fb.netMovement || 0);
             const netBalance =
-              typeof fb.netBalance === "number" ? fb.netBalance : fb.total - expense;
+              typeof fb.netBalance === "number"
+                ? fb.netBalance
+                : fb.total - expense + netMovement;
 
             return (
               <div
-                key={idx}
+                key={fb.id || idx}
                 className={`p-4 rounded-xl border space-y-2.5 ${
                   netBalance < 0
                     ? "border-red-200 bg-red-50/40"
@@ -301,6 +348,14 @@ export default function ReportsClient({
                     </span>
                   </div>
                 </div>
+                {netMovement !== 0 && (
+                  <div className="flex items-baseline justify-between text-xs text-indigo-700">
+                    <span className="text-[11px] font-medium">জার্নাল সমন্বয়</span>
+                    <span className="font-bold font-mono">
+                      {netMovement > 0 ? "+" : "−"}৳ {formatBanglaCurrency(Math.abs(netMovement))}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-baseline justify-between pt-2 border-t border-slate-200/70">
                   <span className="text-xs font-bold text-slate-600">নিট স্থিতি</span>
                   <span
@@ -339,7 +394,7 @@ export default function ReportsClient({
               className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs font-medium bg-white"
             >
               <option value="ALL">সকল ফান্ড</option>
-              {funds.map(f => (
+              {filterFunds.map((f) => (
                 <option key={f.id} value={f.id}>{f.name}</option>
               ))}
             </select>
@@ -414,7 +469,9 @@ export default function ReportsClient({
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
               {filteredDonations.map((d) => {
-                const donorBadge = getDonorTypeBadge(d.donors?.donor_type);
+                const donorBadge = getDonorTypeBadge(
+                  resolveDonationDonorType(d, donorTypeById),
+                );
                 const isVoid = isDonationVoided(d);
                 return (
                   <tr key={d.id} className={isVoid ? "bg-red-50/40 text-slate-400" : "hover:bg-slate-50/80"}>

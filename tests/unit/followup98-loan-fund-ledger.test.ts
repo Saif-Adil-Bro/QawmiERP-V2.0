@@ -230,12 +230,16 @@ describe("FOLLOWUP98 Part A — getFundLedgerData and getFundOverview totals inc
     expect(repayRow?.category).toBe("ঋণ পরিশোধ");
   });
 
-  it("keeps getFundOverview totals consistent with getFundLedgerData without inflating donation counts", async () => {
+  it("keeps getFundOverview income/expense strictly ledger-based with loan journals separated as movement while preserving exact current_balance", async () => {
     const overview = await getFundOverview();
     const fund = overview.funds.find((f) => f.id === devFund.id)!;
 
-    expect(fund.total_collected).toBe(8000);
-    expect(fund.total_expense).toBe(2000);
+    // FOLLOWUP121-C: journals are movement (matching periodLines), NOT income/expense
+    expect(fund.total_collected).toBe(3000);
+    expect(fund.total_expense).toBe(500);
+    expect(fund.journal_in).toBe(5000);
+    expect(fund.journal_out).toBe(1500);
+    expect(fund.net_movement).toBe(3500);
     expect(fund.current_balance).toBe(6000);
     // Journals must never be counted as donations
     expect(fund.donations_count).toBe(1);

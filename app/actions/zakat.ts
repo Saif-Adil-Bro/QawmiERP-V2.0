@@ -26,6 +26,11 @@ import { getMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { getFeeMetadata, voidFeePayment, unvoidFeePayment } from "./fee-management";
 import { getFeePaymentsForLedger } from "@/lib/fee-store";
 import { logAuditEvent } from "@/lib/audit-log";
+import {
+  aggregateFundOverview,
+  aggregateZakatReportStats,
+  normalizeDonorType,
+} from "@/lib/zakat-report-totals";
 
 // The number is a proposal, not a reservation; the database rejects concurrent collisions.
 export async function getNextDonationReceiptNo(tenant:string,prefix="ZR") {
@@ -101,32 +106,13 @@ async function loadFundOverview(expectedTenant?: string): Promise<{funds: FundIt
     const user = await getAuthUser(supabase);
     const finalMadrasaId = user && await getAuthMadrasaId(supabase,user);
     if (!finalMadrasaId || (expectedTenant && expectedTenant !== finalMadrasaId)) return {funds: [],review: [],error:"প্রতিষ্ঠানের পরিচয় মেলেনি।"};
-    const books=await readBooks(finalMadrasaId,getFeeMetadata);
-    const review: ReviewRow[]=[];
-    const groups=new Map(books.funds.map(f=>[f.id,{income:0,expense:0,count:0,donors:new Set<string>()}]));
-    for (const e of ledgerEntries(books)) {
-      const g=groups.get(e.fund_id);
-      if (!g || e.reason) {review.push({id:e.id,kind:e.income?'donation':e.source==='bazar'?'bazar':'expense',date:e.date,voucher:e.voucher_no,amount:e.amount,reason:(e.status==='VOID'?'বাতিল · ':'')+(e.reason || REVIEW_FUND.name)});continue;}
-      if (e.status==='VOID') continue;
-      if (e.income) {g.income=money(g.income+e.amount);g.count++;g.donors.add(e.donor_id || e.voucher_no || e.id);}
-      else g.expense=money(g.expense+e.amount);
-    }
-    const movement=new Map<string,number>();
-    const journalIn=new Map<string,number>();
-    const journalOut=new Map<string,number>();
-    for(const leg of journalLegs(books.journals,books.funds)) {
-      movement.set(leg.fund_id,money((movement.get(leg.fund_id)||0)+leg.delta));
-      if (leg.type==="JOURNAL_IN" && leg.delta>0) {
-        journalIn.set(leg.fund_id,money((journalIn.get(leg.fund_id)||0)+leg.delta));
-      } else if (leg.type==="JOURNAL_OUT") {
-        journalOut.set(leg.fund_id,money((journalOut.get(leg.fund_id)||0)+Number(leg.amount||Math.abs(leg.delta))));
-      }
-    }
-    const funds=books.funds.map(f=>{
-      const g=groups.get(f.id)!;
-      return {...f,total_collected:money(g.income+(journalIn.get(f.id)||0)),total_expense:money(g.expense+(journalOut.get(f.id)||0)),current_balance:money(g.income-g.expense+(movement.get(f.id)||0)),donations_count:g.count,unique_donors_count:g.donors.size};
+    const books = await readBooks(finalMadrasaId, getFeeMetadata);
+    const { funds, review } = aggregateFundOverview({
+      funds: books.funds,
+      entries: ledgerEntries(books),
+      legs: journalLegs(books.journals, books.funds),
     });
-    return {funds, review};
+    return { funds, review };
   } catch (err) {
     console.error("Error in getFunds:", err);
     return {funds: [],review: [],error: "ফান্ডের পূর্ণ হিসাব পড়া যায়নি।"};
@@ -584,7 +570,7 @@ export async function getDonations(filters?: {
     .sort((a,b)=>b.date.localeCompare(a.date)).map(e=>({id:e.id,madrasa_id:tenant,donor_id:e.donor_id,amount:e.amount,
       donation_type:e.fund_name,fund_id:e.fund_id,fund_name:e.fund_name,donation_date:e.date,receipt_no:e.voucher_no,payment_method:e.payment_method,
       notes:allowUnmasked?e.notes:undefined,status:e.status,cancellation_reason:e.cancellation_reason,is_mahfil_settlement:e.is_mahfil_settlement,
-      donors:{id:e.donor_id,name:e.source_or_recipient,phone:allowUnmasked?e.donor_phone:undefined,address:allowUnmasked?e.donor_address:undefined}}));
+      donors:{id:e.donor_id,name:e.source_or_recipient,phone:allowUnmasked?e.donor_phone:undefined,address:allowUnmasked?e.donor_address:undefined,donor_type:e.donor_type?normalizeDonorType(e.donor_type):undefined}}));
 }
 
 // Receipts use exactly the same source/fund attribution as the list (including metadata-only receipts).
@@ -900,7 +886,7 @@ export async function deleteDonation(id: string, reason: string = "ভুল এ
   return voidDonationReceipt(id, reason);
 }
 
-// Comprehensive Fund & Zakat Report Statistics
+// Comprehensive Fund & Zakat Report Statistics (single-source aggregation)
 export async function getZakatReportStats() {
   try {
     const supabase = await createClient();
@@ -908,147 +894,57 @@ export async function getZakatReportStats() {
     const finalMadrasaId = await getAuthMadrasaId(supabase, user);
     if (!finalMadrasaId) return null;
 
-    const [overviewRes, donors, donations] = await Promise.all([
-      loadFundOverview(finalMadrasaId),
-      getDonors(),
-      getDonations(),
+    const { getCurrentUserMaskingContext } = await import("@/lib/data-access-guards");
+    const [books, donors, maskingCtx] = await Promise.all([
+      readBooks(finalMadrasaId, getFeeMetadata),
+      getDonors().catch(() => [] as DonorItem[]),
+      getCurrentUserMaskingContext("zakat", "phone"),
     ]);
-    const funds = overviewRes.funds || [];
 
-    // Calculate total collection, expense, and net balance per fund (B21)
-    const fundTotals: Record<
-      string,
-      {
-        name: string;
-        total: number;
-        expense: number;
-        netBalance: number;
-        count: number;
-        category: string;
-        color: string;
-      }
-    > = {};
-
-    let totalExpenseAll = 0;
-    let totalNetBalanceAll = 0;
-
-    funds.forEach((f: any) => {
-      const collected = Number(f.total_collected || 0);
-      const expense = Number(f.total_expense || 0);
-      const net = Number(
-        typeof f.current_balance === "number"
-          ? f.current_balance
-          : collected - expense,
-      );
-      totalExpenseAll = money(totalExpenseAll + expense);
-      totalNetBalanceAll = money(totalNetBalanceAll + net);
-      fundTotals[f.id] = {
-        name: f.name,
-        total: collected,
-        expense,
-        netBalance: net,
-        count: Number(f.donations_count || 0),
-        category: f.category,
-        color: f.color || "emerald",
-      };
-    });
-
-    let grandTotal = 0;
-    let monthlyDonorTotal = 0;
-    let annualDonorTotal = 0;
-    let oneTimeDonorTotal = 0;
-
-    // Normalize donor type string to "Monthly" | "Annual" | "OneTime"
-    const normalizeDonorType = (rawType?: string): "Monthly" | "Annual" | "OneTime" => {
-      if (!rawType) return "OneTime";
-      const upper = rawType.toUpperCase();
-      if (upper.includes("MONTH") || upper.includes("মাসিক")) return "Monthly";
-      if (upper.includes("ANNUAL") || upper.includes("LIFE") || upper.includes("বাৎসরিক") || upper.includes("আজীবন")) return "Annual";
-      return "OneTime";
-    };
-
-    // Donor type map
-    const donorTypeMap = new Map(donors.map(d => [d.id, normalizeDonorType(d.donor_type)]));
-
-    // Unique donor identifiers per type for donations
-    const monthlyDonorSet = new Set<string>();
-    const annualDonorSet = new Set<string>();
-    const oneTimeDonorSet = new Set<string>();
-
-    donations.forEach((d: any) => {
-      const isVoid = d.status === "VOID" || (d.notes && d.notes.includes("[VOID:"));
-      if (isVoid) return;
-
-      const amt = Number(d.amount || 0);
-      grandTotal += amt;
-
-      const fType = d.fund_id || REVIEW_FUND.id;
-      if (!fundTotals[fType]) {
-        fundTotals[fType] = {
-          name: d.fund_name || REVIEW_FUND.name,
-          total: amt,
-          expense: 0,
-          netBalance: amt,
-          count: 1,
-          category: "Other",
-          color: "teal",
-        };
-      }
-
-      // Group by donor type
-      const dtype = d.donor_id ? (donorTypeMap.get(d.donor_id) || "OneTime") : "OneTime";
-      const donorKey = d.donor_id || d.receipt_no || d.id;
-
-      if (dtype === "Monthly") {
-        monthlyDonorTotal += amt;
-        if (donorKey) monthlyDonorSet.add(donorKey);
-      } else if (dtype === "Annual") {
-        annualDonorTotal += amt;
-        if (donorKey) annualDonorSet.add(donorKey);
-      } else {
-        oneTimeDonorTotal += amt;
-        if (donorKey) oneTimeDonorSet.add(donorKey);
-      }
-    });
-
-    // Calculate donor counts by type combining registered profiles and active transaction donors
-    const regMonthly = donors.filter(d => normalizeDonorType(d.donor_type) === "Monthly").length;
-    const regAnnual = donors.filter(d => normalizeDonorType(d.donor_type) === "Annual").length;
-    const regOneTime = donors.filter(d => normalizeDonorType(d.donor_type) === "OneTime").length;
-
-    const monthlyDonorsCount = Math.max(regMonthly, monthlyDonorSet.size);
-    const annualDonorsCount = Math.max(regAnnual, annualDonorSet.size);
-    const oneTimeDonorsCount = Math.max(regOneTime, oneTimeDonorSet.size);
-
-    const allUniqueDonorKeys = new Set<string>();
-    monthlyDonorSet.forEach(k => allUniqueDonorKeys.add(k));
-    annualDonorSet.forEach(k => allUniqueDonorKeys.add(k));
-    oneTimeDonorSet.forEach(k => allUniqueDonorKeys.add(k));
-
-    const totalUniqueDonors = Math.max(
-      donors.length,
-      allUniqueDonorKeys.size
+    const entries = ledgerEntries(books);
+    const legs = journalLegs(books.journals, books.funds);
+    const donorTypeById = new Map(
+      donors.map((d) => [d.id, normalizeDonorType(d.donor_type)]),
     );
 
-    const overviewTotalCollected = Object.values(fundTotals).reduce(
-      (sum, f) => money(sum + f.total),
-      0,
-    );
+    const incomeDonations: DonationItem[] = entries
+      .filter((e) => e.income)
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((e) => ({
+        id: e.id,
+        madrasa_id: finalMadrasaId,
+        donor_id: e.donor_id,
+        amount: e.amount,
+        donation_type: e.fund_name,
+        fund_id: e.fund_id,
+        fund_name: e.fund_name,
+        donation_date: e.date,
+        receipt_no: e.voucher_no,
+        payment_method: e.payment_method,
+        notes: maskingCtx.allowUnmasked ? e.notes : undefined,
+        status: e.status,
+        cancellation_reason: e.cancellation_reason,
+        is_mahfil_settlement: e.is_mahfil_settlement,
+        donors: {
+          id: e.donor_id,
+          name: e.source_or_recipient,
+          phone: maskingCtx.allowUnmasked ? e.donor_phone : undefined,
+          address: maskingCtx.allowUnmasked ? e.donor_address : undefined,
+          donor_type: e.donor_type
+            ? normalizeDonorType(e.donor_type)
+            : e.donor_id
+              ? donorTypeById.get(e.donor_id) || "OneTime"
+              : "OneTime",
+        },
+      }));
 
-    return {
-      grandTotal: overviewTotalCollected || grandTotal,
-      totalExpense: totalExpenseAll,
-      netBalance: totalNetBalanceAll,
-      totalDonors: totalUniqueDonors,
-      totalCollectionsCount: donations.filter(d => !isVoidDonation(d)).length,
-      fundBreakdown: Object.values(fundTotals),
-      donorTypeStats: {
-        monthly: { count: monthlyDonorsCount, collected: monthlyDonorTotal },
-        annual: { count: annualDonorsCount, collected: annualDonorTotal },
-        oneTime: { count: oneTimeDonorsCount, collected: oneTimeDonorTotal },
-      },
-      recentDonations: donations.slice(0, 10),
-    };
+    return aggregateZakatReportStats({
+      funds: books.funds,
+      entries,
+      legs,
+      donors,
+      incomeDonations,
+    });
   } catch (err) {
     console.error("Error in getZakatReportStats:", err);
     return null;

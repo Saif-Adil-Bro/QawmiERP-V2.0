@@ -351,6 +351,15 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
                       </p>
                     </div>
                   </div>
+                  {Number(fund.net_movement || 0) !== 0 && (
+                    <div className="flex items-center justify-between text-xs text-indigo-700 px-1">
+                      <span className="text-[11px] font-medium">জার্নাল সমন্বয়</span>
+                      <span className="font-bold font-mono">
+                        {Number(fund.net_movement || 0) > 0 ? "+" : "−"}৳{" "}
+                        {formatBanglaCurrency(Math.abs(Number(fund.net_movement || 0)))}
+                      </span>
+                    </div>
+                  )}
                   <div className={`flex items-center justify-between px-3 py-2 rounded-xl border ${
                     fundBalance < 0
                       ? "bg-red-50 border-red-200 text-red-800"

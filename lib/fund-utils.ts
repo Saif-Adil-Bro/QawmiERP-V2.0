@@ -13,6 +13,9 @@ export interface FundItem {
   current_balance?: number;
   total_collected?: number;
   total_expense?: number;
+  journal_in?: number;
+  journal_out?: number;
+  net_movement?: number;
   donations_count?: number;
   unique_donors_count?: number;
   color?: string;
