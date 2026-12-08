@@ -34,7 +34,45 @@ import {
 } from "@/lib/syllabus";
 import { saveKitabIncludeHifzAction } from "@/app/actions/module-scope";
 import { KITAB_INCLUDE_HIFZ_LABEL_BN } from "@/lib/kitab-labels";
+import { normalizeStudentIdWithPrefix } from "@/lib/madrasa-prefix";
 import ModuleIntro from "@/components/common/ModuleIntro";
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function resolveKitabStudentDisplayId(student: {
+  id?: string | null;
+  student_id_formatted?: string | null;
+  student_id?: string | null;
+  student_code?: string | null;
+  show_student_id_prefix?: boolean;
+  madrasa_prefix?: string | null;
+  prefix?: string | null;
+}): string {
+  const formatted = String(student?.student_id_formatted || "").trim();
+  const rawStudentId = String(student?.student_id || "").trim();
+  const rawStudentCode = String(student?.student_code || "").trim();
+
+  const candidate =
+    (formatted && !UUID_PATTERN.test(formatted) ? formatted : "") ||
+    (rawStudentId && !UUID_PATTERN.test(rawStudentId) ? rawStudentId : "") ||
+    (rawStudentCode && !UUID_PATTERN.test(rawStudentCode) ? rawStudentCode : "");
+
+  if (candidate) {
+    if (student?.show_student_id_prefix === false) {
+      return normalizeStudentIdWithPrefix(candidate, "") || candidate;
+    }
+    const explicitPrefix = String(
+      student?.madrasa_prefix || student?.prefix || ""
+    ).trim();
+    if (explicitPrefix) {
+      return normalizeStudentIdWithPrefix(candidate, explicitPrefix) || candidate;
+    }
+    return candidate;
+  }
+
+  return String(student?.id || "").substring(0, 8);
+}
 
 interface KitabDashboardClientProps {
   students: any[];
@@ -505,7 +543,7 @@ export default function KitabDashboardClient({
                           {student.first_name} {student.last_name}
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono">
-                          ID: {student.id.substring(0, 8)}
+                          ID: {resolveKitabStudentDisplayId(student)}
                         </div>
                       </td>
                       <td className="px-5 py-4">
