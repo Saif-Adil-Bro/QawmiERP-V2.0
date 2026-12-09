@@ -15,6 +15,7 @@ import {readBooks} from "@/lib/finance/read-books";
 import {canReadSchoolFinance} from "@/lib/action-authorization";
 import {dashboardFinance} from "@/lib/finance/dashboard";
 import DashboardViewSwitcher from "./components/DashboardViewSwitcher";
+import SetupGuideCard from "@/components/setup/SetupGuideCard";
 import PremiumDashboardClient from "./components/PremiumDashboardClient";
 import { getFinancialAnomalies, type FinancialAnomalyRecord } from "@/lib/anomaly-detection-service";
 import FinancialAnomalyBanner from "@/components/anomalies/FinancialAnomalyBanner";
@@ -379,6 +380,7 @@ export default async function DashboardPage() {
         bazarSum,
       }}
     >
+      <SetupGuideCard />
       <PremiumDashboardClient
         showFinance={financeAllowed && financeLoaded}
         financeIsMadrasaWide={Boolean(
