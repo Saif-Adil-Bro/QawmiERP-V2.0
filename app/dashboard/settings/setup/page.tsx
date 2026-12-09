@@ -5,7 +5,7 @@ import { Check } from "lucide-react";
 import ModuleIntro from "@/components/common/ModuleIntro";
 import { webIdentity, hasRole } from "@/lib/portal/identity";
 import { getSetupProgress } from "@/lib/setup-guide-server";
-import { showSetupGuideCardAgain } from "@/app/actions/setup-guide";
+import { SetupGuideRestoreButton } from "@/components/setup/SetupGuideButtons";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
 export const dynamic = "force-dynamic";
@@ -55,16 +55,7 @@ export default async function SetupGuidePage() {
           />
         </div>
 
-        {state.dismissed && !state.isComplete && (
-          <form action={showSetupGuideCardAgain} className="mt-4">
-            <button
-              type="submit"
-              className="text-sm text-emerald-700 font-semibold border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3 py-2 rounded-lg transition-colors"
-            >
-              ড্যাশবোর্ড কার্ড আবার দেখান
-            </button>
-          </form>
-        )}
+        {state.dismissed && !state.isComplete && <SetupGuideRestoreButton />}
 
         {state.isComplete && (
           <div className="mt-4 bg-emerald-50 border border-emerald-100 text-emerald-800 text-sm rounded-xl px-4 py-3">

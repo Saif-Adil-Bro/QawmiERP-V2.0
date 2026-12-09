@@ -2,13 +2,14 @@ import Link from "next/link";
 import { Rocket } from "lucide-react";
 import { webIdentity, hasRole } from "@/lib/portal/identity";
 import { getSetupProgress } from "@/lib/setup-guide-server";
-import { dismissSetupGuide } from "@/app/actions/setup-guide";
+import { SetupGuideDismissButton } from "@/components/setup/SetupGuideButtons";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
 /**
  * FOLLOWUP130 — dashboard "কুইক সেটআপ" card (server component).
  * Renders only for admin/super_admin, only while setup is incomplete and
- * the guide has not been dismissed; otherwise returns null.
+ * the guide has not been dismissed; otherwise returns null. The dismiss
+ * control is a client button (components/setup/SetupGuideButtons.tsx).
  */
 export default async function SetupGuideCard() {
   const identity = await webIdentity().catch(() => null);
@@ -60,14 +61,7 @@ export default async function SetupGuideCard() {
         >
           সেটআপ চালিয়ে যান
         </Link>
-        <form action={dismissSetupGuide}>
-          <button
-            type="submit"
-            className="border border-slate-200 text-slate-500 hover:text-slate-700 text-sm px-3 py-2 rounded-lg transition-colors"
-          >
-            পরে করব
-          </button>
-        </form>
+        <SetupGuideDismissButton />
       </div>
     </div>
   );
