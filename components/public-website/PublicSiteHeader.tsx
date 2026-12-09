@@ -1,13 +1,87 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { BookOpen, GraduationCap, Menu, X } from "lucide-react";
+import {
+  BookOpen,
+  ChevronDown,
+  GraduationCap,
+  Menu,
+  User,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
 import {
   MAX_NAV_CUSTOM_PAGES,
   type PublicWebsiteConfig,
   type WebsiteThemePreset,
 } from "@/lib/public-website";
+
+export const PORTAL_LOGIN_HREF = "/login" as const;
+
+export interface PortalLoginOption {
+  key: "student_guardian" | "teacher";
+  title: string;
+  subtitle: string;
+  href: typeof PORTAL_LOGIN_HREF;
+}
+
+export const PORTAL_LOGIN_OPTIONS: readonly PortalLoginOption[] = [
+  {
+    key: "student_guardian",
+    title: "শিক্ষার্থী / অভিভাবক",
+    subtitle: "ফলাফল, ফি ও বকেয়া দেখুন",
+    href: PORTAL_LOGIN_HREF,
+  },
+  {
+    key: "teacher",
+    title: "শিক্ষক পোর্টাল",
+    subtitle: "হাজিরা, নম্বর ও রুটিন",
+    href: PORTAL_LOGIN_HREF,
+  },
+] as const;
+
+function PortalLoginRows({
+  theme,
+  onSelect,
+  role,
+}: {
+  theme: WebsiteThemePreset;
+  onSelect?: () => void;
+  role?: "menuitem";
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      {PORTAL_LOGIN_OPTIONS.map((option) => {
+        const Icon = option.key === "student_guardian" ? Users : UserCheck;
+        return (
+          <Link
+            key={option.key}
+            href={option.href}
+            role={role}
+            onClick={onSelect}
+            className="flex items-start gap-2.5 px-2.5 py-2 rounded-xl hover:bg-slate-50 transition group"
+          >
+            <span
+              className={`mt-0.5 w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${theme.accentBadgeClass}`}
+            >
+              <Icon className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xs font-bold text-slate-900 group-hover:text-slate-950">
+                {option.title}
+              </span>
+              <span className="block text-[11px] font-medium text-slate-500 leading-snug">
+                {option.subtitle}
+              </span>
+            </span>
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
 
 export interface PublicSiteHeaderProps {
   slug: string;
@@ -33,6 +107,10 @@ export interface PublicSiteHeaderProps {
   activeKey?: string;
   /** Optional small subtitle below madrasa name (e.g. on Darul Ifta pages). */
   subtitle?: string;
+  /** Optional initial open state for the desktop portal login dropdown (defaults to false). */
+  defaultLoginMenuOpen?: boolean;
+  /** Optional initial open state for the mobile navigation menu (defaults to false). */
+  defaultMenuOpen?: boolean;
 }
 
 interface NavLinkItem {
@@ -55,8 +133,35 @@ export function PublicSiteHeader({
   isHome = false,
   activeKey,
   subtitle,
+  defaultLoginMenuOpen = false,
+  defaultMenuOpen = false,
 }: PublicSiteHeaderProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(defaultMenuOpen);
+  const [loginMenuOpen, setLoginMenuOpen] = useState(defaultLoginMenuOpen);
+  const loginMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!loginMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        loginMenuRef.current &&
+        !loginMenuRef.current.contains(event.target as Node)
+      ) {
+        setLoginMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setLoginMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [loginMenuOpen]);
 
   const baseHref = `/s/${encodeURIComponent(slug)}`;
   const admissionHref = `/admission?madrasa=${encodeURIComponent(madrasaId)}`;
@@ -245,7 +350,7 @@ export function PublicSiteHeader({
           })}
         </nav>
 
-        {/* Right actions: Admission CTA + mobile hamburger toggle */}
+        {/* Right actions: Admission CTA + Portal Login + mobile hamburger toggle */}
         <div className="flex items-center gap-2 shrink-0">
           <Link
             href={admissionHref}
@@ -253,6 +358,52 @@ export function PublicSiteHeader({
           >
             <GraduationCap className="w-4 h-4 shrink-0" />
             <span>অনলাইন ভর্তি</span>
+          </Link>
+
+          {/* Desktop portal login dropdown */}
+          <div ref={loginMenuRef} className="hidden md:block relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setLoginMenuOpen((prev) => !prev)}
+              aria-expanded={loginMenuOpen}
+              aria-haspopup="menu"
+              aria-controls="public-portal-login-menu"
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-current/25 bg-white hover:bg-slate-50 hover:border-current/45 cursor-pointer transition shrink-0 ${theme.accentTextClass}`}
+            >
+              <User className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>পোর্টাল লগইন</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                  loginMenuOpen ? "rotate-180" : ""
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {loginMenuOpen && (
+              <div
+                id="public-portal-login-menu"
+                role="menu"
+                aria-label="পোর্টাল লগইন"
+                className="absolute right-0 mt-2 w-64 rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-40"
+              >
+                <PortalLoginRows
+                  theme={theme}
+                  role="menuitem"
+                  onSelect={() => setLoginMenuOpen(false)}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Mobile compact login icon button */}
+          <Link
+            href={PORTAL_LOGIN_HREF}
+            aria-label="পোর্টাল লগইন"
+            className={`md:hidden inline-flex items-center gap-1 px-2.5 h-10 rounded-xl text-xs font-bold border border-current/25 bg-white hover:bg-slate-50 transition shrink-0 ${theme.accentTextClass}`}
+          >
+            <User className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>লগইন</span>
           </Link>
 
           <button
@@ -307,6 +458,16 @@ export function PublicSiteHeader({
                 </Link>
               );
             })}
+          </div>
+
+          <div
+            aria-label="পোর্টাল লগইন"
+            className="max-w-6xl mx-auto px-4 pb-3 pt-2 border-t border-slate-100"
+          >
+            <p className="px-2 pb-1.5 text-[11px] font-bold text-slate-500">
+              পোর্টাল লগইন
+            </p>
+            <PortalLoginRows theme={theme} onSelect={closeMenu} />
           </div>
         </nav>
       )}
