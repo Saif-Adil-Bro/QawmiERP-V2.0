@@ -3,8 +3,10 @@
  *
  * Every signal is read from the SAME storage the corresponding module uses,
  * so the guide can never disagree with the app itself:
- *  - profile:  `madrasas` row columns (address / phone|contact_phone / logo_url)
- *              — same fields `getMadrasaDetails` (app/actions/tenant.ts) exposes.
+ *  - profile:  address / phone from the `madrasas` row columns, logo from the
+ *              metadata blob (`meta.logo_url`) — exactly the fields
+ *              `getMadrasaDetails` (app/actions/tenant.ts) exposes; the logo
+ *              is written ONLY into metadata by updateMadrasaDetails.
  *  - session:  madrasa metadata `sessions` array via `getMadrasaMetadata`
  *              (sessions live in the metadata blob, not a table).
  *  - classes / teachers / students / users: head counts on the real tables.
@@ -91,10 +93,14 @@ export async function gatherSetupSignals(
     ]);
 
   const profile: any = profileRes || {};
+  // Logo lives in the metadata blob, NOT the madrasas.logo_url column —
+  // updateMadrasaDetails writes it only into the metadata payload and
+  // getMadrasaDetails reads `meta.logo_url` (verified in app/actions/tenant.ts).
+  const metaLogo = String((meta as any)?.logo_url || "").trim();
   const profileComplete = Boolean(
     String(profile.address || "").trim() &&
       String(profile.phone || profile.contact_phone || "").trim() &&
-      String(profile.logo_url || "").trim()
+      (metaLogo || String(profile.logo_url || "").trim())
   );
 
   const sessions = Array.isArray((meta as any)?.sessions)
