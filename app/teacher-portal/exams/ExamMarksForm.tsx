@@ -248,41 +248,69 @@ export default function ExamMarksForm({
     setLoading(true);
     setMessage(null);
     try {
-      const records = students
-        .filter((s) => drafts[s.id])
-        .map((s) => {
-          const mark = drafts[s.id];
-          const obtained = Number(mark.marks_obtained),
-            total = Number(mark.total_marks);
-          if (activeSubParts.length > 0) {
-            const check = validateAndSumSubPartMarks(activeSubParts, mark.sub_part_marks);
-            if (!check.valid) {
-              throw new Error(`${s.first_name} ${s.last_name || ""}: ${check.error}`);
-            }
-          }
-          if (
-            mark.marks_obtained === "" ||
-            !Number.isFinite(obtained) ||
-            obtained < 0 ||
-            obtained > total ||
-            Object.values(mark.components ?? {}).some((v) => !Number.isFinite(Number(v)) || Number(v) < 0)
-          )
-            throw new Error("প্রাপ্ত নম্বর শূন্য থেকে পূর্ণমানের মধ্যে লিখুন।");
-          return {
+      const records: Array<{
+        student_id: string;
+        marks_obtained: number | null;
+        total_marks: number;
+        clear?: boolean;
+        sub_part_marks?: Record<string, string>;
+        written_marks?: null;
+        oral_marks?: null;
+        tutorial_marks?: null;
+        attendance_marks?: null;
+      }> = [];
+      for (const s of students) {
+        if (!drafts[s.id]) continue;
+        const mark = drafts[s.id];
+        const rawObtained = String(mark.marks_obtained ?? "").trim();
+        const total = Number(mark.total_marks || subject?.total_marks || 100);
+
+        if (rawObtained === "") {
+          if (!saved.has(s.id)) continue;
+          records.push({
             student_id: s.id,
-            marks_obtained: obtained,
+            marks_obtained: null,
             total_marks: total,
-            ...(activeSubParts.length > 0
-              ? { sub_part_marks: mark.sub_part_marks || {} }
-              : {
-                  written_marks: null,
-                  oral_marks: null,
-                  tutorial_marks: null,
-                  attendance_marks: null,
-                }),
-          };
+            clear: true,
+          });
+          continue;
+        }
+
+        const obtained = Number(rawObtained);
+        if (activeSubParts.length > 0) {
+          const check = validateAndSumSubPartMarks(activeSubParts, mark.sub_part_marks);
+          if (!check.valid) {
+            throw new Error(`${s.first_name} ${s.last_name || ""}: ${check.error}`);
+          }
+        }
+        if (
+          !Number.isFinite(obtained) ||
+          obtained < 0 ||
+          obtained > total ||
+          Object.values(mark.components ?? {}).some(
+            (v) => v !== "" && (!Number.isFinite(Number(v)) || Number(v) < 0)
+          )
+        ) {
+          throw new Error("প্রাপ্ত নম্বর শূন্য থেকে পূর্ণমানের মধ্যে লিখুন।");
+        }
+        records.push({
+          student_id: s.id,
+          marks_obtained: obtained,
+          total_marks: total,
+          ...(activeSubParts.length > 0
+            ? { sub_part_marks: mark.sub_part_marks || {} }
+            : {
+                written_marks: null,
+                oral_marks: null,
+                tutorial_marks: null,
+                attendance_marks: null,
+              }),
         });
-      if (!records.length) return;
+      }
+      if (!records.length) {
+        setMessage({ type: "error", text: "সংরক্ষণ করার মতো কোনো নম্বর বা পরিবর্তন পাওয়া যায়নি।" });
+        return;
+      }
       const payload = {
         exam_id: currentExamId,
         class_id: currentClassId,

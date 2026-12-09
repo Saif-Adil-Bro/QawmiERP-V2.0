@@ -687,7 +687,23 @@ export async function getExamResults(examId:string,classId:string,subjectName:st
   });
 }
 
-export async function saveExamMarks(examId: string, subjectName: string, marksData: { student_id: string, marks_obtained: number, total_marks: number, written_marks?:number|null,oral_marks?:number|null,tutorial_marks?:number|null,attendance_marks?:number|null, sub_part_marks?: Record<string, number | string | null> | null }[], classId?:string) {
+export type SaveExamMarkInput = {
+  student_id: string;
+  marks_obtained: number | null;
+  total_marks: number;
+  clear?: boolean;
+  written_marks?: number | null;
+  oral_marks?: number | null;
+  tutorial_marks?: number | null;
+  attendance_marks?: number | null;
+  sub_part_marks?: Record<string, number | string | null> | null;
+};
+
+function isClearMarkRecord(m: SaveExamMarkInput | null | undefined): boolean {
+  return Boolean(m && (m.clear === true || m.marks_obtained === null));
+}
+
+export async function saveExamMarks(examId: string, subjectName: string, marksData: SaveExamMarkInput[], classId?:string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   const __authz = await writeGuard("exams");
@@ -698,7 +714,26 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   const finalMadrasaId = identity.tenant;
 
   // 1.3 Granular Exam Marks Freeze Guard
-  if (!Array.isArray(marksData) || !marksData.length || marksData.some(m=>!m || !Number.isFinite(m.marks_obtained) || !Number.isFinite(m.total_marks) || m.total_marks<=0 || m.marks_obtained<0 || m.marks_obtained>m.total_marks)) return {error:'নম্বর বা পূর্ণমান সঠিক নয়।'};
+  if (
+    !Array.isArray(marksData) ||
+    !marksData.length ||
+    marksData.some((m) => {
+      if (!m || typeof m.student_id !== "string" || !m.student_id.trim()) return true;
+      if (isClearMarkRecord(m)) {
+        return m.total_marks != null && (!Number.isFinite(m.total_marks) || m.total_marks <= 0);
+      }
+      return (
+        typeof m.marks_obtained !== "number" ||
+        !Number.isFinite(m.marks_obtained) ||
+        !Number.isFinite(m.total_marks) ||
+        m.total_marks <= 0 ||
+        m.marks_obtained < 0 ||
+        m.marks_obtained > m.total_marks
+      );
+    })
+  ) {
+    return { error: 'নম্বর বা পূর্ণমান সঠিক নয়।' };
+  }
   const writer = identity.db as Awaited<ReturnType<typeof createAdminClient>>;
   const {data:ownedExam} = await writer.from('exams').select('*').eq('id',examId).eq('madrasa_id',finalMadrasaId).maybeSingle();
   if (!ownedExam || !classId || !subjectName?.trim()) return {error:'পরীক্ষা বা জামাত সঠিক নয়।'};
@@ -708,7 +743,16 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
     const roster = await teacherStudents(identity, scope, [classId]);
     const entry = await teacherExamData(identity, scope, ownedExam, roster, classId);
     const def=entry.subjects.find(s=>s.subject_name===subjectName);
-    if (!def || marksData.some(m=>m.total_marks!==Number(def.total_marks) || !entry.students.some(s=>s.id===m.student_id))) return {error:'বরাদ্দকৃত বিষয়, শিক্ষার্থী ও পূর্ণমান ব্যবহার করুন।'};
+    if (
+      !def ||
+      marksData.some(
+        (m) =>
+          !entry.students.some((s) => s.id === m.student_id) ||
+          (!isClearMarkRecord(m) && m.total_marks !== Number(def.total_marks))
+      )
+    ) {
+      return {error:'বরাদ্দকৃত বিষয়, শিক্ষার্থী ও পূর্ণমান ব্যবহার করুন।'};
+    }
     configuredSubParts = sanitizeSubParts((def as any).sub_parts);
   } else {
     const meta=await getMadrasaMetadata(finalMadrasaId,true);
@@ -719,14 +763,24 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
       rows(()=>writer.from('exam_subjects').select('*').eq('madrasa_id',finalMadrasaId).eq('exam_id',examId).eq('class_id',classId),true),
       getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(finalMadrasaId, examId, "subject_sub_parts"),
     ]);
-    if(marksData.some(m=>!eligible.has(m.student_id) || defs.length && !defs.some(d=>d.subject_name===subjectName && Number(d.total_marks)===m.total_marks))) return {error:'পরীক্ষার জামাত, বিষয় বা পূর্ণমান মিলছে না।'};
+    if (
+      marksData.some(
+        (m) =>
+          !eligible.has(m.student_id) ||
+          (!isClearMarkRecord(m) &&
+            defs.length &&
+            !defs.some((d) => d.subject_name === subjectName && Number(d.total_marks) === m.total_marks))
+      )
+    ) {
+      return {error:'পরীক্ষার জামাত, বিষয় বা পূর্ণমান মিলছে না।'};
+    }
     const matchedDef = defs.find(d => d.subject_name === subjectName);
     configuredSubParts = sanitizeSubParts(
       subPartsSetting.value?.[`${classId}:${subjectName}`] ?? (matchedDef as any)?.sub_parts
     );
   }
-  // Snapshot existing marks before upsert so we can track exact changes in system_audit_logs
-  const studentIds = marksData.map((m) => m.student_id);
+  // Snapshot existing marks before upsert/delete so we can track exact changes in system_audit_logs
+  const studentIds = Array.from(new Set(marksData.map((m) => m.student_id)));
   const { data: prevRows, error:beforeError } = await writer
     .from("exam_results")
     .select("student_id, marks_obtained, total_marks, written_marks, oral_marks, tutorial_marks, attendance_marks")
@@ -739,13 +793,25 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   const previous=new Map((prevRows || []).map(m=>[m.student_id,m]));
   const cleanedSubPartMarksByStudent: Record<string, Record<string, number>> = {};
 
-  const recordsToUpsert = [];
+  const recordsToUpsert: Array<Record<string, any>> = [];
+  const studentIdsToClear: string[] = [];
+  const clearSet = new Set<string>();
+
   for (const record of marksData) {
+    if (isClearMarkRecord(record)) {
+      if (!clearSet.has(record.student_id)) {
+        clearSet.add(record.student_id);
+        studentIdsToClear.push(record.student_id);
+      }
+      continue;
+    }
+
+    const obtainedVal = record.marks_obtained as number;
     if (configuredSubParts.length > 0) {
       const check = validateAndSumSubPartMarks(configuredSubParts, record.sub_part_marks);
       if (!check.valid) return { error: check.error || "উপবিভাগের নম্বর সঠিক নয়।" };
       if (check.total !== null) {
-        if (Math.abs(check.total - record.marks_obtained) > 0.000001) {
+        if (Math.abs(check.total - obtainedVal) > 0.000001) {
           return { error: "উপবিভাগগুলোর যোগফল এবং মোট প্রাপ্ত নম্বর মিলছে না।" };
         }
         cleanedSubPartMarksByStudent[record.student_id] = check.cleaned;
@@ -754,7 +820,7 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
           exam_id: examId,
           student_id: record.student_id,
           subject_name: subjectName,
-          marks_obtained: record.marks_obtained,
+          marks_obtained: obtainedVal,
           total_marks: record.total_marks,
           ...check.legacyCols,
         });
@@ -767,7 +833,7 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
       exam_id: examId,
       student_id: record.student_id,
       subject_name: subjectName,
-      marks_obtained: record.marks_obtained,
+      marks_obtained: obtainedVal,
       total_marks: record.total_marks,
       ...Object.fromEntries(fields.map(key => {
         const stored = previous.get(record.student_id)?.[key];
@@ -785,17 +851,34 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   const lockCheck = await assertExamUnlocked(finalMadrasaId, examId, "পরীক্ষার নম্বর এন্ট্রি বা পরিবর্তন");
   if (lockCheck.locked) return { error: lockCheck.error, code: lockCheck.code };
 
-  const { error } = await writer
-    .from("exam_results")
-    .upsert(recordsToUpsert, { onConflict: 'exam_id, student_id, subject_name' });
+  if (recordsToUpsert.length > 0) {
+    const { error } = await writer
+      .from("exam_results")
+      .upsert(recordsToUpsert, { onConflict: 'exam_id, student_id, subject_name' });
 
-  if (error) {
-    console.error("Error saving marks:", error);
-    return { error: error.message };
+    if (error) {
+      console.error("Error saving marks:", error);
+      return { error: error.message };
+    }
   }
 
-  // Persist flexible sub_part_marks in structured exam_settings + best-effort SQL column sync
-  if (Object.keys(cleanedSubPartMarksByStudent).length > 0) {
+  if (studentIdsToClear.length > 0) {
+    const { error: deleteError } = await writer
+      .from("exam_results")
+      .delete()
+      .eq("madrasa_id", finalMadrasaId)
+      .eq("exam_id", examId)
+      .eq("subject_name", subjectName)
+      .in("student_id", studentIdsToClear);
+
+    if (deleteError) {
+      console.error("Error clearing marks:", deleteError);
+      return { error: deleteError.message };
+    }
+  }
+
+  // Persist flexible sub_part_marks in structured exam_settings + clear removed keys + best-effort SQL column sync
+  if (Object.keys(cleanedSubPartMarksByStudent).length > 0 || studentIdsToClear.length > 0) {
     const existingSubMarks = await getStructuredExamSetting<Record<string, Record<string, number>>>(
       finalMadrasaId,
       examId,
@@ -804,16 +887,29 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
     const mergedSubMarks: Record<string, Record<string, number>> = {
       ...(existingSubMarks.value || {}),
     };
+    let subMarksMutated = false;
+
     for (const [stuId, map] of Object.entries(cleanedSubPartMarksByStudent)) {
       mergedSubMarks[`${stuId}:${subjectName}`] = map;
+      subMarksMutated = true;
     }
-    await saveStructuredExamSetting(
-      finalMadrasaId,
-      examId,
-      "result_sub_part_marks",
-      mergedSubMarks,
-      identity.user.id
-    );
+    for (const stuId of studentIdsToClear) {
+      const key = `${stuId}:${subjectName}`;
+      if (Object.prototype.hasOwnProperty.call(mergedSubMarks, key)) {
+        delete mergedSubMarks[key];
+        subMarksMutated = true;
+      }
+    }
+
+    if (subMarksMutated) {
+      await saveStructuredExamSetting(
+        finalMadrasaId,
+        examId,
+        "result_sub_part_marks",
+        mergedSubMarks,
+        identity.user.id
+      );
+    }
 
     // Best-effort sync to SQL sub_part_marks column if migrated
     for (const [stuId, map] of Object.entries(cleanedSubPartMarksByStudent)) {
@@ -831,43 +927,66 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
     }
   }
 
-  // Build compact changed-marks diff for immutable audit trail
+  // Build compact changed-marks diff for immutable audit trail (includes cleared marks)
   const keys = ["marks_obtained", "total_marks", ...fields] as const;
   const values = (row: Record<string, unknown>) => Object.fromEntries(keys.map(k => [k, row[k] == null ? null : Number(row[k])]));
-  const changedEntries = recordsToUpsert.flatMap(record => {
+  const nullAfter = Object.fromEntries(keys.map((k) => [k, null]));
+
+  const upsertedChanges = recordsToUpsert.flatMap(record => {
     const prior = previous.get(record.student_id);
     const before = prior ? values(prior) : null;
     const after = values(record);
     // Changing the split without changing the total is still a marks correction.
-    return !before || keys.some(k => before[k] !== after[k]) ? [{student_id: record.student_id, before, after}] : [];
+    return !before || keys.some(k => before[k] !== after[k])
+      ? [{ student_id: record.student_id, before, after, cleared: false }]
+      : [];
   });
 
+  const clearedChanges = studentIdsToClear.flatMap((stuId) => {
+    const prior = previous.get(stuId);
+    if (!prior) return [];
+    return [{ student_id: stuId, before: values(prior), after: nullAfter, cleared: true }];
+  });
+
+  const changedEntries = [...upsertedChanges, ...clearedChanges];
+
   if (changedEntries.length > 0) {
-    const updatedCount = changedEntries.filter((c: any) => c.before !== null).length;
-    const newCount = changedEntries.length - updatedCount;
+    const clearedCount = clearedChanges.length;
+    const updatedCount = upsertedChanges.filter((c) => c.before !== null).length;
+    const newCount = upsertedChanges.length - updatedCount;
+    const hasModifications = updatedCount > 0 || clearedCount > 0;
+    const summaryParts = [
+      `নতুন: ${newCount} জন`,
+      `সংশোধিত: ${updatedCount} জন`,
+      ...(clearedCount > 0 ? [`মুছে ফেলা: ${clearedCount} জন`] : []),
+    ];
     await __authz.logAudit({
-      action: updatedCount > 0 ? "EXAM_MARKS_UPDATED" : "EXAM_MARKS_ENTERED",
+      action: hasModifications ? "EXAM_MARKS_UPDATED" : "EXAM_MARKS_ENTERED",
       entityType: "exam_marks",
       entityId: examId,
       entityLabel: `${subjectName} (${changedEntries.length} জন শিক্ষার্থী)`,
-      summary: `"${subjectName}" বিষয়ের নম্বর সংরক্ষণ করা হয়েছে (নতুন: ${newCount} জন, সংশোধিত: ${updatedCount} জন)।`,
-      oldValue: changedEntries.slice(0, 40).map((c: any) => ({
+      summary: `"${subjectName}" বিষয়ের নম্বর সংরক্ষণ করা হয়েছে (${summaryParts.join(", ")})।`,
+      oldValue: changedEntries.slice(0, 40).map((c) => ({
         student_id: c.student_id,
         ...(c.before || { marks_obtained: null }),
       })),
-      newValue: changedEntries.slice(0, 40).map((c: any) => ({
+      newValue: changedEntries.slice(0, 40).map((c) => ({
         student_id: c.student_id,
         ...c.after,
       })),
-      metadata: { subject_name: subjectName, total_changed: changedEntries.length },
-      severity: updatedCount > 0 ? "WARNING" : "INFO",
+      metadata: {
+        subject_name: subjectName,
+        total_changed: changedEntries.length,
+        ...(clearedCount > 0 ? { cleared_count: clearedCount } : {}),
+      },
+      severity: hasModifications ? "WARNING" : "INFO",
     });
   }
 
   revalidatePath(`/dashboard/exams/${examId}`, 'layout');
   revalidatePath('/teacher-portal/exams');
   revalidatePath('/portal', 'layout');
-  return { success: true };
+  return { success: true, clearedCount: clearedChanges.length };
 }
 
 export async function getStudentReportCard(examId: string, classId?: string) {

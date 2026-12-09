@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { getExamResults, saveExamMarks, getExamSubjects } from "@/app/actions/exams";
+import { getExamResults, saveExamMarks, getExamSubjects, type SaveExamMarkInput } from "@/app/actions/exams";
 import { getClassSubjects } from "@/app/actions/class_subjects";
 import { Search, ArrowUpDown, CheckCircle, Clock } from "lucide-react";
 import { toBanglaNumber } from "@/lib/numberToBangla";
@@ -160,10 +160,12 @@ export default function MarksEntryClient({
     setSaving(true);
     setMessage(null);
 
+    const isBlankMark = (v: unknown) => v === '' || v === undefined || v === null;
+
     // Validate sub-part max marks if sub-parts are configured
     if (activeSubParts.length > 0) {
       for (const s of students) {
-        if (s.marks_obtained === '' || s.marks_obtained == null) continue;
+        if (isBlankMark(s.marks_obtained)) continue;
         const check = validateAndSumSubPartMarks(activeSubParts, s.sub_part_marks);
         if (!check.valid) {
           setMessage({ type: 'error', text: `${s.first_name} ${s.last_name || ''}: ${check.error}` });
@@ -174,16 +176,38 @@ export default function MarksEntryClient({
     }
 
     // validation
-    const invalid = students.some(s => s.marks_obtained !== '' && Number(s.marks_obtained) > Number(s.total_marks));
+    const invalid = students.some(
+      (s) =>
+        !isBlankMark(s.marks_obtained) &&
+        (!Number.isFinite(Number(s.marks_obtained)) ||
+          Number(s.marks_obtained) < 0 ||
+          Number(s.marks_obtained) > Number(s.total_marks))
+    );
     if (invalid) {
-      setMessage({ type: 'error', text: 'প্রাপ্ত নম্বর মোট নম্বরের চেয়ে বেশি হতে পারে না।' });
+      setMessage({ type: 'error', text: 'প্রাপ্ত নম্বর শূন্য থেকে মোট নম্বরের মধ্যে হতে হবে।' });
       setSaving(false);
       return;
     }
 
-    const marksData = students
-      .filter(s => s.marks_obtained !== '')
-      .map(s => ({
+    const previouslySavedIds = new Set(
+      saved
+        .filter((s) => !isBlankMark(s.marks_obtained))
+        .map((s) => s.id)
+    );
+
+    const marksData: SaveExamMarkInput[] = [];
+    for (const s of students) {
+      if (isBlankMark(s.marks_obtained)) {
+        if (!previouslySavedIds.has(s.id)) continue;
+        marksData.push({
+          student_id: s.id,
+          marks_obtained: null,
+          total_marks: Number(s.total_marks || 100),
+          clear: true,
+        });
+        continue;
+      }
+      marksData.push({
         student_id: s.id,
         marks_obtained: Number(s.marks_obtained),
         total_marks: Number(s.total_marks || 100),
@@ -195,10 +219,11 @@ export default function MarksEntryClient({
               tutorial_marks: null,
               attendance_marks: null,
             }),
-      }));
+      });
+    }
 
     if (marksData.length === 0) {
-      setMessage({ type: 'error', text: 'অন্তত একজন শিক্ষার্থীর নম্বর এন্ট্রি করুন।' });
+      setMessage({ type: 'error', text: 'অন্তত একজন শিক্ষার্থীর নম্বর এন্ট্রি বা পরিবর্তন করুন।' });
       setSaving(false);
       return;
     }
