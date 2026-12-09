@@ -1,4 +1,4 @@
-import type { FeeType } from "@/lib/fee-management";
+import type { FeeStructureItem, FeeType } from "@/lib/fee-management";
 
 export interface FeeTypeFundOption {
   id: string;
@@ -154,3 +154,25 @@ export function resolveToggleFeeTypeOutcome(
         : "ফি খাতের অবস্থা পরিবর্তন করা সম্ভব হয়নি।",
   };
 }
+
+/**
+ * Computes fee structure totals matching the DB `public.finance_fee_config` contract:
+ * - `monthlyTotal`: sum of MONTHLY items
+ * - `onetimeTotal`: sum of all non-MONTHLY items (ONETIME, TERM, YEARLY, etc.)
+ * Uses integer paise rounding to avoid floating-point drift.
+ */
+export function computeFeeStructureTotals(
+  items: ReadonlyArray<Pick<FeeStructureItem, "frequency" | "amount">> | null | undefined,
+): { monthlyTotal: number; onetimeTotal: number } {
+  let monthlyTotal = 0;
+  let onetimeTotal = 0;
+  (items || []).forEach((item) => {
+    if (item.frequency === "MONTHLY") monthlyTotal += Math.round(Number(item.amount) * 100);
+    else onetimeTotal += Math.round(Number(item.amount) * 100);
+  });
+  return {
+    monthlyTotal: monthlyTotal / 100,
+    onetimeTotal: onetimeTotal / 100,
+  };
+}
+

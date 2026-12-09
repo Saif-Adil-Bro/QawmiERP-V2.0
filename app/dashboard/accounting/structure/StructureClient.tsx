@@ -18,6 +18,7 @@ import {
   applyFeeTypeRemoval,
   resolveDeleteFeeTypeOutcome,
   resolveToggleFeeTypeOutcome,
+  computeFeeStructureTotals,
 } from "@/lib/fee-type-ui";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
@@ -520,15 +521,11 @@ export default function StructureClient({
                       </div>
                     </div>
 
-                    {/* Summary Totals (B15: separate One-Time from Periodic/Term/Yearly) */}
+                    {/* Summary Totals (aligned with DB total_monthly_amount / total_onetime_amount semantics) */}
                     {(() => {
                       const items = struct.items || [];
-                      const monthlySum = items
-                        .filter((i) => i.frequency === "MONTHLY")
-                        .reduce((s, i) => s + Number(i.amount || 0), 0);
-                      const onetimeSum = items
-                        .filter((i) => i.frequency === "ONETIME")
-                        .reduce((s, i) => s + Number(i.amount || 0), 0);
+                      const { monthlyTotal: monthlySum, onetimeTotal: onetimeSum } =
+                        computeFeeStructureTotals(items);
                       const periodicSum = items
                         .filter((i) => i.frequency === "TERM" || i.frequency === "YEARLY")
                         .reduce((s, i) => s + Number(i.amount || 0), 0);
@@ -543,7 +540,7 @@ export default function StructureClient({
                           <div className="text-center">
                             <span className="text-[11px] text-slate-500 block">এককালীন ফি:</span>
                             <span className="text-sm font-bold text-slate-800 font-mono">
-                              ৳ {formatBanglaCurrency(onetimeSum)}
+                              ৳ {formatBanglaCurrency(onetimeSum || struct.total_onetime_amount || 0)}
                             </span>
                           </div>
                           <div className="text-right">

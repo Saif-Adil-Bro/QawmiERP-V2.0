@@ -21,6 +21,7 @@ import {cashierPayment} from "@/lib/finance/cashier";
 import type {CashierInput} from "@/lib/finance/fee-plan";
 import { getMadrasaMetadata, saveMadrasaMetadata, AcademicSession, StudentEnrollment } from "@/lib/sessions";
 import { isStudentExcludedFromSessionOps } from "@/lib/admission-session";
+import { computeFeeStructureTotals } from "@/lib/fee-type-ui";
 import {
   FeeType,
   FeeStructure,
@@ -318,14 +319,7 @@ export async function saveFeeStructure(structure: Partial<FeeStructure>) {
     const structures = [...(meta.fee_structures || [])];
     structure={...structure,session_id:await billingSession(await createAdminClient(),madrasaId,structure.session_id,true)};
 
-    let monthlyTotal = 0;
-    let onetimeTotal = 0;
-    (structure.items || []).forEach((item) => {
-      if (item.frequency === "MONTHLY") monthlyTotal += Math.round(Number(item.amount)*100);
-      else if (item.frequency === "ONETIME") onetimeTotal += Math.round(Number(item.amount)*100);
-    });
-
-    monthlyTotal /= 100; onetimeTotal /= 100;
+    const { monthlyTotal, onetimeTotal } = computeFeeStructureTotals(structure.items);
     if (structure.id) {
       const idx = structures.findIndex((s) => s.id === structure.id);
       if (idx >= 0) {
