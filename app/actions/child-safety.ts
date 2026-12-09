@@ -18,6 +18,8 @@ import {
   GATEPASS_PICKED_UP_EVENT,
   KidsHealthProfile,
   markVisitorCheckedOut,
+  pruneExpiredGatePasses,
+  resolveGatePassForCheckout,
   StudentGatePassRecord,
   VISITOR_RETENTION_LIMIT,
   type VisitorEntry,
@@ -186,7 +188,7 @@ export async function generateDailyGatePass(data: {
       notes: data.notes,
     };
 
-    (meta as any).gate_passes.unshift(newPass);
+    (meta as any).gate_passes = pruneExpiredGatePasses([newPass, ...existingPasses], today);
     await saveMadrasaMetadata(madrasaId, meta);
 
     revalidatePath(`/dashboard/students/${data.studentId}`);
@@ -207,22 +209,14 @@ async function executeGatePassCheckout(params: {
   const { madrasaId, passCode, teacherName, actorId } = params;
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    const passes: StudentGatePassRecord[] = (meta as any).gate_passes || [];
+    const passes: StudentGatePassRecord[] = Array.isArray((meta as any).gate_passes)
+      ? [...(meta as any).gate_passes]
+      : [];
 
-    const index = passes.findIndex(
-      (p) => p.passCode.toUpperCase() === passCode.trim().toUpperCase()
-    );
-
-    if (index === -1) {
-      return { success: false, error: "কোনো বৈধ গেট পাস পাওয়া যায়নি।" };
-    }
-
-    const pass = passes[index];
-    if (pass.status === "PICKED_UP") {
-      return {
-        success: false,
-        error: `এই পাসটি ইতোমধ্যে ব্যবহার করা হয়েছে (${pass.pickedUpAt}-এ)।`,
-      };
+    const today = toDhakaDateString();
+    const resolution = resolveGatePassForCheckout(passes, passCode, today);
+    if (resolution.status !== "matched") {
+      return { success: false, error: resolution.error };
     }
 
     const nowTime = new Date().toLocaleTimeString("bn-BD", {
@@ -231,12 +225,15 @@ async function executeGatePassCheckout(params: {
       timeZone: "Asia/Dhaka",
     });
 
-    pass.status = "PICKED_UP";
-    pass.pickedUpAt = nowTime;
-    pass.verifiedByTeacher = teacherName;
+    const pass: StudentGatePassRecord = {
+      ...resolution.pass,
+      status: "PICKED_UP",
+      pickedUpAt: nowTime,
+      verifiedByTeacher: teacherName,
+    };
 
-    passes[index] = pass;
-    (meta as any).gate_passes = passes;
+    passes[resolution.index] = pass;
+    (meta as any).gate_passes = pruneExpiredGatePasses(passes, today);
 
     await saveMadrasaMetadata(madrasaId, meta);
     revalidatePath("/dashboard/attendance/gate");

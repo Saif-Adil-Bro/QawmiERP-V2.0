@@ -342,4 +342,131 @@ export function buildGatePassPickedUpNotificationPayload(input: {
   };
 }
 
+export const GATE_PASS_RETENTION_DAYS = 30;
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function subtractDaysFromIsoDate(isoDate: string, days: number): string | null {
+  const m = ISO_DATE_RE.exec(String(isoDate || "").trim());
+  if (!m) return null;
+  const utcMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - days * 86_400_000;
+  const d = new Date(utcMs);
+  const y = d.getUTCFullYear();
+  const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const da = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${mo}-${da}`;
+}
+
+/**
+ * Drops gate pass records whose date is strictly more than `maxAgeDays` (default 30)
+ * days before `todayDhaka` (YYYY-MM-DD), keeping recent and boundary-day records.
+ */
+export function pruneExpiredGatePasses(
+  passes: StudentGatePassRecord[],
+  todayDhaka: string,
+  maxAgeDays: number = GATE_PASS_RETENTION_DAYS,
+): StudentGatePassRecord[] {
+  const list = Array.isArray(passes) ? passes : [];
+  const cutoffDate = subtractDaysFromIsoDate(todayDhaka, maxAgeDays);
+  if (!cutoffDate) return list;
+
+  return list.filter((p) => {
+    const d = String(p?.date || "").trim();
+    if (!ISO_DATE_RE.test(d)) return false;
+    return d >= cutoffDate;
+  });
+}
+
+export type GatePassCheckoutResolution =
+  | { status: "matched"; index: number; pass: StudentGatePassRecord }
+  | { status: "ambiguous"; error: string }
+  | { status: "expired"; error: string }
+  | { status: "already_used"; error: string }
+  | { status: "not_found"; error: string };
+
+/**
+ * Resolves a gate pass code for checkout strictly against TODAY's (Asia/Dhaka)
+ * WAITING passes:
+ * - 1 match among today's WAITING passes -> matched
+ * - >1 matches among today's WAITING passes -> ambiguous (refuse, check nobody out)
+ * - 0 matches among today's WAITING passes:
+ *   - today's PICKED_UP pass exists -> already_used
+ *   - previous day's WAITING pass exists -> expired
+ *   - any PICKED_UP pass exists -> already_used
+ *   - otherwise -> not_found
+ */
+export function resolveGatePassForCheckout(
+  passes: StudentGatePassRecord[],
+  passCode: string,
+  todayDhaka: string,
+): GatePassCheckoutResolution {
+  const list = Array.isArray(passes) ? passes : [];
+  const normalizedCode = String(passCode || "").trim().toUpperCase();
+  const today = String(todayDhaka || "").trim();
+
+  if (!normalizedCode) {
+    return { status: "not_found", error: "কোনো বৈধ গেট পাস পাওয়া যায়নি।" };
+  }
+
+  const codeMatches: Array<{ index: number; pass: StudentGatePassRecord }> = [];
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i];
+    if (String(p?.passCode || "").trim().toUpperCase() === normalizedCode) {
+      codeMatches.push({ index: i, pass: p });
+    }
+  }
+
+  if (codeMatches.length === 0) {
+    return { status: "not_found", error: "কোনো বৈধ গেট পাস পাওয়া যায়নি।" };
+  }
+
+  const todayWaiting = codeMatches.filter(
+    (m) => String(m.pass.date || "").trim() === today && m.pass.status === "WAITING",
+  );
+
+  if (todayWaiting.length === 1) {
+    return {
+      status: "matched",
+      index: todayWaiting[0].index,
+      pass: todayWaiting[0].pass,
+    };
+  }
+
+  if (todayWaiting.length > 1) {
+    return {
+      status: "ambiguous",
+      error:
+        "এই কোডটি আজকের একাধিক শিক্ষার্থীর গেট পাসের সাথে মিলে গেছে। অনুগ্রহ করে আজকের তালিকা থেকে সঠিক শিক্ষার্থী নির্বাচন করুন।",
+    };
+  }
+
+  const todayPickedUp = codeMatches.find(
+    (m) => String(m.pass.date || "").trim() === today && m.pass.status === "PICKED_UP",
+  );
+  if (todayPickedUp) {
+    return {
+      status: "already_used",
+      error: `এই পাসটি ইতোমধ্যে ব্যবহার করা হয়েছে (${todayPickedUp.pass.pickedUpAt}-এ)।`,
+    };
+  }
+
+  const pastWaiting = codeMatches.find(
+    (m) => String(m.pass.date || "").trim() !== today && m.pass.status === "WAITING",
+  );
+  if (pastWaiting) {
+    return {
+      status: "expired",
+      error: "এই গেট পাসটি আজকের নয় — এর মেয়াদ শেষ হয়ে গেছে।",
+    };
+  }
+
+  const anyPickedUp = codeMatches.find((m) => m.pass.status === "PICKED_UP");
+  if (anyPickedUp) {
+    return {
+      status: "already_used",
+      error: `এই পাসটি ইতোমধ্যে ব্যবহার করা হয়েছে (${anyPickedUp.pass.pickedUpAt}-এ)।`,
+    };
+  }
+
+  return { status: "not_found", error: "কোনো বৈধ গেট পাস পাওয়া যায়নি।" };
+}
