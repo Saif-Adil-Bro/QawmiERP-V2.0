@@ -990,6 +990,23 @@ export function matchTenantStudentByPublicId(params: {
 }
 
 /**
+ * Builds the tenant-specific Student ID placeholder for the public exam results search input
+ * (FOLLOWUP125). Uses the tenant's own prefix when enabled, otherwise falls back to bare numeric ID.
+ */
+export function buildPublicResultsStudentIdPlaceholder(
+  prefix?: string | null,
+  showPrefix = true
+): string {
+  const cleanPrefix = showPrefix
+    ? String(prefix || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "")
+    : "";
+  return cleanPrefix ? `যেমন: ${cleanPrefix}-480001 বা 480001` : "যেমন: 480001";
+}
+
+/**
  * Pure whitelist projector for a single student's public exam result card (FOLLOWUP108 Part B2).
  * Takes ONLY the single student's summary + merit from `studentExam(...)` and emits a strict DTO
  * with ZERO classmate data, ZERO full merit list, and ZERO phone/address/guardian info.

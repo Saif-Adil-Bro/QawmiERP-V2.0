@@ -4,6 +4,7 @@ import {
   saveStructuredMadrasaSetting,
 } from "@/lib/structured-config";
 import {
+  buildPublicResultsStudentIdPlaceholder,
   buildSlugSuggestionCandidates,
   canAccessPublicArchiveSection,
   defaultPublicWebsiteConfig,
@@ -852,6 +853,7 @@ export interface PublicExamResultLookupResponse {
   exams: PublicPublishedExamItem[];
   selectedExamId: string;
   studentIdQuery: string;
+  studentIdPlaceholder: string;
   result: PublicSingleStudentExamResult | null;
   notFoundMessage: string | null;
 }
@@ -885,6 +887,7 @@ export async function lookupPublicStudentExamResult(params: {
       exams: [],
       selectedExamId: "",
       studentIdQuery: "",
+      studentIdPlaceholder: buildPublicResultsStudentIdPlaceholder(null, false),
       result: null,
       notFoundMessage: null,
     };
@@ -903,7 +906,24 @@ export async function lookupPublicStudentExamResult(params: {
     }
   }
 
-  const allTenantExams = await portalExams(db, site.madrasaId, meta).catch(() => []);
+  const [allTenantExams, profile] = await Promise.all([
+    portalExams(db, site.madrasaId, meta).catch(() => []),
+    fetchMadrasaBaseProfile(site.madrasaId, db),
+  ]);
+
+  const effectivePrefix = resolveMadrasaPrefix(
+    { ...profile, metadata: meta },
+    profile.name
+  );
+  const effectiveShowPrefix = resolveShowStudentIdPrefix({
+    ...profile,
+    metadata: meta,
+  });
+  const studentIdPlaceholder = buildPublicResultsStudentIdPlaceholder(
+    effectivePrefix,
+    effectiveShowPrefix
+  );
+
   const publishedRawExams = (Array.isArray(allTenantExams) ? allTenantExams : []).filter(
     (e: any) => e && e.is_published === true && Boolean(String(e.id || "").trim())
   );
@@ -926,6 +946,7 @@ export async function lookupPublicStudentExamResult(params: {
       exams,
       selectedExamId: exams[0]?.id || "",
       studentIdQuery: "",
+      studentIdPlaceholder,
       result: null,
       notFoundMessage: null,
     };
@@ -939,6 +960,7 @@ export async function lookupPublicStudentExamResult(params: {
       exams,
       selectedExamId: selectedExamId || exams[0]?.id || "",
       studentIdQuery,
+      studentIdPlaceholder,
       result: null,
       notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
     };
@@ -955,12 +977,11 @@ export async function lookupPublicStudentExamResult(params: {
       exams,
       selectedExamId,
       studentIdQuery,
+      studentIdPlaceholder,
       result: null,
       notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
     };
   }
-
-  const profile = await fetchMadrasaBaseProfile(site.madrasaId, db);
 
   // Fetch tenant students strictly scoped to this madrasa in canonical created_at asc order (F86 parity)
   let studentRows: Array<Record<string, any>> = [];
@@ -1008,15 +1029,6 @@ export async function lookupPublicStudentExamResult(params: {
       };
     });
 
-  const effectivePrefix = resolveMadrasaPrefix(
-    { ...profile, metadata: meta },
-    profile.name
-  );
-  const effectiveShowPrefix = resolveShowStudentIdPrefix({
-    ...profile,
-    metadata: meta,
-  });
-
   const matched = matchTenantStudentByPublicId({
     rawIdentifier: studentIdQuery,
     students: hydratedStudents,
@@ -1031,6 +1043,7 @@ export async function lookupPublicStudentExamResult(params: {
       exams,
       selectedExamId,
       studentIdQuery,
+      studentIdPlaceholder,
       result: null,
       notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
     };
@@ -1093,6 +1106,7 @@ export async function lookupPublicStudentExamResult(params: {
       exams,
       selectedExamId,
       studentIdQuery,
+      studentIdPlaceholder,
       result: null,
       notFoundMessage: PUBLIC_EXAM_RESULT_NOT_FOUND_MESSAGE,
     };
@@ -1104,6 +1118,7 @@ export async function lookupPublicStudentExamResult(params: {
     exams,
     selectedExamId,
     studentIdQuery,
+    studentIdPlaceholder,
     result: card,
     notFoundMessage: null,
   };
