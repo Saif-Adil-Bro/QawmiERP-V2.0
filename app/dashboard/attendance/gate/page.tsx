@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "গেট পাস ও ভিজিটর রেজিস্টার | হাজিরা ও ছুটি",
-  description: "আজকের ছাত্র গেট পাস যাচাই এবং প্রতিষ্ঠানের বহিরাগত ভিজিটর প্রবেশ ও প্রস্থান রেজিস্টার",
+  description: "আজকের ছাত্র গেট পাস তৈরি ও যাচাই এবং প্রতিষ্ঠানের বহিরাগত ভিজিটর প্রবেশ ও প্রস্থান রেজিস্টার",
 };
 
 export default async function GateRegisterPage() {

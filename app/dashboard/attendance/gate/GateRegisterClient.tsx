@@ -8,6 +8,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -17,21 +18,33 @@ import {
 } from "lucide-react";
 import {
   checkoutVisitor,
+  generateDailyGatePass,
+  getStudentSafetyAndHealth,
   getTodayGatePasses,
   getVisitors,
   registerVisitorCheckIn,
   verifyAndCheckoutGatePass,
 } from "@/app/actions/child-safety";
+import { getStudents } from "@/app/actions/students";
 import {
   computeGateSummary,
   normalizeGatePassCodeInput,
   VISITOR_SUGGESTED_PURPOSES,
+  type AuthorizedPickupPerson,
   type StudentGatePassRecord,
   type VisitorEntry,
 } from "@/lib/child-safety-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
 type TabId = "visitors" | "gate_passes";
+
+type GateStudentOption = {
+  id: string;
+  name: string;
+  roll?: string;
+  className: string;
+  studentIdLabel?: string;
+};
 
 function formatDhakaTime(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -76,6 +89,38 @@ export default function GateRegisterClient({
   const [verifyingPassCode, setVerifyingPassCode] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState("");
   const [isVerifyingCodeInput, setIsVerifyingCodeInput] = useState(false);
+
+  // Generate gate pass form state (F129: generate on the gate page itself,
+  // reusing the existing generateDailyGatePass server action)
+  const [isGenerateOpen, setIsGenerateOpen] = useState(false);
+  const [gateStudents, setGateStudents] = useState<GateStudentOption[] | null>(null);
+  const [isLoadingGateStudents, setIsLoadingGateStudents] = useState(false);
+  const [studentQuery, setStudentQuery] = useState("");
+  const [selectedStudentId, setSelectedStudentId] = useState("");
+  const [pickups, setPickups] = useState<AuthorizedPickupPerson[]>([]);
+  const [isLoadingPickups, setIsLoadingPickups] = useState(false);
+  const [selectedPickupId, setSelectedPickupId] = useState("");
+  const [passNotes, setPassNotes] = useState("");
+  const [isGeneratingPass, setIsGeneratingPass] = useState(false);
+  const [generatedPass, setGeneratedPass] = useState<StudentGatePassRecord | null>(null);
+
+  const selectedStudent = useMemo(
+    () => gateStudents?.find((s) => s.id === selectedStudentId) ?? null,
+    [gateStudents, selectedStudentId],
+  );
+  const filteredGateStudents = useMemo(() => {
+    const q = studentQuery.trim();
+    if (!q) return gateStudents ?? [];
+    return (gateStudents ?? []).filter((s) =>
+      `${s.name} ${s.studentIdLabel ?? ""} ${s.roll ?? ""} ${s.className}`
+        .toLowerCase()
+        .includes(q.toLowerCase()),
+    );
+  }, [gateStudents, studentQuery]);
+  const selectedPickup = useMemo(
+    () => pickups.find((p) => p.id === selectedPickupId) ?? null,
+    [pickups, selectedPickupId],
+  );
 
   const summary = useMemo(
     () => computeGateSummary(todayVisitors, gatePasses),
@@ -236,6 +281,108 @@ export default function GateRegisterClient({
       });
     } finally {
       setIsVerifyingCodeInput(false);
+    }
+  };
+
+  const toggleGenerateForm = async () => {
+    const next = !isGenerateOpen;
+    setIsGenerateOpen(next);
+    if (next && gateStudents === null) {
+      setIsLoadingGateStudents(true);
+      try {
+        const list = await getStudents({ lite: true });
+        setGateStudents(
+          (Array.isArray(list) ? list : []).map((s: any) => ({
+            id: String(s.id),
+            name: `${s.first_name ?? ""} ${s.last_name ?? ""}`.trim(),
+            roll: s.roll_number ? String(s.roll_number) : undefined,
+            className: String(
+              s.class_name || (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) || "",
+            ),
+            studentIdLabel: s.student_id_formatted ? String(s.student_id_formatted) : undefined,
+          })),
+        );
+      } catch (err) {
+        console.error("Failed to load students for gate pass:", err);
+        setFeedback({ type: "error", text: "শিক্ষার্থীর তালিকা লোড করা যায়নি।" });
+      } finally {
+        setIsLoadingGateStudents(false);
+      }
+    }
+  };
+
+  const handleSelectGateStudent = async (studentId: string) => {
+    setSelectedStudentId(studentId);
+    setSelectedPickupId("");
+    setPickups([]);
+    setGeneratedPass(null);
+    if (!studentId) return;
+    setIsLoadingPickups(true);
+    try {
+      const res = await getStudentSafetyAndHealth(studentId);
+      setPickups(res.authorizedPickups ?? []);
+    } catch (err) {
+      console.error("Failed to load authorized pickups:", err);
+      setFeedback({ type: "error", text: "অনুমোদিত পিক-আপ তালিকা লোড করা যায়নি।" });
+    } finally {
+      setIsLoadingPickups(false);
+    }
+  };
+
+  const handleGenerateGatePass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudent || !selectedPickup) {
+      setFeedback({
+        type: "error",
+        text: "শিক্ষার্থী ও গ্রহণকারী — দুটোই বাছাই করুন।",
+      });
+      return;
+    }
+    setIsGeneratingPass(true);
+    setFeedback(null);
+    try {
+      const alreadyWaiting = gatePasses.some(
+        (p) =>
+          p.studentId === selectedStudent.id &&
+          p.pickupPersonPhone === selectedPickup.phone &&
+          p.status === "WAITING",
+      );
+      const res = await generateDailyGatePass({
+        studentId: selectedStudent.id,
+        studentName: selectedStudent.name,
+        studentRoll: selectedStudent.roll,
+        className: selectedStudent.className,
+        pickupPerson: {
+          name: selectedPickup.name,
+          relation: selectedPickup.relation,
+          phone: selectedPickup.phone,
+          photoUrl: selectedPickup.photoUrl,
+        },
+        notes: passNotes.trim() || undefined,
+      });
+      if (res.success && res.data) {
+        setGeneratedPass(res.data);
+        const freshPasses = await getTodayGatePasses();
+        setGatePasses(freshPasses);
+        setFeedback({
+          type: "success",
+          text: alreadyWaiting
+            ? `এই শিক্ষার্থীর আজকের পাস আগেই তৈরি আছে — কোড ${res.data.passCode}।`
+            : `গেট পাস তৈরি হয়েছে — কোড ${res.data.passCode} (${selectedStudent.name})।`,
+        });
+      } else {
+        setFeedback({
+          type: "error",
+          text: res.error || "গেট পাস তৈরি করা যায়নি।",
+        });
+      }
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        text: err?.message || "গেট পাস তৈরি করা যায়নি।",
+      });
+    } finally {
+      setIsGeneratingPass(false);
     }
   };
 
@@ -570,12 +717,157 @@ export default function GateRegisterClient({
 
       {/* TAB 2: TODAY'S GATE PASSES (existing getTodayGatePasses + verifyAndCheckoutGatePass) */}
       {activeTab === "gate_passes" && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="space-y-6">
+          {/* Generate form (F129): issue a pass right here at the gate */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={toggleGenerateForm}
+              aria-expanded={isGenerateOpen}
+              className="w-full p-4 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-slate-50/60"
+            >
+              <span className="flex items-center gap-2">
+                <span className="p-2 rounded-xl bg-amber-100 text-amber-700">
+                  <Plus className="w-4 h-4" />
+                </span>
+                <span>
+                  <span className="block text-sm font-bold text-slate-900">নতুন গেট পাস তৈরি করুন</span>
+                  <span className="block text-xs text-slate-500">
+                    শিক্ষার্থী বাছুন, তার অনুমোদিত গ্রহণকারী বাছুন — পাসের কোড এখানেই পেয়ে যাবেন
+                  </span>
+                </span>
+              </span>
+              <span className="text-xs font-bold text-amber-700 whitespace-nowrap">
+                {isGenerateOpen ? "লুকান" : "ফর্ম খুলুন"}
+              </span>
+            </button>
+
+            {isGenerateOpen && (
+              <form onSubmit={handleGenerateGatePass} className="border-t border-slate-100 p-4 sm:p-5 space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">শিক্ষার্থী খুঁজুন *</label>
+                    <input
+                      type="text"
+                      value={studentQuery}
+                      onChange={(e) => setStudentQuery(e.target.value)}
+                      placeholder="নাম, আইডি বা রোল লিখুন..."
+                      disabled={isLoadingGateStudents}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">শিক্ষার্থী বাছুন *</label>
+                    <select
+                      value={selectedStudentId}
+                      onChange={(e) => handleSelectGateStudent(e.target.value)}
+                      disabled={isLoadingGateStudents}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                    >
+                      <option value="">
+                        {isLoadingGateStudents ? "তালিকা লোড হচ্ছে..." : "— শিক্ষার্থী বাছুন —"}
+                      </option>
+                      {filteredGateStudents.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                          {s.studentIdLabel ? ` (${s.studentIdLabel})` : ""}
+                          {s.className ? ` — ${s.className}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    {!isLoadingGateStudents && studentQuery.trim() && filteredGateStudents.length === 0 && (
+                      <p className="text-[11px] text-slate-500 mt-1">খোঁজার সাথে মিলে এমন কোনো শিক্ষার্থী পাওয়া যায়নি।</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">গ্রহণকারী (অনুমোদিত পিক-আপ) *</label>
+                    <select
+                      value={selectedPickupId}
+                      onChange={(e) => setSelectedPickupId(e.target.value)}
+                      disabled={!selectedStudentId || isLoadingPickups || pickups.length === 0}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                    >
+                      <option value="">
+                        {!selectedStudentId
+                          ? "— আগে শিক্ষার্থী বাছুন —"
+                          : isLoadingPickups
+                            ? "তালিকা লোড হচ্ছে..."
+                            : pickups.length === 0
+                              ? "— অনুমোদিত কেউ নেই —"
+                              : "— গ্রহণকারী বাছুন —"}
+                      </option>
+                      {pickups.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.relation}) — {p.phone}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedStudentId && !isLoadingPickups && pickups.length === 0 && (
+                      <p className="text-[11px] text-amber-700 mt-1">
+                        এই শিক্ষার্থীর অনুমোদিত পিক-আপ তালিকা খালি — প্রথমে তার প্রোফাইলের শিশু নিরাপত্তা ট্যাব থেকে
+                        গ্রহণকারী যোগ করুন।
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">মন্তব্য (ঐচ্ছিক)</label>
+                    <input
+                      type="text"
+                      value={passNotes}
+                      onChange={(e) => setPassNotes(e.target.value)}
+                      placeholder="যেমন: জরুরি ছুটি, ডাক্তারের কাছে যাবে"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                {generatedPass && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-bold text-amber-800">তৈরি পাসের কোড — গ্রহণকারীকে জানিয়ে দিন</p>
+                      <p className="text-lg font-black font-mono text-amber-950">{generatedPass.passCode}</p>
+                      <p className="text-[11px] text-amber-800">
+                        {generatedPass.studentName} • {generatedPass.pickupPersonName} ({generatedPass.pickupPersonRelation})
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setGeneratedPass(null)}
+                      className="text-amber-800 opacity-70 hover:opacity-100 cursor-pointer"
+                      aria-label="তৈরি পাসের তথ্য লুকান"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                <div>
+                  <button
+                    type="submit"
+                    disabled={isGeneratingPass || !selectedStudent || !selectedPickup}
+                    className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeneratingPass ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Plus className="w-4 h-4" />
+                    )}
+                    <span>গেট পাস তৈরি করুন</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">আজকের শিক্ষার্থী গেট পাস তালিকা</h2>
               <p className="text-xs text-slate-500">
-                শিক্ষার্থী প্রোফাইল থেকে ইস্যুকৃত আজকের গেট পাসসমূহ — কোড লিখে অথবা তালিকা থেকে যাচাই করে প্রস্থান সম্পন্ন করুন
+                উপরের ফর্ম থেকে নতুন পাস তৈরি করুন, অথবা কোড লিখে কিংবা তালিকা থেকে যাচাই করে প্রস্থান সম্পন্ন করুন
               </p>
             </div>
 
@@ -621,7 +913,7 @@ export default function GateRegisterClient({
                 {gatePasses.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
-                      আজকের জন্য কোনো শিক্ষার্থী গেট পাস ইস্যু করা হয়নি।
+                      আজকের জন্য কোনো শিক্ষার্থী গেট পাস ইস্যু করা হয়নি — উপরের ফর্ম থেকে তৈরি করুন।
                     </td>
                   </tr>
                 ) : (
@@ -686,6 +978,7 @@ export default function GateRegisterClient({
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}
