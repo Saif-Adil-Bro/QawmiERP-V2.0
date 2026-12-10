@@ -2,15 +2,15 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import { 
-  PlusCircle, 
-  Search, 
-  Layers, 
-  Trash2, 
-  Edit3, 
-  CheckCircle, 
-  ShieldCheck, 
-  DollarSign, 
+import {
+  PlusCircle,
+  Search,
+  Layers,
+  Trash2,
+  Edit3,
+  CheckCircle,
+  ShieldCheck,
+  DollarSign,
   Users,
   Building,
   Heart,
@@ -19,10 +19,12 @@ import {
   FileText,
   Wallet,
   AlertTriangle,
-  X
+  X,
+  Sparkles,
+  Loader2,
 } from "lucide-react";
-import { deleteFund, getFundOverview } from "@/app/actions/zakat";
-import { FundItem, getFundCategoryBadge } from "@/lib/fund-utils";
+import { deleteFund, getFundOverview, loadFundPresets } from "@/app/actions/zakat";
+import { FundItem, getFundCategoryBadge, isVirtualDefaultFund } from "@/lib/fund-utils";
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
 import FundManagerModal, { type FundManagerSaveResult } from "@/components/zakat/FundManagerModal";
 import FundLedgerModal from "@/components/zakat/FundLedgerModal";
@@ -42,6 +44,7 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
   const [selectedFund, setSelectedFund] = useState<FundItem | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [loadingPresets, setLoadingPresets] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState<{
     type: "success" | "warning";
     text: string;
@@ -61,7 +64,7 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
   const refreshFunds = async () => {
     try {
       const { funds: refreshed } = await getFundOverview();
-      if (Array.isArray(refreshed) && refreshed.length > 0) {
+      if (Array.isArray(refreshed)) {
         setFunds(
           refreshed.map((f) => ({
             ...f,
@@ -75,6 +78,44 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
       console.error("Failed to refresh funds:", err);
     } finally {
       router.refresh();
+    }
+  };
+
+  const handleLoadFundPresets = async () => {
+    setLoadingPresets(true);
+    setFeedbackBanner(null);
+    try {
+      const res = await loadFundPresets();
+      if (res?.success) {
+        if (Array.isArray(res.funds)) {
+          setFunds(
+            res.funds.map((f) => ({
+              ...f,
+              total_collected: f.total_collected || 0,
+              donations_count: f.donations_count || 0,
+              unique_donors_count: f.unique_donors_count || 0,
+            })) as EnrichedFund[],
+          );
+        }
+        setFeedbackBanner({
+          type: "success",
+          text: res.message || "প্রিসেট ফান্ড সফলভাবে লোড করা হয়েছে।",
+        });
+        router.refresh();
+      } else {
+        setFeedbackBanner({
+          type: "warning",
+          text: res?.error || "প্রিসেট ফান্ড লোড করা সম্ভব হয়নি।",
+        });
+      }
+    } catch (err) {
+      console.error("loadFundPresets failed:", err);
+      setFeedbackBanner({
+        type: "warning",
+        text: "প্রিসেট ফান্ড লোড করতে অপ্রত্যাশিত সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।",
+      });
+    } finally {
+      setLoadingPresets(false);
     }
   };
 
@@ -97,7 +138,7 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
         : (f.total_collected || 0) - ((f as any).total_expense || 0)),
     0,
   );
-  const totalCustomFunds = funds.filter(f => !f.is_default).length;
+  const totalCustomFunds = funds.filter(f => !isVirtualDefaultFund(f)).length;
 
   const handleDelete = async (fundId: string) => {
     if (!confirm("আপনি কি নিশ্চিতভাবে এই ফান্ডটি আর্কাইভ করতে চান? পুরনো ভাউচার অপরিবর্তিত থাকবে।")) return;
@@ -297,10 +338,17 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
                     </span>
                   </div>
 
-                  {fund.is_active === false ? <span>আর্কাইভ</span> : fund.is_default ? (
-                    <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1 bg-slate-50 px-2 py-0.5 rounded border border-slate-100">
+                  {fund.is_active === false ? (
+                    <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
+                      আর্কাইভ
+                    </span>
+                  ) : isVirtualDefaultFund(fund) ? (
+                    <span
+                      data-testid="system-default-fund-badge"
+                      className="text-[11px] font-bold text-slate-600 flex items-center gap-1 bg-slate-100 px-2.5 py-0.5 rounded-full border border-slate-200"
+                    >
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      ডিফল্ট
+                      সিস্টেম ডিফল্ট
                     </span>
                   ) : (
                     <div className="flex items-center gap-1">
@@ -431,7 +479,45 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
           );
         })}
 
-        {filteredFunds.length === 0 && (
+        {funds.length === 0 ? (
+          <div
+            data-testid="funds-empty-presets-state"
+            className="col-span-full py-12 text-center bg-white rounded-2xl border border-slate-200 p-8 space-y-4"
+          >
+            <Layers className="w-12 h-12 text-emerald-500 mx-auto" />
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-slate-900">এখনো কোনো ফান্ড তৈরি করা হয়নি</h3>
+              <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                শুরু করতে ৬টি স্ট্যান্ডার্ড প্রিসেট ফান্ড (সাধারণ, লিল্লাহ, যাকাত, ফিতরা, উন্নয়ন ও এতিম) এক ক্লিকে লোড করুন অথবা নিজের মতো কাস্টম ফান্ড তৈরি করুন।
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                disabled={loadingPresets}
+                onClick={handleLoadFundPresets}
+                data-testid="load-fund-presets-btn"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+              >
+                {loadingPresets ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                <span>প্রিসেট ফান্ড লোড করুন</span>
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                data-testid="create-custom-fund-btn"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+              >
+                <PlusCircle className="w-4 h-4 text-emerald-400" />
+                <span>কাস্টম ফান্ড তৈরি করুন</span>
+              </button>
+            </div>
+          </div>
+        ) : filteredFunds.length === 0 ? (
           <div className="col-span-full py-12 text-center bg-white rounded-2xl border border-slate-200 p-8">
             <Layers className="w-12 h-12 text-slate-300 mx-auto mb-3" />
             <h3 className="text-sm font-bold text-slate-700">কোনো ফান্ড পাওয়া যায়নি</h3>
@@ -446,7 +532,7 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
               <span>+ নতুন ফান্ড তৈরি করুন</span>
             </button>
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Fund Create/Edit Modal */}

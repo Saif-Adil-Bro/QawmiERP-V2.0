@@ -110,6 +110,7 @@ export async function provisionMadrasaTenant(
   const initialMetadata = {
     prefix: finalPrefix,
     short_code: finalPrefix,
+    presets_state: "empty" as const,
   };
 
   // 2. Insert into public.madrasas (with pre-migration CHECK & column fallbacks)

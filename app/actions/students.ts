@@ -411,6 +411,7 @@ export async function getAuthMadrasaId(supabase?: any, user?: any): Promise<stri
         .insert({
           name: "কওমি মাদরাসা",
           subscription_plan: "free",
+          metadata: { presets_state: "empty" },
         })
         .select("id")
         .single();

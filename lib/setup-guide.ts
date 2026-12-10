@@ -109,6 +109,8 @@ export interface SetupSignals {
   feeGenerated: boolean;
   /** Stored fee structures exist (metadata fee_structures or fee_structures table). */
   feeStructured: boolean;
+  /** True for new post-FOLLOWUP135 tenants with presets_state="empty" (no virtual default fees running). */
+  presetsEmpty?: boolean;
   /** Website slug set AND website enabled. */
   websiteLive: boolean;
   usersCount: number;
@@ -123,6 +125,7 @@ export const EMPTY_SETUP_SIGNALS: SetupSignals = {
   feeCustomized: false,
   feeGenerated: false,
   feeStructured: false,
+  presetsEmpty: false,
   websiteLive: false,
   usersCount: 0,
 };
@@ -132,7 +135,7 @@ export interface SetupStepState {
   done: boolean;
   /** First incomplete counted step — the one the UI highlights. */
   isCurrent: boolean;
-  /** Fees step only: not done yet, but the built-in default fees are running. */
+  /** Fees step only: true for grandfathered tenants running built-in default fees; always false for empty-start tenants. */
   feeSoft?: boolean;
 }
 
@@ -198,7 +201,7 @@ export function deriveSetupProgress(
       def,
       done,
       isCurrent: !done && nextStepDef?.id === def.id,
-      feeSoft: def.id === "fees" ? !done : undefined,
+      feeSoft: def.id === "fees" ? !done && !signals.presetsEmpty : undefined,
     };
   });
 

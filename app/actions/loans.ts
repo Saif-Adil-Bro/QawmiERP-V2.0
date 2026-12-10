@@ -7,6 +7,7 @@ import { toDhakaDateString } from "@/lib/date-utils";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { createAdminClient } from "@/lib/supabase/server";
 import { fundCatalog, postingError, postingFund } from "@/lib/finance/funds";
+import { usesVirtualDefaults } from "@/lib/fund-utils";
 import { readBooks } from "@/lib/finance/read-books";
 import { spendable } from "@/lib/finance/daybook";
 import { getFeeMetadata } from "@/lib/fee-store";
@@ -302,16 +303,14 @@ export async function getLoansWorkspaceData(): Promise<LoansWorkspaceData> {
   try {
     const [meta, rawFunds] = await Promise.all([
       getMadrasaMetadata(guard.madrasaId),
-      fundCatalog(guard.madrasaId, true).catch(() => [
-        { id: "fund-general", name: "সাধারণ ফান্ড" } as any,
-      ]),
+      fundCatalog(guard.madrasaId, true).catch(() => []),
     ]);
 
     const store = normalizeLoanStore(meta.loans);
     const madrasaName =
       String(meta?.madrasa_name || meta?.name || "").trim() || "মাদ্রাসা";
 
-    // Filter out restricted funds (Zakat/Lillah/Fitrah/Kaffara) for loan disbursement choices; always include fund-general
+    // Filter out restricted funds (Zakat/Lillah/Fitrah/Kaffara) for loan disbursement choices
     const unrestrictedFunds: LoanFundOption[] = rawFunds
       .filter((f: any) => {
         if (f.id === "fund-general") return true;
@@ -320,7 +319,7 @@ export async function getLoansWorkspaceData(): Promise<LoansWorkspaceData> {
       })
       .map((f: any) => ({ id: String(f.id), name: String(f.name || f.id) }));
 
-    if (!unrestrictedFunds.some((f) => f.id === "fund-general")) {
+    if (usesVirtualDefaults(meta) && !unrestrictedFunds.some((f) => f.id === "fund-general")) {
       unrestrictedFunds.unshift({ id: "fund-general", name: "সাধারণ ফান্ড" });
     }
 

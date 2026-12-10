@@ -11,12 +11,14 @@
  *              (sessions live in the metadata blob, not a table).
  *  - classes / teachers / students / users: head counts on the real tables.
  *  - fees:     hybrid store (lib/fee-store.ts) — customized when stored fee
- *              types exist (metadata `fee_types` or `fee_types` table);
- *              generated when any bill exists (metadata `student_fees` or
- *              `student_fees` table); structured when any fee structure
- *              exists (metadata `fee_structures` or `fee_structures` table).
- *              None of the three → DEFAULT_FEE_TYPES fallback is running
- *              (soft state, derived in lib/setup-guide.ts).
+ *              types exist (metadata `fee_types`, `fee_type_overrides`, or
+ *              `fee_types` table); generated when any bill exists (metadata
+ *              `student_fees` or `student_fees` table); structured when any
+ *              fee structure exists (metadata `fee_structures` or
+ *              `fee_structures` table). For grandfathered tenants, none of
+ *              the three → DEFAULT_FEE_TYPES soft state; for new empty-start
+ *              tenants (`presets_state = "empty"`), fees step is simply not
+ *              started (`feeSoft = false`).
  *  - website:  `getMadrasaWebsiteConfig` (madrasa_settings namespace
  *              "website") — done when slug is set AND the site is enabled.
  *
@@ -30,6 +32,7 @@ import { getMadrasaWebsiteConfig } from "@/lib/public-website-server";
 import { getStructuredMadrasaSetting } from "@/lib/structured-config";
 import { getEffectiveBlockedModulesForUser } from "@/lib/module-access-server";
 import { isRouteBlocked } from "@/lib/module-access";
+import { resolveTenantPresetsState } from "@/lib/fund-utils";
 import {
   deriveSetupProgress,
   EMPTY_SETUP_SIGNALS,
@@ -122,12 +125,18 @@ export async function gatherSetupSignals(
   const metaFeeTypes = Array.isArray((meta as any)?.fee_types)
     ? (meta as any).fee_types
     : [];
+  const metaFeeTypeOverrides =
+    (meta as any)?.fee_type_overrides &&
+    typeof (meta as any).fee_type_overrides === "object"
+      ? Object.keys((meta as any).fee_type_overrides)
+      : [];
   const metaStudentFees = Array.isArray((meta as any)?.student_fees)
     ? (meta as any).student_fees
     : [];
   const metaFeeStructures = Array.isArray((meta as any)?.fee_structures)
     ? (meta as any).fee_structures
     : [];
+  const presetsEmpty = resolveTenantPresetsState(meta) === "empty";
 
   const websiteConfig: any = (website as any)?.config || null;
   const websiteLive = Boolean(
@@ -142,9 +151,13 @@ export async function gatherSetupSignals(
     classesCount,
     teachersCount,
     studentsCount,
-    feeCustomized: metaFeeTypes.length > 0 || feeTypesCount >= 1,
+    feeCustomized:
+      metaFeeTypes.length > 0 ||
+      metaFeeTypeOverrides.length > 0 ||
+      feeTypesCount >= 1,
     feeGenerated: metaStudentFees.length > 0 || studentFeesCount >= 1,
     feeStructured: metaFeeStructures.length > 0 || feeStructuresCount >= 1,
+    presetsEmpty,
     websiteLive,
     usersCount,
   };

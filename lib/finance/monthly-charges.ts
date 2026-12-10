@@ -3,6 +3,7 @@ import {
   type FeeType,
   type MadrasaFeeData,
 } from "@/lib/fee-management";
+import { usesVirtualDefaults } from "@/lib/fund-utils";
 import { classifyBoardingCategory } from "@/lib/finance/boarding-charges";
 
 // Price the same pupil the same way in the manual and scheduled generators.
@@ -67,7 +68,11 @@ export function monthlyCharges(
       "শিক্ষার্থীর ফি কাঠামো নির্দিষ্ট নয়। আগে শ্রেণি ও ক্যাটাগরি যাচাই করুন।",
     );
   const matchingStruct = chosen[0],
-    types = meta.fee_types || DEFAULT_FEE_TYPES;
+    types = Array.isArray(meta.fee_types)
+      ? meta.fee_types
+      : usesVirtualDefaults(meta as any)
+        ? DEFAULT_FEE_TYPES
+        : [];
   const targets = params.feeTypeIds?.length
     ? params.feeTypeIds
     : matchingStruct

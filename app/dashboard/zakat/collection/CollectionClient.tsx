@@ -31,7 +31,7 @@ import { addDonation, deleteDonation, voidDonationReceipt, unvoidDonationReceipt
 import { 
   DonationItem, 
   DonorItem, 
-  FundItem, REVIEW_FUND, exactFundLabel,
+  FundItem, REVIEW_FUND, exactFundLabel, PRESET_EMPTY_ERROR_BN,
   DonorFrequency,
   getFundCategoryBadge, 
   getDonorTypeBadge, 
@@ -462,6 +462,20 @@ export default function CollectionClient({
                   </option>
                 ))}
               </select>
+              {funds.filter((f) => f.is_active !== false).length === 0 && (
+                <div
+                  data-testid="donation-empty-funds-notice"
+                  className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span>কোনো সক্রিয় ফান্ড নেই। {PRESET_EMPTY_ERROR_BN}।</span>
+                  <Link
+                    href="/dashboard/zakat/funds"
+                    className="font-bold text-amber-800 underline hover:text-amber-950"
+                  >
+                    ফান্ড পেজে যান →
+                  </Link>
+                </div>
+              )}
             </div>
 
             {/* Donor Mode Selector (User Requirement: নতুন দাতা থেকে ফান্ড সংগ্রহ করলে ১-ক্লিক অটো-অ্যাড অপশন) */}

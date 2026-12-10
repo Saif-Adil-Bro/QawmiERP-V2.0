@@ -2,6 +2,8 @@ import type { MobileWriteCheck, TableCrudConfig } from "@/lib/mobile-api";
 import { mobileError, mobileSuccess, parsePagination } from "@/lib/mobile-api";
 import { requirePermission } from "@/lib/permissions-server";
 import { getFeeMetadata } from "@/lib/fee-store";
+import { BOARDING_RESTRICTED_FUND_NOTE_BN } from "@/lib/fee-type-ui";
+import { isRestrictedFund } from "@/lib/fund-utils";
 import { billingSession } from "./billing-session";
 import { postingFund } from "./funds";
 
@@ -170,6 +172,9 @@ export function mobileSchedule(
             "",
             after.fund_name,
           );
+          if (after.category === "BOARDING" && isRestrictedFund(f)) {
+            throw Error(BOARDING_RESTRICTED_FUND_NOTE_BN);
+          }
           after.fund_name = f.name;
         }
       }
@@ -182,7 +187,7 @@ export function mobileSchedule(
       return error
         ? mobileError(error.message, 409, "SCHEDULE_CONFLICT")
         : mobileSuccess(
-            after || { id, archived: !structure, deleted: structure },
+            after || { id, deleted: true },
             "Saved",
             undefined,
             id ? 200 : 201,

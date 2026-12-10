@@ -1,4 +1,23 @@
-import type { FeeStructureItem, FeeType } from "@/lib/fee-management";
+import type { FeeCategory, FeeStructureItem, FeeType } from "@/lib/fee-management";
+import { isRestrictedFund, type FundItem } from "@/lib/fund-utils";
+
+export const BOARDING_RESTRICTED_FUND_NOTE_BN =
+  "বোর্ডিং/খাবার ফি যাকাত বা গোরাবা ফান্ডে জমা দেওয়া যাবে না — শরীয়ত অনুযায়ী এগুলো সংরক্ষিত ফান্ড।";
+
+/**
+ * Filters active funds selectable in the fee-type edit dialog (FOLLOWUP135 A5):
+ * - For BOARDING category, excludes restricted funds (Zakat / Goraba per finance_is_restricted).
+ * - For all other categories, returns all active funds unchanged.
+ */
+export function getSelectableFundsForFeeCategory<
+  T extends Pick<FundItem, "id" | "name" | "code" | "category" | "is_active">,
+>(funds: ReadonlyArray<T>, category?: FeeCategory | string | null): T[] {
+  const active = (funds || []).filter((f) => f && f.is_active !== false);
+  if (category === "BOARDING") {
+    return active.filter((f) => !isRestrictedFund(f));
+  }
+  return active;
+}
 
 export interface FeeTypeFundOption {
   id: string;

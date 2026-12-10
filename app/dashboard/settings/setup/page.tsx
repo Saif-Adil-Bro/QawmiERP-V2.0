@@ -99,9 +99,11 @@ export default async function SetupGuidePage() {
                   )}
                 </div>
                 <div className="text-xs sm:text-sm text-slate-500">
-                  {step.def.id === "fees" && step.feeSoft
-                    ? "এখন ডিফল্ট ফি চলছে — নিজের মতো বদলে নিন"
-                    : step.def.whyBn}
+                  {step.def.id === "fees" && !step.done && state.signals.presetsEmpty
+                    ? "প্রিসেট ফি খাত লোড করুন বা নিজের মতো কাস্টম ফি খাত ও কাঠামো তৈরি করুন"
+                    : step.def.id === "fees" && step.feeSoft
+                      ? "আগের ডিফল্ট ফি খাত চালু আছে — নিজের মতো প্রিসেট বা কাস্টম ফি কাঠামো সাজিয়ে নিন"
+                      : step.def.whyBn}
                 </div>
               </div>
 

@@ -16,6 +16,7 @@ import {reconcilePayments} from "@/lib/portal/ledger";
 import { changeVoucherStatus } from "@/lib/finance/voucher-status";
 import {
   DUPLICATE_FUND_CODE_ERROR_BN,
+  ensureTenantFundPresets,
   financeRows,
   fundCatalog,
   isDuplicateFundCodeError,
@@ -304,6 +305,81 @@ export async function createFund(formData: FormData): Promise<{
     };
   } catch (err: any) {
     return { error: err.message || "ফান্ড তৈরি করতে সমস্যা হয়েছে" };
+  }
+}
+
+/**
+ * Load preset funds (FOLLOWUP135 B1/B2):
+ * Materializes tenant-owned UUID copies (`is_default: false`) of the 6 standard
+ * funds in `public.zakat_funds`, fully editable and archivable per tenant.
+ */
+export async function loadFundPresets(): Promise<{
+  success?: boolean;
+  funds?: FundItem[];
+  createdCount?: number;
+  generalFund?: FundItem;
+  message?: string;
+  error?: string;
+}> {
+  let guardActorId: string | undefined;
+  let guardMadrasaId: string | undefined;
+  {
+    const __authz = await writeGuard("zakat");
+    if (!__authz.allowed) return __authz.fallback;
+    guardActorId = __authz.userId;
+    guardMadrasaId = __authz.madrasaId;
+  }
+
+  try {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    const finalMadrasaId =
+      (await getAuthMadrasaId(supabase, user)) || guardMadrasaId || "";
+    if (!finalMadrasaId) {
+      return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+    }
+
+    const adminClient = await createAdminClient();
+    const { insertedFunds, generalFund, catalog } = await ensureTenantFundPresets(
+      finalMadrasaId,
+      adminClient,
+    );
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: user?.id || guardActorId || null,
+      module: "finance",
+      action: "FUND_PRESETS_LOADED",
+      entityType: "zakat_fund",
+      entityId: finalMadrasaId,
+      entityLabel: "প্রিসেট ফান্ড",
+      summary: `${insertedFunds.length} টি প্রিসেট ফান্ড লোড করা হয়েছে`,
+      newValue: {
+        createdCount: insertedFunds.length,
+        generalFundId: generalFund.id,
+      },
+    }).catch(() => {});
+
+    revalidatePath("/dashboard/zakat", "layout");
+    revalidatePath("/dashboard/zakat");
+    revalidatePath("/dashboard/zakat/funds");
+    revalidatePath("/dashboard/zakat/collection");
+    revalidatePath("/dashboard/zakat/reports");
+    revalidatePath("/dashboard/accounting", "layout");
+    revalidatePath("/dashboard/accounting/structure");
+
+    return {
+      success: true,
+      funds: catalog,
+      createdCount: insertedFunds.length,
+      generalFund,
+      message:
+        insertedFunds.length > 0
+          ? `${insertedFunds.length} টি প্রিসেট ফান্ড সফলভাবে লোড করা হয়েছে।`
+          : "সব প্রিসেট ফান্ড ইতিমধ্যে যুক্ত আছে।",
+    };
+  } catch (err: any) {
+    return { error: err?.message || "প্রিসেট ফান্ড লোড করতে সমস্যা হয়েছে।" };
   }
 }
 

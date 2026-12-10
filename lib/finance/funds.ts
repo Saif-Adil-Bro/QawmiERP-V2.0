@@ -1,7 +1,14 @@
 // Server-only posting checks. Never expose service-role RPCs as caller-scoped Server Actions.
 import { createAdminClient } from "@/lib/supabase/admin";
-import { DEFAULT_FUNDS, type FundItem } from "@/lib/fund-utils";
-import { getMadrasaMetadata } from "@/lib/sessions";
+import {
+  buildMaterializedFundPresets,
+  DEFAULT_FUNDS,
+  PRESET_EMPTY_ERROR_BN,
+  resolveTenantPresetsState,
+  usesVirtualDefaults,
+  type FundItem,
+} from "@/lib/fund-utils";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 
 export const migrationError =
   "হিসাব সুরক্ষা মাইগ্রেশন (supabase_finance_integrity_migration.sql) প্রয়োগ করুন।";
@@ -11,6 +18,18 @@ export function postingError(error: { code?: string; message: string }) {
     : error.message;
 }
 export type FundUse = "deposit" | "expense" | "mahfil_deficit" | "bazar";
+
+async function hasEmptyFundCatalog(tenant: string): Promise<boolean> {
+  try {
+    const meta = await getMadrasaMetadata(tenant, false).catch(() => ({}));
+    if (resolveTenantPresetsState(meta) !== "empty") return false;
+    const catalog = await fundCatalog(tenant, true).catch(() => [] as FundItem[]);
+    return catalog.filter((f) => f.is_active !== false).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function postingFund(
   tenant: string,
   id: unknown,
@@ -19,8 +38,12 @@ export async function postingFund(
   beneficiary = "",
   ...labels: unknown[]
 ): Promise<FundItem> {
-  if (!tenant || typeof id !== "string" || !id.trim())
+  if (!tenant || typeof id !== "string" || !id.trim()) {
+    if (tenant && (await hasEmptyFundCatalog(tenant))) {
+      throw new Error(`কোনো সক্রিয় ফান্ড নেই। ${PRESET_EMPTY_ERROR_BN}।`);
+    }
     throw new Error("সক্রিয় ফান্ডের সঠিক আইডি আবশ্যক।");
+  }
   const db = await createAdminClient();
   const { data, error } = await db.rpc("finance_posting_fund", {
     p_tenant: tenant,
@@ -29,8 +52,25 @@ export async function postingFund(
     p_category: category,
     p_beneficiary: beneficiary,
   });
-  if (error || data?.id !== id)
+  if (error || data?.id !== id) {
+    if (!error || !String(error.message || "").includes(PRESET_EMPTY_ERROR_BN)) {
+      if (await hasEmptyFundCatalog(tenant)) {
+        throw new Error(`কোনো সক্রিয় ফান্ড নেই। ${PRESET_EMPTY_ERROR_BN}।`);
+      }
+    }
     throw new Error(error ? postingError(error) : "ফান্ড যাচাই ব্যর্থ।");
+  }
+  // Deploy-safe guard (FOLLOWUP135 B4/B7): before SQL migration is applied, an un-patched
+  // finance_posting_fund RPC may still accept virtual default funds for a post-F135 tenant.
+  if (data?.is_default) {
+    const meta = await getMadrasaMetadata(tenant, false).catch(() => ({}));
+    if (!usesVirtualDefaults(meta)) {
+      if (await hasEmptyFundCatalog(tenant)) {
+        throw new Error(`কোনো সক্রিয় ফান্ড নেই। ${PRESET_EMPTY_ERROR_BN}।`);
+      }
+      throw new Error("সক্রিয় ফান্ডের সঠিক আইডি নির্বাচন করুন।");
+    }
+  }
   if (
     labels.some(
       (l) =>
@@ -91,6 +131,14 @@ export async function fundCatalog(
     p_tenant: tenant,
   });
   let funds: FundItem[];
+  let cachedMeta: Record<string, any> | null = null;
+  const readMetaSafe = async () => {
+    if (cachedMeta !== null) return cachedMeta;
+    cachedMeta = await getMadrasaMetadata(tenant, false).catch(
+      () => ({} as Record<string, any>),
+    );
+    return cachedMeta;
+  };
   if (error) {
     if (!legacyRead || !["PGRST202", "42883"].includes(error.code))
       throw new Error(postingError(error));
@@ -98,12 +146,14 @@ export async function fundCatalog(
       db.from("zakat_funds").select("*").eq("madrasa_id", tenant),
       getMadrasaMetadata(tenant, true),
     ]);
+    cachedMeta = meta;
     if (readError && !["42P01", "PGRST205"].includes(readError.code))
       throw new Error(readError.message);
     const legacyCustom = normalizeLegacyCustomFunds(meta?.custom_funds, tenant);
+    const baseDefaults = usesVirtualDefaults(meta) ? DEFAULT_FUNDS : [];
     funds = [
       ...new Map<string, FundItem>(
-        [...DEFAULT_FUNDS, ...legacyCustom, ...(rows || [])].map((f) => [
+        [...baseDefaults, ...legacyCustom, ...(rows || [])].map((f) => [
           f.id,
           f,
         ]),
@@ -111,30 +161,99 @@ export async function fundCatalog(
     ];
   } else {
     funds = [...(data || [])];
-    // App-side hardening: rescue legacy `meta.custom_funds` entries whose
-    // `madrasa_id` is `""` / whitespace (which an un-patched `finance_fund_catalog`
-    // RPC drops because `coalesce('', tenant)` evaluates to `''`).
-    // Physical `zakat_funds` rows (including archived ones) returned by the RPC always win.
-    if (legacyRead) {
-      const meta = await getMadrasaMetadata(tenant, false).catch(() => ({} as Record<string, any>));
-      const legacyCustom = normalizeLegacyCustomFunds(meta?.custom_funds, tenant);
-      if (legacyCustom.length > 0) {
-        const existingIds = new Set(funds.map((f) => f.id));
-        for (const f of legacyCustom) {
-          if (!existingIds.has(f.id)) {
-            funds.push(f);
-            existingIds.add(f.id);
+    // Deploy-safe guard (FOLLOWUP135 B7): if an un-patched live finance_fund_catalog
+    // RPC returned virtual defaults for a post-F135 tenant (`presets_state` set),
+    // filter them out so new/empty tenants never see virtual default funds.
+    const hasVirtualRows = funds.some((f) => f?.is_default);
+    if (legacyRead || hasVirtualRows) {
+      const meta = await readMetaSafe();
+      if (!usesVirtualDefaults(meta)) {
+        funds = funds.filter((f) => !f?.is_default);
+      }
+      // App-side hardening: rescue legacy `meta.custom_funds` entries whose
+      // `madrasa_id` is `""` / whitespace (which an un-patched `finance_fund_catalog`
+      // RPC drops because `coalesce('', tenant)` evaluates to `''`).
+      // Physical `zakat_funds` rows (including archived ones) returned by the RPC always win.
+      if (legacyRead) {
+        const legacyCustom = normalizeLegacyCustomFunds(meta?.custom_funds, tenant);
+        if (legacyCustom.length > 0) {
+          const existingIds = new Set(funds.map((f) => f.id));
+          for (const f of legacyCustom) {
+            if (!existingIds.has(f.id)) {
+              funds.push(f);
+              existingIds.add(f.id);
+            }
           }
         }
       }
     }
   }
   return funds
-    .map((f) => ({ ...DEFAULT_FUNDS.find((d) => d.id === f.id), ...f }))
+    .map((f) => {
+      const merged = { ...DEFAULT_FUNDS.find((d) => d.id === f.id), ...f };
+      return { ...merged, is_default: Boolean(merged.is_default) };
+    })
     .sort(
       (a, b) =>
-        Number(b.id === "fund-general") - Number(a.id === "fund-general"),
+        Number(b.id === "fund-general" || b.category === "General") -
+        Number(a.id === "fund-general" || a.category === "General"),
     );
+}
+
+/**
+ * Shared idempotent materializer for the 6 preset funds (FOLLOWUP135 B2):
+ * inserts tenant-owned UUID copies (`is_default: false`) into `public.zakat_funds`
+ * for any missing preset code and always returns the tenant's own General fund copy.
+ * Used by both `loadFundPresets` and `loadFeeTypePresets` (load-order safety).
+ */
+export async function ensureTenantFundPresets(
+  tenant: string,
+  dbClient?: Awaited<ReturnType<typeof createAdminClient>>,
+): Promise<{
+  insertedFunds: FundItem[];
+  generalFund: FundItem;
+  catalog: FundItem[];
+}> {
+  const db = dbClient || (await createAdminClient());
+  const existing = await fundCatalog(tenant, true).catch(() => [] as FundItem[]);
+  const { toInsert, generalFund } = buildMaterializedFundPresets(
+    tenant,
+    existing,
+  );
+
+  if (toInsert.length > 0) {
+    const rowsToInsert = toInsert.map((f) => ({
+      id: f.id,
+      madrasa_id: tenant,
+      name: f.name,
+      code: f.code,
+      category: f.category,
+      description: f.description || "",
+      target_amount: f.target_amount || 0,
+      is_active: true,
+    }));
+    const { error } = await db.from("zakat_funds").insert(rowsToInsert);
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  // Flip presets_state from "empty" -> "loaded" without touching protected finance keys
+  const meta = await getMadrasaMetadata(tenant, false).catch(
+    () => ({} as Record<string, any>),
+  );
+  if (resolveTenantPresetsState(meta) === "empty") {
+    await saveMadrasaMetadata(tenant, {
+      ...meta,
+      presets_state: "loaded",
+    }).catch(() => {});
+  }
+
+  const catalog = await fundCatalog(tenant, true).catch(() => [
+    ...existing.filter((f) => !f.is_default),
+    ...toInsert,
+  ]);
+  return { insertedFunds: toInsert, generalFund, catalog };
 }
 // PostgREST caps each response. Do not silently lose older postings or review flags.
 export async function financeRows(

@@ -66,9 +66,7 @@ export default function ShopPosClient({
 
   // Shop sale destination fund setting
   const [availableFunds] = useState<Array<{ id: string; name: string }>>(
-    initialData.funds && initialData.funds.length > 0
-      ? initialData.funds
-      : [{ id: "fund-general", name: "সাধারণ ফান্ড" }]
+    initialData.funds || []
   );
   const [selectedFundId, setSelectedFundId] = useState<string>(
     initialData.incomeFundId || ""

@@ -1688,10 +1688,7 @@ export default function SettingsClient({
                           </option>
                         ))
                       ) : (
-                        <>
-                          <option value="fund-general">সাধারণ ফান্ড (General Fund)</option>
-                          <option value="fund-lillah">লিল্লাহ বোর্ডিং ফান্ড (Lillah Fund)</option>
-                        </>
+                        <option value="">আগে প্রিসেট লোড করুন বা কাস্টম ফান্ড তৈরি করুন</option>
                       )}
                     </select>
                     <p className="text-[11px] text-slate-500">

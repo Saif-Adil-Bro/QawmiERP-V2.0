@@ -213,6 +213,131 @@ export const SYSTEM_FEE_TYPE_IDS: ReadonlySet<string> = new Set(
   DEFAULT_FEE_TYPES.map((ft) => ft.id),
 );
 
+/**
+ * True when a fee type is a virtual/built-in system template (not deletable,
+ * only editable/deactivatable per tenant). Materialized preset copies created
+ * under FOLLOWUP135 have new UUID IDs and `is_system: false`, so this returns
+ * `false` for them.
+ */
+export function isSystemFeeType(
+  feeType?: Pick<FeeType, "id" | "is_system"> | null,
+): boolean {
+  if (!feeType) return false;
+  return (
+    SYSTEM_FEE_TYPE_IDS.has(String(feeType.id || "").trim()) ||
+    Boolean(feeType.is_system)
+  );
+}
+
+/**
+ * Merges a tenant's fee types with per-tenant `meta.fee_type_overrides` (FOLLOWUP135 A1)
+ * and respects grandfathered vs empty-start preset semantics (FOLLOWUP135 B1/B3):
+ * - Grandfathered tenants (`includeVirtualDefaults = true`): start from the 11
+ *   built-in templates, overlay tenant SQL/metadata rows, append tenant custom rows,
+ *   then apply per-tenant `fee_type_overrides` on top.
+ * - New post-FOLLOWUP135 tenants (`includeVirtualDefaults = false`): return ONLY
+ *   the tenant's own rows (empty `[]` when nothing has been loaded or created yet).
+ */
+export function mergeFeeTypesWithOverrides(params: {
+  baseFeeTypes?: ReadonlyArray<FeeType> | null;
+  overrides?: Record<string, Partial<FeeType>> | null;
+  includeVirtualDefaults: boolean;
+}): FeeType[] {
+  const baseList = Array.isArray(params.baseFeeTypes) ? params.baseFeeTypes : [];
+  const overrides =
+    params.overrides && typeof params.overrides === "object"
+      ? params.overrides
+      : {};
+
+  const map = new Map<string, FeeType>();
+
+  if (params.includeVirtualDefaults) {
+    for (const tpl of DEFAULT_FEE_TYPES) {
+      map.set(tpl.id, { ...tpl });
+    }
+  }
+
+  for (const row of baseList) {
+    const id = String(row?.id || "").trim();
+    if (!id) continue;
+    const prev = map.get(id);
+    map.set(id, {
+      ...(prev || {}),
+      ...row,
+      id,
+      default_amount: Number(row.default_amount) || 0,
+      is_active: row.is_active !== false,
+      is_system: SYSTEM_FEE_TYPE_IDS.has(id) ? true : Boolean(row.is_system),
+    } as FeeType);
+  }
+
+  for (const [rawId, ov] of Object.entries(overrides)) {
+    const id = String(ov?.id || rawId || "").trim();
+    if (!id || !ov || typeof ov !== "object") continue;
+    const prev = map.get(id) || DEFAULT_FEE_TYPES.find((t) => t.id === id);
+    if (!prev && !params.includeVirtualDefaults) continue;
+    map.set(id, {
+      ...(prev || {}),
+      ...ov,
+      id,
+      default_amount:
+        ov.default_amount !== undefined
+          ? Number(ov.default_amount) || 0
+          : Number(prev?.default_amount) || 0,
+      is_active:
+        ov.is_active !== undefined
+          ? ov.is_active !== false
+          : prev?.is_active !== false,
+      is_system: SYSTEM_FEE_TYPE_IDS.has(id)
+        ? true
+        : Boolean(ov.is_system ?? prev?.is_system),
+    } as FeeType);
+  }
+
+  return Array.from(map.values());
+}
+
+/**
+ * Materializes tenant-owned copies of the 11 standard fee types (FOLLOWUP135 B2):
+ * - Fresh UUID IDs (never `ft_admission`, etc.)
+ * - `is_system: false` (fully editable and deletable per A2)
+ * - Mapped to the tenant's OWN General fund copy (`generalFund.id` / `generalFund.name`)
+ * - Skips any preset whose code already exists in `existingFeeTypes` (idempotent).
+ */
+export function buildMaterializedFeeTypePresets(params: {
+  madrasaId: string;
+  generalFund: { id: string; name: string };
+  existingFeeTypes?: ReadonlyArray<Pick<FeeType, "id" | "code" | "name" | "is_active">>;
+  makeId?: () => string;
+}): FeeType[] {
+  const makeId = params.makeId || (() => crypto.randomUUID());
+  const existingCodes = new Set(
+    (params.existingFeeTypes || [])
+      .map((ft) => String(ft?.code || "").trim().toUpperCase())
+      .filter(Boolean),
+  );
+
+  const materialized: FeeType[] = [];
+  for (const tpl of DEFAULT_FEE_TYPES) {
+    const codeKey = tpl.code.trim().toUpperCase();
+    if (existingCodes.has(codeKey)) continue;
+    existingCodes.add(codeKey);
+    materialized.push({
+      id: makeId(),
+      name: tpl.name,
+      code: tpl.code,
+      category: tpl.category,
+      frequency: tpl.frequency,
+      default_amount: tpl.default_amount,
+      fund_id: params.generalFund.id,
+      fund_name: params.generalFund.name,
+      is_active: true,
+      is_system: false,
+    });
+  }
+  return materialized;
+}
+
 export interface FeeTypeMirrorRow {
   id: string;
   madrasa_id: string;
@@ -279,7 +404,9 @@ export function buildFeeTypeMirrorRows(params: {
       category: String(ft.category || "OTHER"),
       frequency: String(ft.frequency || "MONTHLY"),
       default_amount: Number(ft.default_amount) || 0,
-      is_active: ft.is_active !== false,
+      // Keep shared system FK parent rows active in public.fee_types; per-tenant
+      // deactivation is tracked in meta.fee_type_overrides so one tenant never disables another.
+      is_active: isSystem ? true : ft.is_active !== false,
       is_system: isSystem,
       fund_id: ft.fund_id ? String(ft.fund_id) : null,
       fund_name: ft.fund_name ? String(ft.fund_name) : null,

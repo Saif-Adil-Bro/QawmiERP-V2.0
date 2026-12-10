@@ -7,7 +7,7 @@ import PendingApprovalBanner from "@/components/permissions/PendingApprovalBanne
 import {getExpenseHeads,getVoucherChoices} from '@/app/actions/treasury';
 import {tenders,type Head,type Choice} from '@/lib/finance/treasury-types';
 import { getFundChoices, getFundOverview } from "@/app/actions/zakat";
-import { isRestrictedFund, FundItem } from "@/lib/fund-utils";
+import { isRestrictedFund, FundItem, PRESET_EMPTY_ERROR_BN } from "@/lib/fund-utils";
 import { Landmark, FileText, CheckCircle2, ArrowRight, List, Plus, Trash2, Layers, AlignLeft, AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import ExpenseVoucher, { ExpenseItem, MadrasaInfo } from "@/components/accounting/ExpenseVoucher";
@@ -31,6 +31,7 @@ export default function AddExpenseForm() {
   const [state, formAction, isPending] = useActionState(createExpense, initialState);
   const formRef = useRef<HTMLFormElement>(null);
   const [funds, setFunds] = useState<FundChoiceWithBalance[]>([]);
+  const [fundsLoaded, setFundsLoaded] = useState<boolean>(false);
   const [selectedFundId, setSelectedFundId] = useState<string>("");
   const [createdVoucher, setCreatedVoucher] = useState<ExpenseItem | null>(null);
   const [madrasaInfo, setMadrasaInfo] = useState<MadrasaInfo | undefined>(undefined);
@@ -81,6 +82,8 @@ export default function AddExpenseForm() {
         }
       } catch (e) {
         console.error("Failed to load initial data:", e);
+      } finally {
+        setFundsLoaded(true);
       }
     }
     loadInitialData();
@@ -205,6 +208,20 @@ export default function AddExpenseForm() {
                 </option>
               ))}
             </select>
+            {fundsLoaded && funds.length === 0 && (
+              <div
+                data-testid="expense-empty-funds-notice"
+                className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="font-semibold">কোনো সক্রিয় ফান্ড নেই। {PRESET_EMPTY_ERROR_BN}।</span>
+                <Link
+                  href="/dashboard/zakat/funds"
+                  className="font-bold text-amber-800 underline hover:text-amber-950"
+                >
+                  ফান্ড সেটআপ করুন →
+                </Link>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <p className="text-slate-500">
                 {selectedFund?.description || "নির্বাচিত ফান্ডের তহবিল থেকে এই ব্যয়ের অর্থ সমন্বয় করা হবে।"}

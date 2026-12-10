@@ -1,16 +1,26 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   FeeStructure,
   FeeType,
   FeeFrequency,
   FeeCategory,
   FeeStructureItem,
+  isSystemFeeType,
 } from "@/lib/fee-management";
 import { AcademicSession } from "@/lib/sessions";
-import { saveFeeStructure, deleteFeeStructure, saveFeeType, deleteFeeType } from "@/app/actions/fee-management";
 import {
+  saveFeeStructure,
+  deleteFeeStructure,
+  saveFeeType,
+  deleteFeeType,
+  loadFeeTypePresets,
+} from "@/app/actions/fee-management";
+import {
+  BOARDING_RESTRICTED_FUND_NOTE_BN,
   isFeeTypeActive,
   countFeeTypesByStatus,
   buildToggleFeeTypeActivePayload,
@@ -19,6 +29,7 @@ import {
   resolveDeleteFeeTypeOutcome,
   resolveToggleFeeTypeOutcome,
   computeFeeStructureTotals,
+  getSelectableFundsForFeeCategory,
 } from "@/lib/fee-type-ui";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
@@ -36,9 +47,9 @@ import {
   AlertTriangle,
   Power,
   Loader2,
+  ShieldCheck,
 } from "lucide-react";
-
-import { DEFAULT_FUNDS } from "@/lib/fund-utils";
+import { isRestrictedFund, PRESET_EMPTY_ERROR_BN } from "@/lib/fund-utils";
 
 interface StructureClientProps {
   initialStructures: FeeStructure[];
@@ -55,14 +66,18 @@ export default function StructureClient({
   classes,
   funds = [],
 }: StructureClientProps) {
+  const router = useRouter();
   const [structures, setStructures] = useState<FeeStructure[]>(initialStructures);
   const [feeTypes, setFeeTypes] = useState<FeeType[]>(initialFeeTypes);
+  const [fundsList, setFundsList] = useState<any[]>(funds || []);
   const { runWithStepUp, stepUpModal } = useStepUpAction();
   const [selectedSessionId, setSelectedSessionId] = useState<string>("ALL");
-  const [activeTab, setActiveTab] = useState<"structures" | "types">("structures");
+  const [activeTab, setActiveTab] = useState<"structures" | "types">(
+    initialFeeTypes.length === 0 ? "types" : "structures",
+  );
 
   // Only use actual active funds defined in the system
-  const allFunds = (funds || []).filter(f=>f.is_active!==false);
+  const allFunds = (fundsList || []).filter((f) => f.is_active !== false);
 
   // Helper to get fund display name
   const getFundDisplay = (ft: FeeType) => {
@@ -109,12 +124,61 @@ export default function StructureClient({
   });
 
   const [loading, setLoading] = useState(false);
+  const [loadingPresets, setLoadingPresets] = useState(false);
   const [togglingTypeId, setTogglingTypeId] = useState<string | null>(null);
   const [deletingTypeId, setDeletingTypeId] = useState<string | null>(null);
   const [pendingDeleteType, setPendingDeleteType] = useState<FeeType | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const feeTypeStatusCounts = countFeeTypesByStatus(feeTypes);
+  const selectableFundsForType = getSelectableFundsForFeeCategory(
+    allFunds,
+    typeForm.category,
+  );
+
+  const handleLoadFeePresets = async () => {
+    setLoadingPresets(true);
+    setFeedback(null);
+    try {
+      const res = await loadFeeTypePresets();
+      if (res?.success) {
+        if (Array.isArray(res.feeTypes)) {
+          setFeeTypes(res.feeTypes);
+        }
+        if (res.generalFund && !fundsList.some((f) => f.id === res.generalFund!.id)) {
+          setFundsList((prev) => [
+            {
+              id: res.generalFund!.id,
+              name: res.generalFund!.name,
+              code: "GEN",
+              category: "General",
+              is_active: true,
+              is_default: false,
+            },
+            ...prev,
+          ]);
+        }
+        setFeedback({
+          type: "success",
+          text: res.message || "প্রিসেট ফি খাত সফলভাবে লোড করা হয়েছে।",
+        });
+        router.refresh();
+      } else {
+        setFeedback({
+          type: "error",
+          text: res?.error || "প্রিসেট ফি খাত লোড করা সম্ভব হয়নি।",
+        });
+      }
+    } catch (err) {
+      console.error("loadFeeTypePresets failed:", err);
+      setFeedback({
+        type: "error",
+        text: "প্রিসেট ফি খাত লোড করতে অপ্রত্যাশিত সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।",
+      });
+    } finally {
+      setLoadingPresets(false);
+    }
+  };
 
   const filteredStructures =
     selectedSessionId === "ALL"
@@ -123,6 +187,15 @@ export default function StructureClient({
 
   // Open Create Structure
   const handleOpenCreateStruct = () => {
+    const activeTypes = feeTypes.filter((ft) => isFeeTypeActive(ft));
+    if (activeTypes.length === 0) {
+      setFeedback({
+        type: "error",
+        text: `কোনো সক্রিয় ফি খাত নেই। ${PRESET_EMPTY_ERROR_BN}।`,
+      });
+      setActiveTab("types");
+      return;
+    }
     setEditingStruct(null);
     setStructForm({
       session_id: sessions.find((s) => s.is_current)?.id || sessions[0]?.id || "default",
@@ -130,14 +203,12 @@ export default function StructureClient({
       class_name: "সকল জামাত",
       student_category: "ALL",
       name: "",
-      items: feeTypes
-        .filter((ft) => isFeeTypeActive(ft))
-        .map((ft) => ({
-          fee_type_id: ft.id,
-          fee_type_name: ft.name,
-          amount: ft.default_amount || 0,
-          frequency: ft.frequency,
-        })),
+      items: activeTypes.map((ft) => ({
+        fee_type_id: ft.id,
+        fee_type_name: ft.name,
+        amount: ft.default_amount || 0,
+        frequency: ft.frequency,
+      })),
     });
     setIsStructModalOpen(true);
   };
@@ -587,6 +658,49 @@ export default function StructureClient({
             </button>
           </div>
 
+          {feeTypes.length === 0 ? (
+            <div
+              data-testid="fee-types-empty-presets-state"
+              className="p-10 text-center space-y-4"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 mx-auto flex items-center justify-center">
+                <Settings2 className="w-7 h-7" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-base font-bold text-slate-900">
+                  এখনো কোনো ফি খাত তৈরি করা হয়নি
+                </h4>
+                <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                  কওমি মাদরাসার স্ট্যান্ডার্ড ১১টি প্রিসেট ফি খাত (ভর্তি, মাসিক বেতন, পরীক্ষা, বোর্ডিং ইত্যাদি) এক ক্লিকে লোড করুন অথবা নিজের মতো কাস্টম খাত তৈরি করুন।
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={loadingPresets}
+                  onClick={handleLoadFeePresets}
+                  data-testid="load-fee-presets-btn"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  {loadingPresets ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>প্রিসেট ফি খাত লোড করুন</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenCreateType}
+                  data-testid="create-custom-fee-type-btn"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-emerald-400" />
+                  <span>কাস্টম খাত তৈরি করুন</span>
+                </button>
+              </div>
+            </div>
+          ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs sm:text-sm">
               <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
@@ -606,6 +720,7 @@ export default function StructureClient({
                   const isLillah = assignedFund.includes("লিল্লাহ");
                   const isGeneral = assignedFund.includes("সাধারণ");
                   const active = isFeeTypeActive(ft);
+                  const isSystem = isSystemFeeType(ft);
                   const isRowBusy = togglingTypeId === ft.id || deletingTypeId === ft.id;
 
                   return (
@@ -626,6 +741,12 @@ export default function StructureClient({
                           >
                             {ft.name}
                           </span>
+                          {isSystem && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                              সিস্টেম ডিফল্ট
+                            </span>
+                          )}
                           {!active && (
                             <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
                               নিষ্ক্রিয়
@@ -720,16 +841,19 @@ export default function StructureClient({
                             )}
                             <span>{active ? "নিষ্ক্রিয় করুন" : "সক্রিয় করুন"}</span>
                           </button>
-                          <button
-                            type="button"
-                            disabled={isRowBusy}
-                            onClick={() => setPendingDeleteType(ft)}
-                            className="px-2.5 py-1 text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                            title="ফি খাতটি মুছে ফেলুন"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>মুছে ফেলুন</span>
-                          </button>
+                          {!isSystem && (
+                            <button
+                              type="button"
+                              disabled={isRowBusy}
+                              onClick={() => setPendingDeleteType(ft)}
+                              data-testid={`delete-fee-type-btn-${ft.id}`}
+                              className="px-2.5 py-1 text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              title="ফি খাতটি মুছে ফেলুন"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>মুছে ফেলুন</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -738,6 +862,7 @@ export default function StructureClient({
               </tbody>
             </table>
           </div>
+          )}
         </div>
       )}
 
@@ -897,29 +1022,53 @@ export default function StructureClient({
                   <BookOpen className="w-4 h-4 text-emerald-600" />
                   <span>জমা হওয়ার নির্দিষ্ট ফান্ড (Assigned Fund) <span className="text-red-500">*</span></span>
                 </label>
-                <select
-                  required value={typeForm.fund_id || ""}
-                  onChange={(e) => {
-                    const selId = e.target.value;
-                    const match = allFunds.find((f) => f.id === selId);
-                    setTypeForm({
-                      ...typeForm,
-                      fund_id: selId,
-                      fund_name: match?.name || "",
-                    });
-                  }}
-                  className="w-full px-3.5 py-2.5 border-2 border-emerald-300 bg-emerald-50/50 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 font-bold text-slate-900"
-                >
-                  <option value="">ফান্ড নির্বাচন করুন</option>
-                  {allFunds.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-500">
-                  এই ফি'র টাকা আদায় করার সাথে সাথে স্বয়ংক্রিয়ভাবে নির্বাচিত ফান্ডে জমা হবে।
-                </p>
+                {allFunds.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1.5">
+                    <p className="font-semibold">
+                      কোনো সক্রিয় ফান্ড পাওয়া যায়নি। {PRESET_EMPTY_ERROR_BN}।
+                    </p>
+                    <Link
+                      href="/dashboard/zakat/funds"
+                      className="inline-flex items-center gap-1 font-bold text-emerald-700 underline"
+                    >
+                      ফান্ড ব্যবস্থাপনায় যান →
+                    </Link>
+                  </div>
+                ) : (
+                  <select
+                    required
+                    value={typeForm.fund_id || ""}
+                    onChange={(e) => {
+                      const selId = e.target.value;
+                      const match = selectableFundsForType.find((f) => f.id === selId);
+                      setTypeForm({
+                        ...typeForm,
+                        fund_id: selId,
+                        fund_name: match?.name || "",
+                      });
+                    }}
+                    className="w-full px-3.5 py-2.5 border-2 border-emerald-300 bg-emerald-50/50 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 font-bold text-slate-900"
+                  >
+                    <option value="">ফান্ড নির্বাচন করুন</option>
+                    {selectableFundsForType.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {typeForm.category === "BOARDING" ? (
+                  <p
+                    data-testid="boarding-restricted-fund-note"
+                    className="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5"
+                  >
+                    {BOARDING_RESTRICTED_FUND_NOTE_BN}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    এই ফি'র টাকা আদায় করার সাথে সাথে স্বয়ংক্রিয়ভাবে নির্বাচিত ফান্ডে জমা হবে।
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -956,7 +1105,17 @@ export default function StructureClient({
                 <label className="font-semibold text-slate-700">ক্যাটাগরি</label>
                 <select
                   value={typeForm.category || "ACADEMIC"}
-                  onChange={(e) => setTypeForm({ ...typeForm, category: e.target.value as FeeCategory })}
+                  onChange={(e) => {
+                    const nextCategory = e.target.value as FeeCategory;
+                    const currentFund = allFunds.find((f) => f.id === typeForm.fund_id);
+                    const mustClearFund =
+                      nextCategory === "BOARDING" && isRestrictedFund(currentFund);
+                    setTypeForm({
+                      ...typeForm,
+                      category: nextCategory,
+                      ...(mustClearFund ? { fund_id: "", fund_name: "" } : {}),
+                    });
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 bg-white"
                 >
                   <option value="ACADEMIC">একাডেমিক (Academic)</option>
@@ -976,7 +1135,7 @@ export default function StructureClient({
                 </button>
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || allFunds.length === 0}
                   className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold shadow-xs cursor-pointer disabled:opacity-50"
                 >
                   {loading ? "সেভ হচ্ছে..." : "ফি টাইপ ও ফান্ড সংরক্ষণ"}

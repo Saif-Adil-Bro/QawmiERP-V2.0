@@ -28,7 +28,7 @@ import Link from "next/link";
 import DualMoneyReceipt from "@/components/accounting/DualMoneyReceipt";
 import StudentSearchSelector from "@/components/common/StudentSearchSelector";
 
-import { DEFAULT_FUNDS } from "@/lib/fund-utils";
+import { PRESET_EMPTY_ERROR_BN } from "@/lib/fund-utils";
 import { apiUrl } from "@/lib/api-url";
 import PendingApprovalBanner from "@/components/permissions/PendingApprovalBanner";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
@@ -51,7 +51,7 @@ export default function CollectPaymentClient({
   const todayStr = toDhakaDateString();
 
   // Only use actual active funds defined in the system
-  const allFunds = funds || [];
+  const allFunds = (funds || []).filter((f: any) => f && f.is_active !== false);
 
   const [studentId, setStudentId] = useState<string>(preselectedStudentId || "");
   const [studentProfile, setStudentProfile] = useState<any>(null);
@@ -150,7 +150,7 @@ export default function CollectPaymentClient({
         f.category === "General" ||
         f.name.includes("সাধারণ")
     );
-    return generalFund?.id || allFunds[0]?.id || "fund-general";
+    return generalFund?.id || allFunds[0]?.id || "";
   };
 
   // Load student due profile whenever studentId changes
@@ -616,6 +616,24 @@ export default function CollectPaymentClient({
             <div className="p-4 bg-red-50 text-red-800 rounded-2xl text-xs sm:text-sm border border-red-200 font-semibold flex items-center gap-2">
               <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {allFunds.length === 0 && (
+            <div
+              data-testid="collect-empty-funds-notice"
+              className="p-4 bg-amber-50 text-amber-900 rounded-2xl text-xs sm:text-sm border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 font-semibold">
+                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+                <span>কোনো সক্রিয় ফান্ড নেই। {PRESET_EMPTY_ERROR_BN}।</span>
+              </div>
+              <Link
+                href="/dashboard/zakat/funds"
+                className="text-xs font-bold text-amber-800 underline hover:text-amber-950 shrink-0"
+              >
+                ফান্ড সেটআপ করুন →
+              </Link>
             </div>
           )}
 

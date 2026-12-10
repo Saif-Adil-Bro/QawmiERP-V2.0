@@ -1,11 +1,17 @@
 import { mergeWaivers, receiptAllocations } from "./portal/ledger";
 // Server-only persistence; not a callable Next.js Server Action. Payment callbacks already validate their transaction/tenant.
 import { createAdminClient } from "./supabase/admin";
-import { getMadrasaMetadata, saveMadrasaMetadata } from "./sessions";
+import {
+  getMadrasaMetadata,
+  invalidateMadrasaMetadataCache,
+  saveMadrasaMetadata,
+} from "./sessions";
 import { getDhakaYear, toDhakaDateString } from "./date-utils";
 import {
   DEFAULT_FEE_TYPES,
+  SYSTEM_FEE_TYPE_IDS,
   buildFeeTypeMirrorRows,
+  mergeFeeTypesWithOverrides,
   type FeeStructure,
   type FeePayment,
   type FeeType,
@@ -13,6 +19,7 @@ import {
   type StudentFee,
   type MadrasaFeeData,
 } from "./fee-management";
+import { usesVirtualDefaults } from "./fund-utils";
 import { rows } from "./portal/queries";
 /**
  * Fetch fee data directly from relational PostgreSQL tables
@@ -152,13 +159,10 @@ export async function getFeeMetadata(
       }
     }
 
-    const feeTypes: FeeType[] =
-      ftRes.data && ftRes.data.length > 0
-        ? ftRes.data.map((ft: any) => ({
-            ...ft,
-            default_amount: Number(ft.default_amount) || 0,
-          }))
-        : DEFAULT_FEE_TYPES;
+    const sqlFeeTypes: FeeType[] = (ftRes.data || []).map((ft: any) => ({
+      ...ft,
+      default_amount: Number(ft.default_amount) || 0,
+    }));
 
     const auditLogs: FeeAuditLog[] = (alRes.data || []).map((al: any) => ({
       ...al,
@@ -166,6 +170,14 @@ export async function getFeeMetadata(
 
     const [meta, rawWaivers] = await Promise.all([metaPromise, waiversPromise]);
     const discounts = mergeWaivers(meta.discounts, rawWaivers);
+    const includeVirtual = usesVirtualDefaults(meta);
+    const overrides = (meta as any)?.fee_type_overrides || null;
+
+    const relationalFeeTypes = mergeFeeTypesWithOverrides({
+      baseFeeTypes: sqlFeeTypes,
+      overrides,
+      includeVirtualDefaults: includeVirtual,
+    });
 
     const isOnlinePayment = (p: { id?: string }) =>
       String(p?.id || "").startsWith("online:");
@@ -177,7 +189,7 @@ export async function getFeeMetadata(
     // If genuine relational ledger data exists, prefer it as the single source of truth
     if (hasRelationalLedger) {
       return {
-        fee_types: feeTypes,
+        fee_types: relationalFeeTypes,
         fee_structures: feeStructures,
         student_fees: studentFees,
         payments,
@@ -196,9 +208,19 @@ export async function getFeeMetadata(
       ).values(),
     );
 
+    const hybridBaseFeeTypes: FeeType[] =
+      Array.isArray(meta.fee_types) && meta.fee_types.length > 0
+        ? meta.fee_types
+        : sqlFeeTypes;
+
+    const hybridFeeTypes = mergeFeeTypesWithOverrides({
+      baseFeeTypes: hybridBaseFeeTypes,
+      overrides,
+      includeVirtualDefaults: includeVirtual,
+    });
+
     return {
-      fee_types:
-        meta.fee_types && meta.fee_types.length > 0 ? meta.fee_types : feeTypes,
+      fee_types: hybridFeeTypes,
       fee_structures:
         meta.fee_structures && meta.fee_structures.length > 0
           ? meta.fee_structures
@@ -277,19 +299,119 @@ export async function saveBillChanges(tenant:string,before:StudentFee[],after:St
       const list =
         Array.isArray(meta?.fee_types) && meta.fee_types.length > 0
           ? meta.fee_types
-          : DEFAULT_FEE_TYPES;
-      await mirrorFeeTypesToSql(db, tenant, list);
+          : usesVirtualDefaults(meta)
+            ? DEFAULT_FEE_TYPES
+            : [];
+      if (list.length > 0) {
+        await mirrorFeeTypesToSql(db, tenant, list);
+      }
     } catch {
       // Best-effort pre-sync
     }
   }
   const {error}=await db.rpc('finance_edit_bills',{p_tenant:tenant,p_changes:changes(before,after),p_audit:audit??null});
-  if (error) throw new Error(error.message);return true;
-}
-export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:string,key:'fee_types'|'fee_structures',before:T[],after:T[]) {
-  const db=await createAdminClient();const {error}=await db.rpc('finance_fee_config',{p_tenant:tenant,p_key:key,p_changes:changes(before,after),p_base:before});
   if (error) throw new Error(error.message);
+  invalidateMadrasaMetadataCache?.(tenant);
+  return true;
+}
+
+function isLegacySystemTemplateOwnershipError(message: string): boolean {
+  const msg = String(message || "");
+  return (
+    msg.includes("অন্য প্রতিষ্ঠানের খাত") ||
+    msg.includes("ফি খাত বদলেছে") ||
+    msg.includes("ফি কাঠামো বদলেছে")
+  );
+}
+
+async function persistSystemTemplateOverrides(
+  tenant: string,
+  edits: Array<{ id: string; after: FeeType }>,
+): Promise<boolean> {
+  const meta = await getMadrasaMetadata(tenant, true);
+  const prevOverrides =
+    (meta as any)?.fee_type_overrides &&
+    typeof (meta as any).fee_type_overrides === "object"
+      ? { ...(meta as any).fee_type_overrides }
+      : {};
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  for (const { id, after: nextRow } of edits) {
+    const existing = prevOverrides[id];
+    const desiredActive = nextRow.is_active !== false;
+    if (
+      existing &&
+      existing.name === nextRow.name &&
+      Number(existing.default_amount) === Number(nextRow.default_amount) &&
+      existing.fund_id === nextRow.fund_id &&
+      existing.fund_name === nextRow.fund_name &&
+      existing.category === nextRow.category &&
+      existing.frequency === nextRow.frequency &&
+      (existing.is_active !== false) === desiredActive
+    ) {
+      continue;
+    }
+    prevOverrides[id] = {
+      ...nextRow,
+      id,
+      madrasa_id: tenant,
+      is_system: true,
+      is_active: desiredActive,
+      updated_at: nowIso,
+    };
+    changed = true;
+  }
+  if (!changed) return true;
+  return saveMadrasaMetadata(tenant, {
+    ...meta,
+    fee_type_overrides: prevOverrides,
+  } as any);
+}
+
+export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:string,key:'fee_types'|'fee_structures',before:T[],after:T[]) {
+  const db=await createAdminClient();
+  const diff = changes(before, after);
+  const systemTemplateEdits =
+    key === "fee_types"
+      ? diff
+          .filter(
+            (c) =>
+              SYSTEM_FEE_TYPE_IDS.has(String(c.id)) &&
+              c.after !== null &&
+              c.after !== undefined,
+          )
+          .map((c) => ({ id: c.id, after: c.after as unknown as FeeType }))
+      : [];
+  const {error}=await db.rpc('finance_fee_config',{p_tenant:tenant,p_key:key,p_changes:diff,p_base:before});
+  if (error) {
+    // Deploy-safe fail-soft (FOLLOWUP135 A1): if an un-migrated live finance_fee_config
+    // rejects a relational tenant editing/deactivating one of the 11 system templates
+    // owned by another tenant in public.fee_types, persist the override in this tenant's
+    // own `meta.fee_type_overrides[id]` without touching any other tenant's row.
+    const allSystemTemplateEdits =
+      key === "fee_types" &&
+      diff.length > 0 &&
+      systemTemplateEdits.length === diff.length;
+    if (allSystemTemplateEdits && isLegacySystemTemplateOwnershipError(error.message)) {
+      const savedOv = await persistSystemTemplateOverrides(tenant, systemTemplateEdits);
+      if (!savedOv) throw new Error(error.message);
+      await mirrorFeeTypesToSql(db, tenant, after as FeeType[]);
+      return true;
+    }
+    throw new Error(error.message);
+  }
+  invalidateMadrasaMetadataCache?.(tenant);
   if (key === 'fee_types') {
+    // Pre-migration safety for the tenant that owns a shared system template row:
+    // ensure meta.fee_type_overrides captures the tenant's edit/deactivation before
+    // mirrorFeeTypesToSql keeps the shared FK-parent row active.
+    if (systemTemplateEdits.length > 0) {
+      try {
+        await persistSystemTemplateOverrides(tenant, systemTemplateEdits);
+      } catch {
+        // Non-fatal if metadata write unavailable in unit mocks
+      }
+    }
     await mirrorFeeTypesToSql(db, tenant, after as FeeType[]);
   }
   return true;
@@ -329,15 +451,21 @@ export async function readStudentFeeCollectionContext(
     getMadrasaMetadata(madrasaId),
   ]);
 
-  const feeTypes: FeeType[] =
-    ftRes.data && ftRes.data.length > 0
-      ? ftRes.data.map((ft: any) => ({
-          ...ft,
-          default_amount: Number(ft.default_amount) || 0,
-        }))
+  const sqlFeeTypes: FeeType[] = (ftRes.data || []).map((ft: any) => ({
+    ...ft,
+    default_amount: Number(ft.default_amount) || 0,
+  }));
+  const baseFeeTypes: FeeType[] =
+    sqlFeeTypes.length > 0
+      ? sqlFeeTypes
       : Array.isArray(meta.fee_types) && meta.fee_types.length > 0
         ? meta.fee_types
-        : DEFAULT_FEE_TYPES;
+        : [];
+  const feeTypes = mergeFeeTypesWithOverrides({
+    baseFeeTypes,
+    overrides: (meta as any)?.fee_type_overrides || null,
+    includeVirtualDefaults: usesVirtualDefaults(meta),
+  });
 
   let studentFees: StudentFee[] = (sfData || []).map((sf: any) => ({
     ...sf,
@@ -374,7 +502,7 @@ export async function getFeePaymentsForLedger(madrasaId: string): Promise<{
   student_fees: StudentFee[];
 }> {
   const adminClient = await createAdminClient();
-  const [ftData, fpData] = await Promise.all([
+  const [ftData, fpData, meta] = await Promise.all([
     rows(
       () =>
         adminClient
@@ -393,23 +521,21 @@ export async function getFeePaymentsForLedger(madrasaId: string): Promise<{
           .order("created_at", { ascending: false }),
       true,
     ),
+    getMadrasaMetadata(madrasaId).catch(() => ({} as Record<string, any>)),
   ]);
 
-  const feeTypes: FeeType[] =
-    ftData.length > 0
-      ? ftData.map((ft: any) => ({
-          id: ft.id,
-          name: ft.name,
-          code: ft.code || "",
-          category: ft.category,
-          frequency: ft.frequency,
-          default_amount: Number(ft.default_amount),
-          is_active: ft.is_active !== false,
-          is_system: ft.is_system,
-          fund_id: ft.fund_id,
-          fund_name: ft.fund_name,
-        }))
-      : DEFAULT_FEE_TYPES;
+  const sqlFeeTypes: FeeType[] = ftData.map((ft: any) => ({
+    id: ft.id,
+    name: ft.name,
+    code: ft.code || "",
+    category: ft.category,
+    frequency: ft.frequency,
+    default_amount: Number(ft.default_amount),
+    is_active: ft.is_active !== false,
+    is_system: ft.is_system,
+    fund_id: ft.fund_id,
+    fund_name: ft.fund_name,
+  }));
 
   const payments: FeePayment[] = fpData.map((fp: any) => ({
     id: fp.id,
@@ -442,18 +568,31 @@ export async function getFeePaymentsForLedger(madrasaId: string): Promise<{
     created_at: fp.created_at,
   }));
 
+  const includeVirtual = usesVirtualDefaults(meta);
+  const overrides = (meta as any)?.fee_type_overrides || null;
+
   if (payments.length === 0) {
-    const meta = await getMadrasaMetadata(madrasaId);
+    const baseFeeTypes: FeeType[] =
+      Array.isArray(meta.fee_types) && meta.fee_types.length > 0
+        ? meta.fee_types
+        : sqlFeeTypes;
     return {
-      fee_types:
-        meta.fee_types && meta.fee_types.length > 0 ? meta.fee_types : feeTypes,
+      fee_types: mergeFeeTypesWithOverrides({
+        baseFeeTypes,
+        overrides,
+        includeVirtualDefaults: includeVirtual,
+      }),
       payments: meta.payments || [],
       student_fees: meta.student_fees || [],
     };
   }
 
   return {
-    fee_types: feeTypes,
+    fee_types: mergeFeeTypesWithOverrides({
+      baseFeeTypes: sqlFeeTypes,
+      overrides,
+      includeVirtualDefaults: includeVirtual,
+    }),
     payments,
     student_fees: [],
   };

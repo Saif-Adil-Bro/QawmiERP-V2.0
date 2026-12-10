@@ -77,7 +77,7 @@ export default function LoansClient({
   const [partyName, setPartyName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [principal, setPrincipal] = useState("");
-  const [fundId, setFundId] = useState("fund-general");
+  const [fundId, setFundId] = useState(initialData.funds?.[0]?.id || "");
   const [disbursedDate, setDisbursedDate] = useState(initialData.todayDate);
   const [instalmentAmount, setInstalmentAmount] = useState("");
   const [instalmentDay, setInstalmentDay] = useState("5");
@@ -152,7 +152,7 @@ export default function LoansClient({
     setPartyName(dir === "given" && staff[0] ? staff[0].name : "");
     setPurpose("");
     setPrincipal("");
-    setFundId("fund-general");
+    setFundId(funds[0]?.id || "");
     setDisbursedDate(todayDate);
     setInstalmentAmount("");
     setInstalmentDay("5");

@@ -1,5 +1,6 @@
 import { getFeeMetadata } from "@/lib/fee-store";
 import type { StudentFee } from "@/lib/fee-management";
+import { PRESET_EMPTY_ERROR_BN } from "@/lib/fund-utils";
 import type { createAdminClient } from "@/lib/supabase/admin";
 import { postingFund, postingError } from "./funds";
 
@@ -28,6 +29,8 @@ export async function saveUnpaidBill(
       .single(),
     getFeeMetadata(tenant),
   ]);
+  if (!book.fee_types || book.fee_types.length === 0)
+    throw Error(`কোনো ফি খাত পাওয়া যায়নি। ${PRESET_EMPTY_ERROR_BN}।`);
   const matches = book.fee_types?.filter(
     (f) =>
       f.is_active !== false &&

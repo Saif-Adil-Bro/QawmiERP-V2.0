@@ -61,16 +61,36 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data: madrasa, error: madrasaErr } = await adminClient
+    let { data: madrasa, error: madrasaErr } = await adminClient
       .from("madrasas")
       .insert({
         name: madrasaName,
         address: address || null,
         contact_email: email,
         contact_phone: phone || null,
+        metadata: { presets_state: "empty" },
       })
       .select("*")
       .single();
+
+    if (
+      madrasaErr &&
+      /column|schema cache|does not exist/i.test(madrasaErr.message || "")
+    ) {
+      const retry = await adminClient
+        .from("madrasas")
+        .insert({
+          name: madrasaName,
+          address: address || null,
+          contact_email: email,
+          contact_phone: phone || null,
+          registration_no: JSON.stringify({ presets_state: "empty" }),
+        })
+        .select("*")
+        .single();
+      madrasa = retry.data;
+      madrasaErr = retry.error;
+    }
 
     if (madrasaErr || !madrasa) {
       await adminClient.auth.admin.deleteUser(createdUser.user.id);

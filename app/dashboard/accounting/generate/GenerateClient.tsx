@@ -3,7 +3,23 @@
 import { toDhakaDateString, getDhakaYear } from "@/lib/date-utils";
 import { useState } from "react";
 import { AcademicSession } from "@/lib/sessions";
-import { FeeType, HIJRI_MONTHS, GREGORIAN_MONTHS, FeeCategory, FeeFrequency } from "@/lib/fee-management";
+import {
+  FeeType,
+  HIJRI_MONTHS,
+  GREGORIAN_MONTHS,
+  FeeCategory,
+  FeeFrequency,
+  isSystemFeeType,
+} from "@/lib/fee-management";
+import {
+  BOARDING_RESTRICTED_FUND_NOTE_BN,
+  getSelectableFundsForFeeCategory,
+} from "@/lib/fee-type-ui";
+import {
+  isRestrictedFund,
+  PRESET_EMPTY_ERROR_BN,
+  type FundItem,
+} from "@/lib/fund-utils";
 import { saveFeeType, deleteFeeType } from "@/app/actions/fee-management";
 import {
   Calendar,
@@ -32,7 +48,7 @@ import {billPeriodKey} from "@/lib/finance/bill-period";
 import { apiUrl } from "@/lib/api-url";
 
 interface GenerateClientProps {
-  funds:{id:string;name:string}[];
+  funds: Pick<FundItem, "id" | "name" | "code" | "category" | "is_active">[];
   sessions: AcademicSession[];
   classes: any[];
   feeTypes: FeeType[];
@@ -427,6 +443,43 @@ export default function GenerateClient({
           </button>
         </div>
 
+        {feeTypesList.length === 0 ? (
+          <div
+            data-testid="generate-empty-fee-types-notice"
+            className="p-4 rounded-2xl border border-amber-200 bg-amber-50 text-amber-900 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">কোনো ফি খাত পাওয়া যায়নি। {PRESET_EMPTY_ERROR_BN}।</p>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  মাসিক বিল জেনারেট করতে হলে আগে ফি কাঠামো পেজ থেকে প্রিসেট ফি খাত লোড করুন অথবা নতুন কাস্টম খাত তৈরি করুন।
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/dashboard/accounting/structure"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-700 hover:bg-amber-800 text-white rounded-xl text-xs font-bold shrink-0 self-start sm:self-auto"
+            >
+              <span>ফি খাত সেটআপ করুন</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        ) : !feeTypesList.some((ft) => ft.is_active !== false && (ft.frequency === "MONTHLY" || ft.code === "MONTHLY")) ? (
+          <div
+            data-testid="generate-no-monthly-fee-type-notice"
+            className="p-4 rounded-2xl border border-amber-200 bg-amber-50 text-amber-900 text-xs sm:text-sm flex items-start gap-2.5"
+          >
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">কোনো সক্রিয় মাসিক (MONTHLY) ফি খাত পাওয়া যায়নি।</p>
+              <p className="text-xs text-amber-800 mt-0.5">
+                মাসিক বিল জেনারেট করতে হলে নতুন একটি মাসিক ফি খাত যোগ করুন অথবা নিচে &quot;নিজে খাত ও অঙ্ক নির্বাচন করব&quot; চালু করে নির্দিষ্ট খাত বাছাই করুন।
+              </p>
+            </div>
+          </div>
+        ) : null}
+
         <form onSubmit={handleGenerate} className="space-y-6 text-xs sm:text-sm">
           {/* Top Form Controls Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -661,7 +714,7 @@ export default function GenerateClient({
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
-                        {!ft.is_system && (
+                        {!isSystemFeeType(ft) && (
                           <button
                             type="button"
                             onClick={(e) => handleDeleteFeeType(ft.id, ft.name, e)}
@@ -1034,12 +1087,54 @@ export default function GenerateClient({
                 />
               </div>
 
-              <label className="block space-y-1 font-bold">জমার ফান্ড
-                <select required value={editingFeeType.fund_id || ''} onChange={e=>{const fund=funds.find(f=>f.id===e.target.value);setEditingFeeType({...editingFeeType,fund_id:fund?.id,fund_name:fund?.name});}} className="block w-full rounded-xl border p-2">
-                  <option value="">সক্রিয় ফান্ড নির্বাচন করুন</option>
-                  {funds.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}
-                </select>
-              </label>
+              {funds.length === 0 && (
+                <div className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span>কোনো সক্রিয় ফান্ড নেই। {PRESET_EMPTY_ERROR_BN}।</span>
+                  <Link
+                    href="/dashboard/zakat/funds"
+                    className="font-bold text-amber-800 underline hover:text-amber-950"
+                  >
+                    ফান্ড পেজে যান →
+                  </Link>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="block space-y-1 font-bold">জমার ফান্ড
+                  <select
+                    required
+                    value={editingFeeType.fund_id || ""}
+                    onChange={(e) => {
+                      const selectableFunds = getSelectableFundsForFeeCategory(
+                        funds,
+                        editingFeeType.category
+                      );
+                      const fund = selectableFunds.find((f) => f.id === e.target.value);
+                      setEditingFeeType({
+                        ...editingFeeType,
+                        fund_id: fund?.id,
+                        fund_name: fund?.name,
+                      });
+                    }}
+                    className="block w-full rounded-xl border p-2"
+                  >
+                    <option value="">সক্রিয় ফান্ড নির্বাচন করুন</option>
+                    {getSelectableFundsForFeeCategory(funds, editingFeeType.category).map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {editingFeeType.category === "BOARDING" && (
+                  <p
+                    data-testid="generate-boarding-restricted-fund-note"
+                    className="text-[11px] text-amber-700 font-medium"
+                  >
+                    {BOARDING_RESTRICTED_FUND_NOTE_BN}
+                  </p>
+                )}
+              </div>
               {/* Default Amount */}
               <div className="space-y-1">
                 <label className="font-bold text-slate-700">
@@ -1087,12 +1182,17 @@ export default function GenerateClient({
                 <label className="font-bold text-slate-700">বিভাগ / ক্যাটাগরি</label>
                 <select
                   value={editingFeeType.category || "ACADEMIC"}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextCategory = e.target.value as FeeCategory;
+                    const currentFund = funds.find((f) => f.id === editingFeeType.fund_id);
+                    const shouldClearFund =
+                      nextCategory === "BOARDING" && isRestrictedFund(currentFund);
                     setEditingFeeType({
                       ...editingFeeType,
-                      category: e.target.value as FeeCategory,
-                    })
-                  }
+                      category: nextCategory,
+                      ...(shouldClearFund ? { fund_id: "", fund_name: "" } : {}),
+                    });
+                  }}
                   className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 font-medium bg-white"
                 >
                   <option value="ACADEMIC">একাডেমিক / শিক্ষা</option>

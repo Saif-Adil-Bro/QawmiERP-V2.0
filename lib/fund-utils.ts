@@ -152,6 +152,160 @@ export const DEFAULT_FUNDS: FundItem[] = [
   }
 ];
 
+export const SYSTEM_DEFAULT_FUND_IDS: ReadonlySet<string> = new Set(
+  DEFAULT_FUNDS.map((f) => f.id),
+);
+
+export const PRESET_EMPTY_ERROR_BN =
+  "আগে প্রিসেট লোড করুন বা কাস্টম তৈরি করুন";
+
+export type TenantPresetsState = "empty" | "loaded";
+
+/**
+ * Resolves logical preset state for a tenant (FOLLOWUP135 B3):
+ * - Existing tenants (absent/null `presets_state`) are grandfathered as "loaded".
+ * - New signups explicitly start with `presets_state: "empty"`.
+ */
+export function resolveTenantPresetsState(
+  meta?: Record<string, any> | null,
+): TenantPresetsState {
+  const raw = String(meta?.presets_state ?? "").trim().toLowerCase();
+  return raw === "empty" ? "empty" : "loaded";
+}
+
+/**
+ * Returns true ONLY for grandfathered pre-FOLLOWUP135 tenants (where
+ * `presets_state` is absent/legacy). Post-FOLLOWUP135 tenants (whether "empty"
+ * or materialized "loaded") own their own UUID rows and never inject virtual
+ * DEFAULT_FUNDS / DEFAULT_FEE_TYPES.
+ */
+export function usesVirtualDefaults(
+  meta?: Record<string, any> | null,
+): boolean {
+  const raw = String(meta?.presets_state ?? "").trim().toLowerCase();
+  return raw === "" || raw === "legacy";
+}
+
+/**
+ * True when a fund row is one of the shared virtual system default funds
+ * (as opposed to a tenant-owned custom or materialized preset fund).
+ */
+export function isVirtualDefaultFund(
+  fund?: Pick<FundItem, "id" | "is_default"> | null,
+): boolean {
+  return Boolean(fund?.is_default);
+}
+
+/**
+ * Materializes tenant-owned copies (new UUID ids, is_default=false) of the 6
+ * standard preset funds without duplicating any existing active fund code.
+ * Always resolves and returns the tenant's own General fund copy.
+ */
+export function buildMaterializedFundPresets(
+  madrasaId: string,
+  existingFunds: ReadonlyArray<
+    Pick<FundItem, "id" | "code" | "category" | "name" | "is_active" | "is_default">
+  > = [],
+  makeId: () => string = () => crypto.randomUUID(),
+): { toInsert: FundItem[]; generalFund: FundItem } {
+  const activeExisting = (existingFunds || []).filter(
+    (f) => f && f.is_active !== false && !f.is_default,
+  );
+  const existingByCode = new Map<string, FundItem>();
+  for (const f of activeExisting) {
+    const codeKey = String(f.code || "").trim().toUpperCase();
+    if (codeKey && !existingByCode.has(codeKey)) {
+      existingByCode.set(codeKey, f as FundItem);
+    }
+  }
+
+  const now = new Date().toISOString();
+  const toInsert: FundItem[] = [];
+  let generalFund: FundItem | null =
+    (activeExisting.find(
+      (f) =>
+        String(f.code || "").trim().toUpperCase() === "GEN" ||
+        f.category === "General",
+    ) as FundItem | undefined) || null;
+
+  for (const tpl of DEFAULT_FUNDS) {
+    const codeKey = tpl.code.trim().toUpperCase();
+    const already = existingByCode.get(codeKey);
+    if (already) {
+      if (tpl.category === "General" && !generalFund) {
+        generalFund = already;
+      }
+      continue;
+    }
+
+    const materialized: FundItem = {
+      id: `fund-${makeId()}`,
+      madrasa_id: madrasaId,
+      name: tpl.name,
+      code: tpl.code,
+      category: tpl.category,
+      description: tpl.description,
+      color: tpl.color,
+      target_amount: 0,
+      is_default: false,
+      is_active: true,
+      created_at: now,
+    };
+    toInsert.push(materialized);
+    existingByCode.set(codeKey, materialized);
+    if (tpl.category === "General" && !generalFund) {
+      generalFund = materialized;
+    }
+  }
+
+  if (!generalFund) {
+    generalFund =
+      toInsert.find((f) => f.category === "General") ||
+      (activeExisting[0] as FundItem | undefined) || {
+        id: `fund-${makeId()}`,
+        madrasa_id: madrasaId,
+        name: DEFAULT_FUNDS[0].name,
+        code: DEFAULT_FUNDS[0].code,
+        category: "General",
+        description: DEFAULT_FUNDS[0].description,
+        color: DEFAULT_FUNDS[0].color,
+        target_amount: 0,
+        is_default: false,
+        is_active: true,
+        created_at: now,
+      };
+    if (
+      !activeExisting.some((f) => f.id === generalFund!.id) &&
+      !toInsert.some((f) => f.id === generalFund!.id)
+    ) {
+      toInsert.unshift(generalFund);
+    }
+  }
+
+  return { toInsert, generalFund };
+}
+
+/**
+ * Read-only historical fund label resolver (FOLLOWUP135 B4/B7):
+ * checks the tenant's catalog first, then falls back to static DEFAULT_FUNDS
+ * templates ONLY for displaying historical labels — never for active pickers.
+ */
+export function resolveHistoricalFundLabel(
+  funds: ReadonlyArray<FundItem>,
+  idOrLabel?: string | null,
+): string | null {
+  const key = String(idOrLabel || "").trim();
+  if (!key) return null;
+  const direct = (funds || []).find((f) => f.id === key);
+  if (direct?.name) return direct.name;
+  const matched = exactFundLabel(funds as FundItem[], key);
+  if (matched?.name) return matched.name;
+  const staticDirect = DEFAULT_FUNDS.find((f) => f.id === key);
+  if (staticDirect?.name) return staticDirect.name;
+  const staticMatched = exactFundLabel(DEFAULT_FUNDS, key);
+  return staticMatched?.name || null;
+}
+
 export function getDonorTypeBadge(type?: string): { label: string; bg: string; text: string } {
   switch (type) {
     case "Monthly":

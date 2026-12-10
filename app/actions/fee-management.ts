@@ -3,12 +3,12 @@ import {billPeriodKey} from '@/lib/finance/bill-period';
 import {billingSession} from '@/lib/finance/billing-session';
 import {monthlyCharges} from '@/lib/finance/monthly-charges';
 import {financeDeniedRoles} from '@/lib/finance/access';
-import {postingError,postingFund} from "@/lib/finance/funds";
-import {getFeeMetadata as readFeeStore,saveFeeMetadata,saveBillChanges} from '@/lib/fee-store';
-import {rows} from '@/lib/portal/queries';
-import {studentLedger,reconcilePayments} from '@/lib/portal/ledger';
-import {webIdentity,hasRole,linkedStudents} from '@/lib/portal/identity';
-import {studentRoles,teacherRoles} from '@/lib/portal/rules';
+import { ensureTenantFundPresets, postingError, postingFund } from "@/lib/finance/funds";
+import { getFeeMetadata as readFeeStore, saveFeeMetadata, saveBillChanges } from "@/lib/fee-store";
+import { rows } from "@/lib/portal/queries";
+import { studentLedger, reconcilePayments } from "@/lib/portal/ledger";
+import { webIdentity, hasRole, linkedStudents } from "@/lib/portal/identity";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 
 import { toDhakaDateStringFrom, toDhakaDateString, getDhakaYear, toDhakaMonthString } from "@/lib/date-utils";
 import { canReadSchoolFinance, writeGuard } from "@/lib/action-authorization";
@@ -17,11 +17,19 @@ import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 import { requirePermission } from "@/lib/permissions-server";
 import { logAuditEvent } from "@/lib/audit-log";
-import {cashierPayment} from "@/lib/finance/cashier";
-import type {CashierInput} from "@/lib/finance/fee-plan";
+import { cashierPayment } from "@/lib/finance/cashier";
+import type { CashierInput } from "@/lib/finance/fee-plan";
 import { getMadrasaMetadata, saveMadrasaMetadata, AcademicSession, StudentEnrollment } from "@/lib/sessions";
 import { isStudentExcludedFromSessionOps } from "@/lib/admission-session";
-import { computeFeeStructureTotals } from "@/lib/fee-type-ui";
+import {
+  BOARDING_RESTRICTED_FUND_NOTE_BN,
+  computeFeeStructureTotals,
+} from "@/lib/fee-type-ui";
+import {
+  isRestrictedFund,
+  PRESET_EMPTY_ERROR_BN,
+  resolveTenantPresetsState,
+} from "@/lib/fund-utils";
 import {
   FeeType,
   FeeStructure,
@@ -33,6 +41,7 @@ import {
   DEFAULT_FEE_TYPES,
   MadrasaFeeData,
   PaymentAllocation,
+  buildMaterializedFeeTypePresets,
   evaluateDeleteFeeTypeGuard,
 } from "@/lib/fee-management";
 
@@ -62,8 +71,7 @@ export async function getFeeTypes(): Promise<FeeType[]> {
     if (!madrasaId) throw Error("প্রতিষ্ঠান সনাক্ত করা যায়নি।");
 
     const meta = await getFeeMetadata(madrasaId);
-    const feeTypes = meta.fee_types && meta.fee_types.length > 0 ? meta.fee_types : DEFAULT_FEE_TYPES;
-    return feeTypes;
+    return meta.fee_types || [];
   } catch (err) {
     console.error("Error in getFeeTypes:", err);
     throw Error("ফি খাত পড়া যায়নি।");
@@ -96,8 +104,16 @@ export async function saveFeeType(feeType: Partial<FeeType>) {
     if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
 
     const meta = await getFeeMetadata(madrasaId);
-    const feeTypes = [...(meta.fee_types || DEFAULT_FEE_TYPES)];
+    const beforeFeeTypes = meta.fee_types || [];
+    const feeTypes = [...beforeFeeTypes];
     const fund=await postingFund(madrasaId,feeType.fund_id,'deposit','','',feeType.fund_name);
+    const resolvedCategory =
+      feeType.category ||
+      (feeType.id ? feeTypes.find((f) => f.id === feeType.id)?.category : undefined) ||
+      "OTHER";
+    if (resolvedCategory === "BOARDING" && isRestrictedFund(fund)) {
+      return { error: BOARDING_RESTRICTED_FUND_NOTE_BN };
+    }
     const defaultFundId=fund.id,defaultFundName=fund.name;
 
     const savedId=feeType.id || crypto.randomUUID();
@@ -128,11 +144,12 @@ export async function saveFeeType(feeType: Partial<FeeType>) {
         fund_id: defaultFundId,
         fund_name: defaultFundName,
         is_active: feeType.is_active ?? true,
+        is_system: false,
       };
       feeTypes.push(newType);
     }
 
-    const saved = await saveFeeMetadata(madrasaId,"fee_types",meta.fee_types || [],feeTypes);
+    const saved = await saveFeeMetadata(madrasaId,"fee_types",beforeFeeTypes,feeTypes);
     if (!saved) {
       return { error: "ফি টাইপ ডেটাবেজে সংরক্ষণ করা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
     }
@@ -155,6 +172,111 @@ export async function saveFeeType(feeType: Partial<FeeType>) {
   } catch (err: any) {
     console.error("Error in saveFeeType:", err);
     return { error: err.message || "ফি টাইপ সংরক্ষণ ব্যর্থ হয়েছে।" };
+  }
+}
+
+/**
+ * Load preset fee types (FOLLOWUP135 B1/B2):
+ * Ensures the tenant's own fund presets (including General fund) exist first so
+ * no dangling fund_id is ever created, then materializes 11 tenant-owned UUID
+ * fee types (`is_system: false`, fully editable & deletable per A2).
+ */
+export async function loadFeeTypePresets(): Promise<{
+  success?: boolean;
+  feeTypes?: FeeType[];
+  createdCount?: number;
+  fundsCreatedCount?: number;
+  generalFund?: { id: string; name: string };
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+    if (!user || !madrasaId) {
+      return { error: "মাদ্রাসা সনাক্ত করা যায়নি। অনুগ্রহ করে আবার লগইন করুন।" };
+    }
+
+    const guard = await requirePermission({
+      denyRoles: financeDeniedRoles,
+      userId: user.id,
+      madrasaId,
+      permissions: ["fee.edit"],
+      roles: ["super_admin", "admin", "muhtamim", "accountant"],
+    });
+    if (!guard.allowed) {
+      return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
+    }
+
+    const adminClient = await createAdminClient();
+    const { insertedFunds, generalFund } = await ensureTenantFundPresets(
+      madrasaId,
+      adminClient,
+    );
+
+    const feeData = await getFeeMetadata(madrasaId);
+    const existingFeeTypes = feeData.fee_types || [];
+    const toCreate = buildMaterializedFeeTypePresets({
+      madrasaId,
+      generalFund: { id: generalFund.id, name: generalFund.name },
+      existingFeeTypes,
+    });
+
+    const nextFeeTypes = [...existingFeeTypes, ...toCreate];
+    if (toCreate.length > 0) {
+      await saveFeeMetadata(madrasaId, "fee_types", existingFeeTypes, nextFeeTypes);
+    }
+
+    const freshMeta = await getMadrasaMetadata(madrasaId, false).catch(
+      () => ({} as Record<string, any>),
+    );
+    if (resolveTenantPresetsState(freshMeta) === "empty") {
+      await saveMadrasaMetadata(madrasaId, {
+        ...freshMeta,
+        presets_state: "loaded",
+      }).catch(() => {});
+    }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: user.id,
+      module: "fees",
+      action: "FEE_TYPE_PRESETS_LOADED",
+      entityType: "fee_type",
+      entityId: madrasaId,
+      entityLabel: "প্রিসেট ফি খাত",
+      summary: `${toCreate.length} টি প্রিসেট ফি খাত লোড করা হয়েছে (ফান্ড: ${generalFund.name})`,
+      newValue: {
+        createdCount: toCreate.length,
+        fundsCreatedCount: insertedFunds.length,
+        generalFundId: generalFund.id,
+      },
+    }).catch(() => {});
+
+    revalidatePath("/dashboard/accounting/structure");
+    revalidatePath("/dashboard/accounting/generate");
+    revalidatePath("/dashboard/accounting");
+    revalidatePath("/dashboard/zakat/funds");
+    revalidatePath("/dashboard/settings/setup");
+    revalidatePath("/dashboard");
+
+    return {
+      success: true,
+      feeTypes: nextFeeTypes,
+      createdCount: toCreate.length,
+      fundsCreatedCount: insertedFunds.length,
+      generalFund: { id: generalFund.id, name: generalFund.name },
+      message:
+        toCreate.length > 0
+          ? insertedFunds.length > 0
+            ? `${toCreate.length} টি প্রিসেট ফি খাত ও ${insertedFunds.length} টি প্রিসেট ফান্ড সফলভাবে লোড করা হয়েছে।`
+            : `${toCreate.length} টি প্রিসেট ফি খাত সফলভাবে লোড করা হয়েছে।`
+          : "সব প্রিসেট ফি খাত ইতিমধ্যে যুক্ত আছে।",
+    };
+  } catch (err: any) {
+    console.error("Error in loadFeeTypePresets:", err);
+    return { error: err?.message || "প্রিসেট ফি খাত লোড করা সম্ভব হয়নি।" };
   }
 }
 
@@ -184,7 +306,7 @@ export async function deleteFeeType(feeTypeId: string) {
     if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
 
     const meta = await getFeeMetadata(madrasaId);
-    const existingFeeTypes = meta.fee_types || DEFAULT_FEE_TYPES;
+    const existingFeeTypes = meta.fee_types || [];
     const targetFeeType = existingFeeTypes.find((f) => f.id === feeTypeId) || null;
 
     // Count references in both relational student_fees and metadata student_fees
@@ -224,7 +346,7 @@ export async function deleteFeeType(feeTypeId: string) {
 
     const feeTypes = existingFeeTypes.filter((f) => f.id !== feeTypeId);
 
-    const saved = await saveFeeMetadata(madrasaId,"fee_types",meta.fee_types || [],feeTypes);
+    const saved = await saveFeeMetadata(madrasaId,"fee_types",existingFeeTypes,feeTypes);
     if (!saved) {
       return { error: "ফি টাইপ ডেটাবেজ থেকে মুছে ফেলা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
     }
@@ -485,8 +607,14 @@ export async function generateMonthlyFees(params: {
 
     const key=(student:string,type:string,period:string)=>JSON.stringify([student,type,billPeriodKey(period)]);
     const historical=new Set((legacy.student_fees || []).filter((f:any)=>f?.billing_period).map((f:any)=>key(f.student_id,f.fee_type_id,f.billing_period)));
-    const feeTypes = meta.fee_types && meta.fee_types.length > 0 ? meta.fee_types : DEFAULT_FEE_TYPES;
+    const feeTypes = meta.fee_types || [];
     const currentStudentFees = [...(meta.student_fees || [])];
+
+    if (feeTypes.length === 0) {
+      return {
+        error: `কোনো ফি খাত পাওয়া যায়নি। ${PRESET_EMPTY_ERROR_BN}।`,
+      };
+    }
 
     // Determine target fee types
     const targetFeeTypeIds = params.feeTypeIds && params.feeTypeIds.length > 0
@@ -496,7 +624,12 @@ export async function generateMonthlyFees(params: {
     const selectedFeeTypes = feeTypes.filter((ft) => ft.is_active!==false && targetFeeTypeIds.includes(ft.id));
 
     if (selectedFeeTypes.length === 0) {
-      return { error: "অন্তত একটি ফি'র খাত নির্বাচন করুন।" };
+      return {
+        error:
+          params.feeTypeIds && params.feeTypeIds.length > 0
+            ? "অন্তত একটি সক্রিয় ফি'র খাত নির্বাচন করুন।"
+            : "কোনো সক্রিয় মাসিক ফি খাত পাওয়া যায়নি। আগে মাসিক ফি খাত তৈরি করুন অথবা প্রিসেট লোড করুন।",
+      };
     }
 
     let generatedCount = 0;
