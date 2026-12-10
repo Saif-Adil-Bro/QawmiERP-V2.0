@@ -13,8 +13,10 @@
  *  - fees:     hybrid store (lib/fee-store.ts) — customized when stored fee
  *              types exist (metadata `fee_types` or `fee_types` table);
  *              generated when any bill exists (metadata `student_fees` or
- *              `student_fees` table). Neither → DEFAULT_FEE_TYPES fallback
- *              is running (soft state, derived in lib/setup-guide.ts).
+ *              `student_fees` table); structured when any fee structure
+ *              exists (metadata `fee_structures` or `fee_structures` table).
+ *              None of the three → DEFAULT_FEE_TYPES fallback is running
+ *              (soft state, derived in lib/setup-guide.ts).
  *  - website:  `getMadrasaWebsiteConfig` (madrasa_settings namespace
  *              "website") — done when slug is set AND the site is enabled.
  *
@@ -79,18 +81,29 @@ export async function gatherSetupSignals(
     }
   };
 
-  const [profileRes, meta, classesCount, teachersCount, studentsCount, usersCount, feeTypesCount, studentFeesCount, website] =
-    await Promise.all([
-      fetchProfile(),
-      getMadrasaMetadata(madrasaId).catch(() => ({}) as any),
-      headCount(db, "classes", madrasaId),
-      headCount(db, "teachers", madrasaId),
-      headCount(db, "students", madrasaId),
-      headCount(db, "users", madrasaId),
-      headCount(db, "fee_types", madrasaId),
-      headCount(db, "student_fees", madrasaId),
-      getMadrasaWebsiteConfig(madrasaId, db).catch(() => null),
-    ]);
+  const [
+    profileRes,
+    meta,
+    classesCount,
+    teachersCount,
+    studentsCount,
+    usersCount,
+    feeTypesCount,
+    studentFeesCount,
+    feeStructuresCount,
+    website,
+  ] = await Promise.all([
+    fetchProfile(),
+    getMadrasaMetadata(madrasaId).catch(() => ({}) as any),
+    headCount(db, "classes", madrasaId),
+    headCount(db, "teachers", madrasaId),
+    headCount(db, "students", madrasaId),
+    headCount(db, "users", madrasaId),
+    headCount(db, "fee_types", madrasaId),
+    headCount(db, "student_fees", madrasaId),
+    headCount(db, "fee_structures", madrasaId),
+    getMadrasaWebsiteConfig(madrasaId, db).catch(() => null),
+  ]);
 
   const profile: any = profileRes || {};
   // Logo lives in the metadata blob, NOT the madrasas.logo_url column —
@@ -112,6 +125,9 @@ export async function gatherSetupSignals(
   const metaStudentFees = Array.isArray((meta as any)?.student_fees)
     ? (meta as any).student_fees
     : [];
+  const metaFeeStructures = Array.isArray((meta as any)?.fee_structures)
+    ? (meta as any).fee_structures
+    : [];
 
   const websiteConfig: any = (website as any)?.config || null;
   const websiteLive = Boolean(
@@ -128,6 +144,7 @@ export async function gatherSetupSignals(
     studentsCount,
     feeCustomized: metaFeeTypes.length > 0 || feeTypesCount >= 1,
     feeGenerated: metaStudentFees.length > 0 || studentFeesCount >= 1,
+    feeStructured: metaFeeStructures.length > 0 || feeStructuresCount >= 1,
     websiteLive,
     usersCount,
   };

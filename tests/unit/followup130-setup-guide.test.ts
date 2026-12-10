@@ -14,6 +14,7 @@ const ALL_DONE: SetupSignals = {
   studentsCount: 25,
   feeCustomized: true,
   feeGenerated: false,
+  feeStructured: false,
   websiteLive: true,
   usersCount: 1, // optional step NOT done on purpose
 };
@@ -85,6 +86,28 @@ describe("FOLLOWUP130 setup guide — pure derivation", () => {
       feeGenerated: true,
     });
     expect(stepState(p, "fees").done).toBe(true);
+  });
+
+  it("fees (FOLLOWUP134): fee structures alone complete the step and clear feeSoft", () => {
+    const p = deriveSetupProgress({
+      ...EMPTY_SETUP_SIGNALS,
+      feeStructured: true,
+    });
+    const fees = stepState(p, "fees");
+    expect(fees.done).toBe(true);
+    expect(fees.feeSoft).toBe(false);
+    expect(p.doneCount).toBe(1);
+
+    // Full 7/7 completion when structures are the only fees signal
+    const allWithStructures = deriveSetupProgress({
+      ...ALL_DONE,
+      feeCustomized: false,
+      feeGenerated: false,
+      feeStructured: true,
+    });
+    expect(allWithStructures.doneCount).toBe(7);
+    expect(allWithStructures.totalCount).toBe(7);
+    expect(allWithStructures.isComplete).toBe(true);
   });
 
   it("optional users step is never counted in progress", () => {

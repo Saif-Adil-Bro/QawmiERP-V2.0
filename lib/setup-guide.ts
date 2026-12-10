@@ -107,6 +107,8 @@ export interface SetupSignals {
   feeCustomized: boolean;
   /** At least one fee bill exists (metadata student_fees or student_fees table). */
   feeGenerated: boolean;
+  /** Stored fee structures exist (metadata fee_structures or fee_structures table). */
+  feeStructured: boolean;
   /** Website slug set AND website enabled. */
   websiteLive: boolean;
   usersCount: number;
@@ -120,6 +122,7 @@ export const EMPTY_SETUP_SIGNALS: SetupSignals = {
   studentsCount: 0,
   feeCustomized: false,
   feeGenerated: false,
+  feeStructured: false,
   websiteLive: false,
   usersCount: 0,
 };
@@ -159,7 +162,7 @@ function isStepDone(id: SetupStepId, s: SetupSignals): boolean {
     case "students":
       return s.studentsCount >= 1;
     case "fees":
-      return s.feeCustomized || s.feeGenerated;
+      return s.feeCustomized || s.feeGenerated || s.feeStructured;
     case "website":
       return s.websiteLive;
     case "users":
