@@ -229,18 +229,27 @@ export function isSystemFeeType(
   );
 }
 
+export type FeeTypeOverrideEntry = Partial<FeeType> & {
+  madrasa_id?: string;
+  is_deleted?: boolean;
+  deleted_at?: string;
+  updated_at?: string;
+};
+
 /**
- * Merges a tenant's fee types with per-tenant `meta.fee_type_overrides` (FOLLOWUP135 A1)
+ * Merges a tenant's fee types with per-tenant `meta.fee_type_overrides` (FOLLOWUP135 A1, FOLLOWUP136 A2)
  * and respects grandfathered vs empty-start preset semantics (FOLLOWUP135 B1/B3):
  * - Grandfathered tenants (`includeVirtualDefaults = true`): start from the 11
  *   built-in templates, overlay tenant SQL/metadata rows, append tenant custom rows,
  *   then apply per-tenant `fee_type_overrides` on top.
  * - New post-FOLLOWUP135 tenants (`includeVirtualDefaults = false`): return ONLY
  *   the tenant's own rows (empty `[]` when nothing has been loaded or created yet).
+ * - Any fee type tombstoned with `is_deleted: true` in `overrides` is excluded from
+ *   this tenant's list without affecting any other tenant or historical bills/receipts.
  */
 export function mergeFeeTypesWithOverrides(params: {
   baseFeeTypes?: ReadonlyArray<FeeType> | null;
-  overrides?: Record<string, Partial<FeeType>> | null;
+  overrides?: Record<string, FeeTypeOverrideEntry> | null;
   includeVirtualDefaults: boolean;
 }): FeeType[] {
   const baseList = Array.isArray(params.baseFeeTypes) ? params.baseFeeTypes : [];
@@ -274,6 +283,10 @@ export function mergeFeeTypesWithOverrides(params: {
   for (const [rawId, ov] of Object.entries(overrides)) {
     const id = String(ov?.id || rawId || "").trim();
     if (!id || !ov || typeof ov !== "object") continue;
+    if (ov.is_deleted === true) {
+      map.delete(id);
+      continue;
+    }
     const prev = map.get(id) || DEFAULT_FEE_TYPES.find((t) => t.id === id);
     if (!prev && !params.includeVirtualDefaults) continue;
     map.set(id, {
@@ -298,9 +311,101 @@ export function mergeFeeTypesWithOverrides(params: {
 }
 
 /**
+ * Resolves a historical fee type's display name for past bills/receipts even after
+ * the tenant deletes a virtual system template or custom fee type (FOLLOWUP135 B4 / FOLLOWUP136 A2).
+ */
+export function resolveHistoricalFeeTypeName(
+  feeTypes: ReadonlyArray<Pick<FeeType, "id" | "name">> | null | undefined,
+  feeTypeId?: string | null,
+  storedName?: string | null,
+): string {
+  const stored = String(storedName || "").trim();
+  if (stored) return stored;
+  const id = String(feeTypeId || "").trim();
+  if (!id) return "";
+  const active = (feeTypes || []).find((f) => f && f.id === id);
+  if (active?.name) return active.name;
+  const tpl = DEFAULT_FEE_TYPES.find((t) => t.id === id);
+  if (tpl?.name) return tpl.name;
+  return id;
+}
+
+/**
+ * Removes a deleted fee type's item from every fee structure belonging to the tenant,
+ * recomputing each structure's `total_monthly_amount` (MONTHLY sum) and
+ * `total_onetime_amount` (all non-MONTHLY sum — FOLLOWUP133 contract) with paise precision.
+ * Structures left with zero items are removed so no invalid empty structure persists (FOLLOWUP136 A3).
+ */
+export function removeFeeTypeFromStructures(
+  structures: ReadonlyArray<FeeStructure> | null | undefined,
+  feeTypeId: string,
+): {
+  nextStructures: FeeStructure[];
+  updatedStructures: FeeStructure[];
+  deletedStructureIds: string[];
+  affectedCount: number;
+} {
+  const targetId = String(feeTypeId || "").trim();
+  const list = Array.isArray(structures) ? structures : [];
+  if (!targetId || list.length === 0) {
+    return {
+      nextStructures: [...list],
+      updatedStructures: [],
+      deletedStructureIds: [],
+      affectedCount: 0,
+    };
+  }
+
+  const nextStructures: FeeStructure[] = [];
+  const updatedStructures: FeeStructure[] = [];
+  const deletedStructureIds: string[] = [];
+  let affectedCount = 0;
+
+  for (const struct of list) {
+    const items: FeeStructureItem[] = Array.isArray(struct.items) ? struct.items : [];
+    const remaining = items.filter((item) => item?.fee_type_id !== targetId);
+    if (remaining.length === items.length) {
+      nextStructures.push(struct);
+      continue;
+    }
+
+    affectedCount += 1;
+    if (remaining.length === 0) {
+      deletedStructureIds.push(struct.id);
+      continue;
+    }
+
+    let monthlyPaise = 0;
+    let onetimePaise = 0;
+    for (const item of remaining) {
+      const paise = Math.round(Number(item.amount || 0) * 100);
+      if (item.frequency === "MONTHLY") monthlyPaise += paise;
+      else onetimePaise += paise;
+    }
+
+    const recomputed: FeeStructure = {
+      ...struct,
+      items: remaining,
+      total_monthly_amount: monthlyPaise / 100,
+      total_onetime_amount: onetimePaise / 100,
+      updated_at: new Date().toISOString(),
+    };
+    nextStructures.push(recomputed);
+    updatedStructures.push(recomputed);
+  }
+
+  return {
+    nextStructures,
+    updatedStructures,
+    deletedStructureIds,
+    affectedCount,
+  };
+}
+
+/**
  * Materializes tenant-owned copies of the 11 standard fee types (FOLLOWUP135 B2):
  * - Fresh UUID IDs (never `ft_admission`, etc.)
- * - `is_system: false` (fully editable and deletable per A2)
+ * - `is_system: false` (fully editable and deletable)
  * - Mapped to the tenant's OWN General fund copy (`generalFund.id` / `generalFund.name`)
  * - Skips any preset whose code already exists in `existingFeeTypes` (idempotent).
  */
@@ -418,15 +523,17 @@ export function buildFeeTypeMirrorRows(params: {
 
 export type DeleteFeeTypeDecision =
   | { allowed: true }
-  | { allowed: false; reason: "system" | "referenced"; error: string };
+  | { allowed: false; reason: "invalid" | "system" | "referenced"; error: string };
 
 /**
- * Pure reference & system guard for `deleteFeeType` (FOLLOWUP66):
- * - Built-in system fee types (the 11 defaults or `is_system === true`) can never
- *   be deleted — instruct the user to deactivate (`is_active = false`) instead.
- * - Any fee type referenced by the tenant's bills (relational or metadata
- *   `student_fees`) cannot be deleted — deactivate instead.
- * - Unreferenced custom fee types may be deleted.
+ * Pure guard for `deleteFeeType` (FOLLOWUP136 A4 — supersedes FOLLOWUP66/135 delete blocks):
+ * - Any fee type belonging to the tenant's list (including the 11 built-in system templates
+ *   and bill/structure-referenced types) is deletable by the tenant.
+ * - Virtual system templates and bill-referenced types are tombstoned per tenant in
+ *   `meta.fee_type_overrides[id]` (`is_deleted: true`), leaving other tenants and
+ *   historical bills/receipts untouched.
+ * - Only an empty/missing `feeTypeId` is rejected here; tenant isolation and foreign custom-ID
+ *   protection remain enforced at the server action & DB `finance_fee_config` layers.
  */
 export function evaluateDeleteFeeTypeGuard(params: {
   feeTypeId: string;
@@ -434,20 +541,11 @@ export function evaluateDeleteFeeTypeGuard(params: {
   referencedBillCount: number;
 }): DeleteFeeTypeDecision {
   const id = String(params.feeTypeId || "").trim();
-  if (SYSTEM_FEE_TYPE_IDS.has(id) || Boolean(params.feeType?.is_system)) {
+  if (!id) {
     return {
       allowed: false,
-      reason: "system",
-      error:
-        "সিস্টেমের নির্ধারিত ফি খাত মুছে ফেলা যাবে না। প্রয়োজন না হলে এটি নিষ্ক্রিয় (is_active বন্ধ) করে রাখুন।",
-    };
-  }
-  if (Number(params.referencedBillCount) > 0) {
-    return {
-      allowed: false,
-      reason: "referenced",
-      error:
-        "এই ফি খাতে ইতিমধ্যে শিক্ষার্থীর বিল তৈরি করা আছে, তাই এটি মুছে ফেলা যাবে না। এর পরিবর্তে খাতটি নিষ্ক্রিয় (is_active বন্ধ) করে রাখুন।",
+      reason: "invalid",
+      error: "সঠিক ফি খাতের পরিচয় পাওয়া যায়নি।",
     };
   }
   return { allowed: true };

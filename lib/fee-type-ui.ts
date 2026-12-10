@@ -195,3 +195,95 @@ export function computeFeeStructureTotals(
   };
 }
 
+export const EMPTY_STRUCTURE_ITEMS_ERROR_BN = "অন্তত একটি ফি খাত রাখুন";
+
+/**
+ * Immutably removes a fee type item from the structure editor item list (FOLLOWUP136 C1).
+ */
+export function removeStructureItem(
+  items: ReadonlyArray<FeeStructureItem>,
+  feeTypeId: string,
+): FeeStructureItem[] {
+  return (items || []).filter((item) => item.fee_type_id !== feeTypeId);
+}
+
+/**
+ * Returns active tenant fee types not currently present in the structure editor (FOLLOWUP136 C2).
+ */
+export function getAddableFeeTypesForStructure(
+  feeTypes: ReadonlyArray<FeeType>,
+  currentItems: ReadonlyArray<Pick<FeeStructureItem, "fee_type_id">>,
+): FeeType[] {
+  const present = new Set((currentItems || []).map((i) => i.fee_type_id));
+  return (feeTypes || []).filter((ft) => isFeeTypeActive(ft) && !present.has(ft.id));
+}
+
+/**
+ * Immutably appends an active fee type to the structure editor item list with its default amount
+ * (no-op if already present) (FOLLOWUP136 C2).
+ */
+export function addFeeTypeToStructureItems(
+  items: ReadonlyArray<FeeStructureItem>,
+  feeType: Pick<FeeType, "id" | "name" | "default_amount" | "frequency" | "fund_id" | "fund_name">,
+): FeeStructureItem[] {
+  if ((items || []).some((i) => i.fee_type_id === feeType.id)) {
+    return [...items];
+  }
+  return [
+    ...(items || []),
+    {
+      fee_type_id: feeType.id,
+      fee_type_name: feeType.name,
+      amount: Number(feeType.default_amount) || 0,
+      frequency: feeType.frequency,
+      ...(feeType.fund_id ? { fund_id: feeType.fund_id } : {}),
+      ...(feeType.fund_name ? { fund_name: feeType.fund_name } : {}),
+    },
+  ];
+}
+
+/**
+ * Blocks saving an empty structure item list with the exact Bengali message (FOLLOWUP136 C3).
+ */
+export function validateStructureItems(
+  items: ReadonlyArray<Pick<FeeStructureItem, "fee_type_id">> | null | undefined,
+): { ok: true } | { ok: false; error: string } {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, error: EMPTY_STRUCTURE_ITEMS_ERROR_BN };
+  }
+  return { ok: true };
+}
+
+/**
+ * Summarizes how many fee structures reference a fee type and how many would be left empty
+ * if that fee type is deleted (FOLLOWUP136 A3).
+ */
+export function computeFeeTypeStructureImpact(
+  structures: ReadonlyArray<{ id: string; name?: string; items?: ReadonlyArray<{ fee_type_id?: string }> }> | null | undefined,
+  feeTypeId: string,
+): {
+  structureCount: number;
+  structuresToDeleteCount: number;
+  structureNames: string[];
+} {
+  const id = String(feeTypeId || "").trim();
+  const structureNames: string[] = [];
+  let structuresToDeleteCount = 0;
+
+  for (const s of structures || []) {
+    const items = Array.isArray(s?.items) ? s.items : [];
+    const hasMatch = items.some((it) => it?.fee_type_id === id);
+    if (!hasMatch) continue;
+    structureNames.push(String(s.name || s.id));
+    const remaining = items.filter((it) => it?.fee_type_id !== id);
+    if (remaining.length === 0) {
+      structuresToDeleteCount += 1;
+    }
+  }
+
+  return {
+    structureCount: structureNames.length,
+    structuresToDeleteCount,
+    structureNames,
+  };
+}

@@ -5,14 +5,17 @@ import { useState } from "react";
 import { AcademicSession } from "@/lib/sessions";
 import {
   FeeType,
+  FeeStructure,
   HIJRI_MONTHS,
   GREGORIAN_MONTHS,
   FeeCategory,
   FeeFrequency,
-  isSystemFeeType,
+  removeFeeTypeFromStructures,
 } from "@/lib/fee-management";
 import {
   BOARDING_RESTRICTED_FUND_NOTE_BN,
+  computeFeeStructureTotals,
+  computeFeeTypeStructureImpact,
   getSelectableFundsForFeeCategory,
 } from "@/lib/fee-type-ui";
 import {
@@ -20,12 +23,18 @@ import {
   PRESET_EMPTY_ERROR_BN,
   type FundItem,
 } from "@/lib/fund-utils";
-import { saveFeeType, deleteFeeType } from "@/app/actions/fee-management";
+import {
+  saveFeeType,
+  deleteFeeType,
+  getFeeTypeDeleteImpact,
+} from "@/app/actions/fee-management";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 import {
   Calendar,
   Sparkles,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   Clock,
   Layers,
   ArrowRight,
@@ -41,6 +50,7 @@ import {
   Check,
   Users,
   RefreshCw,
+  Loader2,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -52,6 +62,7 @@ interface GenerateClientProps {
   sessions: AcademicSession[];
   classes: any[];
   feeTypes: FeeType[];
+  feeStructures?: FeeStructure[];
   initialBatches?: any[];
 }
 
@@ -59,6 +70,7 @@ export default function GenerateClient({
   funds, sessions = [],
   classes = [],
   feeTypes: initialFeeTypes = [],
+  feeStructures: initialFeeStructures = [],
   initialBatches = [],
 }: GenerateClientProps) {
   const router = useRouter();
@@ -66,6 +78,19 @@ export default function GenerateClient({
   const currentMonthIdx = new Date().getMonth();
 
   const [feeTypesList, setFeeTypesList] = useState<FeeType[]>(initialFeeTypes);
+  const [structuresList, setStructuresList] = useState<FeeStructure[]>(initialFeeStructures);
+  const [pendingDeleteType, setPendingDeleteType] = useState<FeeType | null>(null);
+  const [deleteTypeImpact, setDeleteTypeImpact] = useState<{
+    loading: boolean;
+    billCount: number;
+    structureCount: number;
+    structuresToDeleteCount: number;
+  } | null>(null);
+  const [deletingTypeId, setDeletingTypeId] = useState<string | null>(null);
+  const [feeTypeFeedback, setFeeTypeFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [sessionId, setSessionId] = useState<string>(
     sessions?.find((s) => s.is_current)?.id || "default"
   );
@@ -244,22 +269,73 @@ export default function GenerateClient({
     setShowFeeTypeModal(true);
   };
 
-  // Delete Fee Type
-  const handleDeleteFeeType = async (id: string, name: string, e: React.MouseEvent) => {
+  // Open in-page Delete Fee Type confirmation modal with impact counts (FOLLOWUP136 A1/A3 — no native confirm)
+  const handleRequestDeleteFeeType = async (ft: FeeType, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm(`আপনি কি নিশ্চিত যে "${name}" ফি খাতটি মুছে ফেলতে চান?`)) return;
-
+    const localImpact = computeFeeTypeStructureImpact(structuresList, ft.id);
+    setPendingDeleteType(ft);
+    setDeleteTypeImpact({
+      loading: true,
+      billCount: 0,
+      structureCount: localImpact.structureCount,
+      structuresToDeleteCount: localImpact.structuresToDeleteCount,
+    });
     try {
-      const res = await deleteFeeType(id);
-      if (res?.success) {
-        setFeeTypesList((prev) => prev.filter((f) => f.id !== id));
-        setSelectedFeeTypeIds((prev) => prev.filter((item) => item !== id));
+      const impactRes = await getFeeTypeDeleteImpact(ft.id);
+      if (impactRes?.success) {
+        setDeleteTypeImpact({
+          loading: false,
+          billCount: Number(impactRes.billCount || 0),
+          structureCount: Number(impactRes.structureCount ?? localImpact.structureCount),
+          structuresToDeleteCount: Number(
+            impactRes.structuresToDeleteCount ?? localImpact.structuresToDeleteCount,
+          ),
+        });
       } else {
-        alert(res?.error || "মুছে ফেলা সম্ভব হয়নি।");
+        setDeleteTypeImpact((prev) => (prev ? { ...prev, loading: false } : null));
+      }
+    } catch {
+      setDeleteTypeImpact((prev) => (prev ? { ...prev, loading: false } : null));
+    }
+  };
+
+  // Confirm Delete Fee Type
+  const handleConfirmDeleteFeeType = async () => {
+    if (!pendingDeleteType) return;
+    const target = pendingDeleteType;
+    setDeletingTypeId(target.id);
+    setFeeTypeFeedback(null);
+    try {
+      const res = await deleteFeeType(target.id);
+      if (res?.success) {
+        setFeeTypesList((prev) => prev.filter((f) => f.id !== target.id));
+        setSelectedFeeTypeIds((prev) => prev.filter((item) => item !== target.id));
+        if (Array.isArray((res as any)?.structures)) {
+          setStructuresList((res as any).structures);
+        } else {
+          setStructuresList((prev) => removeFeeTypeFromStructures(prev, target.id).nextStructures);
+        }
+        setFeeTypeFeedback({
+          type: "success",
+          text: res.message || `"${target.name}" ফি খাতটি মুছে ফেলা হয়েছে।`,
+        });
+        router.refresh();
+      } else {
+        setFeeTypeFeedback({
+          type: "error",
+          text: res?.error || "মুছে ফেলা সম্ভব হয়নি।",
+        });
       }
     } catch (err) {
       console.error("deleteFeeType failed:", err);
-      alert("একটি অপ্রত্যাশিত সমস্যা হয়েছে। সম্ভবত নতুন আপডেট ডিপ্লয় হয়েছে — অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।");
+      setFeeTypeFeedback({
+        type: "error",
+        text: "একটি অপ্রত্যাশিত সমস্যা হয়েছে। সম্ভবত নতুন আপডেট ডিপ্লয় হয়েছে — অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।",
+      });
+    } finally {
+      setDeletingTypeId(null);
+      setPendingDeleteType(null);
+      setDeleteTypeImpact(null);
     }
   };
 
@@ -610,7 +686,95 @@ export default function GenerateClient({
             </div>
           </div>
 
-          {/* Fee Items Section with Quick Selectors and Inline Amount Edit */}
+          {/* Fee Items Section with Active Structure Preview + Manual Override */}
+          {feeTypeFeedback && (
+            <div
+              role={feeTypeFeedback.type === "error" ? "alert" : "status"}
+              className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 ${
+                feeTypeFeedback.type === "success"
+                  ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                  : "bg-red-50 text-red-800 border border-red-200"
+              }`}
+            >
+              <span>{feeTypeFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setFeeTypeFeedback(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="বন্ধ করুন"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {!manualSelection && (() => {
+            const matchingStructs = structuresList.filter((s) => {
+              const sessionOk =
+                !sessionId || sessionId === "default" || s.session_id === sessionId;
+              const classOk =
+                classId === "ALL" || s.class_id === classId || s.class_id === "ALL";
+              return sessionOk && classOk;
+            });
+            if (matchingStructs.length === 0) return null;
+            return (
+              <div
+                data-testid="generate-active-structure-preview"
+                className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 text-xs sm:text-sm">
+                    প্রযোজ্য ফি কাঠামো ও অন্তর্ভুক্ত খাতসমূহ ({toBanglaNumber(matchingStructs.length)} টি কাঠামো):
+                  </span>
+                  <Link
+                    href="/dashboard/accounting/structure"
+                    className="text-[11px] font-bold text-emerald-700 hover:underline"
+                  >
+                    কাঠামো সম্পাদনা →
+                  </Link>
+                </div>
+                <div className="space-y-2">
+                  {matchingStructs.map((st) => {
+                    const totals = computeFeeStructureTotals(st.items);
+                    return (
+                      <div
+                        key={st.id}
+                        className="p-3 rounded-xl bg-white border border-slate-200 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-xs text-slate-900">
+                            {st.name} ({st.class_name || "সকল জামাত"})
+                          </span>
+                          <span className="text-[11px] font-mono font-bold text-emerald-700">
+                            মাসিক মোট: ৳{totals.monthlyTotal} • এককালীন/অন্যান্য: ৳{totals.onetimeTotal}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(st.items || []).map((item) => (
+                            <span
+                              key={item.fee_type_id}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold border ${
+                                item.frequency === "MONTHLY"
+                                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                  : "bg-slate-100 text-slate-600 border-slate-200"
+                              }`}
+                            >
+                              <span>{item.fee_type_name}</span>
+                              <span className="font-mono">৳{item.amount}</span>
+                              <span className="text-[10px] opacity-75">
+                                ({item.frequency === "MONTHLY" ? "মাসিক" : item.frequency === "ONETIME" ? "এককালীন" : "মেয়াদী"})
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           <label className="flex gap-2 items-center font-semibold"><input type="checkbox" checked={manualSelection} onChange={e=>setManualSelection(e.target.checked)} /> কাঠামোর পরিবর্তে নিজে খাত ও অঙ্ক নির্বাচন করব</label>
           {manualSelection && <div className="space-y-3 pt-2">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
@@ -704,7 +868,7 @@ export default function GenerateClient({
                         </div>
                       </label>
 
-                      {/* Edit / Delete Buttons */}
+                      {/* Edit / Delete Buttons (delete offered on EVERY fee type — FOLLOWUP136 A1) */}
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
@@ -714,16 +878,16 @@ export default function GenerateClient({
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
-                        {!isSystemFeeType(ft) && (
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteFeeType(ft.id, ft.name, e)}
-                            title="মুছে ফেলুন"
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-white rounded-lg transition border border-transparent hover:border-red-100 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={deletingTypeId === ft.id}
+                          onClick={(e) => handleRequestDeleteFeeType(ft, e)}
+                          data-testid={`generate-delete-fee-type-btn-${ft.id}`}
+                          title="মুছে ফেলুন"
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-white rounded-lg transition border border-transparent hover:border-red-100 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
@@ -1219,6 +1383,107 @@ export default function GenerateClient({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Bengali Delete Fee Type Confirmation Modal (FOLLOWUP136 A1/A3 — no native confirm) */}
+      {pendingDeleteType && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="generate-delete-fee-type-title"
+          data-testid="generate-delete-fee-type-modal"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="flex-1 min-w-0 space-y-2">
+                <h3 id="generate-delete-fee-type-title" className="text-base font-bold text-slate-900">
+                  ফি খাত মুছে ফেলার নিশ্চিতকরণ
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  আপনি কি নিশ্চিতভাবে <strong className="text-slate-900">&ldquo;{pendingDeleteType.name}&rdquo;</strong>{" "}
+                  ({pendingDeleteType.code}) ফি খাতটি আপনার তালিকা থেকে মুছে ফেলতে চান?
+                </p>
+                <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 space-y-1.5">
+                  {deleteTypeImpact?.loading ? (
+                    <div className="flex items-center gap-2 text-amber-800">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>বর্তমান বিল ও কাঠামোর ব্যবহার যাচাই হচ্ছে...</span>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="font-semibold">
+                        বর্তমান ব্যবহার: শিক্ষার্থী বিল{" "}
+                        <strong>{toBanglaNumber(deleteTypeImpact?.billCount ?? 0)} টি</strong> • ফি কাঠামো{" "}
+                        <strong>{toBanglaNumber(deleteTypeImpact?.structureCount ?? 0)} টি</strong>
+                      </p>
+                      {(deleteTypeImpact?.structureCount ?? 0) > 0 && (
+                        <p className="text-amber-900">
+                          এই খাতটি সংশ্লিষ্ট {toBanglaNumber(deleteTypeImpact?.structureCount ?? 0)} টি ফি কাঠামো থেকে বাদ যাবে এবং কাঠামোর মোট অঙ্ক পুনর্গণনা হবে
+                          {(deleteTypeImpact?.structuresToDeleteCount ?? 0) > 0
+                            ? ` (এবং শুধুমাত্র এই খাত থাকা ${toBanglaNumber(deleteTypeImpact?.structuresToDeleteCount ?? 0)} টি কাঠামো মুছে যাবে)`
+                            : ""}
+                          ।
+                        </p>
+                      )}
+                      <p className="text-slate-700">
+                        ইতিমধ্যে তৈরি হওয়া শিক্ষার্থী বিল ও রসিদ অপরিবর্তিত থাকবে এবং সেগুলোতে পুরোনো খাতের নামই ছাপা থাকবে।
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingTypeId !== null}
+                onClick={() => {
+                  setPendingDeleteType(null);
+                  setDeleteTypeImpact(null);
+                }}
+                aria-label="বন্ধ করুন"
+                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deletingTypeId !== null}
+                onClick={() => {
+                  setPendingDeleteType(null);
+                  setDeleteTypeImpact(null);
+                }}
+                className="px-4 py-2 text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={deletingTypeId !== null || Boolean(deleteTypeImpact?.loading)}
+                onClick={handleConfirmDeleteFeeType}
+                data-testid="generate-confirm-delete-fee-type-btn"
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {deletingTypeId !== null ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>মুছে ফেলা হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    <span>হ্যাঁ, মুছে ফেলুন</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

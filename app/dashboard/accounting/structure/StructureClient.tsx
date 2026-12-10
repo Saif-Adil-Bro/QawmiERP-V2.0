@@ -10,6 +10,7 @@ import {
   FeeCategory,
   FeeStructureItem,
   isSystemFeeType,
+  removeFeeTypeFromStructures,
 } from "@/lib/fee-management";
 import { AcademicSession } from "@/lib/sessions";
 import {
@@ -17,10 +18,12 @@ import {
   deleteFeeStructure,
   saveFeeType,
   deleteFeeType,
+  getFeeTypeDeleteImpact,
   loadFeeTypePresets,
 } from "@/app/actions/fee-management";
 import {
   BOARDING_RESTRICTED_FUND_NOTE_BN,
+  EMPTY_STRUCTURE_ITEMS_ERROR_BN,
   isFeeTypeActive,
   countFeeTypesByStatus,
   buildToggleFeeTypeActivePayload,
@@ -30,6 +33,11 @@ import {
   resolveToggleFeeTypeOutcome,
   computeFeeStructureTotals,
   getSelectableFundsForFeeCategory,
+  removeStructureItem,
+  getAddableFeeTypesForStructure,
+  addFeeTypeToStructureItems,
+  validateStructureItems,
+  computeFeeTypeStructureImpact,
 } from "@/lib/fee-type-ui";
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
 import { useStepUpAction } from "@/components/security/useStepUpAction";
@@ -92,6 +100,8 @@ export default function StructureClient({
   // Structure Modal State
   const [isStructModalOpen, setIsStructModalOpen] = useState(false);
   const [editingStruct, setEditingStruct] = useState<FeeStructure | null>(null);
+  const [structModalError, setStructModalError] = useState<string | null>(null);
+  const [selectedAddFeeTypeId, setSelectedAddFeeTypeId] = useState<string>("");
   const [structForm, setStructForm] = useState<{
     id?: string;
     session_id: string;
@@ -128,6 +138,14 @@ export default function StructureClient({
   const [togglingTypeId, setTogglingTypeId] = useState<string | null>(null);
   const [deletingTypeId, setDeletingTypeId] = useState<string | null>(null);
   const [pendingDeleteType, setPendingDeleteType] = useState<FeeType | null>(null);
+  const [deleteTypeImpact, setDeleteTypeImpact] = useState<{
+    loading: boolean;
+    billCount: number;
+    structureCount: number;
+    structuresToDeleteCount: number;
+  } | null>(null);
+  const [pendingDeleteStruct, setPendingDeleteStruct] = useState<FeeStructure | null>(null);
+  const [deletingStructId, setDeletingStructId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const feeTypeStatusCounts = countFeeTypesByStatus(feeTypes);
@@ -135,6 +153,8 @@ export default function StructureClient({
     allFunds,
     typeForm.category,
   );
+  const addableFeeTypesForStruct = getAddableFeeTypesForStructure(feeTypes, structForm.items);
+  const structModalTotals = computeFeeStructureTotals(structForm.items);
 
   const handleLoadFeePresets = async () => {
     setLoadingPresets(true);
@@ -197,6 +217,8 @@ export default function StructureClient({
       return;
     }
     setEditingStruct(null);
+    setStructModalError(null);
+    setSelectedAddFeeTypeId("");
     setStructForm({
       session_id: sessions.find((s) => s.is_current)?.id || sessions[0]?.id || "default",
       class_id: "ALL",
@@ -213,9 +235,11 @@ export default function StructureClient({
     setIsStructModalOpen(true);
   };
 
-  // Open Edit Structure
+  // Open Edit Structure (starts from stored items — FOLLOWUP136 C5)
   const handleOpenEditStruct = (struct: FeeStructure) => {
     setEditingStruct(struct);
+    setStructModalError(null);
+    setSelectedAddFeeTypeId("");
     setStructForm({
       id: struct.id,
       session_id: struct.session_id,
@@ -223,14 +247,41 @@ export default function StructureClient({
       class_name: struct.class_name,
       student_category: struct.student_category,
       name: struct.name,
-      items: struct.items || [],
+      items: (struct.items || []).map((it) => ({ ...it })),
     });
     setIsStructModalOpen(true);
+  };
+
+  const handleRemoveStructItem = (feeTypeId: string) => {
+    const nextItems = removeStructureItem(structForm.items, feeTypeId);
+    setStructForm({ ...structForm, items: nextItems });
+    if (nextItems.length === 0) {
+      setStructModalError(EMPTY_STRUCTURE_ITEMS_ERROR_BN);
+    } else {
+      setStructModalError(null);
+    }
+  };
+
+  const handleAddStructItem = (feeTypeId?: string) => {
+    const targetId = feeTypeId || selectedAddFeeTypeId;
+    if (!targetId) return;
+    const targetFt = addableFeeTypesForStruct.find((ft) => ft.id === targetId);
+    if (!targetFt) return;
+    const nextItems = addFeeTypeToStructureItems(structForm.items, targetFt);
+    setStructForm({ ...structForm, items: nextItems });
+    setSelectedAddFeeTypeId("");
+    setStructModalError(null);
   };
 
   // Save Structure Submit
   const handleSaveStruct = async (e: React.FormEvent) => {
     e.preventDefault();
+    const check = validateStructureItems(structForm.items);
+    if (!check.ok) {
+      setStructModalError(check.error);
+      return;
+    }
+    setStructModalError(null);
     setLoading(true);
     setFeedback(null);
 
@@ -251,10 +302,22 @@ export default function StructureClient({
         actionScope: "fee_structure.edit",
       });
       if (res?.success) {
+        if (res.structure) {
+          setStructures((prev) => {
+            const idx = prev.findIndex((s) => s.id === res.structure.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = res.structure;
+              return next;
+            }
+            return [...prev, res.structure];
+          });
+        }
         setFeedback({ type: "success", text: res.message || "ফি কাঠামো সংরক্ষিত হয়েছে।" });
         setIsStructModalOpen(false);
-        window.location.reload();
+        router.refresh();
       } else {
+        setStructModalError(res?.error || "সংরক্ষণ ব্যর্থ হয়েছে।");
         setFeedback({ type: "error", text: res?.error || "সংরক্ষণ ব্যর্থ হয়েছে।" });
       }
     } catch (err) {
@@ -268,21 +331,25 @@ export default function StructureClient({
     }
   };
 
-  // Delete Structure
-  const handleDeleteStruct = async (id: string) => {
-    if (!confirm("আপনি কি নিশ্চিতভাবে এই ফি কাঠামো মুছে ফেলতে চান?")) return;
-    setLoading(true);
+  // Confirm Delete Structure via in-page dialog (FOLLOWUP136 B2 — no native confirm; Step-Up preserved)
+  const handleConfirmDeleteStruct = async () => {
+    if (!pendingDeleteStruct) return;
+    const target = pendingDeleteStruct;
+    setDeletingStructId(target.id);
     setFeedback(null);
     try {
-      const res: any = await runWithStepUp(() => deleteFeeStructure(id), {
+      const res: any = await runWithStepUp(() => deleteFeeStructure(target.id), {
         actionLabel: "ফি কাঠামো মুছে ফেলা",
         actionScope: "fee_structure.delete",
       });
       if (res?.success) {
-        setStructures((prev) => prev.filter((s) => s.id !== id));
-        setFeedback({ type: "success", text: "ফি কাঠামো মুছে ফেলা হয়েছে।" });
+        setStructures((prev) => prev.filter((s) => s.id !== target.id));
+        setFeedback({ type: "success", text: res.message || "ফি কাঠামো মুছে ফেলা হয়েছে।" });
+        setPendingDeleteStruct(null);
+        router.refresh();
       } else {
         setFeedback({ type: "error", text: res?.error || "মুছে ফেলা ব্যর্থ হয়েছে।" });
+        setPendingDeleteStruct(null);
       }
     } catch (err) {
       console.error("deleteFeeStructure failed:", err);
@@ -290,8 +357,9 @@ export default function StructureClient({
         type: "error",
         text: "একটি অপ্রত্যাশিত সমস্যা হয়েছে। সম্ভবত নতুন আপডেট ডিপ্লয় হয়েছে — অনুগ্রহ করে পেজ রিফ্রেশ করে আবার চেষ্টা করুন।",
       });
+      setPendingDeleteStruct(null);
     } finally {
-      setLoading(false);
+      setDeletingStructId(null);
     }
   };
 
@@ -381,7 +449,36 @@ export default function StructureClient({
     }
   };
 
-  // Confirm Delete Fee Type (wired to existing deleteFeeType server action; shows returned Bengali error verbatim)
+  // Open Delete Fee Type modal & load bill/structure reference counts (FOLLOWUP136 A3)
+  const handleRequestDeleteType = async (ft: FeeType) => {
+    const localImpact = computeFeeTypeStructureImpact(structures, ft.id);
+    setPendingDeleteType(ft);
+    setDeleteTypeImpact({
+      loading: true,
+      billCount: 0,
+      structureCount: localImpact.structureCount,
+      structuresToDeleteCount: localImpact.structuresToDeleteCount,
+    });
+    try {
+      const impactRes = await getFeeTypeDeleteImpact(ft.id);
+      if (impactRes?.success) {
+        setDeleteTypeImpact({
+          loading: false,
+          billCount: Number(impactRes.billCount || 0),
+          structureCount: Number(impactRes.structureCount ?? localImpact.structureCount),
+          structuresToDeleteCount: Number(
+            impactRes.structuresToDeleteCount ?? localImpact.structuresToDeleteCount,
+          ),
+        });
+      } else {
+        setDeleteTypeImpact((prev) => (prev ? { ...prev, loading: false } : null));
+      }
+    } catch {
+      setDeleteTypeImpact((prev) => (prev ? { ...prev, loading: false } : null));
+    }
+  };
+
+  // Confirm Delete Fee Type (wired to existing deleteFeeType server action; updates structures too)
   const handleConfirmDeleteType = async () => {
     if (!pendingDeleteType) return;
     const target = pendingDeleteType;
@@ -392,9 +489,16 @@ export default function StructureClient({
       const outcome = resolveDeleteFeeTypeOutcome(res, target);
       if (outcome.ok) {
         setFeeTypes((prev) => applyFeeTypeRemoval(prev, target.id));
+        if (Array.isArray((res as any)?.structures)) {
+          setStructures((res as any).structures);
+        } else {
+          setStructures((prev) => removeFeeTypeFromStructures(prev, target.id).nextStructures);
+        }
+        router.refresh();
       }
       setFeedback({ type: outcome.feedbackType, text: outcome.feedbackText });
       setPendingDeleteType(null);
+      setDeleteTypeImpact(null);
     } catch (err) {
       console.error("deleteFeeType failed:", err);
       setFeedback({
@@ -402,6 +506,7 @@ export default function StructureClient({
         text: "ফি টাইপ মুছে ফেলতে অপ্রত্যাশিত সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।",
       });
       setPendingDeleteType(null);
+      setDeleteTypeImpact(null);
     } finally {
       setDeletingTypeId(null);
     }
@@ -543,22 +648,26 @@ export default function StructureClient({
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
                           <button
                             type="button"
                             onClick={() => handleOpenEditStruct(struct)}
-                            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                            className="px-2.5 py-1.5 text-slate-700 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer"
                             title="সম্পাদনা করুন"
                           >
-                            <Edit2 className="w-4 h-4" />
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>সম্পাদনা</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteStruct(struct.id)}
-                            className="p-2 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition cursor-pointer"
-                            title="মুছে ফেলুন"
+                            disabled={deletingStructId === struct.id}
+                            onClick={() => setPendingDeleteStruct(struct)}
+                            data-testid={`delete-fee-structure-btn-${struct.id}`}
+                            className="px-2.5 py-1.5 text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            title="কাঠামো মুছে ফেলুন"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>মুছে ফেলুন</span>
                           </button>
                         </div>
                       </div>
@@ -600,18 +709,20 @@ export default function StructureClient({
                       const periodicSum = items
                         .filter((i) => i.frequency === "TERM" || i.frequency === "YEARLY")
                         .reduce((s, i) => s + Number(i.amount || 0), 0);
+                      const displayMonthly = items.length > 0 ? monthlySum : Number(struct.total_monthly_amount || 0);
+                      const displayOnetime = items.length > 0 ? onetimeSum : Number(struct.total_onetime_amount || 0);
                       return (
                         <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 bg-slate-50 p-3 rounded-xl">
                           <div>
                             <span className="text-[11px] text-slate-500 block">মাসিক ফি যোগফল:</span>
                             <span className="text-sm font-bold text-emerald-800 font-mono">
-                              ৳ {formatBanglaCurrency(monthlySum || struct.total_monthly_amount || 0)} / মাস
+                              ৳ {formatBanglaCurrency(displayMonthly)} / মাস
                             </span>
                           </div>
                           <div className="text-center">
                             <span className="text-[11px] text-slate-500 block">এককালীন ফি:</span>
                             <span className="text-sm font-bold text-slate-800 font-mono">
-                              ৳ {formatBanglaCurrency(onetimeSum || struct.total_onetime_amount || 0)}
+                              ৳ {formatBanglaCurrency(displayOnetime)}
                             </span>
                           </div>
                           <div className="text-right">
@@ -645,7 +756,7 @@ export default function StructureClient({
                 )
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                কোন ফি'র টাকা কোন ফান্ডে জমা হবে তা কাস্টমাইজ করুন, খাত সক্রিয়/নিষ্ক্রিয় করুন বা অব্যবহৃত কাস্টম খাত মুছে ফেলুন।
+                কোন ফি'র টাকা কোন ফান্ডে জমা হবে তা কাস্টমাইজ করুন, খাত সক্রিয়/নিষ্ক্রিয় করুন বা প্রয়োজন না হলে তালিকা থেকে মুছে ফেলুন।
               </p>
             </div>
             <button
@@ -841,19 +952,17 @@ export default function StructureClient({
                             )}
                             <span>{active ? "নিষ্ক্রিয় করুন" : "সক্রিয় করুন"}</span>
                           </button>
-                          {!isSystem && (
-                            <button
-                              type="button"
-                              disabled={isRowBusy}
-                              onClick={() => setPendingDeleteType(ft)}
-                              data-testid={`delete-fee-type-btn-${ft.id}`}
-                              className="px-2.5 py-1 text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                              title="ফি খাতটি মুছে ফেলুন"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>মুছে ফেলুন</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={isRowBusy}
+                            onClick={() => handleRequestDeleteType(ft)}
+                            data-testid={`delete-fee-type-btn-${ft.id}`}
+                            className="px-2.5 py-1 text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded-lg text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            title="ফি খাতটি মুছে ফেলুন"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>মুছে ফেলুন</span>
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -928,35 +1037,145 @@ export default function StructureClient({
                 </div>
               </div>
 
-              {/* Items in structure */}
+              {/* Items in structure (FOLLOWUP136 C1–C3: remove item, re-add active type, live totals) */}
               <div className="space-y-3 pt-2">
-                <h4 className="font-bold text-slate-900 text-sm">ফি এর খাতসমূহ ও টাকার পরিমাণ:</h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    ফি এর খাতসমূহ ও টাকার পরিমাণ ({toBanglaNumber(structForm.items.length)} টি):
+                  </h4>
+                  <span className="text-[11px] text-slate-500">
+                    অপ্রয়োজনীয় খাত &quot;বাদ দিন&quot; দিয়ে সরিয়ে নিতে পারবেন
+                  </span>
+                </div>
+
+                {structModalError && (
+                  <div
+                    role="alert"
+                    data-testid="empty-structure-items-error"
+                    className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{structModalError}</span>
+                  </div>
+                )}
+
                 <div className="border border-slate-200 rounded-xl p-3 space-y-2 bg-slate-50/50">
-                  {structForm.items.map((item, idx) => (
-                    <div key={idx} className="flex items-center gap-3 bg-white p-2.5 rounded-lg border border-slate-200">
-                      <span className="flex-1 font-semibold text-slate-800 text-xs">
-                        {item.fee_type_name}
-                      </span>
-                      <span className="text-[11px] text-slate-400 bg-slate-100 px-2 py-0.5 rounded">
-                        {item.frequency === "MONTHLY" ? "মাসিক" : item.frequency === "ONETIME" ? "এককালীন" : "মেয়াদী"}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-slate-500 font-mono">৳</span>
-                        <input
-                          type="number"
-                          min="0"
-                          value={item.amount ?? ""}
-                          onChange={(e) => {
-                            const newItems = [...structForm.items];
-                            const val = e.target.value;
-                            newItems[idx].amount = (val === "" ? "" : Number(val)) as any;
-                            setStructForm({ ...structForm, items: newItems });
-                          }}
-                          className="w-24 px-2 py-1 border border-slate-300 rounded-md font-mono font-bold text-right text-xs"
-                        />
+                  {structForm.items.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center py-4">
+                      {EMPTY_STRUCTURE_ITEMS_ERROR_BN}। নিচের &quot;খাত যোগ করুন&quot; থেকে সক্রিয় খাত যুক্ত করুন।
+                    </p>
+                  ) : (
+                    structForm.items.map((item, idx) => (
+                      <div
+                        key={item.fee_type_id || idx}
+                        data-testid={`structure-modal-item-${item.fee_type_id}`}
+                        className="flex items-center gap-2.5 bg-white p-2.5 rounded-lg border border-slate-200"
+                      >
+                        <span className="flex-1 font-semibold text-slate-800 text-xs">
+                          {item.fee_type_name}
+                        </span>
+                        <span className="text-[11px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded shrink-0">
+                          {item.frequency === "MONTHLY"
+                            ? "মাসিক"
+                            : item.frequency === "ONETIME"
+                            ? "এককালীন"
+                            : item.frequency === "YEARLY"
+                            ? "বাৎসরিক"
+                            : "মেয়াদী"}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-slate-500 font-mono">৳</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.amount ?? ""}
+                            onChange={(e) => {
+                              const newItems = [...structForm.items];
+                              const val = e.target.value;
+                              newItems[idx] = {
+                                ...newItems[idx],
+                                amount: (val === "" ? "" : Number(val)) as any,
+                              };
+                              setStructForm({ ...structForm, items: newItems });
+                            }}
+                            className="w-24 px-2 py-1 border border-slate-300 rounded-md font-mono font-bold text-right text-xs"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveStructItem(item.fee_type_id)}
+                          data-testid={`remove-structure-item-${item.fee_type_id}`}
+                          title="এই কাঠামো থেকে খাতটি বাদ দিন"
+                          aria-label={`${item.fee_type_name} বাদ দিন`}
+                          className="px-2 py-1 text-red-600 hover:text-red-700 hover:bg-red-50 border border-red-200 rounded-md text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>বাদ দিন</span>
+                        </button>
                       </div>
-                    </div>
-                  ))}
+                    ))
+                  )}
+                </div>
+
+                {/* Add Fee Type back into structure (FOLLOWUP136 C2) */}
+                {addableFeeTypesForStruct.length > 0 && (
+                  <div
+                    data-testid="add-structure-item-section"
+                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-3 rounded-xl bg-emerald-50/60 border border-emerald-200"
+                  >
+                    <select
+                      value={selectedAddFeeTypeId}
+                      onChange={(e) => setSelectedAddFeeTypeId(e.target.value)}
+                      data-testid="add-structure-item-select"
+                      aria-label="যোগ করার জন্য ফি খাত নির্বাচন করুন"
+                      className="flex-1 px-3 py-2 border border-emerald-300 rounded-xl bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    >
+                      <option value="">বাদ পড়া / অন্য সক্রিয় খাত নির্বাচন করুন...</option>
+                      {addableFeeTypesForStruct.map((ft) => (
+                        <option key={ft.id} value={ft.id}>
+                          {ft.name} — ৳{formatBanglaCurrency(ft.default_amount || 0)} (
+                          {ft.frequency === "MONTHLY"
+                            ? "মাসিক"
+                            : ft.frequency === "ONETIME"
+                            ? "এককালীন"
+                            : ft.frequency === "YEARLY"
+                            ? "বাৎসরিক"
+                            : "মেয়াদী"}
+                          )
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!selectedAddFeeTypeId}
+                      onClick={() => handleAddStructItem()}
+                      data-testid="add-structure-item-btn"
+                      className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>খাত যোগ করুন</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Live Modal Totals (computed from remaining items only — FOLLOWUP133 & FOLLOWUP136 C3) */}
+                <div
+                  data-testid="structure-modal-totals"
+                  className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-100/80 border border-slate-200"
+                >
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">মাসিক মোট:</span>
+                    <span className="text-sm font-bold text-emerald-800 font-mono">
+                      ৳ {formatBanglaCurrency(structModalTotals.monthlyTotal)} / মাস
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[11px] text-slate-500 block">এককালীন মোট (অন্যান্যসহ):</span>
+                    <span className="text-sm font-bold text-slate-900 font-mono">
+                      ৳ {formatBanglaCurrency(structModalTotals.onetimeTotal)}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -1145,7 +1364,7 @@ export default function StructureClient({
           </div>
         </div>
       )}
-      {/* In-App Bengali Delete Fee Type Confirmation Modal (no native confirm) */}
+      {/* In-App Bengali Delete Fee Type Confirmation Modal (FOLLOWUP136 A1/A3 — no native confirm) */}
       {pendingDeleteType && (
         <div
           role="dialog"
@@ -1159,22 +1378,54 @@ export default function StructureClient({
               <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
-              <div className="flex-1 min-w-0">
+              <div className="flex-1 min-w-0 space-y-2">
                 <h3 id="delete-fee-type-title" className="text-base font-bold text-slate-900">
                   ফি খাত মুছে ফেলার নিশ্চিতকরণ
                 </h3>
-                <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                   আপনি কি নিশ্চিতভাবে <strong className="text-slate-900">&ldquo;{pendingDeleteType.name}&rdquo;</strong>{" "}
-                  ({pendingDeleteType.code}) ফি খাতটি মুছে ফেলতে চান?
+                  ({pendingDeleteType.code}) ফি খাতটি আপনার তালিকা থেকে মুছে ফেলতে চান?
                 </p>
-                <p className="text-xs text-slate-500 mt-2">
-                  সিস্টেম নির্ধারিত বা বিলে ব্যবহৃত খাত মুছে ফেলা যাবে না; প্রয়োজনে তালিকা থেকে খাতটি নিষ্ক্রিয় করে রাখতে পারেন।
-                </p>
+
+                <div
+                  data-testid="delete-fee-type-impact-box"
+                  className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 space-y-1.5"
+                >
+                  {deleteTypeImpact?.loading ? (
+                    <div className="flex items-center gap-2 text-amber-800">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>বর্তমান বিল ও কাঠামোর ব্যবহার যাচাই হচ্ছে...</span>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="font-semibold">
+                        বর্তমান ব্যবহার: শিক্ষার্থী বিল{" "}
+                        <strong>{toBanglaNumber(deleteTypeImpact?.billCount ?? 0)} টি</strong> • ফি কাঠামো{" "}
+                        <strong>{toBanglaNumber(deleteTypeImpact?.structureCount ?? 0)} টি</strong>
+                      </p>
+                      {(deleteTypeImpact?.structureCount ?? 0) > 0 && (
+                        <p className="text-amber-900">
+                          এই খাতটি সংশ্লিষ্ট {toBanglaNumber(deleteTypeImpact?.structureCount ?? 0)} টি ফি কাঠামো থেকে বাদ যাবে এবং প্রতিটি কাঠামোর মোট অঙ্ক পুনর্গণনা হবে
+                          {(deleteTypeImpact?.structuresToDeleteCount ?? 0) > 0
+                            ? ` (এবং শুধুমাত্র এই খাত থাকা ${toBanglaNumber(deleteTypeImpact?.structuresToDeleteCount ?? 0)} টি কাঠামো মুছে যাবে)`
+                            : ""}
+                          ।
+                        </p>
+                      )}
+                      <p className="text-slate-700">
+                        ইতিমধ্যে তৈরি হওয়া শিক্ষার্থী বিল ও রসিদ অপরিবর্তিত থাকবে এবং সেগুলোতে পুরোনো খাতের নামই ছাপা থাকবে।
+                      </p>
+                    </>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
                 disabled={deletingTypeId !== null}
-                onClick={() => setPendingDeleteType(null)}
+                onClick={() => {
+                  setPendingDeleteType(null);
+                  setDeleteTypeImpact(null);
+                }}
                 aria-label="বন্ধ করুন"
                 className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer disabled:opacity-50"
               >
@@ -1186,14 +1437,17 @@ export default function StructureClient({
               <button
                 type="button"
                 disabled={deletingTypeId !== null}
-                onClick={() => setPendingDeleteType(null)}
+                onClick={() => {
+                  setPendingDeleteType(null);
+                  setDeleteTypeImpact(null);
+                }}
                 className="px-4 py-2 text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
               >
                 বাতিল
               </button>
               <button
                 type="button"
-                disabled={deletingTypeId !== null}
+                disabled={deletingTypeId !== null || Boolean(deleteTypeImpact?.loading)}
                 onClick={handleConfirmDeleteType}
                 data-testid="confirm-delete-fee-type-btn"
                 className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
@@ -1207,6 +1461,76 @@ export default function StructureClient({
                   <>
                     <Trash2 className="w-4 h-4" />
                     <span>হ্যাঁ, মুছে ফেলুন</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Bengali Delete Fee Structure Confirmation Modal (FOLLOWUP136 B2 — no native confirm) */}
+      {pendingDeleteStruct && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-fee-structure-title"
+          data-testid="delete-fee-structure-modal"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="flex-1 min-w-0 space-y-2">
+                <h3 id="delete-fee-structure-title" className="text-base font-bold text-slate-900">
+                  ফি কাঠামো মুছে ফেলার নিশ্চিতকরণ
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  আপনি কি নিশ্চিতভাবে <strong className="text-slate-900">&ldquo;{pendingDeleteStruct.name}&rdquo;</strong>{" "}
+                  ({pendingDeleteStruct.class_name || "সকল জামাত"}) ফি কাঠামোটি মুছে ফেলতে চান?
+                </p>
+                <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-2.5 leading-relaxed">
+                  ইতিমধ্যে তৈরি হওয়া শিক্ষার্থীদের কোনো বিল বা রসিদ মুছে যাবে না — কেবল এই ফি কাঠামোর টেমপ্লেটটি মুছে ফেলা হবে।
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingStructId !== null}
+                onClick={() => setPendingDeleteStruct(null)}
+                aria-label="বন্ধ করুন"
+                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deletingStructId !== null}
+                onClick={() => setPendingDeleteStruct(null)}
+                className="px-4 py-2 text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
+              >
+                বাতিল
+              </button>
+              <button
+                type="button"
+                disabled={deletingStructId !== null}
+                onClick={handleConfirmDeleteStruct}
+                data-testid="confirm-delete-fee-structure-btn"
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {deletingStructId !== null ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>মুছে ফেলা হচ্ছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" />
+                    <span>হ্যাঁ, কাঠামো মুছে ফেলুন</span>
                   </>
                 )}
               </button>

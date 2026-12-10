@@ -24,6 +24,8 @@ import { isStudentExcludedFromSessionOps } from "@/lib/admission-session";
 import {
   BOARDING_RESTRICTED_FUND_NOTE_BN,
   computeFeeStructureTotals,
+  computeFeeTypeStructureImpact,
+  validateStructureItems,
 } from "@/lib/fee-type-ui";
 import {
   isRestrictedFund,
@@ -43,6 +45,8 @@ import {
   PaymentAllocation,
   buildMaterializedFeeTypePresets,
   evaluateDeleteFeeTypeGuard,
+  isSystemFeeType,
+  removeFeeTypeFromStructures,
 } from "@/lib/fee-management";
 
 function canReadFinance(i:NonNullable<Awaited<ReturnType<typeof webIdentity>>>) {
@@ -280,8 +284,98 @@ export async function loadFeeTypePresets(): Promise<{
   }
 }
 
+async function countFeeTypeBillReferences(
+  madrasaId: string,
+  feeTypeId: string,
+  meta: MadrasaFeeData,
+): Promise<number> {
+  let referencedBillCount = (meta.student_fees || []).filter(
+    (sf) => sf?.fee_type_id === feeTypeId,
+  ).length;
+
+  try {
+    const adminClient = await createAdminClient();
+    const [sqlRefRes, legacyMeta] = await Promise.all([
+      adminClient
+        .from("student_fees")
+        .select("id", { count: "exact", head: true })
+        .eq("madrasa_id", madrasaId)
+        .eq("fee_type_id", feeTypeId),
+      getMadrasaMetadata(madrasaId),
+    ]);
+    const sqlCount = typeof sqlRefRes?.count === "number" ? sqlRefRes.count : 0;
+    const legacyCount = Array.isArray(legacyMeta?.student_fees)
+      ? legacyMeta.student_fees.filter((sf: any) => sf?.fee_type_id === feeTypeId).length
+      : 0;
+    referencedBillCount = Math.max(referencedBillCount, sqlCount, legacyCount);
+  } catch {
+    // Fallback to already-computed count if secondary check unavailable
+  }
+
+  return referencedBillCount;
+}
+
 /**
- * Delete / Remove Fee Type
+ * Returns reference counts (student bills + fee structures) for a fee type
+ * before deletion so the confirmation dialog informs the user accurately (FOLLOWUP136 A3).
+ */
+export async function getFeeTypeDeleteImpact(feeTypeId: string): Promise<{
+  success?: boolean;
+  error?: string;
+  feeTypeId?: string;
+  billCount?: number;
+  structureCount?: number;
+  structuresToDeleteCount?: number;
+  structureNames?: string[];
+}> {
+  try {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+    if (!user || !madrasaId) {
+      return { error: "মাদ্রাসা সনাক্ত করা যায়নি। অনুগ্রহ করে আবার লগইন করুন।" };
+    }
+
+    const guard = await requirePermission({
+      denyRoles: financeDeniedRoles,
+      userId: user.id,
+      madrasaId,
+      permissions: ["fee.edit"],
+      roles: ["super_admin", "admin", "muhtamim", "accountant"],
+    });
+    if (!guard.allowed) {
+      return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
+    }
+
+    const meta = await getFeeMetadata(madrasaId);
+    const [billCount, structImpact] = await Promise.all([
+      countFeeTypeBillReferences(madrasaId, feeTypeId, meta),
+      Promise.resolve(computeFeeTypeStructureImpact(meta.fee_structures || [], feeTypeId)),
+    ]);
+
+    return {
+      success: true,
+      feeTypeId,
+      billCount,
+      structureCount: structImpact.structureCount,
+      structuresToDeleteCount: structImpact.structuresToDeleteCount,
+      structureNames: structImpact.structureNames,
+    };
+  } catch (err: any) {
+    console.error("Error in getFeeTypeDeleteImpact:", err);
+    return { error: err?.message || "খাতের ব্যবহারের তথ্য যাচাই করা যায়নি।" };
+  }
+}
+
+/**
+ * Delete / Remove Fee Type (FOLLOWUP136 A1–A4):
+ * - Allows deleting ANY fee type in the tenant's list (system templates, preset copies,
+ *   custom types, including bill- and structure-referenced types).
+ * - Virtual system templates and bill-referenced tenant rows are tombstoned per tenant
+ *   in `meta.fee_type_overrides[id]` (`is_deleted: true`) so other tenants and historical
+ *   student bills/receipts remain untouched.
+ * - Removes the deleted fee type from every fee structure of the tenant, recomputing totals
+ *   and removing structures left with zero items.
  */
 export async function deleteFeeType(feeTypeId: string) {
   try {
@@ -289,14 +383,10 @@ export async function deleteFeeType(feeTypeId: string) {
     const user = await getAuthUser(supabase);
     let madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
 
-    // ⛔ HI-14 ফিক্স: আগে মাদ্রাসা সনাক্ত না হলে ডেটাবেজের *প্রথম* মাদ্রাসাটি ধরে নেওয়া হতো
-    // (`.order("created_at", { ascending: true }).limit(1).single()`), আর adminClient দিয়ে
-    // সেই অন্য মাদ্রাসার student_fees / fee_types / academic sessions-এ ফি জেনারেট বা
-    // আপডেট হয়ে যেত — অর্থাৎ cross-tenant ডেটা করাপশন। এখন মাদ্রাসা না পাওয়া গেলে
-    // কিছুই করা হয় না এবং স্পষ্ট বার্তা দেওয়া হয়।
+    // ⛔ HI-14 ফিক্স: মাদ্রাসা সনাক্ত না হলে কিছুই করা হয় না (কখনো অন্য মাদ্রাসা নয়)।
     if (!user || !madrasaId) return { error: "মাদ্রাসা সনাক্ত করা যায়নি। অনুগ্রহ করে আবার লগইন করুন।" };
 
-    // CR-2 ফিক্স: সার্ভার-সাইড অনুমতি যাচাই (আগে শুধু `if (!user)` ছিল)
+    // CR-2 ফিক্স: সার্ভার-সাইড অনুমতি যাচাই
     const guard = await requirePermission({denyRoles:financeDeniedRoles,
       userId: user.id,
       madrasaId,
@@ -307,33 +397,31 @@ export async function deleteFeeType(feeTypeId: string) {
 
     const meta = await getFeeMetadata(madrasaId);
     const existingFeeTypes = meta.fee_types || [];
+    const existingStructures = meta.fee_structures || [];
     const targetFeeType = existingFeeTypes.find((f) => f.id === feeTypeId) || null;
 
-    // Count references in both relational student_fees and metadata student_fees
-    let referencedBillCount = (meta.student_fees || []).filter(
-      (sf) => sf?.fee_type_id === feeTypeId
-    ).length;
-
-    if (referencedBillCount === 0) {
-      try {
-        const adminClient = await createAdminClient();
-        const [sqlRefRes, legacyMeta] = await Promise.all([
-          adminClient
-            .from("student_fees")
-            .select("id", { count: "exact", head: true })
-            .eq("madrasa_id", madrasaId)
-            .eq("fee_type_id", feeTypeId),
-          getMadrasaMetadata(madrasaId),
-        ]);
-        const sqlCount = typeof sqlRefRes?.count === "number" ? sqlRefRes.count : 0;
-        const legacyCount = Array.isArray(legacyMeta?.student_fees)
-          ? legacyMeta.student_fees.filter((sf: any) => sf?.fee_type_id === feeTypeId).length
-          : 0;
-        referencedBillCount = Math.max(referencedBillCount, sqlCount, legacyCount);
-      } catch {
-        // Fallback to already-computed count if secondary check unavailable
+    if (!targetFeeType) {
+      // Preserve explicit foreign-type guard if caller targets another tenant's custom ID
+      if (!isSystemFeeType({ id: feeTypeId })) {
+        try {
+          const adminClient = await createAdminClient();
+          const { data: foreignRow } = await adminClient
+            .from("fee_types")
+            .select("id, madrasa_id")
+            .eq("id", feeTypeId)
+            .maybeSingle();
+          if (foreignRow && foreignRow.madrasa_id && String(foreignRow.madrasa_id) !== String(madrasaId)) {
+            return { error: "অন্য প্রতিষ্ঠানের খাত। নতুন খাত তৈরি করুন।" };
+          }
+        } catch {
+          // Ignore lookup error and return not found
+        }
       }
+      return { error: "ফি খাত পাওয়া যায়নি।" };
     }
+
+    const referencedBillCount = await countFeeTypeBillReferences(madrasaId, feeTypeId, meta);
+    const initialStructImpact = computeFeeTypeStructureImpact(existingStructures, feeTypeId);
 
     const deleteGuard = evaluateDeleteFeeTypeGuard({
       feeTypeId,
@@ -350,17 +438,81 @@ export async function deleteFeeType(feeTypeId: string) {
     if (!saved) {
       return { error: "ফি টাইপ ডেটাবেজ থেকে মুছে ফেলা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
     }
-    try {
-      const adminClient = await createAdminClient();
-      await adminClient
-        .from("fee_types")
-        .delete()
-        .eq("madrasa_id", madrasaId)
-        .eq("id", feeTypeId)
-        .eq("is_system", false);
-    } catch {
-      // Relational cleanup is best-effort; student_fees FK restricts deletion if referenced
+
+    // Physical SQL cleanup ONLY for unreferenced tenant-owned custom/preset rows;
+    // system templates and bill-referenced rows remain FK parents and are tombstoned per tenant.
+    if (!isSystemFeeType(targetFeeType) && referencedBillCount === 0) {
+      try {
+        const adminClient = await createAdminClient();
+        await adminClient
+          .from("fee_types")
+          .delete()
+          .eq("madrasa_id", madrasaId)
+          .eq("id", feeTypeId)
+          .eq("is_system", false);
+      } catch {
+        // Relational cleanup is best-effort; student_fees FK restricts deletion if referenced
+      }
     }
+
+    // Structure cleanup (FOLLOWUP136 A3): migrated SQL performs this atomically inside
+    // finance_fee_config; on an un-migrated live DB, clean up remaining structures fail-soft.
+    let finalStructures: FeeStructure[] = [];
+    let deletedStructureIds: string[] = [];
+    try {
+      const afterMeta = await getFeeMetadata(madrasaId);
+      const afterStructures = afterMeta.fee_structures || [];
+      const cleanup = removeFeeTypeFromStructures(afterStructures, feeTypeId);
+      deletedStructureIds = cleanup.deletedStructureIds;
+
+      if (cleanup.affectedCount > 0) {
+        try {
+          await saveFeeMetadata(madrasaId, "fee_structures", afterStructures, cleanup.nextStructures);
+          finalStructures = cleanup.nextStructures;
+        } catch {
+          // Fallback if a relational structure also contains an unrelated inactive fee type pre-migration
+          const adminClient = await createAdminClient();
+          const affectedIds = afterStructures
+            .filter((s) => (s.items || []).some((it) => it.fee_type_id === feeTypeId))
+            .map((s) => s.id);
+          if (affectedIds.length > 0) {
+            await adminClient
+              .from("fee_structure_items")
+              .delete()
+              .in("structure_id", affectedIds)
+              .eq("fee_type_id", feeTypeId);
+            for (const delId of cleanup.deletedStructureIds) {
+              await adminClient
+                .from("fee_structures")
+                .delete()
+                .eq("madrasa_id", madrasaId)
+                .eq("id", delId);
+            }
+            for (const upd of cleanup.updatedStructures) {
+              await adminClient
+                .from("fee_structures")
+                .update({
+                  total_monthly_amount: upd.total_monthly_amount,
+                  total_onetime_amount: upd.total_onetime_amount,
+                  updated_at: upd.updated_at,
+                })
+                .eq("madrasa_id", madrasaId)
+                .eq("id", upd.id);
+            }
+          }
+          finalStructures = cleanup.nextStructures;
+        }
+      } else {
+        finalStructures = afterStructures;
+        const afterIds = new Set(afterStructures.map((s) => s.id));
+        deletedStructureIds = existingStructures
+          .filter((s) => !afterIds.has(s.id))
+          .map((s) => s.id);
+      }
+    } catch {
+      finalStructures = removeFeeTypeFromStructures(existingStructures, feeTypeId).nextStructures;
+    }
+
     await logAuditEvent({
       madrasaId,
       actorId: user.id,
@@ -368,13 +520,30 @@ export async function deleteFeeType(feeTypeId: string) {
       action: "FEE_TYPE_DELETED",
       entityType: "fee_type",
       entityId: feeTypeId,
-      summary: `ফি খাত মুছে ফেলা হয়েছে (${feeTypeId})`,
+      entityLabel: targetFeeType.name,
+      summary: `ফি খাত "${targetFeeType.name}" মুছে ফেলা হয়েছে (${initialStructImpact.structureCount}টি কাঠামো হালনাগাদ, ${referencedBillCount}টি পূর্ববর্তী বিল অপরিবর্তিত)।`,
+      newValue: {
+        fee_type_id: feeTypeId,
+        is_system: isSystemFeeType(targetFeeType),
+        removed_from_structures: initialStructImpact.structureCount,
+        deleted_structure_ids: deletedStructureIds,
+        preserved_bill_count: referencedBillCount,
+      },
     });
     revalidatePath("/dashboard/accounting/structure");
     revalidatePath("/dashboard/accounting/generate");
     revalidatePath("/dashboard/accounting");
+    revalidatePath("/dashboard/settings/setup");
+    revalidatePath("/dashboard");
 
-    return { success: true, message: "ফি টাইপ মুছে ফেলা হয়েছে।" };
+    return {
+      success: true,
+      message: "ফি খাত মুছে ফেলা হয়েছে।",
+      structures: finalStructures,
+      removedFromStructureCount: initialStructImpact.structureCount,
+      deletedStructureIds,
+      preservedBillCount: referencedBillCount,
+    };
   } catch (err: any) {
     console.error("Error in deleteFeeType:", err);
     return { error: err.message || "ফি টাইপ মুছে ফেলা ব্যর্থ হয়েছে।" };
@@ -437,27 +606,39 @@ export async function saveFeeStructure(structure: Partial<FeeStructure>) {
       };
     }
 
+    const itemsCheck = validateStructureItems(structure.items);
+    if (!itemsCheck.ok) {
+      return { error: itemsCheck.error };
+    }
+
     const meta = await getFeeMetadata(madrasaId);
     const structures = [...(meta.fee_structures || [])];
     structure={...structure,session_id:await billingSession(await createAdminClient(),madrasaId,structure.session_id,true)};
 
     const { monthlyTotal, onetimeTotal } = computeFeeStructureTotals(structure.items);
+    let savedStructure: FeeStructure;
     if (structure.id) {
       const idx = structures.findIndex((s) => s.id === structure.id);
       if (idx >= 0) {
-        structures[idx] = {
+        savedStructure = {
           ...structures[idx],
           ...structure,
           total_monthly_amount: monthlyTotal,
           total_onetime_amount: onetimeTotal,
           updated_at: new Date().toISOString(),
         } as FeeStructure;
+        structures[idx] = savedStructure;
       } else {
-        structures.push(structure as FeeStructure);
+        savedStructure = {
+          ...structure,
+          total_monthly_amount: monthlyTotal,
+          total_onetime_amount: onetimeTotal,
+        } as FeeStructure;
+        structures.push(savedStructure);
       }
     } else {
-      const newStruct: FeeStructure = {
-        id: `struct_${Date.now()}`,
+      savedStructure = {
+        id: `struct_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,
         madrasa_id: madrasaId,
         session_id: structure.session_id || "default",
         class_id: structure.class_id || "ALL",
@@ -470,7 +651,7 @@ export async function saveFeeStructure(structure: Partial<FeeStructure>) {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
-      structures.push(newStruct);
+      structures.push(savedStructure);
     }
 
     const saved = await saveFeeMetadata(madrasaId,"fee_structures",meta.fee_structures || [],structures);
@@ -483,15 +664,17 @@ export async function saveFeeStructure(structure: Partial<FeeStructure>) {
       module: "fees",
       action: structure.id ? "FEE_STRUCTURE_UPDATED" : "FEE_STRUCTURE_CREATED",
       entityType: "fee_structure",
-      entityId: structure.id || "new",
-      entityLabel: structure.name || structure.class_name || "ফি কাঠামো",
-      summary: `ফি কাঠামো "${structure.name || structure.class_name || "ফি কাঠামো"}" সংরক্ষিত হয়েছে`,
-      newValue: { class_id: structure.class_id, total_monthly_amount: monthlyTotal, total_onetime_amount: onetimeTotal },
+      entityId: savedStructure.id,
+      entityLabel: savedStructure.name || savedStructure.class_name || "ফি কাঠামো",
+      summary: `ফি কাঠামো "${savedStructure.name || savedStructure.class_name || "ফি কাঠামো"}" সংরক্ষিত হয়েছে`,
+      newValue: { class_id: savedStructure.class_id, total_monthly_amount: monthlyTotal, total_onetime_amount: onetimeTotal },
     });
     revalidatePath("/dashboard/accounting/structure");
+    revalidatePath("/dashboard/accounting/generate");
     revalidatePath("/dashboard/accounting");
+    revalidatePath("/dashboard/settings/setup");
 
-    return { success: true, message: "ফি কাঠামো সফলভাবে সংরক্ষিত হয়েছে!" };
+    return { success: true, structure: savedStructure, message: "ফি কাঠামো সফলভাবে সংরক্ষিত হয়েছে!" };
   } catch (err: any) {
     console.error("Error in saveFeeStructure:", err);
     return { error: err.message || "ফি কাঠামো সংরক্ষণ ব্যর্থ হয়েছে" };
@@ -529,13 +712,27 @@ export async function deleteFeeStructure(structureId: string) {
     }
 
     const meta = await getFeeMetadata(madrasaId);
+    const targetStruct = (meta.fee_structures || []).find((s) => s.id === structureId);
     const filtered = (meta.fee_structures || []).filter((s) => s.id !== structureId);
 
     const saved = await saveFeeMetadata(madrasaId,"fee_structures",meta.fee_structures || [],filtered);
     if (!saved) {
       return { error: "ফি কাঠামো ডেটাবেজে মুছে ফেলা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
     }
+    await logAuditEvent({
+      madrasaId,
+      actorId: user.id,
+      module: "fees",
+      action: "FEE_STRUCTURE_DELETED",
+      entityType: "fee_structure",
+      entityId: structureId,
+      entityLabel: targetStruct?.name || structureId,
+      summary: `ফি কাঠামো "${targetStruct?.name || structureId}" মুছে ফেলা হয়েছে (পূর্ববর্তী শিক্ষার্থী বিল অপরিবর্তিত)।`,
+    });
     revalidatePath("/dashboard/accounting/structure");
+    revalidatePath("/dashboard/accounting/generate");
+    revalidatePath("/dashboard/accounting");
+    revalidatePath("/dashboard/settings/setup");
 
     return { success: true, message: "ফি কাঠামো মুছে ফেলা হয়েছে।" };
   } catch (err: any) {

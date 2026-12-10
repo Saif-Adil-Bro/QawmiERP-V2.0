@@ -13,8 +13,8 @@ const TENANT_A = "11111111-1111-4111-8111-111111111111";
 const TENANT_B = "22222222-2222-4222-8222-222222222222";
 
 describe("FOLLOWUP66 — Fee-Type Guard, Mirroring & Reference Protection", () => {
-  it("1. delete-guard decision: refuses system types and referenced custom types; allows unreferenced custom types", () => {
-    // All 11 built-in system types must be refused even with 0 referenced bills
+  it("1. delete-guard decision (updated by FOLLOWUP136 A4): allows system templates, referenced types, and unreferenced custom types; rejects missing ID", () => {
+    // All 11 built-in system types remain registered in SYSTEM_FEE_TYPE_IDS and are now deletable per tenant (tombstoned in meta.fee_type_overrides)
     expect(SYSTEM_FEE_TYPE_IDS.size).toBe(11);
     for (const def of DEFAULT_FEE_TYPES) {
       const res = evaluateDeleteFeeTypeGuard({
@@ -22,33 +22,24 @@ describe("FOLLOWUP66 — Fee-Type Guard, Mirroring & Reference Protection", () =
         feeType: def,
         referencedBillCount: 0,
       });
-      expect(res.allowed).toBe(false);
-      if (!res.allowed) {
-        expect(res.reason).toBe("system");
-        expect(res.error).toContain("নিষ্ক্রিয়");
-      }
+      expect(res).toEqual({ allowed: true });
     }
 
-    // Any row flagged is_system=true is also refused
+    // Any row flagged is_system=true is allowed (per-tenant tombstone)
     const flaggedSystem = evaluateDeleteFeeTypeGuard({
       feeTypeId: "ft_legacy_sys",
       feeType: { id: "ft_legacy_sys", is_system: true },
       referencedBillCount: 0,
     });
-    expect(flaggedSystem.allowed).toBe(false);
-    if (!flaggedSystem.allowed) expect(flaggedSystem.reason).toBe("system");
+    expect(flaggedSystem).toEqual({ allowed: true });
 
-    // Custom fee type with existing bills -> refused with deactivation message
+    // Custom fee type with existing bills -> allowed (past bills stay untouched; tombstoned per tenant)
     const referencedCustom = evaluateDeleteFeeTypeGuard({
       feeTypeId: "ft_custom_sports",
       feeType: { id: "ft_custom_sports", is_system: false },
       referencedBillCount: 3,
     });
-    expect(referencedCustom.allowed).toBe(false);
-    if (!referencedCustom.allowed) {
-      expect(referencedCustom.reason).toBe("referenced");
-      expect(referencedCustom.error).toContain("নিষ্ক্রিয়");
-    }
+    expect(referencedCustom).toEqual({ allowed: true });
 
     // Unreferenced custom fee type -> allowed
     const freeCustom = evaluateDeleteFeeTypeGuard({
@@ -57,6 +48,15 @@ describe("FOLLOWUP66 — Fee-Type Guard, Mirroring & Reference Protection", () =
       referencedBillCount: 0,
     });
     expect(freeCustom).toEqual({ allowed: true });
+
+    // Empty/missing ID -> still refused
+    const emptyId = evaluateDeleteFeeTypeGuard({
+      feeTypeId: "   ",
+      feeType: null,
+      referencedBillCount: 0,
+    });
+    expect(emptyId.allowed).toBe(false);
+    if (!emptyId.allowed) expect(emptyId.reason).toBe("invalid");
   });
 
   it("2. mirror row-shaping: marks the 11 defaults is_system=true, custom types is_system=false, and skips foreign-owned PKs", () => {

@@ -324,6 +324,16 @@ function isLegacySystemTemplateOwnershipError(message: string): boolean {
   );
 }
 
+function isLegacyFeeTypeDeleteBlockedError(message: string): boolean {
+  const msg = String(message || "");
+  return (
+    msg.includes("সিস্টেমের নির্ধারিত ফি খাত মুছে ফেলা যাবে না") ||
+    msg.includes("এই ফি খাতে ইতিমধ্যে শিক্ষার্থীর বিল তৈরি করা আছে") ||
+    msg.includes("ফি খাত বদলেছে") ||
+    msg.includes("ফি কাঠামো বদলেছে")
+  );
+}
+
 async function persistSystemTemplateOverrides(
   tenant: string,
   edits: Array<{ id: string; after: FeeType }>,
@@ -341,6 +351,7 @@ async function persistSystemTemplateOverrides(
     const desiredActive = nextRow.is_active !== false;
     if (
       existing &&
+      existing.is_deleted !== true &&
       existing.name === nextRow.name &&
       Number(existing.default_amount) === Number(nextRow.default_amount) &&
       existing.fund_id === nextRow.fund_id &&
@@ -357,6 +368,41 @@ async function persistSystemTemplateOverrides(
       madrasa_id: tenant,
       is_system: true,
       is_active: desiredActive,
+      is_deleted: false,
+      updated_at: nowIso,
+    };
+    changed = true;
+  }
+  if (!changed) return true;
+  return saveMadrasaMetadata(tenant, {
+    ...meta,
+    fee_type_overrides: prevOverrides,
+  } as any);
+}
+
+async function persistDeletedFeeTypeTombstones(
+  tenant: string,
+  deletions: Array<{ id: string; isSystem: boolean }>,
+): Promise<boolean> {
+  if (deletions.length === 0) return true;
+  const meta = await getMadrasaMetadata(tenant, true);
+  const prevOverrides =
+    (meta as any)?.fee_type_overrides &&
+    typeof (meta as any).fee_type_overrides === "object"
+      ? { ...(meta as any).fee_type_overrides }
+      : {};
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  for (const { id, isSystem } of deletions) {
+    const existing = prevOverrides[id];
+    if (existing && existing.is_deleted === true) continue;
+    prevOverrides[id] = {
+      id,
+      madrasa_id: tenant,
+      is_system: isSystem,
+      is_active: false,
+      is_deleted: true,
+      deleted_at: nowIso,
       updated_at: nowIso,
     };
     changed = true;
@@ -382,6 +428,17 @@ export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:str
           )
           .map((c) => ({ id: c.id, after: c.after as unknown as FeeType }))
       : [];
+  const feeTypeDeletions =
+    key === "fee_types"
+      ? diff
+          .filter((c) => c.after === null && c.before !== null)
+          .map((c) => ({
+            id: String(c.id),
+            isSystem:
+              SYSTEM_FEE_TYPE_IDS.has(String(c.id)) ||
+              Boolean((c.before as unknown as FeeType)?.is_system),
+          }))
+      : [];
   const {error}=await db.rpc('finance_fee_config',{p_tenant:tenant,p_key:key,p_changes:diff,p_base:before});
   if (error) {
     // Deploy-safe fail-soft (FOLLOWUP135 A1): if an un-migrated live finance_fee_config
@@ -398,6 +455,42 @@ export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:str
       await mirrorFeeTypesToSql(db, tenant, after as FeeType[]);
       return true;
     }
+
+    // Deploy-safe fail-soft (FOLLOWUP136 A2/A4): if an un-migrated live finance_fee_config
+    // still blocks deleting a system template or bill-referenced fee type, persist a
+    // per-tenant tombstone (`is_deleted: true`) in `meta.fee_type_overrides[id]`.
+    // Foreign custom-ID ownership guard is strictly preserved.
+    const allFeeTypeDeletions =
+      key === "fee_types" &&
+      diff.length > 0 &&
+      feeTypeDeletions.length === diff.length;
+    if (allFeeTypeDeletions && isLegacyFeeTypeDeleteBlockedError(error.message)) {
+      const customIds = feeTypeDeletions
+        .filter((d) => !SYSTEM_FEE_TYPE_IDS.has(d.id))
+        .map((d) => d.id);
+      if (customIds.length > 0) {
+        try {
+          const { data: existingRows } = await db
+            .from("fee_types")
+            .select("id, madrasa_id")
+            .in("id", customIds);
+          const hasForeign = (existingRows || []).some(
+            (r: any) => r?.madrasa_id && String(r.madrasa_id) !== String(tenant),
+          );
+          if (hasForeign) {
+            throw new Error("অন্য প্রতিষ্ঠানের খাত। নতুন খাত তৈরি করুন।");
+          }
+        } catch (ownershipErr: any) {
+          if (String(ownershipErr?.message || "").includes("অন্য প্রতিষ্ঠানের খাত")) {
+            throw ownershipErr;
+          }
+        }
+      }
+      const savedTombstone = await persistDeletedFeeTypeTombstones(tenant, feeTypeDeletions);
+      if (!savedTombstone) throw new Error(error.message);
+      return true;
+    }
+
     throw new Error(error.message);
   }
   invalidateMadrasaMetadataCache?.(tenant);
@@ -410,6 +503,39 @@ export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:str
         await persistSystemTemplateOverrides(tenant, systemTemplateEdits);
       } catch {
         // Non-fatal if metadata write unavailable in unit mocks
+      }
+    }
+    // Pre-migration safety for deletes: ensure deleted system templates (and any custom
+    // row still present in public.fee_types due to un-migrated silent archive or FK)
+    // are tombstoned in this tenant's meta.fee_type_overrides.
+    if (feeTypeDeletions.length > 0) {
+      try {
+        const mustTombstone: Array<{ id: string; isSystem: boolean }> = [];
+        const customDeletedIds: string[] = [];
+        for (const d of feeTypeDeletions) {
+          if (SYSTEM_FEE_TYPE_IDS.has(d.id)) {
+            mustTombstone.push({ id: d.id, isSystem: true });
+          } else {
+            customDeletedIds.push(d.id);
+          }
+        }
+        if (customDeletedIds.length > 0) {
+          const { data: remainingSql } = await db
+            .from("fee_types")
+            .select("id")
+            .eq("madrasa_id", tenant)
+            .in("id", customDeletedIds);
+          for (const row of (remainingSql || []) as Array<{ id?: string }>) {
+            if (row?.id) {
+              mustTombstone.push({ id: String(row.id), isSystem: false });
+            }
+          }
+        }
+        if (mustTombstone.length > 0) {
+          await persistDeletedFeeTypeTombstones(tenant, mustTombstone);
+        }
+      } catch {
+        // Non-fatal if metadata/sql check unavailable in unit mocks
       }
     }
     await mirrorFeeTypesToSql(db, tenant, after as FeeType[]);

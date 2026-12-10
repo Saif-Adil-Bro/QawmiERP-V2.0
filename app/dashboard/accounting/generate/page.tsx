@@ -1,17 +1,19 @@
 import {getFundChoices} from "@/app/actions/zakat";
 import { getAcademicSessions } from "@/app/actions/sessions";
 import { getClasses } from "@/app/actions/students";
-import { getFeeTypes, getGeneratedFeeBatches } from "@/app/actions/fee-management";
+import { getFeeTypes, getFeeStructures, getGeneratedFeeBatches } from "@/app/actions/fee-management";
 import GenerateClient from "./GenerateClient";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
 export default async function GenerateFeesPage() {
-  const [sessions, classes, feeTypes, batches, funds] = await Promise.all([
+  const [sessions, classes, feeTypes, feeStructures, batches, funds] = await Promise.all([
     getAcademicSessions(),
     getClasses(),
     getFeeTypes(),
-    getGeneratedFeeBatches(),getFundChoices(),
+    getFeeStructures(),
+    getGeneratedFeeBatches(),
+    getFundChoices(),
   ]);
 
   return (
@@ -34,7 +36,9 @@ export default async function GenerateFeesPage() {
       <GenerateClient
         sessions={sessions}
         classes={classes}
-        feeTypes={feeTypes.filter(f=>f.is_active!==false)} funds={funds}
+        feeTypes={feeTypes.filter(f=>f.is_active!==false)}
+        feeStructures={feeStructures}
+        funds={funds}
         initialBatches={batches}
       />
     </div>

@@ -609,15 +609,18 @@ describe("FOLLOWUP135 — Fee Types & Funds cross-tenant fix + preset system", (
         due_amount: 600,
       });
 
-      // 1. Virtual system template → blocked
+      // 1. Virtual system template → tombstoned per tenant (FOLLOWUP136 A2; supersedes F135 A2 block)
       const delSystem = await deleteFeeType("ft_admission");
-      expect(delSystem.error).toContain("সিস্টেমের নির্ধারিত ফি খাত মুছে ফেলা যাবে না");
+      expect(delSystem.success).toBe(true);
+      expect((await getFeeMetadata(TENANT_A)).fee_types?.some((f) => f.id === "ft_admission")).toBe(false);
+      // Other tenant still has ft_admission intact
+      expect((await getFeeMetadata(TENANT_B)).fee_types?.some((f) => f.id === "ft_admission")).toBe(true);
 
-      // 2. Referenced tenant-owned type → blocked with Bengali message
+      // 2. Referenced tenant-owned type → tombstoned for tenant while student bill stays untouched (FOLLOWUP136 A3)
       const delReferenced = await deleteFeeType("ft_custom_used");
-      expect(delReferenced.error).toContain("ইতিমধ্যে");
-      expect(delReferenced.error).toContain("নিষ্ক্রিয়");
-      expect(state.feeTypesTable.some((f) => f.id === "ft_custom_used")).toBe(true);
+      expect(delReferenced.success).toBe(true);
+      expect((await getFeeMetadata(TENANT_A)).fee_types?.some((f) => f.id === "ft_custom_used")).toBe(false);
+      expect(state.studentFeesTable.some((sf) => sf.id === "sf-ref-1")).toBe(true);
 
       // 3. Unreferenced tenant-owned type → physically removed from tenant's list (not silently archived)
       const delFree = await deleteFeeType("ft_custom_free");
@@ -687,10 +690,12 @@ describe("FOLLOWUP135 — Fee Types & Funds cross-tenant fix + preset system", (
         "utf8",
       );
 
-      // A3: delete buttons gated by isSystemFeeType(...)
+      // FOLLOWUP136 A1 (supersedes F135 A3): delete button rendered on EVERY fee-type row (no !isSystem gate)
       expect(structureSrc).toContain("isSystemFeeType(ft)");
-      expect(structureSrc).toContain("!isSystem &&");
-      expect(generateSrc).toContain("!isSystemFeeType(ft)");
+      expect(structureSrc).toContain("handleRequestDeleteType(ft)");
+      expect(structureSrc).not.toContain("{!isSystem &&");
+      expect(generateSrc).toContain("handleRequestDeleteFeeType(ft, e)");
+      expect(generateSrc).not.toContain("!isSystemFeeType(ft)");
       // A4: virtual default funds get system default badge and no archive/edit action
       expect(fundsSrc).toContain("isVirtualDefaultFund(fund)");
       expect(fundsSrc).toContain("সিস্টেম ডিফল্ট");
