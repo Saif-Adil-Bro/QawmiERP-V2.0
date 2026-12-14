@@ -393,7 +393,7 @@ export default function CertificateDocumentView({
           {/* Bottom Disclaimer */}
           <div className="text-center text-[10px] text-slate-400 pt-6">
             <p>
-              এই সনদপত্রটি QawmiManager ডিজিটাল ম্যানেজমেন্ট সিস্টেম দ্বারা প্রস্তুতকৃত। অনলাইন ভেরিফিকেশনের জন্য কিউআর স্ক্যান করুন।
+              এই সনদপত্রটি QawmiERP ডিজিটাল ম্যানেজমেন্ট সিস্টেম দ্বারা প্রস্তুতকৃত। অনলাইন ভেরিফিকেশনের জন্য কিউআর স্ক্যান করুন।
             </p>
           </div>
         </div>

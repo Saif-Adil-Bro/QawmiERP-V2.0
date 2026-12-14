@@ -7,7 +7,7 @@ import ModuleIntro from "@/components/common/ModuleIntro";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "ডাটা ব্যাকআপ ও রিস্টোর | QawmiManager",
+  title: "ডাটা ব্যাকআপ ও রিস্টোর | QawmiERP",
   description: "মাদরাসার সম্পূর্ণ ডাটাবেজ ব্যাকআপ ও রিস্টোর ব্যবস্থাপনা",
 };
 

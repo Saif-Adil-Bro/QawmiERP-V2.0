@@ -8,6 +8,7 @@ import {
   syncFeesWithFunds,
 } from "@/app/actions/fee-management";
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
+import { formatBanglaDate } from "@/lib/date-utils";
 import {
   FileText,
   Search,
@@ -22,6 +23,21 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
+
+const FEE_TYPE_LABELS: Record<string, string> = {
+  Monthly: "মাসিক বেতন",
+  Admission: "ভর্তি ফি",
+  Exam: "পরীক্ষার ফি",
+};
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  Cash: "নগদ",
+  bKash: "বিকাশ (bKash)",
+  Nagad: "নগদ (Nagad)",
+  Rocket: "রকেট (Rocket)",
+  Bank: "ব্যাংক",
+  Other: "অন্যান্য",
+};
 
 interface PaymentsClientProps {
   initialPayments: FeePayment[];
@@ -374,7 +390,7 @@ export default function PaymentsClient({
                             <span className={`font-mono font-bold block ${isVoid ? "line-through text-slate-400" : "text-slate-900"}`}>
                               {p.receipt_no}
                             </span>
-                            <span className="text-[11px] text-slate-400 font-mono">{p.payment_date}</span>
+                            <span className="text-[11px] text-slate-400">{formatBanglaDate(p.payment_date)}</span>
                           </td>
 
                           {/* Student */}
@@ -398,7 +414,7 @@ export default function PaymentsClient({
                               <div className="space-y-0.5">
                                 {p.allocations.map((a, aIdx) => (
                                   <div key={aIdx} className={`text-xs ${isVoid ? "line-through text-slate-400" : "text-slate-700"}`}>
-                                    <span className="font-medium">{a.fee_type_name}</span>
+                                    <span className="font-medium">{FEE_TYPE_LABELS[a.fee_type_name] || a.fee_type_name}</span>
                                     {a.fund_name ? (
                                       <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded ml-1 font-sans">
                                         {a.fund_name}
@@ -418,7 +434,7 @@ export default function PaymentsClient({
                           {/* Method */}
                           <td className="py-3.5 px-4">
                             <span className="px-2.5 py-1 bg-slate-100 text-slate-700 rounded-md font-medium text-xs">
-                              {p.payment_method || "Cash"}
+                              {PAYMENT_METHOD_LABELS[p.payment_method || "Cash"] || p.payment_method}
                             </span>
                           </td>
 
@@ -603,7 +619,7 @@ export default function PaymentsClient({
                 <p><strong>রসিদ নং:</strong> <span className="font-mono text-rose-700 font-bold">{selectedPaymentForVoid.receipt_no}</span></p>
                 <p><strong>শিক্ষার্থী:</strong> {selectedPaymentForVoid.student_name} ({selectedPaymentForVoid.class_name || "-"})</p>
                 <p><strong>আদায়কৃত অর্থ:</strong> ৳ {formatBanglaCurrency(selectedPaymentForVoid.total_amount_received)}</p>
-                <p><strong>তারিখ:</strong> {selectedPaymentForVoid.payment_date}</p>
+                <p><strong>তারিখ:</strong> {formatBanglaDate(selectedPaymentForVoid.payment_date)}</p>
               </div>
               <p className="text-[11px] text-rose-700 pt-2 border-t border-rose-200/60 leading-relaxed">
                 ⚠️ আর্থিক স্বচ্ছতার জন্য রসিদ স্থায়ীভাবে মুছে ফেলা হয় না। এটি বাতিল (VOID) হিসেবে সংরক্ষিত থাকবে, মোট আয় থেকে বাদ পড়বে এবং শিক্ষার্থীর বকেয়া পূর্বে যে অবস্থায় ছিল সেভাবে পুনর্বহাল হবে।

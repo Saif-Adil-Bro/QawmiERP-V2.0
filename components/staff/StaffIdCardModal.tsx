@@ -581,7 +581,7 @@ export default function StaffIdCardModal({
 
           <div className="mt-6 text-center text-[9px] text-slate-400 flex items-center justify-center gap-1">
             <ShieldCheck className="w-3 h-3 text-emerald-600" />
-            <span>স্বয়ংক্রিয় যাচাইকৃত ডিজিটাল পরিচিতিপত্র • QawmiManager HRMS</span>
+            <span>স্বয়ংক্রিয় যাচাইকৃত ডিজিটাল পরিচিতিপত্র • QawmiERP HRMS</span>
           </div>
         </div>
       </div>

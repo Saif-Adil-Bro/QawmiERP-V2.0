@@ -532,7 +532,7 @@ export default function PrintHubClient({
                   <option value="">-- সম্পূর্ণ খালি রো প্রিন্ট --</option>
                   {classes.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({allStudents.filter((s) => s.class_id === c.id || s.classes?.id === c.id).length} জন)
+                      {c.name} ({toBanglaNumber(allStudents.filter((s) => s.class_id === c.id || s.classes?.id === c.id).length)} জন)
                     </option>
                   ))}
                 </select>

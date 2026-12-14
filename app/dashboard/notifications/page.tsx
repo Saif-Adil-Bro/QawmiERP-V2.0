@@ -4,7 +4,7 @@ import NotificationsClient from "./NotificationsClient";
 import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
-  title: "বিজ্ঞপ্তি ও অ্যাক্টিভিটি লগ | QawmiManager",
+  title: "বিজ্ঞপ্তি ও অ্যাক্টিভিটি লগ | QawmiERP",
   description: "মাদরাসার সকল গুরুত্বপূর্ণ ইভেন্ট, ছুটির আবেদন, অভিভাবকের অভিযোগ ও গ্লোবাল অ্যাক্টিভিটি হিস্ট্রি লগ ট্র্যাকিং।",
 };
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 import {
   boardingCharge,
   classifyBoardingCategory,
@@ -512,7 +513,7 @@ export default function MonthlyReportsPage() {
             </div>
 
             <div className="text-xs font-semibold text-slate-500">
-              তালিকাভুক্ত: <span className="text-slate-800 font-bold">{processedStudents.length}</span> জন
+              তালিকাভুক্ত: <span className="text-slate-800 font-bold">{toBanglaNumber(processedStudents.length)}</span> জন
             </div>
           </div>
 
@@ -634,7 +635,7 @@ export default function MonthlyReportsPage() {
                 <tfoot className="bg-slate-100/80 font-bold text-slate-900 border-t-2 border-slate-300">
                   <tr>
                     <td colSpan={5} className="px-4 py-3 text-right">
-                      সর্বমোট যোগফল ({processedStudents.length} জন):
+                      সর্বমোট যোগফল ({toBanglaNumber(processedStudents.length)} জন):
                     </td>
                     <td className="px-4 py-3 text-center text-sm font-black">
                       {filteredTotals.totalMeals} টি

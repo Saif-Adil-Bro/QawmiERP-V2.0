@@ -4,7 +4,7 @@ import { Metadata } from "next";
 import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata: Metadata = {
-  title: "ফারিগীন ও অ্যালামনাই নেটওয়ার্ক | QawmiManager",
+  title: "ফারিগীন ও অ্যালামনাই নেটওয়ার্ক | QawmiERP",
   description: "হিফজ সমাপ্ত ও দাওরায়ে হাদিস পাসকৃত প্রাক্তন শিক্ষার্থীদের কর্মস্থল, খেদমত ও যোগাযোগ ডিরেক্টরি",
 };
 

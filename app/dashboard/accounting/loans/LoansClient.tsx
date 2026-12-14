@@ -27,6 +27,7 @@ import {
   type LoanPaymentRecord,
   type LoanRecord,
 } from "@/lib/loans";
+import { formatBanglaDate } from "@/lib/date-utils";
 import {
   createLoan,
   recordLoanPayment,
@@ -348,7 +349,7 @@ export default function LoansClient({
                 <tbody>
                   {printableItem.loanPayments.map((p) => (
                     <tr key={p.id}>
-                      <td className="border border-slate-300 p-1.5">{p.date}</td>
+                      <td className="border border-slate-300 p-1.5">{formatBanglaDate(p.date)}</td>
                       <td className="border border-slate-300 p-1.5">{p.notes || "—"}</td>
                       <td className="border border-slate-300 p-1.5 text-right font-semibold">
                         ৳{formatCurrencyBangla(p.amount)}
@@ -718,7 +719,7 @@ export default function LoansClient({
                               {loanPayments.map((p) => (
                                 <tr key={p.id}>
                                   <td className="py-1.5 pr-3 font-medium text-slate-700">
-                                    {p.date}
+                                    {formatBanglaDate(p.date)}
                                   </td>
                                   <td className="py-1.5 pr-3 text-slate-600">
                                     {p.notes || "—"}

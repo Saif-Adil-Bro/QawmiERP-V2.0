@@ -472,8 +472,12 @@ export default function PrintLetterpad({ children, madrasaInfo, logoUrl, title, 
                   />
                 </div>
                 <div className="text-left leading-tight">
-                  <span className={`text-[10px] print:text-[9px] uppercase font-bold tracking-wider ${currentTheme.lightText}`}>স্থাপিত: {establishedYear} ইং</span>
-                  <div className={`text-[9px] print:text-[8px] font-bold text-slate-400 mt-0.5`}>রেজি নং: {registrationNumber}</div>
+                  {establishedYear ? (
+                    <span className={`text-[10px] print:text-[9px] uppercase font-bold tracking-wider ${currentTheme.lightText}`}>স্থাপিত: {establishedYear} ইং</span>
+                  ) : null}
+                  {registrationNumber ? (
+                    <div className={`text-[9px] print:text-[8px] font-bold text-slate-400 mt-0.5`}>রেজি নং: {registrationNumber}</div>
+                  ) : null}
                 </div>
               </div>
 

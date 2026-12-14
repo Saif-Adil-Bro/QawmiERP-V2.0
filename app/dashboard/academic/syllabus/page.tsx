@@ -5,7 +5,7 @@ import ModuleIntro from "@/components/common/ModuleIntro";
 import { Loader2 } from "lucide-react";
 
 export const metadata = {
-  title: "সিলেবাস ও একাডেমিক অগ্রগতি গোয়েন্দা ট্র্যাকার | QawmiManager",
+  title: "সিলেবাস ও একাডেমিক অগ্রগতি গোয়েন্দা ট্র্যাকার | QawmiERP",
   description: "কওমি মাদরাসা সিলেবাস পরিকল্পনা, দৈনিক পাঠদান, রিভিশন ইন্টারভাল ও কর্মদিবস ভিত্তিক পূর্বাভাস",
 };
 

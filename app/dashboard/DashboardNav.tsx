@@ -1109,12 +1109,28 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
     [activeNavBlocks]
   );
 
+  // Longest matching href wins, so a parent item (e.g. /dashboard/accounting)
+  // does not stay highlighted alongside its child (/dashboard/accounting/due).
+  const longestActiveHref = useMemo(() => {
+    if (!pathname) return null;
+    let best: string | null = null;
+    const consider = (item: { href?: string; exact?: boolean }) => {
+      if (!item?.href) return;
+      const matches = item.exact
+        ? pathname === item.href
+        : pathname === item.href || pathname.startsWith(item.href + "/");
+      if (matches && (!best || item.href.length > best.length)) best = item.href;
+    };
+    for (const block of activeNavBlocks) {
+      if (block.kind === "group") block.items.forEach(consider);
+      else consider(block);
+    }
+    return best;
+  }, [activeNavBlocks, pathname]);
+
   const isItemActive = (item: { href: string; exact?: boolean }) => {
     if (!pathname || !item?.href) return false;
-    if (item.exact) {
-      return pathname === item.href;
-    }
-    return pathname === item.href || pathname.startsWith(item.href + "/");
+    return item.href === longestActiveHref;
   };
 
   const isItemAllowed = (item: { roles?: string[]; permission?: string }) => {

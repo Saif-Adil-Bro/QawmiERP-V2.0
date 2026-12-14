@@ -7,7 +7,7 @@ import PermissionGuard from "@/components/permissions/PermissionGuard";
 import ModuleIntro from "@/components/common/ModuleIntro";
 
 export const metadata = {
-  title: "শিক্ষক ও স্টাফ (মানবসম্পদ) | QawmiManager",
+  title: "শিক্ষক ও স্টাফ (মানবসম্পদ) | QawmiERP",
   description: "কওমি মাদ্রাসার শিক্ষক, উস্তাদবৃন্দ, কর্মকর্তা ও কর্মচারীদের সমন্বিত পূর্ণাঙ্গ ব্যবস্থাপনা",
 };
 

@@ -6,7 +6,7 @@ import {
 } from "@/components/accounting/treasury/BookShell";
 import { PrintBook } from "@/components/accounting/treasury/Controls";
 import { MemoControl } from "@/components/accounting/treasury/MemoControl";
-import { toDhakaDateString } from "@/lib/date-utils";
+import { formatBanglaDate, toDhakaDateString } from "@/lib/date-utils";
 import { REVIEW_FUND } from "@/lib/fund-utils";
 export const dynamic = "force-dynamic";
 const taka = (n: number) =>
@@ -168,7 +168,7 @@ export default async function DaybookPage({
             {book.rows.map((r) => (
               <tr className="border-b align-top" key={r.key}>
                 <td className="p-2">
-                  {r.date}
+                  {formatBanglaDate(r.date)}
                   <br />
                   {r.voucher}
                   {r.void && <b> · VOID</b>}

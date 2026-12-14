@@ -57,7 +57,7 @@ export function PrayerHijriWidget({
       month: "long",
       year: "numeric",
       timeZone: "Asia/Dhaka",
-    }).format(now);
+    }).format(now).replace(/যুগ\s*$/, "হিজরি");
   } catch {
     hijriDate = "হিজরি ক্যালেন্ডার";
   }

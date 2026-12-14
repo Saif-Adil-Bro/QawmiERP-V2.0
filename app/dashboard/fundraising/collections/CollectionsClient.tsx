@@ -1,7 +1,7 @@
 "use client";
 import {tenders} from "@/lib/finance/treasury-types";
 
-import { toDhakaDateString } from "@/lib/date-utils";
+import { formatBanglaDate, toDhakaDateString } from "@/lib/date-utils";
 import { useState, useEffect } from "react";
 import { exactFundLabel, type FundItem } from "@/lib/fund-utils";
 import { useRouter } from "next/navigation";
@@ -778,7 +778,7 @@ export default function CollectionsClient({
                               <div className="flex items-center gap-1.5">
                                 <span className="font-mono font-bold text-slate-700">{log.receipt_no || "ভাউচার"}</span>
                                 <span className="text-slate-400">•</span>
-                                <span className="text-slate-500">{toBanglaNumber(log.date)}</span>
+                                <span className="text-slate-500">{formatBanglaDate(log.date)}</span>
                               </div>
                               <div className="font-bold text-emerald-800 mt-0.5">
                                 ৳ {toBanglaNumber(log.amount)}

@@ -1,6 +1,7 @@
 "use client";
 
 import { getDhakaYear,toDhakaMonthString } from "@/lib/date-utils";
+import { toBanglaNumber } from "@/lib/numberToBangla";
 import { useState, useEffect } from "react";
 import { getAttendanceReport } from "@/app/actions/attendance";
 import { format } from "date-fns";
@@ -246,24 +247,24 @@ export default function AttendanceReportPage() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6 print:hidden">
             <div className="bg-slate-50/50 p-3 rounded-lg border border-slate-100 flex flex-col justify-center">
               <span className="text-xs text-slate-500 font-medium">মোট দেখানো হচ্ছে</span>
-              <span className="text-lg font-bold text-slate-800">{filteredData.length} জন</span>
+              <span className="text-lg font-bold text-slate-800">{toBanglaNumber(filteredData.length)} জন</span>
             </div>
             <div className="bg-red-50/50 p-3 rounded-lg border border-red-100 flex flex-col justify-center">
               <span className="text-xs text-red-600/80 font-medium">অনুপস্থিতি আছে</span>
               <span className="text-lg font-bold text-red-700">
-                {filteredData.filter(item => (item.stats?.absent || 0) > 0).length} জন
+                {toBanglaNumber(filteredData.filter(item => (item.stats?.absent || 0) > 0).length)} জন
               </span>
             </div>
             <div className="bg-emerald-50/50 p-3 rounded-lg border border-emerald-100 flex flex-col justify-center">
               <span className="text-xs text-emerald-600/80 font-medium">শতভাগ উপস্থিত</span>
               <span className="text-lg font-bold text-emerald-700">
-                {filteredData.filter(item => (item.stats?.total || 0) > 0 && (item.stats?.present || 0) === (item.stats?.total || 0)).length} জন
+                {toBanglaNumber(filteredData.filter(item => (item.stats?.total || 0) > 0 && (item.stats?.present || 0) === (item.stats?.total || 0)).length)} জন
               </span>
             </div>
             <div className="bg-amber-50/50 p-3 rounded-lg border border-amber-100 flex flex-col justify-center">
               <span className="text-xs text-amber-600/80 font-medium">দেরি বা লেট হয়েছে</span>
               <span className="text-lg font-bold text-amber-700">
-                {filteredData.filter(item => (item.stats?.late || 0) > 0).length} জন
+                {toBanglaNumber(filteredData.filter(item => (item.stats?.late || 0) > 0).length)} জন
               </span>
             </div>
           </div>

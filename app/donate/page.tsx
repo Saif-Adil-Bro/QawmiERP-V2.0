@@ -11,7 +11,7 @@ import { Loader2 } from "lucide-react";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "অনলাইন অনুদান ও দান | QawmiManager",
+  title: "অনলাইন অনুদান ও দান | QawmiERP",
   description: "মাদ্রাসার লিল্লাহ বোর্ডিং, এতিমখানা ও দ্বীনি শিক্ষা তহবিলে সরাসরি অনলাইন অনুদান প্রদান করুন।",
 };
 

@@ -9,7 +9,7 @@ import BranchesClient from "./BranchesClient";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "শাখা ব্যবস্থাপনা (Multi-Branch) | QawmiManager",
+  title: "শাখা ব্যবস্থাপনা (Multi-Branch) | QawmiERP",
   description: "একই প্রতিষ্ঠানের অধীনে একাধিক শাখা পরিচালনা, শিক্ষার্থী স্থানান্তর ও রিকনসিলিয়েশন",
 };
 

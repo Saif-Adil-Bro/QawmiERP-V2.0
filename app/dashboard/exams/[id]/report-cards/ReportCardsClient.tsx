@@ -318,9 +318,11 @@ export default function ReportCardsClient({
                                   </div>
                                 )}
                                 <div>
-                                  <span className="text-[9px] uppercase font-bold text-slate-500 block leading-tight">
-                                    স্থাপিত: {toBanglaNumber(establishedYear)} ইং | রেজি: {toBanglaNumber(regNo)}
-                                  </span>
+                                  {(establishedYear || regNo) ? (
+                                    <span className="text-[9px] uppercase font-bold text-slate-500 block leading-tight">
+                                      {[establishedYear ? `স্থাপিত: ${toBanglaNumber(establishedYear)} ইং` : null, regNo ? `রেজি: ${toBanglaNumber(regNo)}` : null].filter(Boolean).join(" | ")}
+                                    </span>
+                                  ) : null}
                                   <h1 className="text-lg font-black text-slate-950 leading-tight">{madrasaName}</h1>
                                   <p className="text-[10px] text-slate-700 font-medium leading-tight">{madrasaAddress}</p>
                                 </div>
@@ -514,7 +516,9 @@ export default function ReportCardsClient({
                           </div>
                         )}
                         <div>
-                          <span className="text-[10px] uppercase font-bold text-slate-500">স্থাপিত: {toBanglaNumber(establishedYear)} ইং | রেজি: {toBanglaNumber(regNo)}</span>
+                          {(establishedYear || regNo) ? (
+                          <span className="text-[10px] uppercase font-bold text-slate-500">{[establishedYear ? `স্থাপিত: ${toBanglaNumber(establishedYear)} ইং` : null, regNo ? `রেজি: ${toBanglaNumber(regNo)}` : null].filter(Boolean).join(" | ")}</span>
+                        ) : null}
                           <h1 className="text-2xl font-black text-slate-950 leading-tight">{madrasaName}</h1>
                           <p className="text-xs text-slate-700 font-medium">{madrasaAddress}</p>
                         </div>

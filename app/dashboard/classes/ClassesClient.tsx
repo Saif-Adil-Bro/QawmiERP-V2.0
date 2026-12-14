@@ -582,7 +582,7 @@ export default function ClassesClient({ initialClasses, availableTeachers = [] }
                   <tr className="bg-slate-50 border-b border-slate-200">
                     <th className="p-4 font-bold text-slate-700 text-xs text-center w-16">ক্রম</th>
                     <th className="p-4 font-bold text-slate-700 text-xs">জামাতের নাম</th>
-                    <th className="p-4 font-bold text-slate-700 text-xs">শ্রেণি জিম্মাদার শিক্ষক (Class In-Charge)</th>
+                    <th className="p-4 font-bold text-slate-700 text-xs">শ্রেণি জিম্মাদার শিক্ষক</th>
                     <th className="p-4 font-bold text-slate-700 text-xs hidden md:table-cell">বিবরণ</th>
                     <th className="p-4 font-bold text-slate-700 text-xs text-right w-64">অ্যাকশন</th>
                   </tr>

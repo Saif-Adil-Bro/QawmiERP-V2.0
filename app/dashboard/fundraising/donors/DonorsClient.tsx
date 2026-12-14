@@ -1,6 +1,6 @@
 "use client";
 
-import { toDhakaDateString, toDhakaMonthString, getDhakaYear } from "@/lib/date-utils";
+import { formatBanglaDate, toDhakaDateString, toDhakaMonthString, getDhakaYear } from "@/lib/date-utils";
 import { useEffect,useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -649,7 +649,7 @@ export default function DonorsClient({
         <header className="flex justify-between gap-3"><h3 className="font-bold">{historyDonor.name} · দাতার খতিয়ান</h3><button type="button" onClick={()=>setHistoryId(null)}>বন্ধ করুন</button></header>
         <p className="my-3">মোট জমা (বাতিল বাদে): ৳ {toBanglaNumber(getDonorTotalDonated(historyDonor))}</p>
         <div className="max-h-[60vh] overflow-auto"><table className="w-full text-left text-sm"><thead><tr>{['তারিখ','রসিদ / রেকর্ড','খাত ও ফান্ড','অঙ্ক','অবস্থা'].map(h=><th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead><tbody>
-          {payments.filter(p=>p.donor_id===historyDonor.id).map(p=><tr key={`${p.id}:${p.fund_id}`} className="border-t"><td className="p-2">{p.payment_date}</td><td>{p.receipt_no || `রেকর্ড: ${p.id}`}</td><td>{p.category} · {p.fund_name}{p.month && ` (${formatMonthBangla(p.month)})`}</td><td>৳ {toBanglaNumber(p.amount)}</td><td>{p.status==='VOID'?'বাতিল (VOID)':'জমা'}</td></tr>)}
+          {payments.filter(p=>p.donor_id===historyDonor.id).map(p=><tr key={`${p.id}:${p.fund_id}`} className="border-t"><td className="p-2">{formatBanglaDate(p.payment_date)}</td><td>{p.receipt_no || `রেকর্ড: ${p.id}`}</td><td>{p.category} · {p.fund_name}{p.month && ` (${formatMonthBangla(p.month)})`}</td><td>৳ {toBanglaNumber(p.amount)}</td><td>{p.status==='VOID'?'বাতিল (VOID)':'জমা'}</td></tr>)}
         </tbody></table>{!payments.some(p=>p.donor_id===historyDonor.id) && <p>এই দাতার আইডিতে কোনো জমা নেই।</p>}</div>
       </dialog>}
       {/* TAB 2: MONTHLY COLLECTION TRACKING & REMINDERS */}
@@ -756,7 +756,7 @@ export default function DonorsClient({
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-slate-900 text-xs">{donor?.name || p.donor_name || "সম্মানিত দাতা"}</span>
-                          <span className="text-[10px] text-emerald-700 font-semibold">{toBanglaNumber(p.payment_date || p.date)}</span>
+                          <span className="text-[10px] text-emerald-700 font-semibold">{formatBanglaDate(p.payment_date || p.date)}</span>
                         </div>
                         <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
                           <span>রসিদ নং: {p.receipt_no}</span>

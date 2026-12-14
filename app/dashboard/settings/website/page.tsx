@@ -10,7 +10,7 @@ import ModuleIntro from "@/components/common/ModuleIntro";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "পাবলিক ওয়েবসাইট সেটিংস | QawmiManager",
+  title: "পাবলিক ওয়েবসাইট সেটিংস | QawmiERP",
   description: "মাদরাসার পাবলিক ওয়েবসাইট চালু/বন্ধ, স্লাগ, পরিচিতি ও সেকশন পরিচালনা",
 };
 

@@ -296,27 +296,27 @@ export default function AttendancePage() {
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
           <div className="text-xs text-slate-500 font-semibold">মোট শিক্ষার্থী</div>
-          <div className="text-xl font-bold text-slate-900 mt-1">{stats.total}</div>
+          <div className="text-xl font-bold text-slate-900 mt-1">{toBanglaNumber(stats.total)}</div>
         </div>
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
           <div className="text-xs text-emerald-600 font-semibold">উপস্থিত</div>
-          <div className="text-xl font-bold text-emerald-700 mt-1">{stats.present}</div>
+          <div className="text-xl font-bold text-emerald-700 mt-1">{toBanglaNumber(stats.present)}</div>
         </div>
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
           <div className="text-xs text-rose-600 font-semibold">অনুপস্থিত</div>
-          <div className="text-xl font-bold text-rose-700 mt-1">{stats.absent}</div>
+          <div className="text-xl font-bold text-rose-700 mt-1">{toBanglaNumber(stats.absent)}</div>
         </div>
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
           <div className="text-xs text-amber-600 font-semibold">বিলম্ব (Late)</div>
-          <div className="text-xl font-bold text-amber-700 mt-1">{stats.late}</div>
+          <div className="text-xl font-bold text-amber-700 mt-1">{toBanglaNumber(stats.late)}</div>
         </div>
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
           <div className="text-xs text-blue-600 font-semibold">ছুটি (Leave)</div>
-          <div className="text-xl font-bold text-blue-700 mt-1">{stats.leave}</div>
+          <div className="text-xl font-bold text-blue-700 mt-1">{toBanglaNumber(stats.leave)}</div>
         </div>
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
           <div className="text-xs text-slate-600 font-semibold">হাজিরা বাকি</div>
-          <div className="text-xl font-bold text-slate-700 mt-1">{stats.unmarked}</div>
+          <div className="text-xl font-bold text-slate-700 mt-1">{toBanglaNumber(stats.unmarked)}</div>
         </div>
       </div>
 
@@ -477,12 +477,12 @@ export default function AttendancePage() {
 
             <div className="p-5 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="text-xs text-slate-500">
-                মোট <span className="font-bold text-slate-800">{filteredStudents.length}</span> জন শিক্ষার্থী • সংরক্ষিত:{" "}
+                মোট <span className="font-bold text-slate-800">{toBanglaNumber(filteredStudents.length)}</span> জন শিক্ষার্থী • সংরক্ষিত:{" "}
                 <span className="font-bold text-emerald-700">
-                  {stats.total - stats.unmarked}
+                  {toBanglaNumber(stats.total - stats.unmarked)}
                 </span>{" "}
                 জন • হাজিরা বাকি:{" "}
-                <span className="font-bold text-slate-700">{stats.unmarked}</span> জন
+                <span className="font-bold text-slate-700">{toBanglaNumber(stats.unmarked)}</span> জন
               </div>
               <button
                 type="button"
