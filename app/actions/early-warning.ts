@@ -62,15 +62,20 @@ export async function getEarlyWarningAlerts(
   };
 
   try {
-    const supabase = await createClient();
-    const adminClient = await createAdminClient();
+    const [supabase, adminClient, i] = await Promise.all([
+      createClient(),
+      createAdminClient(),
+      webIdentity(),
+    ]);
     const user = await getAuthUser(supabase);
     const madrasaId = await getAuthMadrasaId(supabase, user);
 
-    const i = await webIdentity();
     if (!i || !madrasaId || hasRole(i,studentRoles)) return result;
 
-    const masking = await getCurrentUserMaskingContext("students", "phone");
+    const [masking, teacher] = await Promise.all([
+      getCurrentUserMaskingContext("students", "phone"),
+      webTeacher(),
+    ]);
     const allowUnmasked = masking.allowUnmasked === true;
 
     // 1. Fetch Students with Class / Section Filter
@@ -81,7 +86,6 @@ export async function getEarlyWarningAlerts(
       )
       .eq("madrasa_id", madrasaId);
 
-    const teacher = await webTeacher();
     if (teacher) {
       if (!teacher.scope.classes.length) return result;
       studentQuery = studentQuery.in('class_id',teacher.scope.classes.map(c=>c.id));
@@ -91,9 +95,14 @@ export async function getEarlyWarningAlerts(
     }
 
 
-    const { data: studentRows, error: studentsError } = await studentQuery;
     const section = sectionId && !['All','all'].includes(sectionId) && sectionId;
-    const profiles = section ? (teacher?.scope.meta || await getMadrasaMetadata(madrasaId)).student_profiles : undefined;
+    const [{ data: studentRows, error: studentsError }, sectionMeta] = await Promise.all([
+      studentQuery,
+      section && !teacher?.scope.meta
+        ? getMadrasaMetadata(madrasaId)
+        : Promise.resolve(teacher?.scope.meta || null),
+    ]);
+    const profiles = section ? sectionMeta?.student_profiles : undefined;
     const students = section ? studentRows?.filter(s=>[profiles?.[s.id]?.section_id,profiles?.[s.id]?.section,(s as any).section_id,(s as any).section].includes(section)) : studentRows;
 
     if (studentsError || !students || students.length === 0) {
@@ -120,13 +129,27 @@ export async function getEarlyWarningAlerts(
       ])
     );
 
-    // 2. Attendance Drop Calculation (Check consecutive 3 or more absent days)
-    const { data: recentAttendance } = await adminClient
-      .from("attendance")
-      .select("date, student_id, status")
-      .eq("madrasa_id", madrasaId)
-      .order("date", { ascending: false });
+    // 2, 3 & 4. Independent reads: attendance, exam_results, persisted risk scores, and fee book
+    const [
+      { data: recentAttendance },
+      { data: allExamResults },
+      rawPersistedScores,
+      feeBook,
+    ] = await Promise.all([
+      adminClient
+        .from("attendance")
+        .select("date, student_id, status")
+        .eq("madrasa_id", madrasaId)
+        .order("date", { ascending: false }),
+      adminClient
+        .from("exam_results")
+        .select("exam_id, student_id, marks_obtained, total_marks, subject_name")
+        .eq("madrasa_id", madrasaId),
+      getStudentRiskScores(madrasaId, { classId }),
+      getFeeMetadata(madrasaId).catch(() => ({ student_fees: [] as any[], discounts: [] as any[] })),
+    ]);
 
+    // 2. Attendance Drop Calculation (Check consecutive 3 or more absent days)
     if (recentAttendance && recentAttendance.length > 0) {
       const studentAttendance = new Map<
         string,
@@ -190,11 +213,6 @@ export async function getEarlyWarningAlerts(
     }
 
     // 3. Exam Score Drop Calculation
-    const { data: allExamResults } = await adminClient
-      .from("exam_results")
-      .select("exam_id, student_id, marks_obtained, total_marks, subject_name")
-      .eq("madrasa_id", madrasaId);
-
     if (allExamResults && allExamResults.length > 0) {
       const examIdsWithResults = Array.from(
         new Set(allExamResults.map((r) => r.exam_id))
@@ -297,12 +315,9 @@ export async function getEarlyWarningAlerts(
     result.total_critical_students = criticalStudentIds.size;
 
     // Attach persisted composite risk scores if available (already reconciled with live fee-store)
-    const [allPersistedScores, feeBook] = await Promise.all([
-      getStudentRiskScores(madrasaId, { classId }).then((list) =>
-        list.filter((s) => studentMap.has(s.student_id))
-      ),
-      getFeeMetadata(madrasaId).catch(() => ({ student_fees: [] as any[], discounts: [] as any[] })),
-    ]);
+    const allPersistedScores = rawPersistedScores.filter((s) =>
+      studentMap.has(s.student_id)
+    );
 
     const nowIso = new Date().toISOString();
     const scoreByStudent = new Map<string, StudentRiskScoreRecord>();

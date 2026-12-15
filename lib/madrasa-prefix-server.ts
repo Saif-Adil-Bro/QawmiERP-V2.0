@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/server";
+import { readMergedMetaStore } from "@/lib/madrasa-store";
 import {
   extractMadrasaPrefix,
   extractSavedMadrasaPrefix,
@@ -13,11 +14,11 @@ const getRequestMadrasaRowCache = cache(
   () => new Map<string, Promise<any>>()
 );
 
-async function fetchMadrasaRowById(madrasaId: string, dbClient?: any): Promise<any> {
+async function fetchMadrasaNameRowById(madrasaId: string, dbClient?: any): Promise<any> {
   if (dbClient) {
     const { data } = await dbClient
       .from("madrasas")
-      .select("*")
+      .select("id, name")
       .eq("id", madrasaId)
       .maybeSingle();
     return data;
@@ -29,7 +30,7 @@ async function fetchMadrasaRowById(madrasaId: string, dbClient?: any): Promise<a
       const db = await createAdminClient();
       const { data } = await db
         .from("madrasas")
-        .select("*")
+        .select("id, name")
         .eq("id", madrasaId)
         .maybeSingle();
       return data;
@@ -40,6 +41,37 @@ async function fetchMadrasaRowById(madrasaId: string, dbClient?: any): Promise<a
     cacheMap.set(madrasaId, pending);
   }
   return pending;
+}
+
+async function resolveCachedMergedMeta(
+  madrasaId: string,
+  meta?: any,
+  dbClient?: any
+): Promise<Record<string, any> | null> {
+  try {
+    const cached = await readMergedMetaStore(madrasaId, false);
+    if (cached && typeof cached === "object") {
+      return meta && typeof meta === "object" ? { ...cached, ...meta } : cached;
+    }
+  } catch {
+    if (dbClient) {
+      try {
+        const { data } = await dbClient
+          .from("madrasas")
+          .select("id, name, metadata, registration_no")
+          .eq("id", madrasaId)
+          .maybeSingle();
+        if (data) {
+          return meta && typeof meta === "object"
+            ? { ...data, metadata: meta }
+            : data;
+        }
+      } catch {
+        // fall through
+      }
+    }
+  }
+  return meta && typeof meta === "object" ? meta : null;
 }
 
 /**
@@ -58,11 +90,18 @@ export async function getMadrasaPrefixById(
 
   if (madrasaId) {
     try {
-      const madrasaRow = await fetchMadrasaRowById(madrasaId, dbClient);
+      const mergedMeta =
+        meta && typeof meta === "object"
+          ? meta
+          : await resolveCachedMergedMeta(madrasaId, undefined, dbClient);
+      const fromCached = extractSavedMadrasaPrefix(mergedMeta);
+      if (fromCached) return fromCached;
+
+      const madrasaRow = await fetchMadrasaNameRowById(madrasaId, dbClient);
       if (madrasaRow) {
         return resolveMadrasaPrefix(
-          { ...madrasaRow, metadata: meta || (madrasaRow as any).metadata },
-          madrasaRow.name || meta?.name || ""
+          { ...madrasaRow, metadata: mergedMeta || undefined },
+          madrasaRow.name || mergedMeta?.name || ""
         );
       }
     } catch {
@@ -75,7 +114,7 @@ export async function getMadrasaPrefixById(
 
 /**
  * Resolves whether a tenant's `show_student_id_prefix` setting is enabled (default `true`).
- * Checks both `meta` and the tenant's `madrasas` row (`registration_no` / `metadata`).
+ * Checks both `meta` and the tenant's cached merged metadata (`metadata` / `registration_no`).
  */
 export async function getMadrasaShowStudentIdPrefixById(
   madrasaId?: string | null,
@@ -93,12 +132,9 @@ export async function getMadrasaShowStudentIdPrefixById(
 
   if (madrasaId) {
     try {
-      const madrasaRow = await fetchMadrasaRowById(madrasaId, dbClient);
-      if (madrasaRow) {
-        return resolveShowStudentIdPrefix({
-          ...madrasaRow,
-          metadata: meta || (madrasaRow as any).metadata,
-        });
+      const mergedMeta = await resolveCachedMergedMeta(madrasaId, meta, dbClient);
+      if (mergedMeta) {
+        return resolveShowStudentIdPrefix(mergedMeta);
       }
     } catch {
       // Fall through to default true

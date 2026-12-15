@@ -2255,17 +2255,22 @@ export async function getGlOverviewStatus(
   journalCount: number;
 }> {
   const db = dbClient || (await createAdminClient());
-  const ready = await checkGlSchemaReady(db);
+  const [ready, entriesRes] = await Promise.all([
+    checkGlSchemaReady(db),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("gl_journal_entries")
+          .select("id, source_type, entry_date")
+          .eq("madrasa_id", madrasaId)
+      )
+      .catch(() => ({ data: null })),
+  ]);
   if (!ready) {
     return { schemaReady: false, openingPosted: false, openingDate: null, journalCount: 0 };
   }
 
-  const { data: entries } = await db
-    .from("gl_journal_entries")
-    .select("id, source_type, entry_date")
-    .eq("madrasa_id", madrasaId);
-
-  const list = Array.isArray(entries) ? entries : [];
+  const list = Array.isArray(entriesRes?.data) ? entriesRes.data : [];
   const opening = list.find((e: any) => e.source_type === "OPENING");
 
   return {

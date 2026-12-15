@@ -349,11 +349,10 @@ export async function recalculateStudentRiskScores(
       .select("student_id, log_date, performance_rating")
       .eq("madrasa_id", madrasaId)
       .order("log_date", { ascending: false }),
-    admin
-      .from("madrasas")
-      .select("metadata")
-      .eq("id", madrasaId)
-      .maybeSingle(),
+    import("@/lib/sessions")
+      .then(({ getMadrasaMetadata }) => getMadrasaMetadata(madrasaId))
+      .then((m) => ({ data: { metadata: m }, error: null }))
+      .catch(() => ({ data: null, error: null })),
     admin
       .from("student_risk_scores")
       .select("student_id, intervention_status, intervention_notes, intervened_by, intervened_at")

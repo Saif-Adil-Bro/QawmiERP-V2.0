@@ -63,14 +63,16 @@ interface MadrasaStaffMetadata {
  * Helper to sync teachers from `teachers` SQL table into staff members
  * so existing teachers are never lost and automatically appear in Staff module.
  */
-async function directoryMembers(madrasaId:string,meta:MadrasaStaffMetadata):Promise<StaffMember[]> {
+async function directoryMembers(madrasaId:string,meta:MadrasaStaffMetadata,prefetchedTeachers?:any[]):Promise<StaffMember[]> {
   // Looking at a teacher directory is not onboarding or a salary agreement.
   // Never renumber an old staff ID (it can own payroll), seed a positive salary
   // from a teacher row, or insert a new teacher while serving a read.
   const existingStaff = (meta.staff_members || []).filter(m=>!m.madrasa_id || m.madrasa_id===madrasaId);
   const staffByTeacherId=new Set(existingStaff.flatMap(m=>[m.id,m.legacy_id].filter(Boolean)));
-  const admin=await createAdminClient();
-  const teachers=await rows(()=>admin.from('teachers').select('id,first_name,last_name,phone,email,designation,created_at').eq('madrasa_id',madrasaId));
+  const teachers = prefetchedTeachers ?? await (async () => {
+    const admin=await createAdminClient();
+    return rows(()=>admin.from('teachers').select('id,first_name,last_name,phone,email,designation,created_at').eq('madrasa_id',madrasaId));
+  })();
   const currentYear=getDhakaYear();
   for (let i = 0; i < teachers.length; i++) {
     const t = teachers[i];
@@ -150,9 +152,16 @@ async function directoryMembers(madrasaId:string,meta:MadrasaStaffMetadata):Prom
 export async function getStaffRoster(){
   const access=await writeGuard('staffRead');
   if(!access.allowed || !access.madrasaId) return [];
-  const members=await directoryMembers(access.madrasaId,await getMadrasaMetadata(access.madrasaId,true));
-  const {getCurrentUserMaskingContext,maskStaffSensitiveFields}=await import('@/lib/data-access-guards');
-  const {allowUnmasked}=await getCurrentUserMaskingContext('staff','phone');
+  const [{getCurrentUserMaskingContext,maskStaffSensitiveFields}, admin] = await Promise.all([
+    import('@/lib/data-access-guards'),
+    createAdminClient(),
+  ]);
+  const [meta, teachers, {allowUnmasked}] = await Promise.all([
+    getMadrasaMetadata(access.madrasaId, true),
+    rows(()=>admin.from('teachers').select('id,first_name,last_name,phone,email,designation,created_at').eq('madrasa_id',access.madrasaId)),
+    getCurrentUserMaskingContext('staff','phone'),
+  ]);
+  const members=await directoryMembers(access.madrasaId, meta, teachers);
   return members.map(m=>({id:m.id,first_name:m.personal.first_name || m.personal.full_name_bn || '',last_name:m.personal.last_name || '',designation:m.employment.designation,phone:maskStaffSensitiveFields({contact:m.contact},allowUnmasked).contact.phone}));
 }
 

@@ -431,27 +431,30 @@ async function resolveGuardUncached(
     const madrasaId = session.madrasa_id as string | undefined;
     if (!madrasaId) return denied(NO_MADRASA_ERROR, "NO_MADRASA");
 
-    const { checkMadrasaPlatformAccess, isUserPlatformAdmin } = await import(
-      "@/lib/platform-admin-server"
-    );
-    const [access, platformAdmin] = await Promise.all([
-      checkMadrasaPlatformAccess(madrasaId),
-      isUserPlatformAdmin(user.id),
+    const [
+      { checkMadrasaPlatformAccess, isUserPlatformAdmin },
+      { getEffectiveBlockedModulesForUser },
+      { isActionModuleKeyBlocked, MODULE_BLOCKED_MESSAGE_BN },
+    ] = await Promise.all([
+      import("@/lib/platform-admin-server"),
+      import("@/lib/module-access-server"),
+      import("@/lib/module-access"),
     ]);
-    if (!access.allowed && !platformAdmin) {
-      return denied(
-        access.message || "এই প্রতিষ্ঠানের অ্যাকাউন্ট সক্রিয় নয়।",
-        "FORBIDDEN"
-      );
+    const [access, moduleAccess] = await Promise.all([
+      checkMadrasaPlatformAccess(madrasaId),
+      getEffectiveBlockedModulesForUser(madrasaId, user.id),
+    ]);
+    if (!access.allowed) {
+      const platformAdmin = await isUserPlatformAdmin(user.id);
+      if (!platformAdmin) {
+        return denied(
+          access.message || "এই প্রতিষ্ঠানের অ্যাকাউন্ট সক্রিয় নয়।",
+          "FORBIDDEN"
+        );
+      }
     }
 
     // FOLLOWUP99: Enforce effective (platform ∪ user) module blocks for ALL tenant users (incl. super_admin)
-    const [{ getEffectiveBlockedModulesForUser }, { isActionModuleKeyBlocked, MODULE_BLOCKED_MESSAGE_BN }] =
-      await Promise.all([
-        import("@/lib/module-access-server"),
-        import("@/lib/module-access"),
-      ]);
-    const moduleAccess = await getEffectiveBlockedModulesForUser(madrasaId, user.id);
     if (isActionModuleKeyBlocked(module, moduleAccess.effectiveBlocked)) {
       logAuditEvent({
         madrasaId,

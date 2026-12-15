@@ -1,6 +1,8 @@
+import { cache } from "react";
 import { mergeWaivers, receiptAllocations } from "./portal/ledger";
 // Server-only persistence; not a callable Next.js Server Action. Payment callbacks already validate their transaction/tenant.
 import { createAdminClient } from "./supabase/admin";
+import { getRequestJsonStoreRevision } from "./madrasa-store";
 import {
   getMadrasaMetadata,
   invalidateMadrasaMetadataCache,
@@ -21,11 +23,73 @@ import {
 } from "./fee-management";
 import { usesVirtualDefaults } from "./fund-utils";
 import { rows } from "./portal/queries";
+
+const getRequestFeeStoreCache = cache(
+  () => new Map<string, Promise<MadrasaFeeData>>(),
+);
+const getRequestFeeStoreRevisionMap = cache(() => new Map<string, number>());
+
+function cloneFeeData(data: MadrasaFeeData): MadrasaFeeData {
+  try {
+    return structuredClone(data);
+  } catch {
+    return JSON.parse(JSON.stringify(data));
+  }
+}
+
+function invalidateRequestFeeStoreCache(madrasaId: string): void {
+  if (!madrasaId) return;
+  try {
+    const revMap = getRequestFeeStoreRevisionMap();
+    revMap.set(madrasaId, (revMap.get(madrasaId) || 0) + 1);
+    const cacheMap = getRequestFeeStoreCache();
+    for (const k of Array.from(cacheMap.keys())) {
+      if (k.startsWith(`${madrasaId}:`)) {
+        cacheMap.delete(k);
+      }
+    }
+  } catch {
+    // Ignore outside React request context
+  }
+}
+
 /**
  * Fetch fee data directly from relational PostgreSQL tables
  * with fallback to JSON metadata for unmigrated data.
+ * Deduplicated per request (keyed by tenant + write revision) with cloned snapshots.
  */
 export async function getFeeMetadata(
+  madrasaId: string,
+): Promise<MadrasaFeeData> {
+  if (!madrasaId) {
+    return fetchFeeMetadataUncached(madrasaId);
+  }
+  let cacheMap: Map<string, Promise<MadrasaFeeData>> | null = null;
+  let cacheKey = "";
+  try {
+    cacheMap = getRequestFeeStoreCache();
+    const metaRev = getRequestJsonStoreRevision(madrasaId, "meta");
+    const feeRev = getRequestFeeStoreRevisionMap().get(madrasaId) || 0;
+    cacheKey = `${madrasaId}:${metaRev}:${feeRev}`;
+    const existing = cacheMap.get(cacheKey);
+    if (existing) {
+      return cloneFeeData(await existing);
+    }
+  } catch {
+    cacheMap = null;
+  }
+
+  const pending = fetchFeeMetadataUncached(madrasaId).catch((err) => {
+    if (cacheMap && cacheKey) cacheMap.delete(cacheKey);
+    throw err;
+  });
+  if (cacheMap && cacheKey) {
+    cacheMap.set(cacheKey, pending);
+  }
+  return cloneFeeData(await pending);
+}
+
+async function fetchFeeMetadataUncached(
   madrasaId: string,
 ): Promise<MadrasaFeeData> {
   try {
@@ -311,6 +375,7 @@ export async function saveBillChanges(tenant:string,before:StudentFee[],after:St
   }
   const {error}=await db.rpc('finance_edit_bills',{p_tenant:tenant,p_changes:changes(before,after),p_audit:audit??null});
   if (error) throw new Error(error.message);
+  invalidateRequestFeeStoreCache(tenant);
   invalidateMadrasaMetadataCache?.(tenant);
   return true;
 }
@@ -453,6 +518,7 @@ export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:str
       const savedOv = await persistSystemTemplateOverrides(tenant, systemTemplateEdits);
       if (!savedOv) throw new Error(error.message);
       await mirrorFeeTypesToSql(db, tenant, after as FeeType[]);
+      invalidateRequestFeeStoreCache(tenant);
       return true;
     }
 
@@ -488,11 +554,13 @@ export async function saveFeeMetadata<T extends FeeType|FeeStructure>(tenant:str
       }
       const savedTombstone = await persistDeletedFeeTypeTombstones(tenant, feeTypeDeletions);
       if (!savedTombstone) throw new Error(error.message);
+      invalidateRequestFeeStoreCache(tenant);
       return true;
     }
 
     throw new Error(error.message);
   }
+  invalidateRequestFeeStoreCache(tenant);
   invalidateMadrasaMetadataCache?.(tenant);
   if (key === 'fee_types') {
     // Pre-migration safety for the tenant that owns a shared system template row:

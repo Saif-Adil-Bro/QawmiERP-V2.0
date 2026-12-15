@@ -1,5 +1,6 @@
 import { getDefaultMadrasaId } from "@/lib/madrasa-default";
-import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
+import { createClient, createAdminClient, getAuthUser, getWebAppSession } from "@/lib/supabase/server";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { resolveMadrasaPrefix, resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 
 /**
@@ -105,6 +106,36 @@ export function toPublicMadrasaInfoFromRecord(
   return pickPublicMadrasaFields(info);
 }
 
+const SCALAR_MADRASA_COLUMN_TIERS = [
+  "id, name, address, phone, contact_phone, email, contact_email, logo_url, principal_name, reg_no",
+  "id, name, address, phone, email, contact_email, logo_url, principal_name, reg_no",
+  "id, name, address, phone, contact_email",
+  "id, name",
+] as const;
+
+function isMissingMadrasaColumnError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || "");
+  if (code === "42703" || code === "PGRST204") return true;
+  return /column|schema cache|does not exist/i.test(String(err.message || ""));
+}
+
+async function fetchMadrasaScalarRow(adminClient: any, madrasaId: string): Promise<Record<string, any> | null> {
+  for (const cols of SCALAR_MADRASA_COLUMN_TIERS) {
+    const query = adminClient
+      .from("madrasas")
+      .select(cols)
+      .eq("id", madrasaId);
+    const { data, error } =
+      typeof query.maybeSingle === "function"
+        ? await query.maybeSingle()
+        : await query.single();
+    if (!error) return (data as Record<string, any>) || null;
+    if (!isMissingMadrasaColumnError(error)) return null;
+  }
+  return null;
+}
+
 export async function getMadrasaInfo(specificMadrasaId?: string): Promise<MadrasaInfoPayload> {
   let madrasaInfo: MadrasaInfoPayload = { 
     id: "",
@@ -135,15 +166,20 @@ export async function getMadrasaInfo(specificMadrasaId?: string): Promise<Madras
 
     if (!targetMadrasaId) {
       try {
-        const supabase = await createClient();
-        const user = await getAuthUser(supabase);
-        if (user?.id) {
-          const { data: userDetails } = await adminClient
-            .from("users")
-            .select("madrasa_id")
-            .eq("id", user.id)
-            .single();
-          targetMadrasaId = userDetails?.madrasa_id || null;
+        const verified = await getWebAppSession();
+        if (verified?.session?.madrasa_id) {
+          targetMadrasaId = verified.session.madrasa_id;
+        } else {
+          const supabase = await createClient();
+          const user = await getAuthUser(supabase);
+          if (user?.id) {
+            const { data: userDetails } = await adminClient
+              .from("users")
+              .select("madrasa_id")
+              .eq("id", user.id)
+              .single();
+            targetMadrasaId = userDetails?.madrasa_id || null;
+          }
         }
       } catch {
         // Fallback for public requests outside user context
@@ -156,28 +192,16 @@ export async function getMadrasaInfo(specificMadrasaId?: string): Promise<Madras
     }
 
     if (targetMadrasaId) {
-      const { data: fullMadrasa, error } = await adminClient
-        .from("madrasas")
-        .select("*")
-        .eq("id", targetMadrasaId)
-        .single();
+      // Avoid SELECT * on madrasas (which pulls metadata + registration_no + security_metadata
+      // full JSON blobs on every call and bypasses FOLLOWUP84's revision-checked cache).
+      const [fullMadrasa, cachedMeta] = await Promise.all([
+        fetchMadrasaScalarRow(adminClient, targetMadrasaId),
+        getMadrasaMetadata(targetMadrasaId).catch(() => ({} as Record<string, any>)),
+      ]);
 
-      if (!error && fullMadrasa) {
-        let meta: Record<string, any> = {};
-        if ((fullMadrasa as any).metadata && typeof (fullMadrasa as any).metadata === "object") {
-          meta = { ...((fullMadrasa as any).metadata as Record<string, any>) };
-        }
-        if (fullMadrasa.registration_no) {
-          try {
-            if (fullMadrasa.registration_no.startsWith("{")) {
-              meta = { ...meta, ...JSON.parse(fullMadrasa.registration_no) };
-            } else {
-              meta = { ...meta, reg_no: fullMadrasa.registration_no };
-            }
-          } catch {
-            meta = { ...meta, reg_no: fullMadrasa.registration_no };
-          }
-        }
+      if (fullMadrasa) {
+        const meta: Record<string, any> =
+          cachedMeta && typeof cachedMeta === "object" ? { ...cachedMeta } : {};
 
         const resolvedPrefix = resolveMadrasaPrefix(
           {
@@ -201,8 +225,15 @@ export async function getMadrasaInfo(specificMadrasaId?: string): Promise<Madras
           phone: meta.phone || meta.contact_phone || fullMadrasa.phone || fullMadrasa.contact_phone || (fullMadrasa as any).phone || "",
           email: meta.email || meta.contact_email || fullMadrasa.email || fullMadrasa.contact_email || (fullMadrasa as any).email || "",
           logo_url: meta.logo_url || "",
-          registration_no:registrationLabel(meta.reg_no) || registrationLabel(meta.registration_no) || registrationLabel(fullMadrasa.registration_no),
-          reg_no:registrationLabel(meta.reg_no) || registrationLabel(meta.registration_no),
+          registration_no:
+            registrationLabel(meta.reg_no) ||
+            registrationLabel(meta.registration_no) ||
+            registrationLabel(fullMadrasa.reg_no) ||
+            registrationLabel(fullMadrasa.registration_no),
+          reg_no:
+            registrationLabel(meta.reg_no) ||
+            registrationLabel(meta.registration_no) ||
+            registrationLabel(fullMadrasa.reg_no),
           established_year: meta.established_year || "",
           principal_name:
             meta.principal_name ||

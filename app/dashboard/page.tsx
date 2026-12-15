@@ -1,9 +1,11 @@
+import { Suspense } from "react";
 import HifzSummaryWidget from "@/components/widgets/HifzSummaryWidget";
 import {dashboardHifzSummary} from "@/lib/hifz/widget";
 import type {HifzSummary} from "@/lib/hifz-utils";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { redirect } from "next/navigation";
-import { webIdentity } from "@/lib/portal/identity";
+import { webIdentity, hasRole } from "@/lib/portal/identity";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 import { createClient } from "@/lib/supabase/server";
 import { getStaffRoster } from "@/app/actions/staff";
 import { getFeeMetadata } from "@/app/actions/fee-management";
@@ -12,7 +14,7 @@ import { getEarlyWarningAlerts } from "@/app/actions/early-warning";
 import EarlyWarningWidget from "@/components/EarlyWarningWidget";
 import { getPortalRedirectUrl } from "@/lib/role-redirect";
 import {readBooks} from "@/lib/finance/read-books";
-import {canReadSchoolFinance} from "@/lib/action-authorization";
+import {canReadSchoolFinance, MODULE_POLICIES} from "@/lib/action-authorization";
 import {dashboardFinance} from "@/lib/finance/dashboard";
 import DashboardViewSwitcher from "./components/DashboardViewSwitcher";
 import SetupGuideCard from "@/components/setup/SetupGuideCard";
@@ -21,6 +23,7 @@ import { getFinancialAnomalies, type FinancialAnomalyRecord } from "@/lib/anomal
 import FinancialAnomalyBanner from "@/components/anomalies/FinancialAnomalyBanner";
 import SickStudentsWidget from "@/components/widgets/SickStudentsWidget";
 import { healthWidget } from "@/lib/student-health/staff";
+import { HEALTH_ROLES } from "@/lib/student-health/model";
 import { getTenantWidgets } from "@/lib/widgets/service";
 import type { WidgetConfigItem } from "@/lib/widgets/types";
 import { computeAttendanceTruthFromCount } from "@/lib/attendance-truth";
@@ -40,7 +43,81 @@ import {
 } from "@/lib/prayer-times";
 import { autoMarkHolidayAttendanceForDate } from "@/lib/automation/attendance-cron-service";
 
+async function DashboardEarlyWarningSection({
+  promise,
+  showAttendance,
+  showExams,
+}: {
+  promise: Promise<any>;
+  showAttendance: boolean;
+  showExams: boolean;
+}) {
+  const alerts = await promise;
+  const earlyWarningData = {
+    ...alerts,
+    attendance_alerts: showAttendance ? alerts?.attendance_alerts || [] : [],
+    exam_drop_alerts: showExams ? alerts?.exam_drop_alerts || [] : [],
+  };
+  return <EarlyWarningWidget initialData={earlyWarningData} isTeacherView={false} />;
+}
 
+async function DashboardAnomalyBannerSection({
+  promise,
+}: {
+  promise: Promise<FinancialAnomalyRecord[]>;
+}) {
+  const anomalies = await promise;
+  return <FinancialAnomalyBanner anomalies={anomalies} />;
+}
+
+async function DashboardHifzSummarySection({
+  promise,
+}: {
+  promise: Promise<HifzSummary | null>;
+}) {
+  const hifzSummary = await promise;
+  return hifzSummary ? <HifzSummaryWidget summary={hifzSummary} /> : null;
+}
+
+async function DashboardSickStudentsSection({
+  promise,
+  tenant,
+  actor,
+}: {
+  promise: Promise<Awaited<ReturnType<typeof healthWidget>>>;
+  tenant: string;
+  actor: string;
+}) {
+  const health = await promise;
+  return health ? <SickStudentsWidget summary={health} tenant={tenant} actor={actor} /> : null;
+}
+
+async function DashboardSchedulerAlertsSection({
+  heartbeatPromise,
+  backupPromise,
+  showScheduler,
+  showBackup,
+}: {
+  heartbeatPromise: Promise<PersistedSchedulerHeartbeat | null>;
+  backupPromise: Promise<ScheduledBackupStatus | null>;
+  showScheduler: boolean;
+  showBackup: boolean;
+}) {
+  const [schedulerHeartbeat, scheduledBackupStatus] = await Promise.all([
+    heartbeatPromise,
+    backupPromise,
+  ]);
+  return (
+    <>
+      {showScheduler && (
+        <SchedulerDeadManAlert heartbeat={schedulerHeartbeat} showLink={true} />
+      )}
+      {showBackup && (
+        <ScheduledBackupAlert status={scheduledBackupStatus} showLink={true} />
+      )}
+    </>
+  );
+}
 
 export default async function DashboardPage() {
   // Reuse the layout's verified session (including secondary roles). A missing
@@ -83,6 +160,33 @@ export default async function DashboardPage() {
       [profile.role, identity.perms.profile.primaryRole, ...identity.perms.roles],
       identity.perms.summary.effectivePermissions
     );
+
+  const allUserRoles = [
+    String(profile.role || "").toLowerCase(),
+    String(identity.perms.profile.primaryRole || "").toLowerCase(),
+    ...identity.perms.roles.map((r) => String(r).toLowerCase()),
+  ];
+  const isDirectorOrAdmin = allUserRoles.some((r) =>
+    ["super_admin", "admin", "muhtamim", "naib_muhtamim"].includes(r)
+  );
+
+  const hifzPolicy = MODULE_POLICIES.hifz;
+  const canRenderHifzWidget = Boolean(
+    widgetAccess.hifzWidget &&
+      profile?.madrasa_id &&
+      !hasRole(identity, [...studentRoles, ...teacherRoles]) &&
+      (hasRole(identity, hifzPolicy.roles || []) ||
+        hifzPolicy.permissions?.some((p) =>
+          identity.perms.summary.effectivePermissions.includes(p)
+        ))
+  );
+  const canRenderHealthWidget = Boolean(
+    widgetAccess.sickStudentsWidget &&
+      profile?.madrasa_id &&
+      hasRole(identity, HEALTH_ROLES) &&
+      !hasRole(identity, studentRoles)
+  );
+
   let studentsCount = 0;
   let teachersCount = 0;
   let classesCount = 0;
@@ -102,151 +206,190 @@ export default async function DashboardPage() {
   let attendanceData: any[] = [];
   let todayAttendanceData: any[] = [];
   let examPassRateData: any[] = [];
-  let earlyWarningData: any = { attendance_alerts: [], exam_drop_alerts: [], total_critical_students: 0, checked_at: "" };
-  let anomaliesData: FinancialAnomalyRecord[] = [];
-
-  let hifzSummary:HifzSummary|null=null;
-  let health: Awaited<ReturnType<typeof healthWidget>> = null;
   let dashboardWidgets: WidgetConfigItem[] = [];
-
   let branchScope: BranchScope | null = null;
-  if (profile?.madrasa_id) {
-    branchScope = await resolveServerBranchScope({
-      madrasaId: profile.madrasa_id,
-      roles: [profile.role, identity.perms.profile.primaryRole, ...identity.perms.roles],
-      userRow: profile,
-      dbClient: identity.db,
-    }).catch(() => null);
-  }
+  let prayerConfig = { ...DEFAULT_PRAYER_TIMES_CONFIG };
+
+  const today = toDhakaDateString();
+  const emptyEarlyWarning = {
+    attendance_alerts: [],
+    exam_drop_alerts: [],
+    total_critical_students: 0,
+    checked_at: "",
+  };
+
+  // Start secondary/heavy widget fetches immediately in parallel, then stream them via
+  // React Suspense so First Paint is never blocked by alerts, Hifz, health, or setup checks.
+  const earlyWarningPromise = widgetAccess.earlyWarningWidget
+    ? getEarlyWarningAlerts().catch(() => emptyEarlyWarning)
+    : Promise.resolve(emptyEarlyWarning);
+  const anomaliesPromise =
+    widgetAccess.anomaliesWidget && financeAllowed && profile?.madrasa_id
+      ? getFinancialAnomalies(profile.madrasa_id, { limit: 20 }).catch(() => [])
+      : Promise.resolve([] as FinancialAnomalyRecord[]);
+  const hifzPromise = canRenderHifzWidget
+    ? dashboardHifzSummary(identity).catch(() => null)
+    : Promise.resolve(null);
+  const healthPromise = canRenderHealthWidget
+    ? healthWidget({ tenant: identity.tenant, actor: user.id }).catch(() => null)
+    : Promise.resolve(null);
+  const schedulerHeartbeatPromise =
+    isDirectorOrAdmin && profile?.madrasa_id && widgetAccess.schedulerAlert
+      ? getPersistedSchedulerHeartbeat(profile.madrasa_id).catch(() => null)
+      : Promise.resolve(null);
+  const scheduledBackupStatusPromise =
+    isDirectorOrAdmin && profile?.madrasa_id && widgetAccess.backupAlert
+      ? getScheduledBackupStatus(profile.madrasa_id).catch(() => null)
+      : Promise.resolve(null);
+
+  const widgetsPromise = profile?.madrasa_id
+    ? getTenantWidgets(profile.madrasa_id).catch(() => [])
+    : Promise.resolve([] as WidgetConfigItem[]);
+  const prayerConfigPromise = profile?.madrasa_id
+    ? getPrayerTimesConfig(profile.madrasa_id).catch(() => ({
+        ...DEFAULT_PRAYER_TIMES_CONFIG,
+      }))
+    : Promise.resolve({ ...DEFAULT_PRAYER_TIMES_CONFIG });
 
   try {
-    const today = toDhakaDateString();
-    const emptyEarlyWarning = {
-      attendance_alerts: [],
-      exam_drop_alerts: [],
-      total_critical_students: 0,
-      checked_at: "",
-    };
-    const earlyWarningPromise = widgetAccess.earlyWarningWidget
-      ? getEarlyWarningAlerts().catch(() => emptyEarlyWarning)
-      : Promise.resolve(emptyEarlyWarning);
-    const anomaliesPromise =
-      widgetAccess.anomaliesWidget && financeAllowed && profile?.madrasa_id
-        ? getFinancialAnomalies(profile.madrasa_id, { limit: 20 }).catch(() => [])
-        : Promise.resolve([]);
-    const widgetsPromise = profile?.madrasa_id
-      ? getTenantWidgets(profile.madrasa_id).catch(() => [])
-      : Promise.resolve([]);
-
     if (profile?.madrasa_id) {
       const needAttendanceQueries =
         widgetAccess.attendanceCard || widgetAccess.attendanceChart;
       const needRosterQuery = widgetAccess.studentsCard || needAttendanceQueries;
-
-      if (needAttendanceQueries) {
-        await autoMarkHolidayAttendanceForDate({
-          madrasaId: profile.madrasa_id,
-          date: today,
-          trigger: "lazy",
-          actorId: user.id,
-        }).catch(() => null);
-      }
-
-      const isSingleBranchFilter = Boolean(
-        branchScope && branchScope.activeBranchId !== "all"
-      );
-
-      const countTableForBranch = async (
-        table: "students" | "teachers" | "classes",
-        enabled: boolean
-      ): Promise<number> => {
-        if (!enabled) return 0;
-        let query = supabase
-          .from(table)
-          .select("id", { count: "exact", head: true })
-          .eq("madrasa_id", profile.madrasa_id);
-
-        if (isSingleBranchFilter && branchScope) {
-          if (
-            branchScope.mainBranchId &&
-            branchScope.activeBranchId === branchScope.mainBranchId
-          ) {
-            query = query.or(
-              `branch_id.eq.${branchScope.activeBranchId},branch_id.is.null`
-            );
-          } else {
-            query = query.eq("branch_id", branchScope.activeBranchId);
-          }
-        }
-
-        const res = await query;
-        if (
-          res.error &&
-          isSingleBranchFilter &&
-          isMissingBranchSchemaError(res.error)
-        ) {
-          const fallback = await supabase
-            .from(table)
-            .select("id", { count: "exact", head: true })
-            .eq("madrasa_id", profile.madrasa_id);
-          return Number(fallback.count || 0);
-        }
-        return Number(res.count || 0);
-      };
-
-      const fetchAttendanceForBranch = async (
-        enabled: boolean,
-        rangeStart?: string
-      ) => {
-        if (!enabled) return { data: [] as any[] };
-        const buildQuery = (columns: string) => {
-          let q = supabase
-            .from("attendance")
-            .select(columns)
-            .eq("madrasa_id", profile.madrasa_id);
-          if (rangeStart) {
-            q = q.gte("date", rangeStart).lte("date", today);
-          } else {
-            q = q.eq("date", today);
-          }
-          return q;
-        };
-
-        if (!isSingleBranchFilter) {
-          const res = await buildQuery("student_id, status");
-          return { data: (res.data || []) as any[] };
-        }
-
-        const res = await buildQuery(
-          "student_id, status, students!inner(branch_id)"
-        );
-        if (res.error && isMissingBranchSchemaError(res.error)) {
-          const fallback = await buildQuery("student_id, status");
-          return { data: (fallback.data || []) as any[] };
-        }
-        return { data: (res.data || []) as any[] };
-      };
-
       const thirtyDaysAgo = toDhakaDateString(
         new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
       );
 
-      // Independent widgets remain available even when an unrelated statistics query fails.
-      const [widgets, hifzData, healthData, { data: school }, stats] = await Promise.all([
-        widgetsPromise,
-        widgetAccess.hifzWidget ? dashboardHifzSummary(identity).catch(()=>null) : Promise.resolve(null),
-        widgetAccess.sickStudentsWidget ? healthWidget({ tenant: identity.tenant, actor: user.id }) : Promise.resolve(null),
-        supabase.from("madrasas").select("name").eq("id", identity.tenant).maybeSingle(),
-        Promise.all([
-          earlyWarningPromise,
-          anomaliesPromise,
+      // Start branch scope & holiday auto-mark concurrently with branch-independent queries
+      // (madrasa name, widgets, prayer times, finance books, exam results, staff roster).
+      const branchScopePromise = resolveServerBranchScope({
+        madrasaId: profile.madrasa_id,
+        roles: [profile.role, identity.perms.profile.primaryRole, ...identity.perms.roles],
+        userRow: profile,
+        dbClient: identity.db,
+      }).catch(() => null);
+
+      const holidayAutoMarkPromise = needAttendanceQueries
+        ? autoMarkHolidayAttendanceForDate({
+            madrasaId: profile.madrasa_id,
+            date: today,
+            trigger: "lazy",
+            actorId: user.id,
+          }).catch(() => null)
+        : Promise.resolve(null);
+
+      const branchStatsPromise = branchScopePromise.then(async (resolvedBranchScope) => {
+        const isSingleBranchFilter = Boolean(
+          resolvedBranchScope && resolvedBranchScope.activeBranchId !== "all"
+        );
+
+        const countTableForBranch = async (
+          table: "students" | "teachers" | "classes",
+          enabled: boolean
+        ): Promise<number> => {
+          if (!enabled) return 0;
+          let query = supabase
+            .from(table)
+            .select("id", { count: "exact", head: true })
+            .eq("madrasa_id", profile.madrasa_id);
+
+          if (isSingleBranchFilter && resolvedBranchScope) {
+            if (
+              resolvedBranchScope.mainBranchId &&
+              resolvedBranchScope.activeBranchId === resolvedBranchScope.mainBranchId
+            ) {
+              query = query.or(
+                `branch_id.eq.${resolvedBranchScope.activeBranchId},branch_id.is.null`
+              );
+            } else {
+              query = query.eq("branch_id", resolvedBranchScope.activeBranchId);
+            }
+          }
+
+          const res = await query;
+          if (
+            res.error &&
+            isSingleBranchFilter &&
+            isMissingBranchSchemaError(res.error)
+          ) {
+            const fallback = await supabase
+              .from(table)
+              .select("id", { count: "exact", head: true })
+              .eq("madrasa_id", profile.madrasa_id);
+            return Number(fallback.count || 0);
+          }
+          return Number(res.count || 0);
+        };
+
+        const fetchAttendanceForBranch = async (
+          enabled: boolean,
+          rangeStart?: string
+        ) => {
+          if (!enabled) return { data: [] as any[] };
+          const buildQuery = (columns: string) => {
+            let q = supabase
+              .from("attendance")
+              .select(columns)
+              .eq("madrasa_id", profile.madrasa_id);
+            if (rangeStart) {
+              q = q.gte("date", rangeStart).lte("date", today);
+            } else {
+              q = q.eq("date", today);
+            }
+            return q;
+          };
+
+          if (!isSingleBranchFilter) {
+            const res = await buildQuery("student_id, status");
+            return { data: (res.data || []) as any[] };
+          }
+
+          const res = await buildQuery(
+            "student_id, status, students!inner(branch_id)"
+          );
+          if (res.error && isMissingBranchSchemaError(res.error)) {
+            const fallback = await buildQuery("student_id, status");
+            return { data: (fallback.data || []) as any[] };
+          }
+          return { data: (res.data || []) as any[] };
+        };
+
+        const [
+          scopedStudentsCount,
+          scopedTeachersCount,
+          scopedClassesCount,
+          attendancePair,
+        ] = await Promise.all([
           countTableForBranch("students", needRosterQuery),
           countTableForBranch("teachers", widgetAccess.staffCard),
           countTableForBranch("classes", widgetAccess.classesCard),
-          fetchAttendanceForBranch(needAttendanceQueries),
+          holidayAutoMarkPromise.then(() =>
+            Promise.all([
+              fetchAttendanceForBranch(needAttendanceQueries),
+              fetchAttendanceForBranch(widgetAccess.attendanceChart, thirtyDaysAgo),
+            ])
+          ),
+        ]);
 
-          financeAllowed ? readBooks(identity.tenant,getFeeMetadata).then(b=>dashboardFinance(b,today)).catch(()=>null) : null,
-          fetchAttendanceForBranch(widgetAccess.attendanceChart, thirtyDaysAgo),
+        return {
+          resolvedBranchScope,
+          isSingleBranchFilter,
+          scopedStudentsCount,
+          scopedTeachersCount,
+          scopedClassesCount,
+          rawTodayAttRows: attendancePair[0].data,
+          rawAttendanceAllData: attendancePair[1].data,
+        };
+      });
+
+      // Independent widgets & prayer config remain available even when an unrelated statistics query fails.
+      const [widgets, resolvedPrayerConfig, { data: school }, stats] = await Promise.all([
+        widgetsPromise,
+        prayerConfigPromise,
+        supabase.from("madrasas").select("name").eq("id", identity.tenant).maybeSingle(),
+        Promise.all([
+          branchStatsPromise,
+          financeAllowed ? readBooks(identity.tenant,getFeeMetadata).then(b=>dashboardFinance(b,today)).catch(()=>null) : Promise.resolve(null),
           widgetAccess.examsChart
             ? supabase.from("exam_results").select("marks_obtained, total_marks, exams(title)").eq("madrasa_id", profile.madrasa_id)
             : Promise.resolve({ data: [] as any[] }),
@@ -254,36 +397,32 @@ export default async function DashboardPage() {
         ]).then(data => ({ ok: true as const, data }), error => ({ ok: false as const, error })),
       ]);
       dashboardWidgets = widgets;
-      health = healthData; hifzSummary=hifzData;
+      prayerConfig = resolvedPrayerConfig;
       madrasaName = school?.name ?? null;
-      if (!stats.ok) throw stats.error;
+      if (!stats.ok) {
+        branchScope = await branchScopePromise;
+        throw stats.error;
+      }
       const [
-        alerts,
-        anomalies,
-        scopedStudentsCount,
-        scopedTeachersCount,
-        scopedClassesCount,
-        { data: rawTodayAttRows },
-
+        branchStats,
         finance,
-        { data: rawAttendanceAllData },
         { data: examResultsData },
         staffFullData,
       ] = stats.data;
-      earlyWarningData = {
-        ...alerts,
-        attendance_alerts: widgetAccess.attendanceChart
-          ? alerts?.attendance_alerts || []
-          : [],
-        exam_drop_alerts: widgetAccess.examsChart
-          ? alerts?.exam_drop_alerts || []
-          : [],
-      };
-      anomaliesData = anomalies;
+      branchScope = branchStats.resolvedBranchScope;
+      const {
+        isSingleBranchFilter,
+        scopedStudentsCount,
+        scopedTeachersCount,
+        scopedClassesCount,
+        rawTodayAttRows,
+        rawAttendanceAllData,
+      } = branchStats;
 
       const filterAttendanceByActiveBranch = (list: any[] | null | undefined): any[] => {
         const items = list || [];
-        if (!isSingleBranchFilter || !branchScope) return items;
+        const activeBranchScope = branchScope;
+        if (!isSingleBranchFilter || !activeBranchScope) return items;
         return items.filter((item) => {
           const joined = item?.students;
           const studentBranchId = Array.isArray(joined)
@@ -292,8 +431,8 @@ export default async function DashboardPage() {
           if (joined === undefined) return true;
           return matchesBranchScope(
             studentBranchId,
-            branchScope.activeBranchId,
-            branchScope.mainBranchId
+            activeBranchScope.activeBranchId,
+            activeBranchScope.mainBranchId
           );
         });
       };
@@ -372,39 +511,18 @@ export default async function DashboardPage() {
         exam,
         passRate: (examStats[exam].passed / examStats[exam].total) * 100
       }));
-
+    } else {
+      [dashboardWidgets, prayerConfig] = await Promise.all([
+        widgetsPromise,
+        prayerConfigPromise,
+      ]);
     }
   } catch (err: any) {
     error = { message: err?.message };
+    prayerConfig = await prayerConfigPromise;
   }
 
-  const allUserRoles = [
-    String(profile.role || "").toLowerCase(),
-    String(identity.perms.profile.primaryRole || "").toLowerCase(),
-    ...identity.perms.roles.map((r) => String(r).toLowerCase()),
-  ];
-  const isDirectorOrAdmin = allUserRoles.some((r) =>
-    ["super_admin", "admin", "muhtamim", "naib_muhtamim"].includes(r)
-  );
-  let schedulerHeartbeat: PersistedSchedulerHeartbeat | null = null;
-  let scheduledBackupStatus: ScheduledBackupStatus | null = null;
-  if (isDirectorOrAdmin && profile.madrasa_id) {
-    [schedulerHeartbeat, scheduledBackupStatus] = await Promise.all([
-      widgetAccess.schedulerAlert
-        ? getPersistedSchedulerHeartbeat(profile.madrasa_id).catch(() => null)
-        : Promise.resolve(null),
-      widgetAccess.backupAlert
-        ? getScheduledBackupStatus(profile.madrasa_id).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-  }
-
-  const todayForPrayer = toDhakaDateString();
-  const prayerConfig = profile?.madrasa_id
-    ? await getPrayerTimesConfig(profile.madrasa_id).catch(() => ({
-        ...DEFAULT_PRAYER_TIMES_CONFIG,
-      }))
-    : { ...DEFAULT_PRAYER_TIMES_CONFIG };
+  const todayForPrayer = today;
   const todayPrayerTimes = calculatePrayerTimesForDate({
     date: todayForPrayer,
     config: prayerConfig,
@@ -418,6 +536,9 @@ export default async function DashboardPage() {
     widgetAccess.financeChart ||
     widgetAccess.attendanceChart ||
     widgetAccess.examsChart;
+
+  const sickStudentsWidgetEnabled =
+    dashboardWidgets.find((w) => w.id === "builtin-sick-students")?.enabled !== false;
 
   return (
     <DashboardViewSwitcher
@@ -435,7 +556,9 @@ export default async function DashboardPage() {
         bazarSum,
       }}
     >
-      <SetupGuideCard />
+      <Suspense fallback={null}>
+        <SetupGuideCard />
+      </Suspense>
       <PremiumDashboardClient
         showFinance={financeAllowed && financeLoaded}
         financeIsMadrasaWide={Boolean(
@@ -462,27 +585,33 @@ export default async function DashboardPage() {
               </div>
             )}
             {isDirectorOrAdmin && (
-              <>
-                {widgetAccess.schedulerAlert && (
-                  <SchedulerDeadManAlert heartbeat={schedulerHeartbeat} showLink={true} />
-                )}
-                {widgetAccess.backupAlert && (
-                  <ScheduledBackupAlert status={scheduledBackupStatus} showLink={true} />
-                )}
-              </>
+              <Suspense fallback={null}>
+                <DashboardSchedulerAlertsSection
+                  heartbeatPromise={schedulerHeartbeatPromise}
+                  backupPromise={scheduledBackupStatusPromise}
+                  showScheduler={widgetAccess.schedulerAlert}
+                  showBackup={widgetAccess.backupAlert}
+                />
+              </Suspense>
             )}
           </div>
         }
         hifzSummaryNode={
-          widgetAccess.hifzWidget && hifzSummary ? (
-            <HifzSummaryWidget summary={hifzSummary} />
+          canRenderHifzWidget ? (
+            <Suspense fallback={null}>
+              <DashboardHifzSummarySection promise={hifzPromise} />
+            </Suspense>
           ) : null
         }
         sickStudentsNode={
-          widgetAccess.sickStudentsWidget &&
-          health &&
-          dashboardWidgets.find((w) => w.id === "builtin-sick-students")?.enabled !== false ? (
-            <SickStudentsWidget summary={health} tenant={profile.madrasa_id} actor={user.id} />
+          canRenderHealthWidget && sickStudentsWidgetEnabled ? (
+            <Suspense fallback={null}>
+              <DashboardSickStudentsSection
+                promise={healthPromise}
+                tenant={profile.madrasa_id}
+                actor={user.id}
+              />
+            </Suspense>
           ) : null
         }
         profile={{
@@ -511,12 +640,20 @@ export default async function DashboardPage() {
         errorMessage={error?.message || null}
         earlyWarningNode={
           widgetAccess.earlyWarningWidget ? (
-            <EarlyWarningWidget initialData={earlyWarningData} isTeacherView={false} />
+            <Suspense fallback={null}>
+              <DashboardEarlyWarningSection
+                promise={earlyWarningPromise}
+                showAttendance={widgetAccess.attendanceChart}
+                showExams={widgetAccess.examsChart}
+              />
+            </Suspense>
           ) : null
         }
         anomalyBannerNode={
           widgetAccess.anomaliesWidget ? (
-            <FinancialAnomalyBanner anomalies={anomaliesData} />
+            <Suspense fallback={null}>
+              <DashboardAnomalyBannerSection promise={anomaliesPromise} />
+            </Suspense>
           ) : null
         }
         chartsNode={

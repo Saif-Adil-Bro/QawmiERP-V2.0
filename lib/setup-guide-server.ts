@@ -105,7 +105,7 @@ export async function gatherSetupSignals(
     headCount(db, "fee_types", madrasaId),
     headCount(db, "student_fees", madrasaId),
     headCount(db, "fee_structures", madrasaId),
-    getMadrasaWebsiteConfig(madrasaId, db).catch(() => null),
+    getMadrasaWebsiteConfig(madrasaId).catch(() => null),
   ]);
 
   const profile: any = profileRes || {};
@@ -188,22 +188,19 @@ export async function getSetupProgress(
   madrasaId: string,
   userId?: string | null
 ): Promise<SetupGuideState> {
-  const [signals, dismissed] = await Promise.all([
+  const [signals, dismissed, access] = await Promise.all([
     gatherSetupSignals(madrasaId).catch(() => ({ ...EMPTY_SETUP_SIGNALS })),
     isSetupGuideDismissed(madrasaId),
+    userId
+      ? getEffectiveBlockedModulesForUser(madrasaId, userId).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
-  let hiddenStepIds: string[] = [];
-  if (userId) {
-    try {
-      const access = await getEffectiveBlockedModulesForUser(madrasaId, userId);
-      hiddenStepIds = SETUP_STEPS.filter((step) =>
+  const hiddenStepIds: string[] = access
+    ? SETUP_STEPS.filter((step) =>
         isRouteBlocked(step.href, access.effectiveBlocked)
-      ).map((step) => step.id);
-    } catch {
-      hiddenStepIds = [];
-    }
-  }
+      ).map((step) => step.id)
+    : [];
 
   return {
     ...deriveSetupProgress(signals, hiddenStepIds),

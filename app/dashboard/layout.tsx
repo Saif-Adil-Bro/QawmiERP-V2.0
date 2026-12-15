@@ -23,7 +23,12 @@ export default async function DashboardLayout({ children }: { children: ReactNod
 
   const i=await webIdentity();
   if (!i) redirect('/login');
-  const subdomainCheck = await verifySubdomainTenantMatch(i.tenant, i.db);
+  const [subdomainCheck, moduleAccess, hdrs, cookieStore] = await Promise.all([
+    verifySubdomainTenantMatch(i.tenant, i.db),
+    getEffectiveBlockedModulesForUser(i.tenant, i.user.id),
+    headers(),
+    cookies(),
+  ]);
   if (!subdomainCheck.matched) {
     return (
       <SubdomainTenantMismatchNotice
@@ -35,11 +40,6 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   const target=getPortalRedirectUrl(i.userRow.role,i.perms.roles);
   if(target!=='/dashboard') redirect(target);
 
-  const [moduleAccess, hdrs, cookieStore] = await Promise.all([
-    getEffectiveBlockedModulesForUser(i.tenant, i.user.id),
-    headers(),
-    cookies(),
-  ]);
   const effectiveBlocked = moduleAccess.effectiveBlocked;
   const currentPathname = normalizePathname(hdrs.get(REQUEST_PATHNAME_HEADER) || "");
 

@@ -95,14 +95,20 @@ export async function getStudents(options?: GetStudentsOptions) {
         ? teacherStudents(i, t.scope, scopedClassIds)
         : teacherStudents(i, t.scope);
     }
-    const { getUserDataAccessScope } = await import("@/lib/data-access-guards");
-    const scope = await getUserDataAccessScope();
+    const {
+      getUserDataAccessScope,
+      getCurrentUserMaskingContext,
+      maskStudentSensitiveFields,
+    } = await import("@/lib/data-access-guards");
+    const [scope, supabase] = await Promise.all([
+      getUserDataAccessScope(),
+      createClient(),
+    ]);
 
     const useLiteSelect = Boolean(options?.lite || scopedClassIds !== null);
     const selectClause: string = useLiteSelect ? SCOPED_STUDENT_SELECT : "*, classes(*)";
     const fallbackSelectClause: string = useLiteSelect ? SCOPED_STUDENT_FALLBACK_SELECT : "*";
 
-    const supabase = await createClient();
     let query = supabase
       .from("students")
       .select(selectClause)
@@ -119,6 +125,11 @@ export async function getStudents(options?: GetStudentsOptions) {
       }
       query = query.in("id", scope.allowedStudentIds);
     }
+
+    const maskingPromise = getCurrentUserMaskingContext("students", "phone");
+    const scopedMetaPromise = scope.madrasaId
+      ? getMadrasaMetadata(scope.madrasaId).catch(() => null)
+      : Promise.resolve(null);
 
     const primaryRes = await query;
     let data: any[] | null = primaryRes.data as any[] | null;
@@ -167,16 +178,14 @@ export async function getStudents(options?: GetStudentsOptions) {
     const rawStudents: any[] = data || [];
     if (rawStudents.length === 0) return [];
 
-    const { getCurrentUserMaskingContext, maskStudentSensitiveFields } = await import("@/lib/data-access-guards");
-    const maskingPromise = getCurrentUserMaskingContext("students", "phone");
-
     try {
-      const madrasaId = rawStudents[0]?.madrasa_id || (await getAuthMadrasaId(supabase));
+      const madrasaId = rawStudents[0]?.madrasa_id || scope.madrasaId || (await getAuthMadrasaId(supabase));
       if (madrasaId) {
-        const [maskingCtx, meta] = await Promise.all([
+        const [maskingCtx, prefetchedMeta] = await Promise.all([
           maskingPromise,
-          getMadrasaMetadata(madrasaId),
+          madrasaId === scope.madrasaId ? scopedMetaPromise : getMadrasaMetadata(madrasaId),
         ]);
+        const meta = prefetchedMeta ?? (await getMadrasaMetadata(madrasaId));
         const [prefix, showPrefix] = await Promise.all([
           getDisplayMadrasaPrefixById(madrasaId, meta),
           getMadrasaShowStudentIdPrefixById(madrasaId, meta),
@@ -273,15 +282,26 @@ export async function getStudentById(id: string) {
     if (!i) return null;
     if (hasRole(i,studentRoles)) return (await linkedStudents(i,id)).child;
     const t=await webTeacher(); if(t) return (await teacherStudents(i,t.scope)).find(s=>s.id===id) || null;
-    const { getUserDataAccessScope } = await import("@/lib/data-access-guards");
-    const scope = await getUserDataAccessScope();
+    const {
+      getUserDataAccessScope,
+      getCurrentUserMaskingContext,
+      maskStudentSensitiveFields,
+    } = await import("@/lib/data-access-guards");
+    const [scope, supabase] = await Promise.all([
+      getUserDataAccessScope(),
+      createClient(),
+    ]);
 
     if (!scope.isUnrestricted && !scope.allowedStudentIds.includes(id)) {
       console.warn(`Unauthorized attempt to view student ${id}`);
       return null;
     }
 
-    const supabase = await createClient();
+    const maskingPromise = getCurrentUserMaskingContext("students", "phone");
+    const scopedMetaPromise = scope.madrasaId
+      ? getMadrasaMetadata(scope.madrasaId).catch(() => null)
+      : Promise.resolve(null);
+
     const { data, error } = await supabase
       .from("students")
       .select("*, classes(*)")
@@ -304,12 +324,11 @@ export async function getStudentById(id: string) {
     }
 
     if (student) {
-      const { getCurrentUserMaskingContext, maskStudentSensitiveFields } = await import("@/lib/data-access-guards");
-      const maskingPromise = getCurrentUserMaskingContext("students", "phone");
       try {
-        const mId = student.madrasa_id || (await getAuthMadrasaId(supabase));
+        const mId = student.madrasa_id || scope.madrasaId || (await getAuthMadrasaId(supabase));
         if (mId) {
-          const meta = await getMadrasaMetadata(mId);
+          const prefetchedMeta = mId === scope.madrasaId ? await scopedMetaPromise : null;
+          const meta = prefetchedMeta ?? (await getMadrasaMetadata(mId));
           const [prefix, showPrefix] = await Promise.all([
             getDisplayMadrasaPrefixById(mId, meta),
             getMadrasaShowStudentIdPrefixById(mId, meta),

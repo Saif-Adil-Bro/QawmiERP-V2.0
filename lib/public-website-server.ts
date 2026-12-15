@@ -61,13 +61,46 @@ function sanitizeUrl(raw: unknown): string {
 
 async function fetchMadrasaBaseProfile(madrasaId: string, dbClient?: any) {
   const db = dbClient || (await createAdminClient());
-  const { data } = await db
-    .from("madrasas")
-    .select("id, name, address, phone, email, logo_url, registration_no")
-    .eq("id", madrasaId)
-    .maybeSingle();
+  let data: any = null;
+  let cachedMeta: Record<string, any> | null = null;
+
+  if (dbClient) {
+    const res = await db
+      .from("madrasas")
+      .select("id, name, address, phone, email, logo_url, registration_no")
+      .eq("id", madrasaId)
+      .maybeSingle();
+    data = res.data;
+  } else {
+    const { readMergedMetaStore } = await import("@/lib/madrasa-store");
+    const [scalarRes, metaRes] = await Promise.all([
+      db
+        .from("madrasas")
+        .select("id, name, address, phone, email, logo_url, reg_no")
+        .eq("id", madrasaId)
+        .maybeSingle(),
+      readMergedMetaStore(madrasaId, false).catch(() => ({} as Record<string, any>)),
+    ]);
+    if (
+      scalarRes.error &&
+      /column|schema cache|does not exist/i.test(String(scalarRes.error.message || ""))
+    ) {
+      const fallbackRes = await db
+        .from("madrasas")
+        .select("id, name, address, phone, email, logo_url")
+        .eq("id", madrasaId)
+        .maybeSingle();
+      data = fallbackRes.data;
+    } else {
+      data = scalarRes.data;
+    }
+    cachedMeta = metaRes && typeof metaRes === "object" ? metaRes : {};
+  }
 
   let logoUrl = sanitizeUrl((data as any)?.logo_url);
+  if (!logoUrl && cachedMeta) {
+    logoUrl = sanitizeUrl(cachedMeta?.logo_url);
+  }
   if (!logoUrl && typeof (data as any)?.registration_no === "string") {
     const raw = (data as any).registration_no.trimStart();
     if (raw.startsWith("{")) {
@@ -102,10 +135,15 @@ async function fetchMadrasaBaseProfile(madrasaId: string, dbClient?: any) {
     }
   }
 
-  const registrationNo = extractPublicRegistrationNo((data as any)?.registration_no);
+  const registrationNo =
+    extractPublicRegistrationNo(cachedMeta?.reg_no) ||
+    extractPublicRegistrationNo(cachedMeta?.registration_no) ||
+    extractPublicRegistrationNo((data as any)?.reg_no) ||
+    extractPublicRegistrationNo((data as any)?.registration_no);
   const rawRow = (data || { name: "মাদরাসা" }) as Record<string, any>;
   const rowWithNormalizedPrefix = {
     ...rawRow,
+    ...(cachedMeta ? { metadata: cachedMeta } : {}),
     id_prefix:
       rawRow.id_prefix || rawRow.prefix || rawRow.madrasa_prefix || undefined,
   };

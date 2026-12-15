@@ -39,19 +39,37 @@ const resolveWebIdentity = cache(async (): Promise<Identity | null> => {
   if (!verified) return null;
   const { user, session } = verified;
   const db = await createAdminClient();
-  const { data: userRow, error } = await db
-    .from("users")
-    .select("*")
-    .eq("id", user.id)
-    .eq("madrasa_id", session.madrasa_id)
-    .maybeSingle();
+  const sessionTenant = session.madrasa_id;
+  const [userRes, prefetchedPerms, prefetchedAccess] = await Promise.all([
+    db
+      .from("users")
+      .select("*")
+      .eq("id", user.id)
+      .eq("madrasa_id", sessionTenant)
+      .maybeSingle(),
+    sessionTenant
+      ? loadServerPermissions(user.id, sessionTenant)
+      : Promise.resolve(null),
+    sessionTenant
+      ? checkMadrasaPlatformAccess(sessionTenant)
+      : Promise.resolve(null),
+  ]);
+  const { data: userRow, error } = userRes;
   if (error) throw new SessionUnavailableError();
   const tenant = userRow?.madrasa_id;
-  const perms = tenant && (await loadServerPermissions(user.id, tenant));
+  const perms =
+    tenant && tenant === sessionTenant
+      ? prefetchedPerms
+      : tenant
+        ? await loadServerPermissions(user.id, tenant)
+        : null;
   if (tenant && !perms) throw new SessionUnavailableError();
   if (!perms || perms.status !== "ACTIVE") return null;
   if (userRow?.is_platform_admin !== true && tenant) {
-    const access = await checkMadrasaPlatformAccess(tenant);
+    const access =
+      tenant === sessionTenant && prefetchedAccess
+        ? prefetchedAccess
+        : await checkMadrasaPlatformAccess(tenant);
     if (!access.allowed) return null;
   }
   return { db, user, userRow, tenant, perms };
