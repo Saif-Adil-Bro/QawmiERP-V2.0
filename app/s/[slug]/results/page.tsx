@@ -9,7 +9,7 @@ import {
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 import { PublicExamResultsClient } from "@/components/public-website/PublicExamResultsClient";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
 
 export async function generateMetadata({
   params,

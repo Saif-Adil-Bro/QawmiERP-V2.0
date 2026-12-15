@@ -39,7 +39,10 @@ import {
   SafePublicStudentAvatar,
 } from "@/components/public-website/SafePublicImage";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
+export function generateStaticParams() {
+  return [];
+}
 
 export async function generateMetadata({
   params,

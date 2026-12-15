@@ -13,8 +13,14 @@ import {
   runAbsenceAlertsCron,
   runAutoHolidayAttendanceCron,
 } from "@/lib/automation/attendance-cron-service";
-import { processNotificationQueue } from "@/lib/notifications/orchestrator";
-import { retryPendingWebhookDeliveries } from "@/lib/webhooks/dispatcher";
+import {
+  hasPendingNotificationQueueItems,
+  processNotificationQueue,
+} from "@/lib/notifications/orchestrator";
+import {
+  hasPendingWebhookDeliveries,
+  retryPendingWebhookDeliveries,
+} from "@/lib/webhooks/dispatcher";
 import { recalculateStudentRiskScores } from "@/lib/early-warning-service";
 import { runFinancialAnomalyScan } from "@/lib/anomaly-detection-service";
 import { getExecutiveBiSnapshot } from "@/lib/bi/executive-bi-service";
@@ -276,11 +282,35 @@ export async function executeAutomationJob(
     case "absence_alerts":
       return runAbsenceAlertsCron({ madrasaId, triggerSource });
 
-    case "process_queues":
+    case "process_queues": {
+      const [hasNotifs, hasWebhooks] = await Promise.all([
+        hasPendingNotificationQueueItems(madrasaId),
+        hasPendingWebhookDeliveries(madrasaId),
+      ]);
+      if (!hasNotifs && !hasWebhooks) {
+        return {
+          ok: true,
+          jobKey: "process_queues",
+          status: "SUCCESS" as const,
+          durationMs: 0,
+          processedCount: 0,
+          successCount: 0,
+          failedCount: 0,
+          skippedEmpty: true,
+          summary: {
+            notifications: { processed: 0, sent: 0, retrying: 0, failed: 0, source: "sql" as const },
+            webhooks: { processed: 0, delivered: 0, retrying: 0, failed: 0, source: "sql" as const },
+          },
+        };
+      }
       return runTrackedCronJob("process_queues", madrasaId, triggerSource, async () => {
         const [notifSummary, webhookSummary] = await Promise.all([
-          processNotificationQueue(50, madrasaId),
-          retryPendingWebhookDeliveries(50, madrasaId),
+          hasNotifs
+            ? processNotificationQueue(50, madrasaId)
+            : Promise.resolve({ processed: 0, sent: 0, retrying: 0, failed: 0, source: "sql" as const }),
+          hasWebhooks
+            ? retryPendingWebhookDeliveries(50, madrasaId)
+            : Promise.resolve({ processed: 0, delivered: 0, retrying: 0, failed: 0, source: "sql" as const }),
         ]);
         return {
           processedCount: notifSummary.processed + webhookSummary.processed,
@@ -289,6 +319,7 @@ export async function executeAutomationJob(
           summary: { notifications: notifSummary, webhooks: webhookSummary },
         };
       });
+    }
 
     case "digest_reports":
       return runTrackedCronJob("digest_reports", madrasaId, triggerSource, async () =>
@@ -343,11 +374,14 @@ export async function executeAutomationJob(
   }
 }
 
+export const AUTOMATION_RULE_DISPATCH_COLUMNS =
+  "id, madrasa_id, rule_key, cron_expression, is_enabled, config, last_run_at, next_run_at";
+
 async function loadMadrasaRules(madrasaId: string) {
   const admin = await createAdminClient();
   const { data, error } = await admin
     .from("automation_rules")
-    .select("*")
+    .select(AUTOMATION_RULE_DISPATCH_COLUMNS)
     .eq("madrasa_id", madrasaId);
 
   if (!error) {
@@ -367,6 +401,70 @@ async function loadMadrasaRules(madrasaId: string) {
       usingSql: false,
       rules: mergeRulesWithDefaults(madrasaId, Array.isArray(fb.value) ? fb.value : [], false),
     };
+  }
+
+  throw new Error(error.message);
+}
+
+export async function loadAllMadrasaRules(
+  madrasaIds: string[]
+): Promise<Map<string, { usingSql: boolean; rules: ReturnType<typeof mergeRulesWithDefaults> }>> {
+  const result = new Map<
+    string,
+    { usingSql: boolean; rules: ReturnType<typeof mergeRulesWithDefaults> }
+  >();
+  if (madrasaIds.length === 0) return result;
+
+  const admin = await createAdminClient();
+  const { data, error } = await admin
+    .from("automation_rules")
+    .select(AUTOMATION_RULE_DISPATCH_COLUMNS)
+    .in("madrasa_id", madrasaIds);
+
+  if (!error) {
+    const byTenant = new Map<string, any[]>();
+    for (const row of data || []) {
+      const tid = String((row as any)?.madrasa_id || "");
+      if (!tid) continue;
+      const list = byTenant.get(tid);
+      if (list) list.push(row);
+      else byTenant.set(tid, [row]);
+    }
+    for (const madrasaId of madrasaIds) {
+      result.set(madrasaId, {
+        usingSql: true,
+        rules: mergeRulesWithDefaults(madrasaId, byTenant.get(madrasaId) || [], false),
+      });
+    }
+    return result;
+  }
+
+  if (isMissingTableError(error)) {
+    const fallbackEntries = await Promise.all(
+      madrasaIds.map(async (madrasaId) => {
+        const fb = await getStructuredMadrasaSetting<any[]>(
+          madrasaId,
+          "automation",
+          FALLBACK_RULES_KEY,
+          true
+        );
+        return [
+          madrasaId,
+          {
+            usingSql: false,
+            rules: mergeRulesWithDefaults(
+              madrasaId,
+              Array.isArray(fb.value) ? fb.value : [],
+              false
+            ),
+          },
+        ] as const;
+      })
+    );
+    for (const [madrasaId, entry] of fallbackEntries) {
+      result.set(madrasaId, entry);
+    }
+    return result;
   }
 
   throw new Error(error.message);
@@ -413,7 +511,7 @@ async function claimSlot(tenant:string,rule:any,sql:boolean,now:Date) {
 
 export function jobSucceeded(outcome:any) {
   const runs=outcome?.results || [outcome];
-  return runs.length>0 && runs.every((r:any)=>r?.ok && r.status==='SUCCESS' && !!r.logId);
+  return runs.length>0 && runs.every((r:any)=>r?.ok && r.status==='SUCCESS' && (!!r.logId || r.skippedEmpty === true));
 }
 
 /**
@@ -459,12 +557,36 @@ export async function runMasterCronDispatch(opts: {
     skippedCount: number;
   }> = [];
 
-  for (const madrasaId of madrasaIds) {
-    let loaded;
-    try {loaded=await loadMadrasaRules(madrasaId);} catch(err){
-      console.error("[cron] Cannot load tenant schedules",err);perTenantResults.push({madrasaId,executed:[{ruleKey:"load_rules",ok:false}],skippedCount:0});continue;
+  let rulesByTenant: Map<
+    string,
+    { usingSql: boolean; rules: ReturnType<typeof mergeRulesWithDefaults> }
+  >;
+  try {
+    rulesByTenant = await loadAllMadrasaRules(madrasaIds);
+  } catch (err) {
+    console.error("[cron] Cannot load tenant schedules", err);
+    for (const madrasaId of madrasaIds) {
+      perTenantResults.push({
+        madrasaId,
+        executed: [{ ruleKey: "load_rules", ok: false }],
+        skippedCount: 0,
+      });
     }
-    const {usingSql,rules}=loaded;
+    return {
+      ok: false,
+      dispatchedAt: now.toISOString(),
+      tenantsChecked: madrasaIds.length,
+      totalExecuted: perTenantResults.reduce((sum, t) => sum + t.executed.length, 0),
+      results: perTenantResults,
+    };
+  }
+
+  for (const madrasaId of madrasaIds) {
+    const loaded = rulesByTenant.get(madrasaId) || {
+      usingSql: true,
+      rules: mergeRulesWithDefaults(madrasaId, [], false),
+    };
+    const { usingSql, rules } = loaded;
     const executed: Array<{ ruleKey: string; ok: boolean }> = [];
     let skippedCount = 0;
 

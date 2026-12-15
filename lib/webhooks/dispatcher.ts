@@ -179,12 +179,17 @@ async function deliverToEndpoint(
   }
 }
 
+export const WEBHOOK_ENDPOINT_COLUMNS =
+  "id, madrasa_id, name, url, signing_secret, subscribed_events, headers, is_active, max_retries, timeout_ms";
+export const WEBHOOK_DELIVERY_RETRY_COLUMNS =
+  "id, madrasa_id, endpoint_id, event_type, payload, status, attempt_count, max_attempts, next_retry_at";
+
 async function loadActiveEndpoints(madrasaId: string) {
   try {
     const admin = await createAdminClient();
     const { data, error } = await admin
       .from("webhook_endpoints")
-      .select("*")
+      .select(WEBHOOK_ENDPOINT_COLUMNS)
       .eq("madrasa_id", madrasaId)
       .eq("is_active", true);
 
@@ -379,6 +384,43 @@ export async function dispatchWebhookEvent(
   };
 }
 
+export async function hasPendingWebhookDeliveries(
+  madrasaIdFilter?: string
+): Promise<boolean> {
+  try {
+    const admin = await createAdminClient();
+    let query = admin
+      .from("webhook_deliveries")
+      .select("id")
+      .in("status", ["RETRYING", "RETRY", "PENDING"])
+      .limit(1);
+
+    if (madrasaIdFilter) {
+      query = query.eq("madrasa_id", madrasaIdFilter);
+    }
+
+    const { data, error } = await query;
+    if (!error) {
+      return Array.isArray(data) && data.length > 0;
+    }
+    if (isMissingTableError(error)) {
+      if (!madrasaIdFilter) return false;
+      const fbDel = await getStructuredMadrasaSetting<any[]>(
+        madrasaIdFilter,
+        "webhooks",
+        FALLBACK_DELIVERIES_KEY
+      );
+      const items = Array.isArray(fbDel.value) ? fbDel.value : [];
+      return items.some((row) =>
+        ["RETRYING", "RETRY", "PENDING"].includes(String(row?.status))
+      );
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export async function retryPendingWebhookDeliveries(
   limit = 50,
   madrasaIdFilter?: string
@@ -388,7 +430,7 @@ export async function retryPendingWebhookDeliveries(
 
   let query = admin
     .from("webhook_deliveries")
-    .select("*")
+    .select(WEBHOOK_DELIVERY_RETRY_COLUMNS)
     .in("status", ["RETRYING", "RETRY", "PENDING"])
     .order("created_at", { ascending: true })
     .limit(limit);
@@ -514,7 +556,7 @@ export async function retryPendingWebhookDeliveries(
     if (endpoint === undefined) {
       const { data: epRow } = await admin
         .from("webhook_endpoints")
-        .select("*")
+        .select(WEBHOOK_ENDPOINT_COLUMNS)
         .eq("id", row.endpoint_id)
         .eq("madrasa_id", row.madrasa_id)
         .maybeSingle();

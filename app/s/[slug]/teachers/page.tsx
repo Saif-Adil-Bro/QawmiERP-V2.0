@@ -8,7 +8,10 @@ import { resolvePublicWebsiteBySlug } from "@/lib/public-website-server";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 import { PublicReveal } from "@/components/public-website/PublicReveal";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
+export function generateStaticParams() {
+  return [];
+}
 
 export async function generateMetadata({
   params,

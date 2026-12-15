@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   getGlobalNotifications,
+  getUnreadNotificationCount,
   markNotificationAsRead,
   markAllNotificationsAsRead,
   GlobalNotificationItem,
@@ -34,10 +35,18 @@ import { sendNativeStatusBarNotification } from "@/lib/nativeNotifications";
 
 type PortalScopeKey = "teacher" | "student" | "admin";
 
+export const NOTIFICATION_POLL_INTERVAL_MS = 600_000; // 600 seconds (10 minutes)
+
 const sharedNotificationsPromises: Partial<Record<PortalScopeKey, ReturnType<typeof getGlobalNotifications> | null>> = {};
 const sharedNotificationsCaches: Partial<Record<PortalScopeKey, {
   at: number;
   data: Awaited<ReturnType<typeof getGlobalNotifications>>;
+} | null>> = {};
+
+const sharedUnreadCountPromises: Partial<Record<PortalScopeKey, ReturnType<typeof getUnreadNotificationCount> | null>> = {};
+const sharedUnreadCountCaches: Partial<Record<PortalScopeKey, {
+  at: number;
+  data: Awaited<ReturnType<typeof getUnreadNotificationCount>>;
 } | null>> = {};
 
 async function fetchGlobalNotificationsDeduped(scopeKey: PortalScopeKey, force = false) {
@@ -58,25 +67,56 @@ async function fetchGlobalNotificationsDeduped(scopeKey: PortalScopeKey, force =
   return sharedNotificationsPromises[scopeKey]!;
 }
 
+async function fetchUnreadCountDeduped(scopeKey: PortalScopeKey, force = false) {
+  const cached = sharedUnreadCountCaches[scopeKey];
+  if (!force && cached && Date.now() - cached.at < 25000) {
+    return cached.data;
+  }
+  if (!sharedUnreadCountPromises[scopeKey]) {
+    sharedUnreadCountPromises[scopeKey] = getUnreadNotificationCount()
+      .then((res) => {
+        sharedUnreadCountCaches[scopeKey] = { at: Date.now(), data: res };
+        return res;
+      })
+      .finally(() => {
+        sharedUnreadCountPromises[scopeKey] = null;
+      });
+  }
+  return sharedUnreadCountPromises[scopeKey]!;
+}
+
 function updateCachedNotificationsReadState(scopeKey: PortalScopeKey, readSet: Set<string>) {
   const cached = sharedNotificationsCaches[scopeKey];
-  if (!cached || !cached.data) return;
-  const nextNotifications = (cached.data.notifications || []).map((n) =>
-    readSet.has(n.id) ? { ...n, isRead: true, status: (n.status === "UNREAD" ? "READ" : n.status) as any } : n
-  );
-  const unread = nextNotifications.filter((n) => !readSet.has(n.id) && (n.status === "PENDING" || n.status === "UNREAD")).length;
-  sharedNotificationsCaches[scopeKey] = {
-    at: Date.now(),
-    data: {
-      ...cached.data,
-      notifications: nextNotifications,
-      readIds: Array.from(readSet),
-      stats: {
-        ...cached.data.stats,
-        unread,
+  if (cached && cached.data) {
+    const nextNotifications = (cached.data.notifications || []).map((n) =>
+      readSet.has(n.id) ? { ...n, isRead: true, status: (n.status === "UNREAD" ? "READ" : n.status) as any } : n
+    );
+    const unread = nextNotifications.filter((n) => !readSet.has(n.id) && (n.status === "PENDING" || n.status === "UNREAD")).length;
+    sharedNotificationsCaches[scopeKey] = {
+      at: Date.now(),
+      data: {
+        ...cached.data,
+        notifications: nextNotifications,
+        readIds: Array.from(readSet),
+        stats: {
+          ...cached.data.stats,
+          unread,
+        },
       },
-    },
-  };
+    };
+  }
+  const countCached = sharedUnreadCountCaches[scopeKey];
+  if (countCached && countCached.data) {
+    const remainingIds = (countCached.data.unreadIds || []).filter((id) => !readSet.has(id));
+    sharedUnreadCountCaches[scopeKey] = {
+      at: Date.now(),
+      data: {
+        unread: remainingIds.length,
+        unreadIds: remainingIds,
+        readIds: Array.from(readSet),
+      },
+    };
+  }
 }
 
 export default function GlobalNotificationBell() {
@@ -92,7 +132,11 @@ export default function GlobalNotificationBell() {
     return link || "/dashboard/notifications";
   };
   const [isOpen, setIsOpen] = useState(false);
+  const isOpenRef = useRef(false);
+  isOpenRef.current = isOpen;
   const [loading, setLoading] = useState(false);
+  const [hasLoadedFullList, setHasLoadedFullList] = useState(false);
+  const [lightweightUnreadIds, setLightweightUnreadIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<"ALL" | NotificationCategory>("ALL");
   const [notifications, setNotifications] = useState<GlobalNotificationItem[]>([]);
   const [stats, setStats] = useState<NotificationStats>({
@@ -132,7 +176,33 @@ export default function GlobalNotificationBell() {
   const hasInitializedPollRef = useRef(false);
   const pushedStatusBarIdsRef = useRef<Set<string>>(new Set());
 
-  // Fetch notifications
+  // Lightweight unread count poll used while dropdown is closed
+  const loadUnreadCount = async (force = false) => {
+    try {
+      const res = await fetchUnreadCountDeduped(portalScope, force);
+      if (!res) return;
+      let localStoredIds: string[] = [];
+      try {
+        const raw = localStorage.getItem("qawmi_read_notification_ids");
+        if (raw) localStoredIds = JSON.parse(raw);
+      } catch {}
+      const mergedReadSet = new Set<string>([
+        ...(Array.isArray(res.readIds) ? res.readIds : []),
+        ...Array.from(readIds),
+        ...localStoredIds,
+      ]);
+      const nextUnreadIds = Array.isArray(res.unreadIds) ? res.unreadIds : [];
+      setLightweightUnreadIds(nextUnreadIds);
+      setReadIds(mergedReadSet);
+      try {
+        localStorage.setItem("qawmi_read_notification_ids", JSON.stringify(Array.from(mergedReadSet)));
+      } catch {}
+    } catch (err) {
+      console.warn("Failed to load unread notification count:", err);
+    }
+  };
+
+  // Full aggregation fetch — triggered when dropdown is opened or refreshed
   const loadNotifications = async (force = false) => {
     try {
       setLoading(true);
@@ -170,9 +240,28 @@ export default function GlobalNotificationBell() {
           }
         }
 
+        const unreadListIds = res.notifications
+          .filter(
+            (n) =>
+              !mergedReadSet.has(n.id) &&
+              !n.isRead &&
+              (n.status === "PENDING" || n.status === "UNREAD")
+          )
+          .map((n) => n.id);
+
         setNotifications(res.notifications);
+        setLightweightUnreadIds(unreadListIds);
+        setHasLoadedFullList(true);
         setStats(res.stats);
         setReadIds(mergedReadSet);
+        sharedUnreadCountCaches[portalScope] = {
+          at: Date.now(),
+          data: {
+            unread: unreadListIds.length,
+            unreadIds: unreadListIds,
+            readIds: Array.from(mergedReadSet),
+          },
+        };
         try {
           localStorage.setItem("qawmi_read_notification_ids", JSON.stringify(Array.from(mergedReadSet)));
         } catch {}
@@ -187,16 +276,24 @@ export default function GlobalNotificationBell() {
   useEffect(() => {
     const initialTimer = setTimeout(() => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
-        loadNotifications(false);
+        if (isOpenRef.current) {
+          loadNotifications(false);
+        } else {
+          loadUnreadCount(false);
+        }
       }
     }, 4000);
 
-    // Poll every 180 seconds only when tab/app is visible
+    // Poll every 600 seconds only when tab/app is visible; lightweight unread-count path while closed
     const interval = setInterval(() => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
-        loadNotifications(false);
+        if (isOpenRef.current) {
+          loadNotifications(false);
+        } else {
+          loadUnreadCount(false);
+        }
       }
-    }, 180000);
+    }, NOTIFICATION_POLL_INTERVAL_MS);
 
     return () => {
       clearTimeout(initialTimer);
@@ -229,10 +326,12 @@ export default function GlobalNotificationBell() {
   }, [isOpen]);
 
   // Compute unread count considering persistent readIds
-  const effectiveUnreadCount = notifications.filter((n) => {
-    if (readIds.has(n.id) || n.isRead || n.status === "READ" || n.status === "RESOLVED") return false;
-    return n.status === "PENDING" || n.status === "UNREAD";
-  }).length;
+  const effectiveUnreadCount = hasLoadedFullList
+    ? notifications.filter((n) => {
+        if (readIds.has(n.id) || n.isRead || n.status === "READ" || n.status === "RESOLVED") return false;
+        return n.status === "PENDING" || n.status === "UNREAD";
+      }).length
+    : lightweightUnreadIds.filter((id) => !readIds.has(id)).length;
 
   const broadcastReadIds = (nextSet: Set<string>) => {
     const arr = Array.from(nextSet);

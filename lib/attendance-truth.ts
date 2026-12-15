@@ -137,6 +137,58 @@ export function computeRosterAttendanceTruth(
 }
 
 /**
+ * Computes today's attendance truth from a head-count total and attendance rows
+ * (avoiding fetching every student ID on the dashboard home page).
+ * Matches `computeRosterAttendanceTruth` semantics: latest non-Unmarked status
+ * wins per student_id, Late is kept separate from Absent, and unmarked = max(0, total - marked).
+ */
+export function computeAttendanceTruthFromCount(
+  totalStudentsCount: number,
+  records: Array<{ student_id: string; status?: string | null; [key: string]: any }>
+): AttendanceTruthSummary {
+  const totalStudents = Math.max(0, Number(totalStudentsCount) || 0);
+  const statusByStudentId = new Map<string, "Present" | "Absent" | "Late" | "Leave" | "Unmarked">();
+
+  for (const rec of Array.isArray(records) ? records : []) {
+    const sid = String(rec?.student_id || "");
+    if (!sid) continue;
+    const normalized = normalizeAttendanceStatus(rec?.status);
+    if (normalized !== "Unmarked") {
+      statusByStudentId.set(sid, normalized);
+    }
+  }
+
+  let presentCount = 0;
+  let absentCount = 0;
+  let lateCount = 0;
+  let leaveCount = 0;
+
+  for (const status of statusByStudentId.values()) {
+    if (status === "Present") presentCount++;
+    else if (status === "Absent") absentCount++;
+    else if (status === "Late") lateCount++;
+    else if (status === "Leave") leaveCount++;
+  }
+
+  const markedCount = presentCount + absentCount + lateCount + leaveCount;
+  const unmarkedCount = Math.max(0, totalStudents - markedCount);
+  const presentPercentage =
+    totalStudents > 0 ? Math.round((presentCount / totalStudents) * 100) : 0;
+
+  return {
+    totalStudents,
+    presentCount,
+    absentCount,
+    lateCount,
+    leaveCount,
+    unmarkedCount,
+    markedCount,
+    presentPercentage,
+    statusByStudentId,
+  };
+}
+
+/**
  * N2: A student is 100% present ("শতভাগ উপস্থিত") ONLY when they have at least 1 recorded
  * attendance day AND every recorded day is "Present" (`stats.total > 0 && stats.present === stats.total`).
  * Students with Late or Leave days (even if `absent === 0`) are NOT 100% present.

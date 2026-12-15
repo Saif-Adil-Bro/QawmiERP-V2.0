@@ -64,7 +64,7 @@ export async function toggleMadrasaPlatformStatusAction(input: {
   revalidatePath("/platform/madrasas");
   revalidatePath(`/platform/madrasas/${input.madrasaId}`);
   if (res.websiteSlug) {
-    revalidatePath(`/s/${res.websiteSlug}`);
+    revalidatePath(`/s/${res.websiteSlug}`, "layout");
   }
 
   return {

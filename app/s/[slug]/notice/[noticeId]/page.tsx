@@ -6,7 +6,10 @@ import { makePublicExcerpt } from "@/lib/public-website";
 import { resolvePublicNoticeById } from "@/lib/public-website-server";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
+export function generateStaticParams() {
+  return [];
+}
 
 function formatNoticeDate(iso: string): string {
   if (!iso) return "";

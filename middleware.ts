@@ -1,4 +1,9 @@
-import { currentAppSession } from "./lib/current-app-session";
+import {
+  currentAppSession,
+  hasSupabaseSessionCookie,
+  resolveMiddlewareAuthUser,
+  type MiddlewareAuthUser,
+} from "./lib/current-app-session";
 import {
   classifySubdomainHost,
   evaluateSpecialHostRequest,
@@ -152,85 +157,63 @@ export async function middleware(request: NextRequest) {
   const isGuardedSubdomainPage =
     Boolean(subdomainSlug) && !isApiRoute && isSubdomainTenantGuardedPath(pathname);
 
-  // Next.js marks client-side soft-navigations (Link clicks / prefetches that
-  // fetch just the RSC payload instead of a full document) with this header.
-  //
-  // ⛔ HI-7(খ) ফিক্স: আগে ক্লায়েন্ট-নিয়ন্ত্রিত `RSC: 1` হেডার দেখলেই middleware
-  // **সব** auth চেক এড়িয়ে যেত — অর্থাৎ `curl -H "RSC: 1" https://app/dashboard`
-  // দিয়ে যে কেউ সার্ভার-রেন্ডার করা পেজের পেলোড চেয়ে নিতে পারত। এখন বাইপাস নেই;
-  // পারফরম্যান্স সমস্যার (প্রতি ক্লিকে নেটওয়ার্ক round-trip) আসল সমাধান হলো
-  // `getClaims()` — যেটি JWT লোকালি ভেরিফাই করে, Supabase সার্ভারে হিট করে না
-  // (এই পারফরম্যান্স-সমাধানটিই MD-7 রিপোর্টে প্রস্তাব করা হয়েছিল — এখন বাস্তবায়িত)।
-  // লোকাল verification সম্ভব না হলে (symmetric HS256 key) getClaims নিজেই নীরবে
-  // নেটওয়ার্ক round-trip করে ফেলে ব্যবহার করে — অর্থাৎ সুরক্ষা কখনো বাদ পড়ে না।
-  const isSoftNavigation = request.headers.get("RSC") === "1";
+  const hasSessionCookie = hasSupabaseSessionCookie(request.cookies.getAll());
+  const skipAuthForAnonymousPublicRoute =
+    (isPublicRoute || isAuthRoute) && !hasSessionCookie;
 
-  let user: { id: string; email?: string | null; user_metadata?: any } | null = null;
+  let user: MiddlewareAuthUser | null = null;
   let activeAppSession: Awaited<ReturnType<typeof currentAppSession>> = null;
 
-  try {
-    const rememberVal = request.cookies.get("qawmi_remember_me")?.value;
-    const persistentMaxAge = rememberVal === "0" ? 60 * 60 * 24 * 1 : 60 * 60 * 24 * 365;
+  if (!skipAuthForAnonymousPublicRoute) {
+    try {
+      const rememberVal = request.cookies.get("qawmi_remember_me")?.value;
+      const persistentMaxAge = rememberVal === "0" ? 60 * 60 * 24 * 1 : 60 * 60 * 24 * 365;
 
-    const supabase = createServerClient(supabaseUrl, supabaseKey, {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => {
-            request.cookies.set(name, value);
-          });
-          supabaseResponse = NextResponse.next({
-            request: { headers: requestHeaders },
-          });
-          cookiesToSet.forEach(({ name, value, options }) => {
-            supabaseResponse.cookies.set(name, value, {
-              ...options,
-              path: options?.path ?? "/",
-              sameSite: "lax",
-              secure: process.env.NODE_ENV === "production",
-              maxAge: options?.maxAge ?? persistentMaxAge, // persistent cookie
+      const supabase = createServerClient(supabaseUrl, supabaseKey, {
+        cookies: {
+          getAll() {
+            return request.cookies.getAll();
+          },
+          setAll(cookiesToSet) {
+            cookiesToSet.forEach(({ name, value }) => {
+              request.cookies.set(name, value);
             });
-          });
+            supabaseResponse = NextResponse.next({
+              request: { headers: requestHeaders },
+            });
+            cookiesToSet.forEach(({ name, value, options }) => {
+              supabaseResponse.cookies.set(name, value, {
+                ...options,
+                path: options?.path ?? "/",
+                sameSite: "lax",
+                secure: process.env.NODE_ENV === "production",
+                maxAge: options?.maxAge ?? persistentMaxAge, // persistent cookie
+              });
+            });
+          },
         },
-      },
-    });
+      });
 
-    if (isSoftNavigation) {
-      // লোকাল JWT যাচাই — নেটওয়ার্ক round-trip ছাড়াই (দ্রুত soft navigation)
-      const { data: claimsData, error: claimsError } = await supabase.auth.getClaims();
-      const claims: any = claimsData?.claims;
-      if (!claimsError && claims?.sub) {
-        user = {
-          id: claims.sub as string,
-          email: (claims.email as string) ?? null,
-          user_metadata: claims.user_metadata ?? {},
-        };
-      }
-    }
+      // লোকাল JWT যাচাই (`getClaims()`) প্রথমে চেষ্টা — soft ও hard উভয় navigation-এ;
+      // ব্যর্থ হলে বা claims না থাকলে Supabase সার্ভারের `getUser()`-এ ফলব্যাক।
+      user = await resolveMiddlewareAuthUser(supabase.auth);
 
-    if (!user) {
-      // hard navigation (বা লোকাল claims পাওয়া যায়নি) হলে Supabase সার্ভারের কাছে যাচাই
-      const { data, error } = await supabase.auth.getUser();
-      user = error ? null : data?.user || null;
-    }
-
-    // API routes authenticate their own cookie/Bearer transport. Protected page
-    // navigations (including RSC) use the same issuer-bound lookup as the layouts.
-    if (user && !isApiRoute && ((!isPublicRoute && !isAuthRoute) || isGuardedSubdomainPage)) {
-      activeAppSession = await currentAppSession(supabase);
-      if (activeAppSession?.user_id !== user.id) {
-        activeAppSession = null;
-        if (!isPublicRoute && !isAuthRoute) {
-          user = null;
+      // API routes authenticate their own cookie/Bearer transport. Protected page
+      // navigations (including RSC) use the same issuer-bound lookup as the layouts.
+      if (user && !isApiRoute && ((!isPublicRoute && !isAuthRoute) || isGuardedSubdomainPage)) {
+        activeAppSession = await currentAppSession(supabase);
+        if (activeAppSession?.user_id !== user.id) {
+          activeAppSession = null;
+          if (!isPublicRoute && !isAuthRoute) {
+            user = null;
+          }
         }
       }
+    } catch (error) {
+      console.warn("Middleware Supabase auth validation warning:", error);
+      user = null;
+      activeAppSession = null;
     }
-  } catch (error) {
-    console.warn("Middleware Supabase auth validation warning:", error);
-    user = null;
-    activeAppSession = null;
   }
 
   if (!user && !isAuthRoute && !isApiRoute && !isPublicRoute) {

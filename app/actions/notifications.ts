@@ -201,6 +201,374 @@ function normalizeSystemNotificationItem(
 }
 
 /**
+ * Lightweight unread-count path for polling while the notification bell dropdown is closed.
+ * Reads madrasa metadata once, uses narrow projections on fee_audit_logs and borrow_records
+ * (without books/students joins), and skips full item formatting/aggregation.
+ */
+export async function getUnreadNotificationCount(): Promise<{
+  unread: number;
+  unreadIds: string[];
+  readIds: string[];
+}> {
+  try {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+    if (!madrasaId) {
+      return { unread: 0, unreadIds: [], readIds: [] };
+    }
+
+    const [
+      { webIdentity, webTeacher, hasRole, linkedStudents },
+      { studentRoles, teacherRoles, isLeaveFeedback },
+      { listStructuredStaffLeaves },
+      { getDefaultAdmissionsSeed },
+    ] = await Promise.all([
+      import("@/lib/portal/identity"),
+      import("@/lib/portal/rules"),
+      import("@/lib/structured-config"),
+      import("@/lib/admissions"),
+    ]);
+
+    const adminClient = await createAdminClient();
+    const todayStr = toDhakaDateString();
+
+    const [metaRes, teacherCtx, identity, leavesGuard, commGuard, overduesRes] = await Promise.all([
+      getMadrasaMetadata(madrasaId).catch(() => ({})),
+      webTeacher().catch(() => null),
+      webIdentity().catch(() => null),
+      writeGuard("leaves").catch(() => ({ allowed: false as const })),
+      writeGuard("communication").catch(() => ({ allowed: false as const })),
+      (async () => {
+        try {
+          const { data } = await adminClient
+            .from("borrow_records")
+            .select("id, student_id")
+            .eq("madrasa_id", madrasaId)
+            .eq("status", "BORROWED")
+            .lt("due_date", todayStr)
+            .limit(20);
+          return Array.isArray(data) ? data : [];
+        } catch {
+          return [];
+        }
+      })(),
+    ]);
+
+    const meta: any = metaRes || {};
+    const persistentReadIds: string[] = Array.isArray(meta.read_notification_ids)
+      ? meta.read_notification_ids
+      : [];
+    const readSet = new Set(persistentReadIds);
+    const isTeacher = !!teacherCtx;
+    const allowedClassIds = new Set(teacherCtx?.scope.classes.map((c) => c.id) || []);
+    const allowedClassNames = new Set(
+      teacherCtx?.scope.classes.map((c) => String(c.name || "").trim()).filter(Boolean) || []
+    );
+
+    const isClassAllowed = (classId?: string | null, className?: string | null) => {
+      if (!isTeacher) return true;
+      if (classId && allowedClassIds.has(classId)) return true;
+      if (className && allowedClassNames.has(String(className).trim())) return true;
+      return false;
+    };
+
+    const canViewLeaves = Boolean(leavesGuard?.allowed) && !isTeacher;
+    const isPortalStudent = Boolean(identity && hasRole(identity, studentRoles));
+    const canViewFeedbacks = Boolean(
+      identity &&
+        ((Boolean(commGuard?.allowed) && !hasRole(identity, teacherRoles)) || isPortalStudent)
+    );
+    const needFeedbackRows = canViewLeaves || canViewFeedbacks;
+
+    const [feedbackAuditRows, portalLinkedStudents, structuredStaffLeaves, teacherStudents] =
+      await Promise.all([
+        needFeedbackRows
+          ? (async () => {
+              try {
+                const { data } = await adminClient
+                  .from("fee_audit_logs")
+                  .select("id, details")
+                  .eq("madrasa_id", madrasaId)
+                  .like("action", "PARENT_FEEDBACK%")
+                  .order("created_at", { ascending: false });
+                return Array.isArray(data) ? data : [];
+              } catch {
+                return [];
+              }
+            })()
+          : Promise.resolve([] as any[]),
+        needFeedbackRows && isPortalStudent && identity
+          ? linkedStudents(identity).catch(() => ({ students: [] as any[] }))
+          : Promise.resolve(null),
+        canViewLeaves
+          ? listStructuredStaffLeaves(madrasaId, meta.staff_leave_requests || []).catch(() => ({
+              leaves: [] as any[],
+            }))
+          : Promise.resolve({ leaves: [] as any[] }),
+        isTeacher && allowedClassIds.size > 0
+          ? (async () => {
+              try {
+                const { data } = await adminClient
+                  .from("students")
+                  .select("id, first_name, last_name")
+                  .eq("madrasa_id", madrasaId)
+                  .in("class_id", Array.from(allowedClassIds));
+                return Array.isArray(data) ? data : [];
+              } catch {
+                return [];
+              }
+            })()
+          : Promise.resolve([] as any[]),
+      ]);
+
+    const allowedStudentIds = new Set<string>();
+    const allowedStudentNames = new Set<string>();
+    for (const s of teacherStudents) {
+      if (s?.id) allowedStudentIds.add(String(s.id));
+      const fullName = `${s?.first_name || ""} ${s?.last_name || ""}`.trim();
+      if (fullName) allowedStudentNames.add(fullName);
+    }
+
+    const portalStudentIds = portalLinkedStudents
+      ? new Set((portalLinkedStudents.students || []).map((s: any) => String(s.id)))
+      : null;
+
+    const unreadSet = new Set<string>();
+    const addUnread = (id: string) => {
+      if (id && !readSet.has(id)) unreadSet.add(id);
+    };
+
+    // 1. Leaves (non-teacher with leaves permission)
+    const linkedLeaveFeedbackIds = new Set<string>();
+    const parsedFeedbacks: Array<{ id: string; parsed: any }> = [];
+    for (const r of feedbackAuditRows) {
+      try {
+        const parsed = JSON.parse(r.details || "{}");
+        if (portalStudentIds && identity) {
+          const ownsFeedback = parsed.student_id
+            ? portalStudentIds.has(String(parsed.student_id))
+            : parsed.created_by_user_id === identity.user.id;
+          if (!ownsFeedback) continue;
+        }
+        parsedFeedbacks.push({ id: String(r.id), parsed });
+      } catch {
+        // skip malformed JSON details
+      }
+    }
+
+    if (canViewLeaves) {
+      const studentLeaves: any[] = Array.isArray(meta.student_leave_applications)
+        ? meta.student_leave_applications
+        : [];
+      for (const s of studentLeaves) {
+        if (s?.feedback_id) linkedLeaveFeedbackIds.add(String(s.feedback_id));
+        if (!isClassAllowed(s?.class_id, s?.class_name)) continue;
+        if (s?.status === "PENDING") {
+          addUnread(`leave-student-${s.id}`);
+        }
+      }
+
+      for (const { id, parsed } of parsedFeedbacks) {
+        if (!isLeaveFeedback(parsed)) continue;
+        if (linkedLeaveFeedbackIds.has(id)) continue;
+        linkedLeaveFeedbackIds.add(id);
+        if (!isClassAllowed(parsed.class_id, parsed.class_name)) continue;
+        if ((parsed.status || "PENDING") === "PENDING") {
+          addUnread(`leave-student-portal_fb_${id}`);
+        }
+      }
+
+      const teacherLeaves: any[] = Array.isArray(meta.teacher_leave_applications)
+        ? meta.teacher_leave_applications
+        : [];
+      const seenTeacherLeaveIds = new Set<string>();
+      for (const t of teacherLeaves) {
+        if (t?.id) seenTeacherLeaveIds.add(String(t.id));
+        if (t?.status === "PENDING") {
+          addUnread(`leave-teacher-${t.id}`);
+        }
+      }
+      for (const slr of structuredStaffLeaves.leaves || []) {
+        if (!slr?.id || seenTeacherLeaveIds.has(String(slr.id))) continue;
+        const st =
+          slr.status === "APPROVED"
+            ? "APPROVED"
+            : slr.status === "REJECTED"
+              ? "REJECTED"
+              : "PENDING";
+        if (st === "PENDING") {
+          addUnread(`leave-teacher-${slr.id}`);
+        }
+      }
+    }
+
+    // 2. Parent Feedbacks & Complaints
+    if (canViewFeedbacks) {
+      for (const { id, parsed } of parsedFeedbacks) {
+        const isLeaveFb =
+          linkedLeaveFeedbackIds.has(id) ||
+          parsed.category === "ছুটির আবেদন" ||
+          parsed.action_type === "LEAVE_APPLICATION" ||
+          (parsed.action_type === "GENERAL" &&
+            (Boolean(parsed.subject?.includes("ছুটি")) ||
+              Boolean(parsed.description?.includes("ছুটি"))));
+        if (isLeaveFb) continue;
+        if (!isClassAllowed(parsed.class_id, parsed.class_name)) continue;
+        if ((parsed.status || "PENDING") === "PENDING") {
+          addUnread(`feedback-${id}`);
+        }
+      }
+    }
+
+    // 3. Online Admission Applications
+    const rawAdmissions: any[] =
+      Array.isArray(meta.admissions) && meta.admissions.length > 0
+        ? meta.admissions
+        : getDefaultAdmissionsSeed(madrasaId);
+    for (const a of rawAdmissions) {
+      if (!a || a.is_archived) continue;
+      if (!isClassAllowed(a.target_class_id || a.class_id, a.target_class_name || a.class_name)) {
+        continue;
+      }
+      if (a.status === "PENDING") {
+        addUnread(`admission-${a.id}`);
+      }
+    }
+
+    // 4. Online & Offline Fee Payments
+    for (const txn of Array.isArray(meta.online_transactions) ? meta.online_transactions : []) {
+      if (
+        isTeacher &&
+        !allowedStudentIds.has(txn.student_id) &&
+        !allowedStudentNames.has(String(txn.student_name || "").trim()) &&
+        !isClassAllowed(txn.class_id, txn.class_name)
+      ) {
+        continue;
+      }
+      const isSuccess =
+        txn.status === "SUCCESS" || txn.status === "PAID" || txn.status === "COMPLETED";
+      if (isSuccess) {
+        addUnread(`online-pay-${txn.id || txn.transaction_id}`);
+      }
+    }
+
+    for (const pay of (Array.isArray(meta.payments) ? meta.payments : []).slice(0, 30)) {
+      if (
+        isTeacher &&
+        !allowedStudentIds.has(pay.student_id) &&
+        !allowedStudentNames.has(String(pay.student_name || "").trim()) &&
+        !isClassAllowed(pay.class_id, pay.class_name)
+      ) {
+        continue;
+      }
+      addUnread(`fee-pay-${pay.id || pay.receipt_no}`);
+    }
+
+    // 5. Online Donations (non-teacher)
+    if (!isTeacher) {
+      for (const don of (Array.isArray(meta.online_donations) ? meta.online_donations : []).slice(
+        0,
+        20
+      )) {
+        const isVerified = don.status === "VERIFIED" || don.status === "COMPLETED";
+        if (!isVerified) {
+          addUnread(`donation-${don.id || don.trx_id}`);
+        }
+      }
+    }
+
+    // 6. Inventory Low Stock Alerts (non-teacher)
+    if (!isTeacher) {
+      for (const item of Array.isArray(meta.inventory?.items) ? meta.inventory.items : []) {
+        if (!item || item.is_deleted || item.status === "ARCHIVED" || item.status === "DELETED") {
+          continue;
+        }
+        const rawStock = item.in_stock_qty ?? item.quantity ?? item.current_stock;
+        if (rawStock === undefined || rawStock === null) continue;
+        const currentQty = Number(rawStock);
+        const rawMin = item.min_stock_alert ?? item.min_stock ?? item.reorder_level;
+        const minStock =
+          rawMin !== undefined && rawMin !== null && Number(rawMin) > 0 ? Number(rawMin) : 3;
+        if (!Number.isFinite(currentQty) || minStock <= 0) continue;
+        if (currentQty < minStock) {
+          addUnread(`inv-low-${item.id}`);
+        }
+      }
+    }
+
+    // 7. Library Overdue Borrows
+    for (const b of overduesRes) {
+      if (isTeacher && !allowedStudentIds.has(b.student_id)) continue;
+      addUnread(`lib-overdue-${b.id}`);
+    }
+
+    // 8. System Notifications
+    if (Array.isArray(meta.system_notifications)) {
+      const fallbackIso = new Date().toISOString();
+      const activeInvMap = new Map<string, number>();
+      for (const it of meta.inventory?.items || []) {
+        if (it?.name) {
+          activeInvMap.set(String(it.name).trim(), Number(it.in_stock_qty ?? it.quantity ?? 0));
+        }
+      }
+      meta.system_notifications.forEach((rawSys: any, idx: number) => {
+        const sys = normalizeSystemNotificationItem(rawSys, idx, isTeacher, fallbackIso);
+        if (!sys) return;
+        if (
+          sys.category === "INVENTORY" ||
+          sys.title.includes("মজুদ ঘাটতি") ||
+          sys.description.includes("বর্তমান মজুদ: ০")
+        ) {
+          let isStaleZero = false;
+          activeInvMap.forEach((qty, name) => {
+            if ((sys.title.includes(name) || sys.description.includes(name)) && qty > 0) {
+              isStaleZero = true;
+            }
+          });
+          if (isStaleZero) return;
+        }
+        if (isTeacher) {
+          if (
+            sys.category === "FINANCE" ||
+            sys.category === "PAYMENT" ||
+            sys.category === "INVENTORY" ||
+            sys.category === "ADMISSION"
+          ) {
+            const mentionedOwnName =
+              teacherCtx?.scope.display.name &&
+              (sys.title.includes(teacherCtx.scope.display.name) ||
+                sys.description.includes(teacherCtx.scope.display.name));
+            if (!mentionedOwnName) return;
+          }
+          if (sys.category === "ACADEMIC") {
+            const matchesAnyOwnClass = Array.from(allowedClassNames).some(
+              (cn) => sys.title.includes(cn) || sys.description.includes(cn)
+            );
+            const mentionsAnyClass =
+              sys.title.includes("জামাত") || sys.description.includes("জামাত");
+            if (mentionsAnyClass && !matchesAnyOwnClass) return;
+          }
+        }
+        if (!sys.isRead && (sys.status === "PENDING" || sys.status === "UNREAD")) {
+          addUnread(sys.id);
+        }
+      });
+    }
+
+    const unreadIds = Array.from(unreadSet);
+    return {
+      unread: unreadIds.length,
+      unreadIds,
+      readIds: persistentReadIds,
+    };
+  } catch (err) {
+    console.error("getUnreadNotificationCount error:", err);
+    return { unread: 0, unreadIds: [], readIds: [] };
+  }
+}
+
+/**
  * Aggregates all global notifications across all madrasa modules with persistent read tracking
  */
 export async function getGlobalNotifications(limit = 60): Promise<{

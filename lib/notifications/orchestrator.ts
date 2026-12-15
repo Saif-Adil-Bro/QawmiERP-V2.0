@@ -264,6 +264,44 @@ export async function dispatchNotification(
   };
 }
 
+export const NOTIFICATION_QUEUE_PROCESS_COLUMNS =
+  "id, madrasa_id, event_name, recipient_user_id, recipient_phone, recipient_email, recipient_token, channel, fallback_channels, subject, body, payload, status, attempts, max_attempts, next_retry_at";
+
+export async function hasPendingNotificationQueueItems(
+  madrasaIdFilter?: string
+): Promise<boolean> {
+  try {
+    const admin = await createAdminClient();
+    let query = admin
+      .from("notification_queue")
+      .select("id")
+      .in("status", ["PENDING", "RETRYING"])
+      .limit(1);
+
+    if (madrasaIdFilter) {
+      query = query.eq("madrasa_id", madrasaIdFilter);
+    }
+
+    const { data, error } = await query;
+    if (!error) {
+      return Array.isArray(data) && data.length > 0;
+    }
+    if (isMissingTableError(error)) {
+      if (!madrasaIdFilter) return false;
+      const fb = await getStructuredMadrasaSetting<any[]>(
+        madrasaIdFilter,
+        FALLBACK_QUEUE_NAMESPACE,
+        FALLBACK_QUEUE_KEY
+      );
+      const items = Array.isArray(fb.value) ? fb.value : [];
+      return items.some((item) => ["PENDING", "RETRYING"].includes(String(item?.status)));
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 export async function processNotificationQueue(
   limit = 50,
   madrasaIdFilter?: string
@@ -273,7 +311,7 @@ export async function processNotificationQueue(
 
   let query = admin
     .from("notification_queue")
-    .select("*")
+    .select(NOTIFICATION_QUEUE_PROCESS_COLUMNS)
     .in("status", ["PENDING", "RETRYING"])
     .order("created_at", { ascending: true })
     .limit(limit);

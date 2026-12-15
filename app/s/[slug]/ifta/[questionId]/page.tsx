@@ -6,7 +6,10 @@ import { getPublicFatwaById } from "@/app/actions/fatwa";
 import { makePublicExcerpt } from "@/lib/public-website";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
+export function generateStaticParams() {
+  return [];
+}
 
 function formatDateBn(iso: string | null): string {
   if (!iso) return "";

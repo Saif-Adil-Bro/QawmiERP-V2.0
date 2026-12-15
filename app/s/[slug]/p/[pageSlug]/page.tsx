@@ -10,7 +10,10 @@ import {
 } from "@/lib/public-website-sanitizer";
 import { PublicSiteHeader } from "@/components/public-website/PublicSiteHeader";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 120;
+export function generateStaticParams() {
+  return [];
+}
 
 const CMS_BASE_SCOPED_STYLES = `
 .${CMS_PAGE_SCOPE_CLASS} { color: #334155; font-size: 0.95rem; line-height: 1.75; word-break: break-word; }

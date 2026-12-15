@@ -23,7 +23,7 @@ import SickStudentsWidget from "@/components/widgets/SickStudentsWidget";
 import { healthWidget } from "@/lib/student-health/staff";
 import { getTenantWidgets } from "@/lib/widgets/service";
 import type { WidgetConfigItem } from "@/lib/widgets/types";
-import { computeRosterAttendanceTruth } from "@/lib/attendance-truth";
+import { computeAttendanceTruthFromCount } from "@/lib/attendance-truth";
 import { getPersistedSchedulerHeartbeat, type PersistedSchedulerHeartbeat } from "@/lib/automation/in-app-scheduler";
 import SchedulerDeadManAlert from "@/components/automation/SchedulerDeadManAlert";
 import { getScheduledBackupStatus, type ScheduledBackupStatus } from "@/lib/backup/scheduled-backup-service";
@@ -152,30 +152,84 @@ export default async function DashboardPage() {
         }).catch(() => null);
       }
 
-      const selectStudentsWithBranch = async () => {
-        if (!needRosterQuery) return { data: [] as any[], error: null };
-        const res = await supabase.from("students").select("id, branch_id").eq("madrasa_id", profile.madrasa_id);
-        if (res.error && isMissingBranchSchemaError(res.error)) {
-          return supabase.from("students").select("id").eq("madrasa_id", profile.madrasa_id);
+      const isSingleBranchFilter = Boolean(
+        branchScope && branchScope.activeBranchId !== "all"
+      );
+
+      const countTableForBranch = async (
+        table: "students" | "teachers" | "classes",
+        enabled: boolean
+      ): Promise<number> => {
+        if (!enabled) return 0;
+        let query = supabase
+          .from(table)
+          .select("id", { count: "exact", head: true })
+          .eq("madrasa_id", profile.madrasa_id);
+
+        if (isSingleBranchFilter && branchScope) {
+          if (
+            branchScope.mainBranchId &&
+            branchScope.activeBranchId === branchScope.mainBranchId
+          ) {
+            query = query.or(
+              `branch_id.eq.${branchScope.activeBranchId},branch_id.is.null`
+            );
+          } else {
+            query = query.eq("branch_id", branchScope.activeBranchId);
+          }
         }
-        return res;
-      };
-      const selectTeachersWithBranch = async () => {
-        if (!widgetAccess.staffCard) return { data: [] as any[], error: null };
-        const res = await supabase.from("teachers").select("id, branch_id").eq("madrasa_id", profile.madrasa_id);
-        if (res.error && isMissingBranchSchemaError(res.error)) {
-          return supabase.from("teachers").select("id").eq("madrasa_id", profile.madrasa_id);
+
+        const res = await query;
+        if (
+          res.error &&
+          isSingleBranchFilter &&
+          isMissingBranchSchemaError(res.error)
+        ) {
+          const fallback = await supabase
+            .from(table)
+            .select("id", { count: "exact", head: true })
+            .eq("madrasa_id", profile.madrasa_id);
+          return Number(fallback.count || 0);
         }
-        return res;
+        return Number(res.count || 0);
       };
-      const selectClassesWithBranch = async () => {
-        if (!widgetAccess.classesCard) return { data: [] as any[], error: null };
-        const res = await supabase.from("classes").select("id, branch_id").eq("madrasa_id", profile.madrasa_id);
-        if (res.error && isMissingBranchSchemaError(res.error)) {
-          return supabase.from("classes").select("id").eq("madrasa_id", profile.madrasa_id);
+
+      const fetchAttendanceForBranch = async (
+        enabled: boolean,
+        rangeStart?: string
+      ) => {
+        if (!enabled) return { data: [] as any[] };
+        const buildQuery = (columns: string) => {
+          let q = supabase
+            .from("attendance")
+            .select(columns)
+            .eq("madrasa_id", profile.madrasa_id);
+          if (rangeStart) {
+            q = q.gte("date", rangeStart).lte("date", today);
+          } else {
+            q = q.eq("date", today);
+          }
+          return q;
+        };
+
+        if (!isSingleBranchFilter) {
+          const res = await buildQuery("student_id, status");
+          return { data: (res.data || []) as any[] };
         }
-        return res;
+
+        const res = await buildQuery(
+          "student_id, status, students!inner(branch_id)"
+        );
+        if (res.error && isMissingBranchSchemaError(res.error)) {
+          const fallback = await buildQuery("student_id, status");
+          return { data: (fallback.data || []) as any[] };
+        }
+        return { data: (res.data || []) as any[] };
       };
+
+      const thirtyDaysAgo = toDhakaDateString(
+        new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+      );
 
       // Independent widgets remain available even when an unrelated statistics query fails.
       const [widgets, hifzData, healthData, { data: school }, stats] = await Promise.all([
@@ -186,17 +240,13 @@ export default async function DashboardPage() {
         Promise.all([
           earlyWarningPromise,
           anomaliesPromise,
-          selectStudentsWithBranch(),
-          selectTeachersWithBranch(),
-          selectClassesWithBranch(),
-          needAttendanceQueries
-            ? supabase.from("attendance").select("student_id, status").eq("madrasa_id", profile.madrasa_id).eq("date", today)
-            : Promise.resolve({ data: [] as any[] }),
+          countTableForBranch("students", needRosterQuery),
+          countTableForBranch("teachers", widgetAccess.staffCard),
+          countTableForBranch("classes", widgetAccess.classesCard),
+          fetchAttendanceForBranch(needAttendanceQueries),
 
           financeAllowed ? readBooks(identity.tenant,getFeeMetadata).then(b=>dashboardFinance(b,today)).catch(()=>null) : null,
-          widgetAccess.attendanceChart
-            ? supabase.from("attendance").select("student_id, status").eq("madrasa_id", profile.madrasa_id).gte("date", toDhakaDateString(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))).lte("date", today)
-            : Promise.resolve({ data: [] as any[] }),
+          fetchAttendanceForBranch(widgetAccess.attendanceChart, thirtyDaysAgo),
           widgetAccess.examsChart
             ? supabase.from("exam_results").select("marks_obtained, total_marks, exams(title)").eq("madrasa_id", profile.madrasa_id)
             : Promise.resolve({ data: [] as any[] }),
@@ -210,13 +260,13 @@ export default async function DashboardPage() {
       const [
         alerts,
         anomalies,
-        { data: rawRosterStudents },
-        { data: rawTeachers },
-        { data: rawClasses },
-        { data: todayAttRows },
+        scopedStudentsCount,
+        scopedTeachersCount,
+        scopedClassesCount,
+        { data: rawTodayAttRows },
 
         finance,
-        { data: attendanceAllData },
+        { data: rawAttendanceAllData },
         { data: examResultsData },
         staffFullData,
       ] = stats.data;
@@ -231,30 +281,36 @@ export default async function DashboardPage() {
       };
       anomaliesData = anomalies;
 
-      const filterByActiveBranch = <T extends { branch_id?: string | null }>(list: T[] | null | undefined): T[] => {
+      const filterAttendanceByActiveBranch = (list: any[] | null | undefined): any[] => {
         const items = list || [];
-        if (!branchScope) return items;
-        return items.filter((item) =>
-          matchesBranchScope(item.branch_id, branchScope!.activeBranchId, branchScope!.mainBranchId)
-        );
+        if (!isSingleBranchFilter || !branchScope) return items;
+        return items.filter((item) => {
+          const joined = item?.students;
+          const studentBranchId = Array.isArray(joined)
+            ? joined[0]?.branch_id
+            : joined?.branch_id;
+          if (joined === undefined) return true;
+          return matchesBranchScope(
+            studentBranchId,
+            branchScope.activeBranchId,
+            branchScope.mainBranchId
+          );
+        });
       };
 
-      const activeRoster = filterByActiveBranch(rawRosterStudents as any[]);
-      const scopedTeachers = filterByActiveBranch(rawTeachers as any[]);
-      const scopedClasses = filterByActiveBranch(rawClasses as any[]);
+      const todayAttRows = filterAttendanceByActiveBranch(rawTodayAttRows);
+      const attendanceAllData = filterAttendanceByActiveBranch(rawAttendanceAllData);
 
-      const rosterIdSet = new Set(activeRoster.map((s: any) => String(s.id)));
-      const truth = computeRosterAttendanceTruth(activeRoster, todayAttRows || []);
+      const truth = computeAttendanceTruthFromCount(scopedStudentsCount, todayAttRows);
 
       studentsCount = widgetAccess.studentsCard ? truth.totalStudents : 0;
       const staffMembers = staffFullData;
-      const isSingleBranchFilter = branchScope && branchScope.activeBranchId !== "all";
       teachersCount = widgetAccess.staffCard
         ? isSingleBranchFilter
-          ? scopedTeachers.length
-          : Math.max(scopedTeachers.length, staffMembers.length)
+          ? scopedTeachersCount
+          : Math.max(scopedTeachersCount, staffMembers.length)
         : 0;
-      classesCount = widgetAccess.classesCard ? scopedClasses.length : 0;
+      classesCount = widgetAccess.classesCard ? scopedClassesCount : 0;
       todayPresent = widgetAccess.attendanceCard || widgetAccess.attendanceChart ? truth.presentCount : 0;
       todayAbsent = widgetAccess.attendanceCard || widgetAccess.attendanceChart ? truth.absentCount : 0;
       todayLate = widgetAccess.attendanceCard || widgetAccess.attendanceChart ? truth.lateCount : 0;
@@ -267,13 +323,12 @@ export default async function DashboardPage() {
       else if(finance) ({totalIncome,totalExpense,todayIncome,todayExpense,expensesSum,bazarSum,balance:fundBalance}=finance);
       const monthlyData=finance?.monthlyData || {};
 
-      // Process Attendance Rate (restricted to active roster students)
+      // Process Attendance Rate (restricted to active branch students)
       let presentTotal = 0;
       let absentTotal = 0;
       let leaveTotal = 0;
       let lateTotal = 0;
-      (attendanceAllData || []).forEach((a: any) => {
-        if (rosterIdSet.size > 0 && a.student_id && !rosterIdSet.has(String(a.student_id))) return;
+      attendanceAllData.forEach((a: any) => {
         if (a.status === 'Present') presentTotal++;
         else if (a.status === 'Absent') absentTotal++;
         else if (a.status === 'Leave') leaveTotal++;

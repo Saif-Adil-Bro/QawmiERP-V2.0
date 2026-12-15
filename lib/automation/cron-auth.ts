@@ -24,6 +24,78 @@ export interface TrackedCronResult<T = Record<string, unknown>> {
 }
 
 const FALLBACK_LOGS_KEY = "job_execution_logs";
+export const CRON_AUDIT_THROTTLE_MS = 30 * 60 * 1000; // 30 minutes
+
+interface CronAuditThrottleEntry {
+  lastLoggedMs: number;
+  hasError: boolean;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __qawmiCronAuditThrottleCache: Map<string, CronAuditThrottleEntry> | undefined;
+}
+
+function getCronAuditThrottleCache(): Map<string, CronAuditThrottleEntry> {
+  if (!globalThis.__qawmiCronAuditThrottleCache) {
+    globalThis.__qawmiCronAuditThrottleCache = new Map();
+  }
+  return globalThis.__qawmiCronAuditThrottleCache;
+}
+
+export function resetCronAuditThrottleCache(): void {
+  globalThis.__qawmiCronAuditThrottleCache?.clear();
+}
+
+/**
+ * Throttles `CRON_EXECUTED` audit writes:
+ * - Skips no-op ticks (0 processed / 0 success / 0 failed) unless recovering from a prior failure.
+ * - Writes immediately when error state transitions (`success <-> failure`).
+ * - Otherwise writes at most once every 30 minutes per `(madrasaId, jobKey)`.
+ */
+export function shouldWriteCronAuditLog(params: {
+  madrasaId: string | null;
+  jobKey: string;
+  status: "SUCCESS" | "PARTIAL" | "FAILED";
+  processedCount: number;
+  successCount: number;
+  failedCount: number;
+  nowMs?: number;
+  throttleMs?: number;
+}): boolean {
+  const {
+    madrasaId,
+    jobKey,
+    status,
+    processedCount,
+    successCount,
+    failedCount,
+    nowMs = Date.now(),
+    throttleMs = CRON_AUDIT_THROTTLE_MS,
+  } = params;
+  if (!madrasaId) return false;
+
+  const hasError = status !== "SUCCESS" || failedCount > 0;
+  const isNoOp = !hasError && processedCount === 0 && successCount === 0 && failedCount === 0;
+  const cache = getCronAuditThrottleCache();
+  const key = `${madrasaId}:${jobKey}`;
+  const prev = cache.get(key);
+
+  if (isNoOp) {
+    if (prev?.hasError) {
+      cache.set(key, { lastLoggedMs: nowMs, hasError: false });
+      return true;
+    }
+    return false;
+  }
+
+  if (!prev || prev.hasError !== hasError || nowMs - prev.lastLoggedMs >= throttleMs) {
+    cache.set(key, { lastLoggedMs: nowMs, hasError });
+    return true;
+  }
+
+  return false;
+}
 
 /**
  * Wraps `authorizeSuperAdminOrCron` for `/api/cron/*` endpoints.
@@ -142,7 +214,17 @@ export async function runTrackedCronJob<T = Record<string, unknown>>(
       error_message: null,
     });
 
-    if (madrasaId) {
+    if (
+      madrasaId &&
+      shouldWriteCronAuditLog({
+        madrasaId,
+        jobKey,
+        status,
+        processedCount: Number(outcome.processedCount || 0),
+        successCount: Number(outcome.successCount || 0),
+        failedCount: Number(outcome.failedCount || 0),
+      })
+    ) {
       await logAuditEvent({
         madrasaId,
         module: "automation",
@@ -194,7 +276,17 @@ export async function runTrackedCronJob<T = Record<string, unknown>>(
       error_message: errorMessage,
     });
 
-    if (madrasaId) {
+    if (
+      madrasaId &&
+      shouldWriteCronAuditLog({
+        madrasaId,
+        jobKey,
+        status: "FAILED",
+        processedCount: 0,
+        successCount: 0,
+        failedCount: 1,
+      })
+    ) {
       await logAuditEvent({
         madrasaId,
         module: "automation",
