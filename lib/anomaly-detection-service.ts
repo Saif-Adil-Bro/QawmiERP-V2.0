@@ -6,6 +6,7 @@ import {
 } from "@/lib/structured-config";
 import { toDhakaDateString, toDhakaDateStringFrom } from "@/lib/date-utils";
 import { classifyBoardingCategory } from "@/lib/finance/boarding-charges";
+import { billPeriodKey } from "@/lib/finance/bill-period";
 import {
   detectDueCalculationMismatches,
   detectDuplicateVouchers,
@@ -15,6 +16,8 @@ import {
   detectNegativeFundBalances,
   detectPaymentVoidSpikes,
   detectUnbilledActiveStudents,
+  isStudentExemptFromMonthlyInvoice,
+  resolveLatestEligibleBillingPeriod,
   type AnomalySeverity,
   type AnomalyStatus,
   type DetectedAnomaly,
@@ -448,21 +451,30 @@ export async function runFinancialAnomalyScan(
     agreementAnoms = detectFeeAgreementMismatches(agreementInputs, todayStr);
     detected.push(...agreementAnoms);
 
-    // 8. Unbilled Active Students in Latest Billing Period
-    const periods = Array.from(
-      new Set(studentFees.map((f) => f.billing_period).filter(Boolean))
+    // 8. Unbilled Active Students in Latest Eligible (Current/Past) Billing Period (FOLLOWUP140)
+    const latestPeriod = resolveLatestEligibleBillingPeriod(
+      studentFees.map((f) => f.billing_period),
+      todayStr
     );
-    const latestPeriod = periods[0] || "";
-    if (latestPeriod && activeStudents.length > 0) {
+    const allDiscounts = Array.isArray(feeMeta.discounts) ? feeMeta.discounts : [];
+    const billableActiveStudents = activeStudents.filter((s: any) => {
+      const prof: any = studentProfiles[s.id];
+      const studentDiscounts = allDiscounts.filter(
+        (d: any) => String(d?.student_id || "") === String(s.id)
+      );
+      return !isStudentExemptFromMonthlyInvoice(s, prof, studentDiscounts);
+    });
+    scannedActiveStudents = billableActiveStudents.length;
+    if (latestPeriod && billableActiveStudents.length > 0) {
       const billedIds = new Set(
         studentFees
-          .filter((f) => f.billing_period === latestPeriod)
+          .filter((f) => billPeriodKey(f.billing_period || "") === latestPeriod)
           .map((f) => f.student_id)
       );
       unbilledAnoms = detectUnbilledActiveStudents(
         {
           latestPeriod,
-          activeStudents: activeStudents.map((s: any) => {
+          activeStudents: billableActiveStudents.map((s: any) => {
             const prof: any = studentProfiles[s.id];
             const clsObj = Array.isArray(s.classes) ? s.classes[0] : s.classes;
             return {

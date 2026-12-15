@@ -1,4 +1,4 @@
-import { getFeeMetadata } from "@/lib/fee-store";
+import * as feeStore from "@/lib/fee-store";
 import type { StudentFee } from "@/lib/fee-management";
 import { PRESET_EMPTY_ERROR_BN } from "@/lib/fund-utils";
 import type { createAdminClient } from "@/lib/supabase/admin";
@@ -27,7 +27,7 @@ export async function saveUnpaidBill(
       .eq("madrasa_id", tenant)
       .eq("id", String(student))
       .single(),
-    getFeeMetadata(tenant),
+    feeStore.getFeeMetadata(tenant),
   ]);
   if (!book.fee_types || book.fee_types.length === 0)
     throw Error(`কোনো ফি খাত পাওয়া যায়নি। ${PRESET_EMPTY_ERROR_BN}।`);
@@ -88,12 +88,42 @@ export async function saveUnpaidBill(
     fund_name: fund.name,
     updated_at: new Date().toISOString(),
   };
+  const getOptionalFeeStoreFn = <K extends keyof typeof feeStore>(
+    key: K,
+  ): (typeof feeStore)[K] | undefined => {
+    try {
+      const fn = feeStore[key];
+      return typeof fn === "function" ? fn : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const promoteFn = getOptionalFeeStoreFn(
+    "promoteMetadataBillsForRelationalWrite",
+  );
+  const rollbackFn = getOptionalFeeStoreFn("rollbackPromotedMetadataBills");
+  const invalidateFn = getOptionalFeeStoreFn("invalidateFeeStoreCache");
+  const promo =
+    prior && promoteFn
+      ? await promoteFn(tenant, [prior], db)
+      : { promotedIds: [] as string[], updatedAtById: new Map<string, string>() };
+  const priorSyncedUpdatedAt = prior ? promo.updatedAtById.get(prior.id) : undefined;
+  const priorForRpc =
+    prior && priorSyncedUpdatedAt
+      ? { ...prior, updated_at: priorSyncedUpdatedAt }
+      : prior || null;
   const r = await db.rpc("finance_edit_bills", {
     p_tenant: tenant,
-    p_changes: [{ id: row.id, before: prior || null, after: row }],
+    p_changes: [{ id: row.id, before: priorForRpc, after: row }],
     p_audit: null,
   });
-  if (r.error) throw new InvoiceConflict(postingError(r.error));
+  if (r.error) {
+    if (promo.promotedIds.length > 0 && rollbackFn) {
+      await rollbackFn(tenant, promo.promotedIds, db);
+    }
+    throw new InvoiceConflict(postingError(r.error));
+  }
+  invalidateFn?.(tenant);
   return row;
 }
 export class InvoiceConflict extends Error {}

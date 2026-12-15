@@ -4,7 +4,7 @@ import {billingSession} from '@/lib/finance/billing-session';
 import {monthlyCharges} from '@/lib/finance/monthly-charges';
 import {financeDeniedRoles} from '@/lib/finance/access';
 import { ensureTenantFundPresets, postingError, postingFund } from "@/lib/finance/funds";
-import { getFeeMetadata as readFeeStore, saveFeeMetadata, saveBillChanges } from "@/lib/fee-store";
+import { getFeeMetadata as readFeeStore, invalidateFeeStoreCache, saveFeeMetadata, saveBillChanges } from "@/lib/fee-store";
 import { rows } from "@/lib/portal/queries";
 import { studentLedger, reconcilePayments } from "@/lib/portal/ledger";
 import { webIdentity, hasRole, linkedStudents } from "@/lib/portal/identity";
@@ -1291,6 +1291,7 @@ async function changeFeeReceipt(id:string,reason:string,status:'REVERSED'|'VOID'
     const db=await createAdminClient();
     const {error}=await db.rpc('finance_fee_status',{p_tenant:tenant,p_actor:user.id,p_id:id,p_status:status,p_reason:reason.trim()});
     if (error) return {error:postingError(error)};
+    invalidateFeeStoreCache(tenant);
     if (status === "VOID" || status === "REVERSED") {
       const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
       const glRev = await reverseGlForSource(

@@ -3,10 +3,21 @@ import {
   mobileSuccess,
   type MobileWriteCheck,
 } from "@/lib/mobile-api";
-import { getFeeMetadata } from "@/lib/fee-store";
+import * as feeStore from "@/lib/fee-store";
 import { billingSession } from "./billing-session";
 import { saveUnpaidBill, InvoiceConflict } from "./invoice";
 import { collectSingleFee } from "./fee-api";
+
+function getOptionalFeeStoreFn<K extends keyof typeof feeStore>(
+  key: K,
+): (typeof feeStore)[K] | undefined {
+  try {
+    const fn = feeStore[key];
+    return typeof fn === "function" ? fn : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export const feeReceiptWrite: MobileWriteCheck = async ({
   db,
@@ -44,6 +55,7 @@ export const feeReceiptWrite: MobileWriteCheck = async ({
       p_reason: payload.reason.trim(),
     });
     if (error) return mobileError(error.message, 409, "FEE_STATUS_ERROR");
+    getOptionalFeeStoreFn("invalidateFeeStoreCache")?.(tenant);
 
     if (status === "VOID") {
       const { reverseGlForSource } = await import("./double-entry-server");
@@ -129,18 +141,39 @@ export const mobileInvoice: MobileWriteCheck = async ({
 }) => {
   try {
     const prior = id
-      ? (await getFeeMetadata(tenant)).student_fees?.find((b) => b.id === id)
+      ? (await feeStore.getFeeMetadata(tenant)).student_fees?.find((b) => b.id === id)
       : null;
     if (id && !prior) return mobileError("Bill not found", 404, "NOT_FOUND");
-    if (operation === "delete") {
+    if (operation === "delete" && id && prior) {
+      const promoteFn = getOptionalFeeStoreFn(
+        "promoteMetadataBillsForRelationalWrite",
+      );
+      const rollbackFn = getOptionalFeeStoreFn("rollbackPromotedMetadataBills");
+      const recordDeletedFn = getOptionalFeeStoreFn(
+        "recordDeletedMetadataBillIds",
+      );
+      const invalidateFn = getOptionalFeeStoreFn("invalidateFeeStoreCache");
+      const promo = promoteFn
+        ? await promoteFn(tenant, [prior], db)
+        : { promotedIds: [] as string[], updatedAtById: new Map<string, string>() };
+      const syncedUpdatedAt = promo.updatedAtById.get(prior.id);
+      const priorForRpc = syncedUpdatedAt
+        ? { ...prior, updated_at: syncedUpdatedAt }
+        : prior;
       const { error } = await db.rpc("finance_edit_bills", {
         p_tenant: tenant,
-        p_changes: [{ id, before: prior, after: null }],
+        p_changes: [{ id, before: priorForRpc, after: null }],
         p_audit: null,
       });
-      return error
-        ? mobileError(error.message, 409, "BILL_CONFLICT")
-        : mobileSuccess({ id, deleted: true }, "Saved");
+      if (error) {
+        if (promo.promotedIds.length > 0 && rollbackFn) {
+          await rollbackFn(tenant, promo.promotedIds, db);
+        }
+        return mobileError(error.message, 409, "BILL_CONFLICT");
+      }
+      await recordDeletedFn?.(tenant, [id], promo.promotedIds);
+      invalidateFn?.(tenant);
+      return mobileSuccess({ id, deleted: true }, "Saved");
     }
     const allowed = [
       "madrasa_id",

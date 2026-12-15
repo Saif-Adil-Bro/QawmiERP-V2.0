@@ -1,4 +1,6 @@
 import { toBanglaNumber, formatBanglaCurrency } from "@/lib/numberToBangla";
+import { billPeriodKey } from "@/lib/finance/bill-period";
+import { classifyBoardingCategory } from "@/lib/finance/boarding-charges";
 
 export type AnomalySeverity = "WARNING" | "CRITICAL";
 export type AnomalyStatus = "OPEN" | "INVESTIGATING" | "RESOLVED" | "DISMISSED";
@@ -583,6 +585,100 @@ export function detectFeeAgreementMismatches(
     }
   }
   return anomalies;
+}
+
+const GREGORIAN_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Selects the current or latest past billing period (`<= currentMonth`),
+ * ignoring future periods (e.g. `2027-02` when today is `2026-12`).
+ * Normalizes Bengali/English month labels via `billPeriodKey`.
+ * Returns `""` if only future Gregorian periods exist.
+ */
+export function resolveLatestEligibleBillingPeriod(
+  periods: Array<string | null | undefined>,
+  currentDateOrMonth: string
+): string {
+  const currentMonthKey = billPeriodKey(currentDateOrMonth || "");
+  const hasCurrentMonth = GREGORIAN_MONTH_RE.test(currentMonthKey);
+
+  let hadAnyGregorian = false;
+  let latestGregorian = "";
+  const nonGregorian: string[] = [];
+
+  for (const raw of periods || []) {
+    const key = billPeriodKey(String(raw || ""));
+    if (!key) continue;
+    if (GREGORIAN_MONTH_RE.test(key)) {
+      hadAnyGregorian = true;
+      if (hasCurrentMonth && key > currentMonthKey) {
+        continue;
+      }
+      if (!latestGregorian || key > latestGregorian) {
+        latestGregorian = key;
+      }
+    } else if (!nonGregorian.includes(key)) {
+      nonGregorian.push(key);
+    }
+  }
+
+  if (latestGregorian) return latestGregorian;
+  if (hadAnyGregorian) return "";
+  return nonGregorian[0] || "";
+}
+
+/**
+ * Identifies Lillah / Free / Scholarship / 100%-waived students who should not
+ * be flagged as missing monthly invoices in `MISSING_STUDENT_INVOICE`.
+ */
+export function isStudentExemptFromMonthlyInvoice(
+  student?: Record<string, any> | null,
+  profile?: Record<string, any> | null,
+  studentDiscounts?: Array<{
+    status?: string | null;
+    fee_type_id?: string | null;
+    discount_type?: string | null;
+    value?: number | null;
+  }> | null
+): boolean {
+  const isFreeFlag =
+    profile?.is_free === true ||
+    profile?.free_student === true ||
+    student?.is_free === true ||
+    student?.free_student === true;
+  if (isFreeFlag) return true;
+
+  const status = String(
+    profile?.student_status || student?.student_status || ""
+  )
+    .toUpperCase()
+    .trim();
+  if (status === "SCHOLARSHIP") return true;
+
+  const feeCategory = String(
+    profile?.fee_category || student?.fee_category || ""
+  )
+    .toUpperCase()
+    .trim();
+  if (feeCategory === "FREE" || feeCategory === "LILLAH") return true;
+
+  const boardingType = profile?.boarding_type ?? student?.boarding_type;
+  if (classifyBoardingCategory(boardingType) === "LILLAH") return true;
+
+  if (Array.isArray(studentDiscounts)) {
+    const hasGeneralFullWaiver = studentDiscounts.some((d) => {
+      if (!d || String(d.status || "").toUpperCase() !== "APPROVED") return false;
+      if (d.fee_type_id) return false;
+      if (d.discount_type === "FULL_WAIVER") return true;
+      if (d.discount_type === "PERCENTAGE" && Number(d.value || 0) >= 100) {
+        return true;
+      }
+      return false;
+    });
+    if (hasGeneralFullWaiver) return true;
+  }
+
+  return false;
 }
 
 /**

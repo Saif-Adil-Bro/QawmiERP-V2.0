@@ -6,7 +6,7 @@ import {
   getAuthUser,
 } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
-import { getFeeMetadata } from "@/lib/fee-store";
+import * as feeStore from "@/lib/fee-store";
 import { assertAccountingPeriodUnlocked } from "@/lib/lock-guards";
 import { requirePermission } from "@/lib/permissions-server";
 import { submitWorkflowHookApproval } from "@/lib/approval-workflow";
@@ -93,7 +93,7 @@ export async function cashierPayment(
     const studentClass = student.class_name || clsObj?.name || "সাধারণ";
     const studentRoll = student.roll_number ? String(student.roll_number) : "";
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await feeStore.getFeeMetadata(madrasaId);
     const plan = planReceipt(paymentData, meta.student_fees || []);
     if (approvedTenant) {
       // JSONB object key order is not stable: compare normalized line terms, not raw JSON strings.
@@ -223,6 +223,35 @@ export async function cashierPayment(
       fund_name: paymentData.fund_name || first.fund_name,
       ...totals,
     };
+    const getOptionalFeeStoreFn = <K extends keyof typeof feeStore>(
+      key: K,
+    ): (typeof feeStore)[K] | undefined => {
+      try {
+        const fn = feeStore[key];
+        return typeof fn === "function" ? fn : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const promoteFn = getOptionalFeeStoreFn(
+      "promoteMetadataBillsForRelationalWrite",
+    );
+    const rollbackFn = getOptionalFeeStoreFn("rollbackPromotedMetadataBills");
+    const invalidateFn = getOptionalFeeStoreFn("invalidateFeeStoreCache");
+
+    const allocatedBillIds = new Set(
+      plan.allocations
+        .map((a) => String(a.student_fee_id || "").trim())
+        .filter(Boolean),
+    );
+    const allocatedBills = (meta.student_fees || []).filter((b) =>
+      allocatedBillIds.has(String(b.id)),
+    );
+    const promo =
+      allocatedBills.length > 0 && promoteFn
+        ? await promoteFn(madrasaId, allocatedBills, adminClient)
+        : { promotedIds: [] as string[] };
+
     const { data: newPayment, error } = await adminClient.rpc(
       "finance_collect_fee",
       {
@@ -237,15 +266,22 @@ export async function cashierPayment(
       error ||
       !newPayment?.receipt_no ||
       (newPayment.id !== candidate.id && !newPayment.already_posted)
-    )
+    ) {
+      if (promo.promotedIds.length > 0 && rollbackFn) {
+        await rollbackFn(madrasaId, promo.promotedIds, adminClient);
+      }
       return {
         error: error
           ? postingError(error)
           : "মূল রসিদ নিশ্চিত হয়নি। তালিকা যাচাই করুন।",
       };
+    }
     const receiptNo = newPayment.receipt_no,
       legacyFeeId = newPayment.db_fee_id;
-    if (newPayment.already_posted)
+    if (newPayment.already_posted) {
+      if (promo.promotedIds.length > 0 && rollbackFn) {
+        await rollbackFn(madrasaId, promo.promotedIds, adminClient);
+      }
       return {
         success: true,
         payment: newPayment,
@@ -255,6 +291,8 @@ export async function cashierPayment(
         receiptNo,
         message: "অনুরোধের রসিদ ইতিমধ্যে সংরক্ষিত আছে।",
       };
+    }
+    invalidateFn?.(madrasaId);
 
     const { postGlForFeePayment } = await import("./double-entry-server");
     const glRes = await postGlForFeePayment(

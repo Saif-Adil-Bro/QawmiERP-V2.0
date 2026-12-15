@@ -1,4 +1,5 @@
 import { postingError, postingFund } from "./funds";
+import * as feeStore from "@/lib/fee-store";
 import { toDhakaDateString } from "@/lib/date-utils";
 import type { createAdminClient } from "@/lib/supabase/admin";
 
@@ -31,6 +32,16 @@ export async function collectSingleFee(
     .eq("id", student)
     .single();
   if (err || !pupil) throw new Error("শিক্ষার্থী পাওয়া যায়নি।");
+  const getOptionalFeeStoreFn = <K extends keyof typeof feeStore>(
+    key: K,
+  ): (typeof feeStore)[K] | undefined => {
+    try {
+      const fn = feeStore[key];
+      return typeof fn === "function" ? fn : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   let bill: any;
   if (input.student_fee_id) {
     const res = await db
@@ -51,6 +62,15 @@ export async function collectSingleFee(
       bill = legacy?.find(
         (b: any) => b.id === input.student_fee_id && b.student_id === student,
       );
+    }
+    if (!bill) {
+      const getMetaFn = getOptionalFeeStoreFn("getFeeMetadata");
+      if (getMetaFn) {
+        const feeMeta = await getMetaFn(tenant).catch(() => null);
+        bill = feeMeta?.student_fees?.find(
+          (b: any) => b.id === input.student_fee_id && b.student_id === student,
+        );
+      }
     }
     if (!bill) throw Error("শিক্ষার্থীর বিল মেলেনি।");
   }
@@ -92,6 +112,15 @@ export async function collectSingleFee(
       },
     ],
   };
+  const promoteFn = getOptionalFeeStoreFn(
+    "promoteMetadataBillsForRelationalWrite",
+  );
+  const rollbackFn = getOptionalFeeStoreFn("rollbackPromotedMetadataBills");
+  const invalidateFn = getOptionalFeeStoreFn("invalidateFeeStoreCache");
+  const promo =
+    bill && promoteFn
+      ? await promoteFn(tenant, [bill], db)
+      : { promotedIds: [] as string[] };
   const { data, error } = await db.rpc("finance_collect_fee", {
     p_tenant: tenant,
     p_actor: actor,p_operator:actor,
@@ -105,10 +134,18 @@ export async function collectSingleFee(
         }
       : {},
   });
-  if (error || !data?.receipt_no || (data.id !== id && !data.already_posted))
+  if (error || !data?.receipt_no || (data.id !== id && !data.already_posted)) {
+    if (promo.promotedIds.length > 0 && rollbackFn) {
+      await rollbackFn(tenant, promo.promotedIds, db);
+    }
     throw new Error(
       error ? postingError(error) : "রসিদ নিশ্চিত হয়নি। তালিকা যাচাই করুন।",
     );
+  }
+  if (data.already_posted && promo.promotedIds.length > 0 && rollbackFn) {
+    await rollbackFn(tenant, promo.promotedIds, db);
+  }
+  invalidateFn?.(tenant);
 
   const { postGlForFeePayment } = await import("./double-entry-server");
   const glRes = await postGlForFeePayment(
