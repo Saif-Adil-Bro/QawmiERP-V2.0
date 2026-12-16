@@ -9,7 +9,7 @@ const { GET, POST } = createMobileTableHandlers({
   table: "fees",
   module: "finance",
   select: "*, students(id, first_name, last_name, roll_number)",
-  filterColumns: ["student_id", "month", "year", "status"],
+  filterColumns: ["student_id", "fee_month", "fee_year", "status"],
   defaultSort: "payment_date",
   requiredFields: ["student_id", "amount"],
 });

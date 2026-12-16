@@ -6,10 +6,10 @@ const { GET, POST } = createMobileTableHandlers({
   table: "teachers",
   module: "teachers",
   select: "*",
-  searchColumns: ["full_name", "phone", "email", "designation"],
-  filterColumns: ["status"],
+  searchColumns: ["first_name", "last_name", "phone", "email", "designation"],
+  filterColumns: ["designation"],
   defaultSort: "created_at",
-  requiredFields: ["full_name"],
+  requiredFields: ["first_name"],
 });
 
 export { GET, POST };

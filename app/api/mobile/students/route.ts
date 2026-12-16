@@ -10,10 +10,10 @@ const { GET: baseGET, POST } = createMobileTableHandlers({
   module: "students",
   select: "*, classes(id, name)",
   detailSelect: "*, classes(id, name)",
-  searchColumns: ["full_name", "roll_number", "guardian_name", "parent_phone", "student_id_code"],
-  filterColumns: ["class_id", "status", "gender"],
+  searchColumns: ["first_name", "last_name", "roll_number", "father_name", "parent_phone"],
+  filterColumns: ["class_id", "section_id"],
   defaultSort: "created_at",
-  requiredFields: ["full_name", "class_id"],
+  requiredFields: ["first_name", "class_id"],
 });
 
 export async function GET(req: NextRequest) {

@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 const { GET, POST } = createMobileTableHandlers({
   table: "teacher_attendance",
   module: "attendance",
-  select: "*, teachers(id, full_name, phone, designation)",
+  select: "*, teachers(id, first_name, last_name, phone, designation)",
   filterColumns: ["teacher_id", "date", "status"],
   defaultSort: "date",
   requiredFields: ["teacher_id", "date", "status"],

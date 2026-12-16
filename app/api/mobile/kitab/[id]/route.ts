@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 const { GET, PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   table: "kitab_logs",
   module: "kitab",
-  detailSelect: "*, students(id, full_name, roll_number, student_id_code)",
+  detailSelect: "*, students(id, first_name, last_name, roll_number)",
 });
 
 export { GET, PATCH, PUT, DELETE };

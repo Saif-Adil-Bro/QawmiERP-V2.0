@@ -8,9 +8,9 @@ const { GET, POST } = createMobileTableHandlers({
   module: "exams",
   allowPortalRead: false,
   beforeWrite: guardMobileExam,
-  select: "*, academic_sessions(id, name)",
-  searchColumns: ["title", "description"],
-  filterColumns: ["session_id", "is_published"],
+  select: "*",
+  searchColumns: ["title", "year"],
+  filterColumns: ["year", "status"],
   defaultSort: "created_at",
   requiredFields: ["title"],
 });

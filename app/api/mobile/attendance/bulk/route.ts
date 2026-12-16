@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const date = String(body.date || "").trim();
-    const records: Array<{ student_id: string; status: string; remarks?: string }> =
+    const records: Array<{ student_id: string; status: string; notes?: string; remarks?: string }> =
       Array.isArray(body.records) ? body.records : [];
 
     if (!date || records.length === 0) {
@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
         student_id: r.student_id,
         date,
         status: r.status || "Present",
-        remarks: r.remarks || null,
+        notes: r.notes ?? r.remarks ?? null,
       }));
 
     if (validRows.length === 0) {

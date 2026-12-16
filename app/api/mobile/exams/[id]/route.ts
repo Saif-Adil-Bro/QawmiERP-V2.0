@@ -8,7 +8,7 @@ const { GET, PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   module: "exams",
   allowPortalRead: false,
   beforeWrite: guardMobileExam,
-  detailSelect: "*, academic_sessions(id, name), exam_results(*, students(id, full_name, roll_number), subjects(id, name))",
+  detailSelect: "*, exam_results(*, students(id, first_name, last_name, roll_number))",
 });
 
 export { GET, PATCH, PUT, DELETE };

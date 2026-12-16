@@ -7,7 +7,7 @@ const { GET, POST } = createMobileTableHandlers({
   module: "communication",
   select: "*",
   searchColumns: ["title", "content", "target_audience"],
-  filterColumns: ["target_audience", "is_published"],
+  filterColumns: ["target_audience", "is_active"],
   defaultSort: "created_at",
   requiredFields: ["title", "content"],
 });

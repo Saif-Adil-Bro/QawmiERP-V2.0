@@ -6,10 +6,10 @@ const { GET, POST } = createMobileTableHandlers({
   table: "sms_logs",
   module: "communication",
   select: "*",
-  searchColumns: ["phone", "message", "status"],
+  searchColumns: ["recipient_phone", "recipient_name", "message", "status"],
   filterColumns: ["status"],
-  defaultSort: "created_at",
-  requiredFields: ["phone", "message"],
+  defaultSort: "sent_at",
+  requiredFields: ["recipient_phone", "message"],
 });
 
 export { GET, POST };

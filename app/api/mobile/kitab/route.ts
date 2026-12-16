@@ -5,9 +5,9 @@ export const dynamic = "force-dynamic";
 const { GET, POST } = createMobileTableHandlers({
   table: "kitab_logs",
   module: "kitab",
-  select: "*, students(id, full_name, roll_number, student_id_code)",
-  filterColumns: ["student_id", "date"],
-  defaultSort: "date",
+  select: "*, students(id, first_name, last_name, roll_number)",
+  filterColumns: ["student_id", "log_date"],
+  defaultSort: "log_date",
   requiredFields: ["student_id"],
 });
 

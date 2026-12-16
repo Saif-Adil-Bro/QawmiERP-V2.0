@@ -21,25 +21,25 @@ export async function GET(req: NextRequest) {
     const [studentsRes, teachersRes, classesRes, booksRes, donorsRes] = await Promise.all([
       auth.adminClient
         .from("students")
-        .select("id, full_name, roll_number, student_id_code, photo_url, classes(id, name)")
+        .select("id, first_name, last_name, roll_number, photo_url, classes(id, name)")
         .eq("madrasa_id", madrasaId)
-        .or(`full_name.ilike.%${q}%,roll_number.ilike.%${q}%,student_id_code.ilike.%${q}%,parent_phone.ilike.%${q}%`)
+        .or(`first_name.ilike.%${q}%,last_name.ilike.%${q}%,roll_number.ilike.%${q}%,parent_phone.ilike.%${q}%`)
         .limit(10),
       auth.adminClient
         .from("teachers")
-        .select("id, full_name, phone, designation, photo_url")
+        .select("id, first_name, last_name, phone, designation")
         .eq("madrasa_id", madrasaId)
-        .or(`full_name.ilike.%${q}%,phone.ilike.%${q}%`)
+        .or(`first_name.ilike.%${q}%,last_name.ilike.%${q}%,phone.ilike.%${q}%`)
         .limit(10),
       auth.adminClient
         .from("classes")
-        .select("id, name, department")
+        .select("id, name, description")
         .eq("madrasa_id", madrasaId)
         .ilike("name", `%${q}%`)
         .limit(10),
       auth.adminClient
         .from("books")
-        .select("id, title, author, isbn")
+        .select("id, title, author, barcode, category")
         .eq("madrasa_id", madrasaId)
         .or(`title.ilike.%${q}%,author.ilike.%${q}%`)
         .limit(10),

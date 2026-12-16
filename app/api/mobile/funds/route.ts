@@ -9,8 +9,8 @@ const { POST } = createMobileTableHandlers({
   module: "zakat",
   select: "*",
   beforeWrite:validateFundChange,
-  searchColumns: ["name", "type", "description"],
-  filterColumns: ["type"],
+  searchColumns: ["name", "category", "description"],
+  filterColumns: ["category"],
   defaultSort: "created_at",
   requiredFields: ["name","code"],
 });

@@ -6,7 +6,7 @@ const { GET, POST } = createMobileTableHandlers({
   table: "books",
   module: "library",
   select: "*",
-  searchColumns: ["title", "author", "isbn", "category"],
+  searchColumns: ["title", "author", "barcode", "category"],
   filterColumns: ["category"],
   defaultSort: "created_at",
   requiredFields: ["title"],
