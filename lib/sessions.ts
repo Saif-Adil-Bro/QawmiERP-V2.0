@@ -1,9 +1,11 @@
 import { cache } from "react";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
+  getCachedMetaStoreRevision,
   getRequestJsonStoreRevision,
   invalidateJsonStoreServerCache,
   readMergedMetaStore,
+  readMergedMetaStoreWithRevision,
 } from "@/lib/madrasa-store";
 import { AcademicHoliday, HOLIDAY_CATEGORIES } from "./holidays";
 import { resolveShowStudentIdPrefix } from "./madrasa-prefix";
@@ -195,9 +197,79 @@ function cloneMetadataObject<T extends Record<string, any>>(obj: T): T {
   }
 }
 
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") {
+    return false;
+  }
+  const aArr = Array.isArray(a);
+  const bArr = Array.isArray(b);
+  if (aArr !== bArr) return false;
+  if (aArr && bArr) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!jsonValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!(k in objB) || objB[k] === undefined) return false;
+    if (!jsonValuesEqual(objA[k], objB[k])) return false;
+  }
+  return true;
+}
+
+function isMissingPatchRpcError(error: any): boolean {
+  const code = String(error?.code || "");
+  const msg = String(error?.message || "");
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    /Could not find the function|function .*patch_madrasa_metadata.* does not exist/i.test(msg)
+  );
+}
+
+function isMissingColumnError(error: any): boolean {
+  const code = String(error?.code || "");
+  const msg = String(error?.message || "");
+  return (
+    code === "42703" ||
+    code === "PGRST204" ||
+    /column|schema cache|does not exist/i.test(msg)
+  );
+}
+
+function parseRpcRevision(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return Math.trunc(raw);
+  }
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    const parsed = Number(raw.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
+
 const getRequestMadrasaMetaCache = cache(
   () => new Map<string, Promise<MadrasaMetaWithSessions>>()
 );
+
+const getRequestMadrasaReadBaselines = cache(
+  () => new Map<string, MadrasaMetaWithSessions>()
+);
+
+const metadataReadBaselines = new WeakMap<
+  object,
+  { madrasaId: string; snapshot: MadrasaMetaWithSessions }
+>();
+
+const clientsWithoutPatchRpc = new WeakSet<object>();
+let patchRpcBackoffUntilMs = 0;
 
 /**
  * Uncached direct reader for madrasa metadata from the madrasas table.
@@ -275,7 +347,14 @@ export async function getMadrasaMetadata(
     cacheMap.set(key, pending);
   }
   const meta = await pending;
-  return cloneMetadataObject(meta);
+  const cloned = cloneMetadataObject(meta);
+  metadataReadBaselines.set(cloned, { madrasaId, snapshot: meta });
+  try {
+    getRequestMadrasaReadBaselines().set(madrasaId, meta);
+  } catch {
+    // Ignore outside React request context
+  }
+  return cloned;
 }
 
 /**
@@ -293,6 +372,7 @@ export function invalidateMadrasaMetadataCache(madrasaId: string): void {
         cacheMap.delete(k);
       }
     }
+    getRequestMadrasaReadBaselines().delete(madrasaId);
   } catch {
     // Ignore outside React request context
   }
@@ -309,6 +389,11 @@ export interface SaveMadrasaMetadataOptions {
    * existing keys. Use only for intentional full-document replacements.
    */
   replace?: boolean;
+  /**
+   * When `true`, treats every defined own key of `meta` as an explicit partial patch
+   * (no diff filtering against prior read baselines).
+   */
+  partial?: boolean;
 }
 
 /**
@@ -343,15 +428,121 @@ export function mergeMadrasaMetadataPatch(
 }
 
 /**
- * Helper to save metadata to madrasas table with merge-preserve protection so
- * partial saves never wipe unrelated keys. Immediately updates the request cache
- * and invalidates the shared cross-request server cache so the next request re-probes.
+ * Pure delta extractor (FOLLOWUP142): compares `incoming` against the `baseline`
+ * snapshot the caller originally read and returns ONLY the top-level keys whose
+ * values changed or were newly added. Absent keys are never added to the patch
+ * (preserving F137 merge-preserve semantics).
+ */
+export function extractMadrasaMetadataDelta(
+  baseline: MadrasaMetaWithSessions | null | undefined,
+  incoming: MadrasaMetaWithSessions | null | undefined
+): { patch: Record<string, any>; changedKeys: string[] } {
+  const patch: Record<string, any> = {};
+  const changedKeys: string[] = [];
+  if (!incoming || typeof incoming !== "object") {
+    return { patch, changedKeys };
+  }
+  const base = baseline && typeof baseline === "object" ? baseline : null;
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v === undefined) continue;
+    if (!base || !(k in base) || !jsonValuesEqual(base[k], v)) {
+      patch[k] = v;
+      changedKeys.push(k);
+    }
+  }
+  return { patch, changedKeys };
+}
+
+function resolveDeltaPatchForWrite(
+  madrasaId: string,
+  meta: MadrasaMetaWithSessions,
+  options?: SaveMadrasaMetadataOptions
+): {
+  patch: Record<string, any>;
+  knownFullBefore: MadrasaMetaWithSessions | null;
+  trackedObject: boolean;
+} {
+  const tracked =
+    meta && typeof meta === "object" ? metadataReadBaselines.get(meta) : undefined;
+  let reqBase: MadrasaMetaWithSessions | null = null;
+  try {
+    reqBase = getRequestMadrasaReadBaselines().get(madrasaId) ?? null;
+  } catch {
+    reqBase = null;
+  }
+
+  // Explicit partial caller (e.g. patchMadrasaMetadata): send every defined key directly.
+  if (options?.partial === true) {
+    const patch: Record<string, any> = {};
+    for (const [k, v] of Object.entries(meta || {})) {
+      if (v !== undefined) patch[k] = v;
+    }
+    return { patch, knownFullBefore: reqBase, trackedObject: false };
+  }
+
+  // Caller mutated the cloned object returned by getMadrasaMetadata(madrasaId) in place.
+  if (tracked && tracked.madrasaId === madrasaId) {
+    const { patch } = extractMadrasaMetadataDelta(tracked.snapshot, meta);
+    return { patch, knownFullBefore: tracked.snapshot, trackedObject: true };
+  }
+
+  // Caller spread `{ ...meta, changedKey: nextVal }` from a getMadrasaMetadata() read in this request.
+  if (reqBase && meta && typeof meta === "object") {
+    const baseKeys = Object.keys(reqBase).filter((k) => reqBase![k] !== undefined);
+    const isFullSpread = baseKeys.length > 0 && baseKeys.every((k) => k in meta);
+    if (isFullSpread) {
+      const { patch } = extractMadrasaMetadataDelta(reqBase, meta);
+      return { patch, knownFullBefore: reqBase, trackedObject: false };
+    }
+  }
+
+  // Caller passed an explicit partial object (subset of keys) without replace=true.
+  const patch: Record<string, any> = {};
+  for (const [k, v] of Object.entries(meta || {})) {
+    if (v !== undefined) patch[k] = v;
+  }
+  return { patch, knownFullBefore: reqBase, trackedObject: false };
+}
+
+/**
+ * Explicit partial/merge writer for small madrasa metadata saves (FOLLOWUP142).
+ * Sends ONLY the supplied top-level `patch` keys (and optional `deleteKeys`)
+ * to `public.patch_madrasa_metadata` (or falls back to revision-checked CAS merge
+ * before the SQL migration is applied). Untouched keys always survive.
+ */
+export async function patchMadrasaMetadata(
+  madrasaId: string,
+  patch: Partial<MadrasaMetaWithSessions>,
+  options?: Omit<SaveMadrasaMetadataOptions, "replace" | "partial">
+): Promise<boolean> {
+  return saveMadrasaMetadata(madrasaId, patch as MadrasaMetaWithSessions, {
+    ...options,
+    partial: true,
+  });
+}
+
+/**
+ * Helper to save metadata to madrasas table with partial/merge writes (FOLLOWUP142)
+ * and merge-preserve protection (FOLLOWUP137) so small saves neither rewrite the
+ * whole metadata blob nor wipe unrelated/concurrent keys.
+ *
+ * Execution tiers:
+ *   1. Primary: atomic server-side JSONB merge via `public.patch_madrasa_metadata`
+ *      under a single-tenant `FOR UPDATE` row lock (uploads ONLY changed keys).
+ *   2. Fail-soft fallback (before SQL migration or when `replace: true`):
+ *      optimistic-concurrency CAS retry loop on `meta_revision` so concurrent small
+ *      saves never lose each other's keys.
+ *
+ * Preserves FOLLOWUP84 freshness (`meta_revision` bump + cross-request invalidation),
+ * tenant isolation, `finance_source_revision` / `round7_guard_registry` triggers,
+ * and F137 merge-preserve semantics.
  */
 export async function saveMadrasaMetadata(
   madrasaId: string,
   meta: MadrasaMetaWithSessions,
   options?: SaveMadrasaMetadataOptions
 ): Promise<boolean> {
+  if (!madrasaId) return false;
   const cacheMap = getRequestMadrasaMetaCache();
   const clearLocalKeys = () => {
     for (const k of Array.from(cacheMap.keys())) {
@@ -360,73 +551,264 @@ export async function saveMadrasaMetadata(
       }
     }
   };
+  const deleteKeys = Array.isArray(options?.deleteKeys)
+    ? Array.from(
+        new Set(
+          options.deleteKeys
+            .map((k) => String(k || "").trim())
+            .filter(Boolean)
+        )
+      )
+    : [];
+
   try {
-    let payload: MadrasaMetaWithSessions;
+    const adminClient = await createAdminClient();
+
+    // -----------------------------------------------------------------------
+    // Intentional full-document replacement (`options.replace === true`)
+    // -----------------------------------------------------------------------
     if (options?.replace === true) {
-      payload = mergeMadrasaMetadataPatch(undefined, meta, options);
-    } else {
-      // Uses revision-checked store (0 extra full-blob queries on warm cache) and fails closed
-      // on DB read error so a failed read can never trigger a destructive overwrite.
-      const existing = await readMergedMetaStore(madrasaId, true);
-      payload = mergeMadrasaMetadataPatch(existing, meta, options);
+      const payload = mergeMadrasaMetadataPatch(undefined, meta, {
+        ...options,
+        deleteKeys,
+      });
+      const jsonStr = JSON.stringify(payload);
+      const { error } = await adminClient
+        .from("madrasas")
+        .update({ registration_no: jsonStr })
+        .eq("id", madrasaId);
+
+      if (error) {
+        console.error("Error saving madrasa metadata:", error);
+        invalidateJsonStoreServerCache(madrasaId, "meta");
+        clearLocalKeys();
+        return false;
+      }
+
+      if (deleteKeys.length > 0) {
+        await pruneDedicatedMetadataKeys(adminClient, madrasaId, deleteKeys);
+      }
+
+      invalidateJsonStoreServerCache(madrasaId, "meta");
+      clearLocalKeys();
+      const nextRev = getRequestJsonStoreRevision(madrasaId, "meta");
+      const snap = cloneMetadataObject(payload);
+      cacheMap.set(`${madrasaId}:${nextRev}:0`, Promise.resolve(snap));
+      cacheMap.set(`${madrasaId}:${nextRev}:1`, Promise.resolve(snap));
+      return true;
     }
 
-    const adminClient = await createAdminClient();
-    const jsonStr = JSON.stringify(payload);
-    const { error } = await adminClient
-      .from("madrasas")
-      .update({ registration_no: jsonStr })
-      .eq("id", madrasaId);
+    // -----------------------------------------------------------------------
+    // Extract ONLY the changed/explicit keys so untouched keys are never overwritten
+    // -----------------------------------------------------------------------
+    const { patch, knownFullBefore, trackedObject } = resolveDeltaPatchForWrite(
+      madrasaId,
+      meta,
+      options
+    );
+    const hasPatchKeys = Object.keys(patch).length > 0;
+    if (!hasPatchKeys && deleteKeys.length === 0) {
+      return true;
+    }
 
-    if (error) {
-      console.error("Error saving madrasa metadata:", error);
+    // -----------------------------------------------------------------------
+    // Tier 1: Atomic server-side partial JSONB merge RPC (zero full-blob upload)
+    // -----------------------------------------------------------------------
+    const isTestEnv = Boolean(process.env.VITEST);
+    const rpcBackoffActive = !isTestEnv && Date.now() < patchRpcBackoffUntilMs;
+    const canTryPatchRpc =
+      typeof (adminClient as any)?.rpc === "function" &&
+      !clientsWithoutPatchRpc.has(adminClient as unknown as object) &&
+      !rpcBackoffActive;
+
+    if (canTryPatchRpc) {
+      const cachedRevBefore = getCachedMetaStoreRevision(madrasaId);
+      const { data: rpcData, error: rpcError } = await (adminClient as any).rpc(
+        "patch_madrasa_metadata",
+        {
+          p_tenant: madrasaId,
+          p_patch: patch,
+          p_delete_keys: deleteKeys,
+        }
+      );
+
+      if (!rpcError) {
+        invalidateJsonStoreServerCache(madrasaId, "meta");
+        clearLocalKeys();
+
+        const rpcPrevRev = parseRpcRevision(rpcData?.prev_revision);
+        const concurrentWriteOccurred =
+          rpcPrevRev !== null &&
+          cachedRevBefore !== null &&
+          rpcPrevRev !== cachedRevBefore;
+
+        if (knownFullBefore && !concurrentWriteOccurred) {
+          const nextFull = mergeMadrasaMetadataPatch(knownFullBefore, patch, {
+            deleteKeys,
+          });
+          const nextRev = getRequestJsonStoreRevision(madrasaId, "meta");
+          const snap = cloneMetadataObject(nextFull);
+          cacheMap.set(`${madrasaId}:${nextRev}:0`, Promise.resolve(snap));
+          cacheMap.set(`${madrasaId}:${nextRev}:1`, Promise.resolve(snap));
+          if (trackedObject) {
+            metadataReadBaselines.set(meta, { madrasaId, snapshot: snap });
+          }
+        } else if (trackedObject) {
+          metadataReadBaselines.set(meta, {
+            madrasaId,
+            snapshot: cloneMetadataObject(meta),
+          });
+        }
+        return true;
+      }
+
+      if (isMissingPatchRpcError(rpcError)) {
+        clientsWithoutPatchRpc.add(adminClient as unknown as object);
+        if (!isTestEnv) {
+          patchRpcBackoffUntilMs = Date.now() + 30_000;
+        }
+      } else {
+        // Real DB/trigger error (e.g. finance_guard_source_revision / round7_guard_registry):
+        // fail closed immediately — never bypass DB guards via fallback overwrite.
+        console.error("Error patching madrasa metadata via RPC:", rpcError);
+        invalidateJsonStoreServerCache(madrasaId, "meta");
+        clearLocalKeys();
+        return false;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Tier 2 (Fail-Soft Fallback): Optimistic-concurrency CAS merge on meta_revision
+    // Attempt 0 reuses warm FOLLOWUP84 cache (0 extra full-blob SELECTs);
+    // concurrent conflict retries re-read fresh from DB and re-apply ONLY `patch`.
+    // -----------------------------------------------------------------------
+    const MAX_CAS_ATTEMPTS = 5;
+    let finalPayload: MadrasaMetaWithSessions | null = null;
+    let committed = false;
+
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+      const { meta: existing, revision: expectedRev } =
+        await readMergedMetaStoreWithRevision(madrasaId, true, {
+          bypassCache: attempt > 0,
+        });
+      const payload = mergeMadrasaMetadataPatch(existing, patch, { deleteKeys });
+      const jsonStr = JSON.stringify(payload);
+      const eqIdQuery: any = adminClient
+        .from("madrasas")
+        .update({ registration_no: jsonStr })
+        .eq("id", madrasaId);
+
+      if (expectedRev !== null && typeof eqIdQuery?.eq === "function") {
+        const casQuery = eqIdQuery.eq("meta_revision", expectedRev);
+        const supportsSelect = typeof casQuery?.select === "function";
+        const casRes = supportsSelect
+          ? await casQuery.select("id").maybeSingle()
+          : await casQuery;
+
+        if (casRes?.error) {
+          if (isMissingColumnError(casRes.error)) {
+            const plainRes = await adminClient
+              .from("madrasas")
+              .update({ registration_no: jsonStr })
+              .eq("id", madrasaId);
+            if (plainRes.error) {
+              console.error("Error saving madrasa metadata:", plainRes.error);
+              invalidateJsonStoreServerCache(madrasaId, "meta");
+              clearLocalKeys();
+              return false;
+            }
+            finalPayload = payload;
+            committed = true;
+            break;
+          }
+          console.error("Error saving madrasa metadata:", casRes.error);
+          invalidateJsonStoreServerCache(madrasaId, "meta");
+          clearLocalKeys();
+          return false;
+        }
+
+        if (supportsSelect && !casRes?.data) {
+          // Concurrent update bumped meta_revision — invalidate and retry with fresh row.
+          invalidateJsonStoreServerCache(madrasaId, "meta");
+          clearLocalKeys();
+          continue;
+        }
+
+        finalPayload = payload;
+        committed = true;
+        break;
+      }
+
+      const plainRes = await eqIdQuery;
+      if (plainRes?.error) {
+        console.error("Error saving madrasa metadata:", plainRes.error);
+        invalidateJsonStoreServerCache(madrasaId, "meta");
+        clearLocalKeys();
+        return false;
+      }
+      finalPayload = payload;
+      committed = true;
+      break;
+    }
+
+    if (!committed || !finalPayload) {
+      console.error("Concurrent conflict saving madrasa metadata after retries");
       invalidateJsonStoreServerCache(madrasaId, "meta");
       clearLocalKeys();
       return false;
     }
 
-    // If keys were explicitly deleted, also prune them from dedicated `metadata` JSONB column
-    // (best-effort) so merged reads cannot resurrect deleted keys from `madrasas.metadata`.
-    if (Array.isArray(options?.deleteKeys) && options.deleteKeys.length > 0) {
-      try {
-        const { data: row } = await adminClient
-          .from("madrasas")
-          .select("metadata")
-          .eq("id", madrasaId)
-          .single();
-        if (row && row.metadata && typeof row.metadata === "object") {
-          const nextDedicated = { ...(row.metadata as Record<string, any>) };
-          let changed = false;
-          for (const key of options.deleteKeys) {
-            if (key in nextDedicated) {
-              delete nextDedicated[key];
-              changed = true;
-            }
-          }
-          if (changed) {
-            await adminClient
-              .from("madrasas")
-              .update({ metadata: nextDedicated })
-              .eq("id", madrasaId);
-          }
-        }
-      } catch {
-        // Dedicated `metadata` column may not exist on older schemas; non-fatal.
-      }
+    if (deleteKeys.length > 0) {
+      await pruneDedicatedMetadataKeys(adminClient, madrasaId, deleteKeys);
     }
 
     invalidateJsonStoreServerCache(madrasaId, "meta");
     clearLocalKeys();
     const nextRev = getRequestJsonStoreRevision(madrasaId, "meta");
-    const snap = cloneMetadataObject(payload);
+    const snap = cloneMetadataObject(finalPayload);
     cacheMap.set(`${madrasaId}:${nextRev}:0`, Promise.resolve(snap));
     cacheMap.set(`${madrasaId}:${nextRev}:1`, Promise.resolve(snap));
+    if (trackedObject) {
+      metadataReadBaselines.set(meta, { madrasaId, snapshot: snap });
+    }
     return true;
   } catch (err) {
     console.error("Exception saving madrasa metadata:", err);
     invalidateJsonStoreServerCache(madrasaId, "meta");
     clearLocalKeys();
     return false;
+  }
+}
+
+async function pruneDedicatedMetadataKeys(
+  adminClient: any,
+  madrasaId: string,
+  deleteKeys: string[]
+): Promise<void> {
+  try {
+    const { data: row } = await adminClient
+      .from("madrasas")
+      .select("metadata")
+      .eq("id", madrasaId)
+      .single();
+    if (row && row.metadata && typeof row.metadata === "object") {
+      const nextDedicated = { ...(row.metadata as Record<string, any>) };
+      let changed = false;
+      for (const key of deleteKeys) {
+        if (key in nextDedicated) {
+          delete nextDedicated[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await adminClient
+          .from("madrasas")
+          .update({ metadata: nextDedicated })
+          .eq("id", madrasaId);
+      }
+    }
+  } catch {
+    // Dedicated `metadata` column may not exist on older schemas; non-fatal.
   }
 }
 

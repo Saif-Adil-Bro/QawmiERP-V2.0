@@ -93,7 +93,23 @@ export async function cashierPayment(
     const studentClass = student.class_name || clsObj?.name || "সাধারণ";
     const studentRoll = student.roll_number ? String(student.roll_number) : "";
 
-    const meta = await feeStore.getFeeMetadata(madrasaId);
+    const getOptionalFeeStoreFn = <K extends keyof typeof feeStore>(
+      key: K,
+    ): (typeof feeStore)[K] | undefined => {
+      try {
+        const fn = feeStore[key];
+        return typeof fn === "function" ? fn : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
+    const targetedReader = getOptionalFeeStoreFn(
+      "readStudentFeeCollectionContext",
+    );
+    const meta = targetedReader
+      ? await targetedReader(madrasaId, paymentData.student_id)
+      : await feeStore.getFeeMetadata(madrasaId);
     const plan = planReceipt(paymentData, meta.student_fees || []);
     if (approvedTenant) {
       // JSONB object key order is not stable: compare normalized line terms, not raw JSON strings.
@@ -222,16 +238,6 @@ export async function cashierPayment(
       fund_id: paymentData.fund_id || first.fund_id,
       fund_name: paymentData.fund_name || first.fund_name,
       ...totals,
-    };
-    const getOptionalFeeStoreFn = <K extends keyof typeof feeStore>(
-      key: K,
-    ): (typeof feeStore)[K] | undefined => {
-      try {
-        const fn = feeStore[key];
-        return typeof fn === "function" ? fn : undefined;
-      } catch {
-        return undefined;
-      }
     };
     const promoteFn = getOptionalFeeStoreFn(
       "promoteMetadataBillsForRelationalWrite",

@@ -470,11 +470,6 @@ export async function promoteMetadataBillsForRelationalWrite(
     return { promotedIds, updatedAtById };
   }
 
-  const relational = await isTenantRelationalFeeBook(db, tenant);
-  if (!relational) {
-    return { promotedIds, updatedAtById };
-  }
-
   const candidateBills = bills.filter(
     (b) =>
       b &&
@@ -504,6 +499,13 @@ export async function promoteMetadataBillsForRelationalWrite(
   const missingBills = candidateBills.filter((b) => !existingIds.has(String(b.id)));
   if (missingBills.length === 0) {
     return { promotedIds, updatedAtById };
+  }
+
+  if (existingIds.size === 0) {
+    const relational = await isTenantRelationalFeeBook(db, tenant);
+    if (!relational) {
+      return { promotedIds, updatedAtById };
+    }
   }
 
   // Ensure FK parent fee_types exist before promoting metadata bills into student_fees
@@ -1144,7 +1146,7 @@ export async function readStudentFeeCollectionContext(
           .order("created_at", { ascending: false }),
       true,
     ),
-    getMadrasaMetadata(madrasaId),
+    getMadrasaMetadata(madrasaId, true),
   ]);
 
   const sqlFeeTypes: FeeType[] = (ftRes.data || []).map((ft: any) => ({

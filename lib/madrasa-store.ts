@@ -796,6 +796,79 @@ export async function readMergedMetaStore(
 }
 
 /**
+ * Returns the currently known `meta_revision` for `madrasaId` from the warm
+ * cross-request server cache (or `null` when unavailable / disabled).
+ */
+export function getCachedMetaStoreRevision(madrasaId: string): number | null {
+  if (!madrasaId || revisionCacheDisabled) return null;
+  const cached = serverStoreCache.get(`${madrasaId}:meta`);
+  if (cached && Number.isFinite(cached.revision)) {
+    return cached.revision;
+  }
+  return null;
+}
+
+/**
+ * Reads the merged metadata view alongside its current `meta_revision` (when
+ * available). Used by `saveMadrasaMetadata` on its fail-soft fallback path so:
+ * - Attempt 0 uses the warm FOLLOWUP84 revision-checked cache (0 extra full-blob SELECTs).
+ * - Retry attempts (`bypassCache: true`) fetch directly from DB to resolve real
+ *   concurrent CAS conflicts without overwriting another writer's keys.
+ */
+export async function readMergedMetaStoreWithRevision(
+  madrasaId: string,
+  strict = false,
+  options?: { bypassCache?: boolean }
+): Promise<{ meta: Record<string, any>; revision: number | null }> {
+  if (!madrasaId) return { meta: {}, revision: null };
+
+  if (!options?.bypassCache) {
+    const meta = await readMergedMetaStore(madrasaId, strict);
+    let revision = getCachedMetaStoreRevision(madrasaId);
+    if (revision === null && !revisionCacheDisabled) {
+      try {
+        const probePending = getRequestStoreRevisionProbeCache().get(madrasaId);
+        if (probePending) {
+          const probed = await probePending;
+          if (probed && Number.isFinite(probed.meta)) {
+            revision = probed.meta;
+          }
+        }
+      } catch {
+        // Ignore outside React request context
+      }
+    }
+    return { meta, revision };
+  }
+
+  const res = await fetchRawStoreRowFromDb(
+    madrasaId,
+    "meta",
+    !revisionCacheDisabled
+  );
+  if (res.error) {
+    if (strict) {
+      throw new Error(res.error?.message || "প্রতিষ্ঠানের তথ্য পাওয়া যায়নি।");
+    }
+    return { meta: {}, revision: null };
+  }
+  if (res.notFound || !res.row) {
+    if (strict) {
+      throw new Error("প্রতিষ্ঠানের তথ্য পাওয়া যায়নি।");
+    }
+    return { meta: {}, revision: null };
+  }
+  if (strict) {
+    validateStrictMergedMetaRow(res.row);
+  }
+  return {
+    meta: materializeMergedMetaView(res.row),
+    revision: res.row.revisions?.meta ?? null,
+  };
+}
+
+
+/**
  * Writes a madrasa JSON store, updates the request-local cache so subsequent
  * reads in the same request never observe stale data, and invalidates the
  * cross-request server cache entry so the next request re-probes and refetches.
