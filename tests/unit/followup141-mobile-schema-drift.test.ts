@@ -236,11 +236,11 @@ describe("FOLLOWUP141 — Mobile API schema drift regression guard", () => {
             maybeSingle() {
               return Promise.resolve({
                 data: {
-                  id: "teacher-user-1",
-                  email: "teacher@test.edu",
+                  id: "admin-user-1",
+                  email: "admin@test.edu",
                   madrasa_id: "11111111-1111-4111-8111-111111111111",
-                  role: "teacher",
-                  full_name: "উস্তাদ",
+                  role: "admin",
+                  full_name: "এডমিন",
                 },
                 error: null,
               });
@@ -309,11 +309,11 @@ describe("FOLLOWUP141 — Mobile API schema drift regression guard", () => {
           getUser: vi.fn(async () => ({
             data: {
               user: {
-                id: "teacher-user-1",
-                email: "teacher@test.edu",
+                id: "admin-user-1",
+                email: "admin@test.edu",
                 user_metadata: {
                   madrasa_id: "11111111-1111-4111-8111-111111111111",
-                  role: "teacher",
+                  role: "admin",
                 },
               },
             },
@@ -331,9 +331,9 @@ describe("FOLLOWUP141 — Mobile API schema drift regression guard", () => {
       assertActiveAccount: vi.fn(async () => ({
         allowed: true,
         context: {
-          role: "teacher",
-          roles: ["teacher"],
-          profile: { primaryRole: "teacher", fullName: "উস্তাদ" },
+          role: "admin",
+          roles: ["admin"],
+          profile: { primaryRole: "admin", fullName: "এডমিন" },
           summary: { effectivePermissions: ["attendance.view"] },
         },
       })),
@@ -342,7 +342,7 @@ describe("FOLLOWUP141 — Mobile API schema drift regression guard", () => {
     vi.doMock("@/lib/current-app-session", () => ({
       authUnavailable: vi.fn(() => false),
       currentAppSession: vi.fn(async () => ({
-        user_id: "teacher-user-1",
+        user_id: "admin-user-1",
         madrasa_id: "11111111-1111-4111-8111-111111111111",
       })),
       SessionUnavailableError: class SessionUnavailableError extends Error {},
@@ -354,7 +354,7 @@ describe("FOLLOWUP141 — Mobile API schema drift regression guard", () => {
 
     const { GET } = await import("@/app/api/mobile/attendance/route");
     const req = new NextRequest("https://staging.qawmierp.shop/api/mobile/attendance?date=2026-12-16", {
-      headers: { authorization: "Bearer test-teacher-token" },
+      headers: { authorization: "Bearer test-admin-token" },
     });
     const res = await GET(req);
     const body = await res.json();

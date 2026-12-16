@@ -298,14 +298,59 @@ export function invalidateMadrasaMetadataCache(madrasaId: string): void {
   }
 }
 
+export interface SaveMadrasaMetadataOptions {
+  /**
+   * Explicit top-level keys to remove from the merged metadata object.
+   * Absent keys are preserved by default so partial saves can never wipe unrelated keys.
+   */
+  deleteKeys?: string[];
+  /**
+   * When explicitly set to `true`, writes `meta` verbatim instead of merge-preserving
+   * existing keys. Use only for intentional full-document replacements.
+   */
+  replace?: boolean;
+}
+
 /**
- * Helper to save metadata to madrasas table, immediately update the request cache
- * so no post-write read within the same request can observe stale metadata, and
- * invalidate the shared cross-request server cache so the next request re-probes.
+ * Pure merge-preserve combiner for madrasa metadata writes.
+ * Absent keys in `patch` survive from `existing` unless listed in `options.deleteKeys`
+ * or `options.replace === true`.
+ */
+export function mergeMadrasaMetadataPatch(
+  existing: MadrasaMetaWithSessions | null | undefined,
+  patch: MadrasaMetaWithSessions | null | undefined,
+  options?: SaveMadrasaMetadataOptions
+): MadrasaMetaWithSessions {
+  if (options?.replace === true) {
+    const replaced: MadrasaMetaWithSessions = { ...(patch || {}) };
+    if (Array.isArray(options.deleteKeys)) {
+      for (const key of options.deleteKeys) {
+        delete replaced[key];
+      }
+    }
+    return replaced;
+  }
+  const merged: MadrasaMetaWithSessions = {
+    ...(existing || {}),
+    ...(patch || {}),
+  };
+  if (Array.isArray(options?.deleteKeys)) {
+    for (const key of options.deleteKeys) {
+      delete merged[key];
+    }
+  }
+  return merged;
+}
+
+/**
+ * Helper to save metadata to madrasas table with merge-preserve protection so
+ * partial saves never wipe unrelated keys. Immediately updates the request cache
+ * and invalidates the shared cross-request server cache so the next request re-probes.
  */
 export async function saveMadrasaMetadata(
   madrasaId: string,
-  meta: MadrasaMetaWithSessions
+  meta: MadrasaMetaWithSessions,
+  options?: SaveMadrasaMetadataOptions
 ): Promise<boolean> {
   const cacheMap = getRequestMadrasaMetaCache();
   const clearLocalKeys = () => {
@@ -316,8 +361,18 @@ export async function saveMadrasaMetadata(
     }
   };
   try {
+    let payload: MadrasaMetaWithSessions;
+    if (options?.replace === true) {
+      payload = mergeMadrasaMetadataPatch(undefined, meta, options);
+    } else {
+      // Uses revision-checked store (0 extra full-blob queries on warm cache) and fails closed
+      // on DB read error so a failed read can never trigger a destructive overwrite.
+      const existing = await readMergedMetaStore(madrasaId, true);
+      payload = mergeMadrasaMetadataPatch(existing, meta, options);
+    }
+
     const adminClient = await createAdminClient();
-    const jsonStr = JSON.stringify(meta);
+    const jsonStr = JSON.stringify(payload);
     const { error } = await adminClient
       .from("madrasas")
       .update({ registration_no: jsonStr })
@@ -329,10 +384,41 @@ export async function saveMadrasaMetadata(
       clearLocalKeys();
       return false;
     }
+
+    // If keys were explicitly deleted, also prune them from dedicated `metadata` JSONB column
+    // (best-effort) so merged reads cannot resurrect deleted keys from `madrasas.metadata`.
+    if (Array.isArray(options?.deleteKeys) && options.deleteKeys.length > 0) {
+      try {
+        const { data: row } = await adminClient
+          .from("madrasas")
+          .select("metadata")
+          .eq("id", madrasaId)
+          .single();
+        if (row && row.metadata && typeof row.metadata === "object") {
+          const nextDedicated = { ...(row.metadata as Record<string, any>) };
+          let changed = false;
+          for (const key of options.deleteKeys) {
+            if (key in nextDedicated) {
+              delete nextDedicated[key];
+              changed = true;
+            }
+          }
+          if (changed) {
+            await adminClient
+              .from("madrasas")
+              .update({ metadata: nextDedicated })
+              .eq("id", madrasaId);
+          }
+        }
+      } catch {
+        // Dedicated `metadata` column may not exist on older schemas; non-fatal.
+      }
+    }
+
     invalidateJsonStoreServerCache(madrasaId, "meta");
     clearLocalKeys();
     const nextRev = getRequestJsonStoreRevision(madrasaId, "meta");
-    const snap = cloneMetadataObject(meta);
+    const snap = cloneMetadataObject(payload);
     cacheMap.set(`${madrasaId}:${nextRev}:0`, Promise.resolve(snap));
     cacheMap.set(`${madrasaId}:${nextRev}:1`, Promise.resolve(snap));
     return true;

@@ -199,6 +199,7 @@ export default async function DashboardPage() {
   let todayIncome = 0;
   let todayExpense = 0;
   let totalIncome = 0, fundBalance = 0;
+  let reviewBalance = 0, reviewCount = 0;
   let totalExpense = 0;
   let expensesSum = 0;
   let bazarSum = 0;
@@ -459,7 +460,7 @@ export default async function DashboardPage() {
 
       financeLoaded=!!finance;
       if (!finance && financeAllowed) error={message:'আর্থিক হিসাব অনুপলব্ধ। নিচের আর্থিক সংখ্যাগুলি ব্যবহার করবেন না।'};
-      else if(finance) ({totalIncome,totalExpense,todayIncome,todayExpense,expensesSum,bazarSum,balance:fundBalance}=finance);
+      else if(finance) ({totalIncome,totalExpense,todayIncome,todayExpense,expensesSum,bazarSum,balance:fundBalance,reviewBalance,reviewCount}=finance);
       const monthlyData=finance?.monthlyData || {};
 
       // Process Attendance Rate (restricted to active branch students)
@@ -632,6 +633,8 @@ export default async function DashboardPage() {
           todayExpense,
           totalIncome,
           fundBalance,
+          reviewBalance,
+          reviewCount,
           totalExpense,
           expensesSum,
           bazarSum,

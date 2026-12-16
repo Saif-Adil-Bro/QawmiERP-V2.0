@@ -20,23 +20,20 @@ async function safeSeedTable(
   onConflict = "id"
 ) {
   if (!records || records.length === 0) return;
-  try {
-    const { error: upErr } = await admin.from(table).upsert(records, { onConflict });
-    if (upErr) {
-      console.warn(`Upsert into ${table} failed (${upErr.message}). Falling back to delete + insert...`);
-      // Delete existing records for this demo madrasa and insert cleanly
-      await admin.from(table).delete().eq("madrasa_id", madrasaId);
-      const { error: inErr } = await admin.from(table).insert(records);
-      if (inErr) {
-        console.error(`Fallback insert into ${table} also failed: ${inErr.message}`);
-      } else {
-        console.log(`Successfully inserted ${records.length} records into ${table}.`);
-      }
-    } else {
-      console.log(`Successfully upserted ${records.length} records into ${table}.`);
-    }
-  } catch (err: any) {
-    console.error(`Exception while seeding ${table}:`, err?.message || err);
+  const { error: upErr } = await admin.from(table).upsert(records, { onConflict });
+  if (!upErr) return;
+
+  console.warn(`Upsert into ${table} failed (${upErr.message}). Falling back to scoped delete + insert...`);
+  const { error: delErr } = await admin
+    .from(table)
+    .delete()
+    .eq("madrasa_id", madrasaId);
+  if (delErr) {
+    throw new Error(`Demo seed failed clearing ${table}: ${delErr.message}`);
+  }
+  const { error: inErr } = await admin.from(table).insert(records);
+  if (inErr) {
+    throw new Error(`Demo seed failed inserting ${table}: ${inErr.message}`);
   }
 }
 
@@ -52,11 +49,14 @@ export async function ensureDemoMadrasaExists(): Promise<{
     const admin = await createAdminClient();
 
     // 1. Check if demo madrasa already exists
-    let { data: existingMadrasa } = await admin
+    let { data: existingMadrasa, error: lookupErr } = await admin
       .from("madrasas")
       .select("id, name, registration_no")
       .or(`name.eq.${DEMO_MADRASA_NAME},contact_email.eq.${DEMO_ADMIN_EMAIL}`)
       .maybeSingle();
+    if (lookupErr) {
+      throw new Error(`Demo madrasa lookup failed: ${lookupErr.message}`);
+    }
 
     let madrasaId = existingMadrasa?.id;
 
@@ -98,22 +98,24 @@ export async function ensureDemoMadrasaExists(): Promise<{
       }
     } else {
       // Ensure name is updated to "মাদ্রাসাতুল মুসলিমিন"
-      try {
-        await admin
-          .from("madrasas")
-          .update({
-            name: DEMO_MADRASA_NAME,
-            contact_email: DEMO_ADMIN_EMAIL,
-          })
-          .eq("id", madrasaId);
-      } catch (upErr) {
-        console.warn("Madrasa name update warning:", upErr);
+      const { error: upErr } = await admin
+        .from("madrasas")
+        .update({
+          name: DEMO_MADRASA_NAME,
+          contact_email: DEMO_ADMIN_EMAIL,
+        })
+        .eq("id", madrasaId);
+      if (upErr) {
+        throw new Error(`Demo madrasa update failed: ${upErr.message}`);
       }
     }
 
     // 2. Ensure Demo Auth user exists
     let authUserId: string | null = null;
-    const { data: userList } = await admin.auth.admin.listUsers({ perPage: 1000 });
+    const { data: userList, error: listUsersErr } = await admin.auth.admin.listUsers({ perPage: 1000 });
+    if (listUsersErr) {
+      throw new Error(`Demo user lookup failed: ${listUsersErr.message}`);
+    }
     const existingUser = userList?.users?.find(
       (u) => u.email?.toLowerCase() === DEMO_ADMIN_EMAIL.toLowerCase()
     );
@@ -121,7 +123,7 @@ export async function ensureDemoMadrasaExists(): Promise<{
     if (existingUser) {
       authUserId = existingUser.id;
       // Guarantee password is always demo password for easy login
-      await admin.auth.admin.updateUserById(authUserId, {
+      const { error: updateUserErr } = await admin.auth.admin.updateUserById(authUserId, {
         password: DEMO_ADMIN_PASSWORD,
         email_confirm: true,
         user_metadata: {
@@ -130,6 +132,9 @@ export async function ensureDemoMadrasaExists(): Promise<{
           madrasa_id: madrasaId,
         },
       });
+      if (updateUserErr) {
+        throw new Error(`Demo user update failed: ${updateUserErr.message}`);
+      }
     } else {
       const { data: newUser, error: uErr } = await admin.auth.admin.createUser({
         email: DEMO_ADMIN_EMAIL,
@@ -148,7 +153,7 @@ export async function ensureDemoMadrasaExists(): Promise<{
     }
 
     // 3. Ensure public.users entry exists with correct madrasa_id
-    await admin.from("users").upsert(
+    const { error: publicUserErr } = await admin.from("users").upsert(
       {
         id: authUserId,
         madrasa_id: madrasaId,
@@ -158,6 +163,9 @@ export async function ensureDemoMadrasaExists(): Promise<{
       },
       { onConflict: "id" }
     );
+    if (publicUserErr) {
+      throw new Error(`Demo public.users upsert failed: ${publicUserErr.message}`);
+    }
 
     // 4. Generate & Seed complete demo tables and metadata
     const dataset = getFullDemoDataset(madrasaId, authUserId);
@@ -181,16 +189,24 @@ export async function ensureDemoMadrasaExists(): Promise<{
     await safeSeedTable(admin, "meal_entries", dataset.meal_entries, madrasaId, "id");
     await safeSeedTable(admin, "exam_results", dataset.exam_results, madrasaId, "id");
 
-    // 5. Save all metadata (financials, donations, fee structures, bazar, boarding, sessions)
-    await saveMadrasaMetadata(madrasaId, dataset.metadata);
+    // 5. Save all metadata and explicitly remove legacy fake/misnamed keys (`funds`, `fee_payments`, etc.)
+    const metaSaved = await saveMadrasaMetadata(madrasaId, dataset.metadata, {
+      deleteKeys: ["funds", "fee_payments", "donations", "bazar_expenses"],
+    });
+    if (!metaSaved) {
+      throw new Error("Demo metadata সংরক্ষণ ব্যর্থ হয়েছে।");
+    }
 
     // 6. Revalidate key dashboard paths
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/students");
     revalidatePath("/dashboard/staff");
     revalidatePath("/dashboard/attendance");
+    revalidatePath("/dashboard/accounting");
     revalidatePath("/dashboard/accounting/expenses");
     revalidatePath("/dashboard/accounting/income");
+    revalidatePath("/dashboard/zakat");
+    revalidatePath("/dashboard/zakat/funds");
 
     return {
       success: true,

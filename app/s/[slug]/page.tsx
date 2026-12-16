@@ -36,6 +36,7 @@ import { PublicReveal } from "@/components/public-website/PublicReveal";
 import { PublicCountUp } from "@/components/public-website/PublicCountUp";
 import {
   SafePublicGalleryCard,
+  SafePublicLogo,
   SafePublicStudentAvatar,
 } from "@/components/public-website/SafePublicImage";
 
@@ -173,13 +174,12 @@ export default async function PublicMadrasaWebsitePage({
             variant="hero"
             className="relative max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24 text-center space-y-5"
           >
-            {config.logo_url && (
-              <img
-                src={config.logo_url}
-                alt={madrasaName}
-                className="w-20 h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
-              />
-            )}
+            <SafePublicLogo
+              imageUrl={config.logo_url}
+              madrasaName={madrasaName}
+              hideOnError
+              className="w-20 h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
+            />
             <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-tight">
               {madrasaName}
             </h1>

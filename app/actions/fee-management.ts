@@ -1560,7 +1560,24 @@ export async function getFeeDashboardOverview() {
     const [meta,legacy,students]=await Promise.all([getFeeMetadata(madrasaId),rows(()=>db.from('fees').select('*').eq('madrasa_id',madrasaId)),rows(()=>supabase.from('students').select('id,first_name,last_name,class_name,roll_number').eq('madrasa_id',madrasaId))]);
     const studentFees = meta.student_fees || [];
     const people=new Map(students.map(s=>[s.id,s]));
-    const unifiedPayments = reconcilePayments(meta.payments || [],legacy).map(p=>({...p,student_name:p.student_name || [people.get(p.student_id)?.first_name,people.get(p.student_id)?.last_name].filter(Boolean).join(' ')}));
+    const allActivePayments = reconcilePayments(meta.payments || [], legacy, true)
+      .filter(
+        (p) =>
+          !["VOID", "REVERSED", "VOIDED"].includes(
+            String(p.status || "").trim().toUpperCase(),
+          ),
+      )
+      .map((p) => ({
+        ...p,
+        student_name:
+          p.student_name ||
+          [people.get(p.student_id)?.first_name, people.get(p.student_id)?.last_name]
+            .filter(Boolean)
+            .join(" "),
+      }));
+    const verifiedPayments = allActivePayments.filter((p) => !p.finance_review_reason);
+    const reviewPayments = allActivePayments.filter((p) => Boolean(p.finance_review_reason));
+    const unifiedPayments = allActivePayments;
     // Dates for current month and today
     const now = new Date();
     // P2-Fix: চলতি বছর/মাস ঢাকা টাইমজোনে
@@ -1569,8 +1586,11 @@ export async function getFeeDashboardOverview() {
     const currentMonthNum = Number(currentMonthStr.slice(5, 7));
     const todayStr = toDhakaDateString(now);
 
-    // Total Collection
+    // Total Collection (reconciles with payments history active sum; review portion shown separately)
     const totalCollected = unifiedPayments.reduce((sum, p) => sum + (Number(p.total_amount_received) || 0), 0);
+    const verifiedCollected = verifiedPayments.reduce((sum, p) => sum + (Number(p.total_amount_received) || 0), 0);
+    const reviewCollected = reviewPayments.reduce((sum, p) => sum + (Number(p.total_amount_received) || 0), 0);
+    const reviewPaymentsCount = reviewPayments.length;
     const totalDue = studentFees.reduce((sum, f) => sum + (Number(f.due_amount) || 0), 0);
 
     // ⛔ MD-4 ফিক্স: "আদায় হার" KPI-এর জন্য ডেটা।
@@ -1640,6 +1660,9 @@ export async function getFeeDashboardOverview() {
 
     return {
       totalCollected,
+      verifiedCollected,
+      reviewCollected,
+      reviewPaymentsCount,
       totalDue,
       // MD-4: একই সেশন-পরিসরের সংখ্যা — "আদায় হার" KPI এখন এগুলো থেকেই হিসাব হয়
       sessionPayable,

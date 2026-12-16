@@ -44,7 +44,11 @@ export async function saveTenantWidgets(
   );
 
   if (!res.ok || res.storage === "fallback") {
-    await saveMadrasaMetadata(madrasaId, { dashboard_widgets: normalized });
+    const existing = await getMadrasaMetadata(madrasaId, true);
+    await saveMadrasaMetadata(madrasaId, {
+      ...existing,
+      dashboard_widgets: normalized,
+    });
   }
 
   return normalized;

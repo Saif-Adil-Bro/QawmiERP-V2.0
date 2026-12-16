@@ -307,6 +307,15 @@ export default function ReportsClient({
             >
               নিট স্থিতি: ৳ {formatBanglaCurrency(stats?.netBalance ?? 0)}
             </span>
+            {Number(stats?.feeCollectionTotal || 0) > 0 && (
+              <span
+                data-testid="zakat-report-separate-fees"
+                className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 font-semibold"
+              >
+                শিক্ষার্থী ফি (অনুদানে অন্তর্ভুক্ত নয়): ৳{" "}
+                {formatBanglaCurrency(Number(stats.feeCollectionTotal))}
+              </span>
+            )}
           </div>
         </div>
 

@@ -187,17 +187,28 @@ describe("FOLLOWUP79 — Online-payment read parity", () => {
     expect(siblingLedger.fees).toHaveLength(1);
     expect(siblingLedger.total_due).toBe(800);
 
-    // A genuinely migrated relational tenant's empty student ledger remains authoritative.
-    const dbMigrated = makeDb({
-      student_fees: [{ id: "rel-other", student_id: "someone-else", due_amount: 500, payable_amount: 500 }],
+    // FOLLOWUP140 + FOLLOWUP137 Part G2: on a mixed tenant where another student has relational
+    // bills, Abdullah's un-tombstoned metadata bills remain visible (relational wins on same id),
+    // while explicitly tombstoned metadata bills (`deleted_meta_student_fee_ids`) stay hidden.
+    const dbMixed = makeDb({
+      student_fees: [
+        { id: "rel-other", student_id: "someone-else", due_amount: 500, payable_amount: 500 },
+      ],
       fee_structures: [],
       fee_payments: [],
       fees: [],
       fee_discount_waivers: [],
     });
-    const emptyMigrated = await studentLedger(dbMigrated, "tenant-1", "abdullah", metaHybrid);
-    expect(emptyMigrated.fees).toEqual([]);
-    expect(emptyMigrated.total_due).toBe(0);
+    const mixedLedger = await studentLedger(dbMixed, "tenant-1", "abdullah", metaHybrid);
+    expect(mixedLedger.fees).toHaveLength(2);
+    expect(mixedLedger.total_due).toBe(1000);
+
+    const tombstonedLedger = await studentLedger(dbMixed, "tenant-1", "abdullah", {
+      ...metaHybrid,
+      deleted_meta_student_fee_ids: ["bill-dec", "bill-jan"],
+    });
+    expect(tombstonedLedger.fees).toEqual([]);
+    expect(tombstonedLedger.total_due).toBe(0);
   });
 
   it("confirms portal return notice via online_transactions when metadata payments lack the online row, while keeping child/tenant/non-void guards strict", () => {

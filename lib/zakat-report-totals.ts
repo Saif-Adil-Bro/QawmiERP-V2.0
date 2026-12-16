@@ -77,6 +77,7 @@ export interface ZakatReportStatsResult {
     oneTime: { count: number; collected: number };
   };
   recentDonations: DonationItem[];
+  feeCollectionTotal?: number;
 }
 
 const roundMoney = (n: number) => Math.round(n * 100) / 100;
@@ -311,9 +312,23 @@ export function aggregateZakatReportStats(params: {
   donors: DonorItem[];
   incomeDonations: DonationItem[];
 }): ZakatReportStatsResult {
+  // FOLLOWUP137 Part A: Student fee receipts (`source === "fee"`) belong to fee collections
+  // and fund ledgers, NOT the donation audit. Exclude them from donation totals and rows.
+  const donationScopeEntries = params.entries.filter(
+    (e) => !(e.income && e.source === "fee"),
+  );
+  const feeCollectionTotal = roundMoney(
+    params.entries
+      .filter((e) => e.income && e.source === "fee" && e.status !== "VOID")
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+  );
+  const donationRows = params.incomeDonations.filter(
+    (d) => (d as DonationItem & { source?: string }).source !== "fee",
+  );
+
   const overview = aggregateFundOverview({
     funds: params.funds,
-    entries: params.entries,
+    entries: donationScopeEntries,
     legs: params.legs,
   });
 
@@ -358,13 +373,13 @@ export function aggregateZakatReportStats(params: {
     params.donors.map((d) => [d.id, normalizeDonorType(d.donor_type)]),
   );
 
-  const summary = summarizeZakatReportDonations(params.incomeDonations, donorTypeMap);
+  const summary = summarizeZakatReportDonations(donationRows, donorTypeMap);
 
   const monthlyDonorSet = new Set<string>();
   const annualDonorSet = new Set<string>();
   const oneTimeDonorSet = new Set<string>();
 
-  for (const d of params.incomeDonations) {
+  for (const d of donationRows) {
     if (isDonationVoided(d)) continue;
     const dtype = resolveDonationDonorType(d, donorTypeMap);
     const donorKey = d.donor_id || d.receipt_no || d.id;
@@ -433,6 +448,7 @@ export function aggregateZakatReportStats(params: {
         collected: summary.oneTimeAmount,
       },
     },
-    recentDonations: params.incomeDonations.slice(0, 10),
+    recentDonations: donationRows.slice(0, 10),
+    feeCollectionTotal,
   };
 }

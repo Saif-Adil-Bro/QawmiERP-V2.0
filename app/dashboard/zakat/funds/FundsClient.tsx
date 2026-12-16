@@ -28,6 +28,7 @@ import { FundItem, getFundCategoryBadge, isVirtualDefaultFund } from "@/lib/fund
 import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
 import FundManagerModal, { type FundManagerSaveResult } from "@/components/zakat/FundManagerModal";
 import FundLedgerModal from "@/components/zakat/FundLedgerModal";
+import type { FundReviewTotals } from "@/lib/zakat-report-totals";
 import Link from "next/link";
 
 interface EnrichedFund extends FundItem {
@@ -36,9 +37,18 @@ interface EnrichedFund extends FundItem {
   unique_donors_count: number;
 }
 
-export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFund[] }) {
+export default function FundsClient({
+  initialFunds,
+  initialReviewTotals,
+}: {
+  initialFunds: EnrichedFund[];
+  initialReviewTotals?: FundReviewTotals;
+}) {
   const router = useRouter();
   const [funds, setFunds] = useState<EnrichedFund[]>(initialFunds);
+  const [reviewTotals, setReviewTotals] = useState<FundReviewTotals | undefined>(
+    initialReviewTotals,
+  );
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [selectedFund, setSelectedFund] = useState<FundItem | null>(null);
@@ -63,7 +73,7 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
 
   const refreshFunds = async () => {
     try {
-      const { funds: refreshed } = await getFundOverview();
+      const { funds: refreshed, reviewTotals: refreshedReview } = await getFundOverview();
       if (Array.isArray(refreshed)) {
         setFunds(
           refreshed.map((f) => ({
@@ -73,6 +83,9 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
             unique_donors_count: f.unique_donors_count || 0,
           })) as EnrichedFund[],
         );
+      }
+      if (refreshedReview) {
+        setReviewTotals(refreshedReview);
       }
     } catch (err) {
       console.error("Failed to refresh funds:", err);
@@ -259,6 +272,15 @@ export default function FundsClient({ initialFunds }: { initialFunds: EnrichedFu
             <h3 className={`text-xl sm:text-2xl font-black font-mono ${totalNetBalanceAll < 0 ? "text-red-700" : "text-slate-900"}`}>
               ৳ {formatBanglaCurrency(totalNetBalanceAll)}
             </h3>
+            {reviewTotals &&
+              (reviewTotals.current_balance !== 0 || reviewTotals.donations_count > 0) && (
+                <p
+                  data-testid="funds-review-balance"
+                  className="text-[11px] font-bold text-amber-700 mt-0.5 font-mono"
+                >
+                  যাচাই বাকি: ৳ {formatBanglaCurrency(reviewTotals.current_balance)}
+                </p>
+              )}
           </div>
         </div>
 

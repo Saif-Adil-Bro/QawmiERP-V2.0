@@ -17,6 +17,7 @@ import {
   type PublicWebsiteConfig,
   type WebsiteThemePreset,
 } from "@/lib/public-website";
+import { SafePublicLogo } from "@/components/public-website/SafePublicImage";
 
 export const PORTAL_LOGIN_HREF = "/login" as const;
 
@@ -274,19 +275,12 @@ export function PublicSiteHeader({
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
         {isHome ? (
           <a href="#home" className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={madrasaName}
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
-              />
-            ) : (
-              <div
-                className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-white shrink-0 ${theme.swatchClass}`}
-              >
-                {madrasaName.charAt(0)}
-              </div>
-            )}
+            <SafePublicLogo
+              imageUrl={logoUrl}
+              madrasaName={madrasaName}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+              fallbackClassName={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-white shrink-0 ${theme.swatchClass}`}
+            />
             <div className="min-w-0">
               <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate block">
                 {madrasaName}
@@ -301,19 +295,12 @@ export function PublicSiteHeader({
           </a>
         ) : (
           <Link href={baseHref} className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={madrasaName}
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
-              />
-            ) : (
-              <div
-                className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-white shrink-0 ${theme.swatchClass}`}
-              >
-                {madrasaName.charAt(0)}
-              </div>
-            )}
+            <SafePublicLogo
+              imageUrl={logoUrl}
+              madrasaName={madrasaName}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+              fallbackClassName={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-white shrink-0 ${theme.swatchClass}`}
+            />
             <div className="min-w-0">
               <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate block">
                 {madrasaName}

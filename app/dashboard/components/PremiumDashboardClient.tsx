@@ -50,6 +50,8 @@ export interface PremiumDashboardClientProps {
     todayExpense: number;
     totalIncome: number;
     fundBalance: number;
+    reviewBalance?: number;
+    reviewCount?: number;
     totalExpense: number;
     expensesSum: number;
     bazarSum: number;
@@ -681,6 +683,18 @@ export default function PremiumDashboardClient({
               >
                 ৳ {formatBanglaCurrency(Math.abs(netBalance))}
               </p>
+              {financeScope !== "today" &&
+                ((stats.reviewBalance || 0) !== 0 || (stats.reviewCount || 0) > 0) && (
+                  <p
+                    data-testid="dashboard-review-balance"
+                    className="mt-1 text-[11px] font-bold text-amber-700 dark:text-amber-400"
+                  >
+                    যাচাই বাকি: ৳ {formatBanglaCurrency(stats.reviewBalance || 0)}
+                    {(stats.reviewCount || 0) > 0
+                      ? ` (${toBanglaNumber(stats.reviewCount || 0)} টি)`
+                      : ""}
+                  </p>
+                )}
               <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>
                   {activeIncome > 0

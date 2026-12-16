@@ -242,33 +242,38 @@ export async function studentLedger(
     scoped("fees"),
     scoped("fee_discount_waivers", "*", true),
   ]);
-  // Follow Admin's relational-first cutover. An empty student ledger in a migrated tenant is authoritative.
-  // Online fee payments write directly to relational fee_payments even for metadata-bill tenants,
-  // so relational online:* payment rows alone must NOT flip metadata bills into relational mode.
-  const isOnlinePayment = (p: any) => String(p?.id || "").startsWith("online:");
-  let relationalBills =
-    sqlBills.length > 0 || sqlPayments.some((p: any) => !isOnlinePayment(p));
-  if (!relationalBills && (meta.payments?.length || meta.student_fees?.length)) {
-    const [sfProbe, fsProbe, fpProbe] = await Promise.all([
-      db.from("student_fees").select("id").eq("madrasa_id", tenant).limit(1),
-      db.from("fee_structures").select("id").eq("madrasa_id", tenant).limit(1),
-      db.from("fee_payments").select("id").eq("madrasa_id", tenant).limit(50),
-    ]);
-    for (const p of [sfProbe, fsProbe, fpProbe])
-      if (p.error && !["PGRST205", "42P01"].includes(p.error.code))
-        throw new Error(p.error.message);
-    relationalBills = Boolean(
-      sfProbe.data?.length ||
-      fsProbe.data?.length ||
-      (fpProbe.data || []).some((row: any) => !isOnlinePayment(row)),
-    );
-  }
   const own = (list: any[] = []) => list.filter((x) => x.student_id === id);
   const inPeriod = (x: any) =>
     !sessionId || sessionId === "ALL" || x.session_id === sessionId;
-  const fees: any[] = (relationalBills ? sqlBills : own(meta.student_fees)).filter(
-    inPeriod,
+
+  // FOLLOWUP137 Part G2 (aligning with FOLLOWUP140): merge relational and metadata
+  // bills & payments by `id` (relational wins on overlap; explicit tombstones drop
+  // deleted metadata bills) so guardians on legacy or split-brain tenants see all bills
+  // and dues matching the web portal without double-counting.
+  const deletedMetaBillIds = new Set<string>(
+    Array.isArray(meta?.deleted_meta_student_fee_ids)
+      ? meta.deleted_meta_student_fee_ids.map((x: unknown) => String(x || "").trim()).filter(Boolean)
+      : [],
   );
+  const mergeById = (metaRows: any[], relRows: any[], excludeMetaIds?: Set<string>) => {
+    const merged = new Map<string, any>();
+    for (const row of metaRows) {
+      const rowId = String(row?.id || "").trim();
+      if (rowId && excludeMetaIds?.has(rowId)) continue;
+      if (rowId) merged.set(rowId, row);
+    }
+    for (const row of relRows) {
+      const rowId = String(row?.id || "").trim();
+      if (rowId) merged.set(rowId, row);
+    }
+    return Array.from(merged.values());
+  };
+
+  const fees: any[] = mergeById(
+    own(meta?.student_fees),
+    sqlBills,
+    deletedMetaBillIds,
+  ).filter(inPeriod);
   const feeIdsInPeriod = new Set(fees.map((f) => String(f.id || "")).filter(Boolean));
   const feeBillingPeriodsInPeriod = new Set(
     fees.map((f) => String(f.billing_period || "").trim()).filter(Boolean),
@@ -293,13 +298,7 @@ export async function studentLedger(
     const sid = String(p.session_id || "").trim();
     return (!sid || sid === "online" || sid === "default") && feeIdsInPeriod.size === 0;
   };
-  const basePayments = relationalBills
-    ? sqlPayments
-    : Array.from(
-        new Map(
-          [...own(meta.payments), ...sqlPayments].map((p: any) => [p.id, p]),
-        ).values(),
-      );
+  const basePayments = mergeById(own(meta?.payments), sqlPayments);
   const payments = reconcilePayments(basePayments, legacy).filter(paymentInPeriod);
   const outstanding = fees.filter((f) => Number(f.due_amount) > 0);
   const month = toDhakaMonthString();

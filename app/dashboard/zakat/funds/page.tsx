@@ -6,7 +6,7 @@ import ModuleIntro from "@/components/common/ModuleIntro";
 import { formatBanglaDate } from "@/lib/date-utils";
 
 export default async function ZakatFundsPage() {
-  const [{funds, review, error}, donors] = await Promise.all([
+  const [{funds, review, reviewTotals, error}, donors] = await Promise.all([
     getFundOverview(),
     getDonors(),
   ]);
@@ -30,7 +30,7 @@ export default async function ZakatFundsPage() {
           {formatBanglaDate(r.date)} · {r.kind === "donation" ? "জমা" : "ব্যয়"} · {r.voucher} · ৳{r.amount} · {r.reason}
         </li>)}</ul>
       </details>}
-      {!error && <FundsClient initialFunds={enrichedFunds} />}
+      {!error && <FundsClient initialFunds={enrichedFunds} initialReviewTotals={reviewTotals} />}
     </div>
   );
 }

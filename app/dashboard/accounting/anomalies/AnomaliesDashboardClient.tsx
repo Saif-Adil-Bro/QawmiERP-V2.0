@@ -14,7 +14,10 @@ import {
   Clock,
   X,
 } from "lucide-react";
-import type { FinancialAnomalyRecord } from "@/lib/anomaly-detection-service";
+import type {
+  AnomalyCheckSummary,
+  FinancialAnomalyRecord,
+} from "@/lib/anomaly-detection-service";
 import {
   resolveFinancialAnomalyAction,
   runFinancialAnomalyScanAction,
@@ -34,6 +37,7 @@ const ANOMALY_TYPE_LABELS: Record<string, string> = {
   EXCESSIVE_WAIVER: "অতিরিক্ত ফি মওকুফ",
   PAYMENT_VOID_SPIKE: "পেমেন্ট বাতিল স্পাইক",
   NEGATIVE_FUND_BALANCE: "ঋণাত্মক ফান্ড ব্যালেন্স",
+  UNVERIFIED_FUND_RECORDS: "ফান্ড যাচাই বাকি রেকর্ড",
   FEE_AGREEMENT_MISMATCH: "চুক্তিবদ্ধ বনাম ধার্য ফি অমিল",
   MISSING_STUDENT_INVOICE: "ইনভয়েসহীন শিক্ষার্থী",
   DUE_CALCULATION_MISMATCH: "বকেয়া হিসাব অমিল",
@@ -56,13 +60,7 @@ export default function AnomaliesDashboardClient({
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
   const [isScanning, setIsScanning] = useState(false);
   const [lastCheckSummaries, setLastCheckSummaries] = useState<
-    Array<{
-      key: string;
-      label: string;
-      scannedCount: number;
-      detectedCount: number;
-      scope: string;
-    }>
+    AnomalyCheckSummary[]
   >([]);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -112,15 +110,23 @@ export default function AnomaliesDashboardClient({
         if (listRes.ok) {
           setAnomalies(listRes.anomalies);
         }
+        const failedCount = (res.result.checkErrors || []).length;
         setFeedback({
-          type: "success",
-          text: `স্ক্যান সম্পন্ন: ${toBanglaNumber(
-            res.result.detectedCount
-          )}টি অসঙ্গতি শনাক্ত হয়েছে (${toBanglaNumber(
-            res.result.newlyCreatedCount
-          )}টি নতুন, ${toBanglaNumber(
-            res.result.deduplicatedCount
-          )}টি পূর্বের খোলা অ্যালার্ট)।`,
+          type: failedCount > 0 ? "error" : "success",
+          text:
+            failedCount > 0
+              ? `স্ক্যান আংশিক সম্পন্ন: ${toBanglaNumber(
+                  failedCount
+                )}টি যাচাই ত্রুটির কারণে ব্যর্থ হয়েছে; ${toBanglaNumber(
+                  res.result.detectedCount
+                )}টি অসঙ্গতি শনাক্ত হয়েছে।`
+              : `স্ক্যান সম্পন্ন: ${toBanglaNumber(
+                  res.result.detectedCount
+                )}টি অসঙ্গতি শনাক্ত হয়েছে (${toBanglaNumber(
+                  res.result.newlyCreatedCount
+                )}টি নতুন, ${toBanglaNumber(
+                  res.result.deduplicatedCount
+                )}টি পূর্বের খোলা অ্যালার্ট)।`,
         });
       }
     } catch {
@@ -211,7 +217,7 @@ export default function AnomaliesDashboardClient({
               আর্থিক ও বোর্ডিং অসঙ্গতি মনিটর (Anomaly Detection)
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              স্ক্যান পরিধি (৯টি যাচাই): বাজার ও সাধারণ খরচ স্পাইক, ডুপ্লিকেট ভাউচার, অতিরিক্ত ফি মওকুফ, পেমেন্ট বাতিল স্পাইক, ঋণাত্মক ফান্ড ব্যালেন্স, চুক্তিবদ্ধ বনাম ধার্য ফি অমিল, ইনভয়েসহীন সক্রিয় শিক্ষার্থী এবং বকেয়া হিসাব যাচাই
+              স্ক্যান পরিধি (১০টি যাচাই): বাজার ও সাধারণ খরচ স্পাইক, ডুপ্লিকেট ভাউচার, অতিরিক্ত ফি মওকুফ, পেমেন্ট বাতিল স্পাইক, ঋণাত্মক ফান্ড ব্যালেন্স, ফান্ড যাচাই বাকি রেকর্ড, চুক্তিবদ্ধ বনাম ধার্য ফি অমিল, ইনভয়েসহীন সক্রিয় শিক্ষার্থী এবং বকেয়া হিসাব যাচাই
             </p>
           </div>
         </div>
@@ -238,37 +244,56 @@ export default function AnomaliesDashboardClient({
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {lastCheckSummaries.map((cs) => (
-              <div
-                key={cs.key}
-                className={`p-3 rounded-xl border text-xs flex flex-col justify-between gap-1 ${
-                  cs.detectedCount > 0
-                    ? "bg-rose-50/60 border-rose-200 dark:bg-rose-950/30 dark:border-rose-800"
-                    : "bg-slate-50 border-slate-200 dark:bg-slate-800/50 dark:border-slate-700"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {cs.label}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-bold font-mono text-[11px] ${
-                      cs.detectedCount > 0
-                        ? "bg-rose-600 text-white"
-                        : "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
-                    }`}
-                  >
-                    {toBanglaNumber(cs.detectedCount)}টি অসঙ্গতি
-                  </span>
+            {lastCheckSummaries.map((cs) => {
+              const isError = cs.status === "error" || Boolean(cs.error);
+              const isSkipped = !isError && cs.status === "skipped";
+              return (
+                <div
+                  key={cs.key}
+                  className={`p-3 rounded-xl border text-xs flex flex-col justify-between gap-1 ${
+                    isError
+                      ? "bg-amber-50 border-amber-300 dark:bg-amber-950/30 dark:border-amber-800"
+                      : cs.detectedCount > 0
+                        ? "bg-rose-50/60 border-rose-200 dark:bg-rose-950/30 dark:border-rose-800"
+                        : "bg-slate-50 border-slate-200 dark:bg-slate-800/50 dark:border-slate-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      {cs.label}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-bold font-mono text-[11px] ${
+                        isError
+                          ? "bg-amber-600 text-white"
+                          : isSkipped
+                            ? "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                            : cs.detectedCount > 0
+                              ? "bg-rose-600 text-white"
+                              : "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+                      }`}
+                    >
+                      {isError
+                        ? "যাচাই ব্যর্থ"
+                        : isSkipped
+                          ? cs.note || "প্রযোজ্য নয়"
+                          : `${toBanglaNumber(cs.detectedCount)}টি অসঙ্গতি`}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>{cs.scope}</span>
+                    <span className="font-mono font-semibold">
+                      যাচাই: {toBanglaNumber(cs.scannedCount)} রেকর্ড
+                    </span>
+                  </div>
+                  {isError && cs.error && (
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium break-words">
+                      ত্রুটি: {cs.error}
+                    </p>
+                  )}
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>{cs.scope}</span>
-                  <span className="font-mono font-semibold">
-                    যাচাই: {toBanglaNumber(cs.scannedCount)} রেকর্ড
-                  </span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

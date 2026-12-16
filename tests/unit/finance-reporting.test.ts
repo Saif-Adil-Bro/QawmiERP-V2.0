@@ -230,16 +230,17 @@ describe("Same records across accounting surfaces", () => {
       expect.objectContaining({ id: "library" }),
     );
     expect((await getFundLedgerData("library")).currentBalance).toBe(28);
-    expect(
-      (await getDonations({ fund_id: fund.id, startDate: date, endDate: date }))
-        .map((x) => x.id)
-        .sort(),
-    ).toEqual([
-      "fee_fee_0",
+    const donationIds = (
+      await getDonations({ fund_id: fund.id, startDate: date, endDate: date })
+    )
+      .map((x) => x.id)
+      .sort();
+    expect(donationIds).toEqual([
       "leather_inc_other-skin",
       "leather_inc_skin",
       "s1",
     ]);
+    expect(donationIds).not.toContain("fee_fee_0");
     expect(await getDonationById("s1")).toMatchObject({
       fund_id: fund.id,
       amount: 15,

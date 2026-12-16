@@ -15,6 +15,7 @@ import {
   formatStudentIdWithPrefix,
   parseStudentIdentifier,
 } from "@/lib/madrasa-prefix";
+import { stripHolidayRefTag } from "@/lib/holidays";
 
 export type WebsiteThemeKey =
   | "emerald"
@@ -1486,7 +1487,7 @@ export function projectPublicWebsiteData(params: {
         .map((n) => ({
           id: String(n.id || ""),
           title: String(n.title).trim(),
-          content: String(n.content || n.body || "").trim(),
+          content: stripHolidayRefTag(String(n.content || n.body || "")),
           published_at: String(n.created_at || n.published_at || ""),
         }))
     : [];
@@ -1752,7 +1753,7 @@ export function projectSinglePublicNotice(
   return {
     id,
     title,
-    content: String(rawNotice.content || rawNotice.body || "").trim(),
+    content: stripHolidayRefTag(String(rawNotice.content || rawNotice.body || "")),
     published_at: String(rawNotice.created_at || rawNotice.published_at || ""),
   };
 }

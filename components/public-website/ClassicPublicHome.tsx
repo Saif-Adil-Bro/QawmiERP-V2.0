@@ -35,6 +35,7 @@ import {
 } from "@/components/public-website/ClassicExpandableText";
 import {
   SafePublicGalleryCard,
+  SafePublicLogo,
   SafePublicStudentAvatar,
 } from "@/components/public-website/SafePublicImage";
 
@@ -231,13 +232,12 @@ export function ClassicPublicHome({
                 স্বাগতম
               </p>
               <div className="flex items-center gap-4">
-                {config.logo_url && (
-                  <img
-                    src={config.logo_url}
-                    alt={madrasaName}
-                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl object-cover border border-white/30 bg-white shrink-0"
-                  />
-                )}
+                <SafePublicLogo
+                  imageUrl={config.logo_url}
+                  madrasaName={madrasaName}
+                  hideOnError
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl object-cover border border-white/30 bg-white shrink-0"
+                />
                 <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
                   {madrasaName}
                 </h1>

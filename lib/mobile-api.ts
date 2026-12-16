@@ -456,7 +456,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: config.allowPortalRead ?? true,
+      allowPortalRoles: config.allowPortalRead ?? false,
     });
     if (!auth.ok) return auth.response;
 
@@ -590,7 +590,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: config.allowPortalRead ?? true,
+      allowPortalRoles: config.allowPortalRead ?? false,
     });
     if (!auth.ok) return auth.response;
 
@@ -703,6 +703,7 @@ export interface MetadataListConfig {
   idPrefix?: string;
   searchFields?: string[];
   requiredFields?: string[];
+  allowPortalRead?: boolean;
 }
 
 /**
@@ -715,7 +716,7 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: true,
+      allowPortalRoles: config.allowPortalRead ?? false,
     });
     if (!auth.ok) return auth.response;
 
@@ -823,7 +824,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: true,
+      allowPortalRoles: config.allowPortalRead ?? false,
     });
     if (!auth.ok) return auth.response;
 

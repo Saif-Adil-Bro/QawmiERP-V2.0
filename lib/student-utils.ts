@@ -4,6 +4,7 @@ import {
   normalizeStudentIdWithPrefix,
   resolveShowStudentIdPrefix,
 } from "./madrasa-prefix";
+import { classifyBoardingCategory } from "./finance/boarding-charges";
 
 /**
  * Centralized utilities for student calculations and formatting.
@@ -719,3 +720,202 @@ export function findRollConflict(params: {
 
   return { available: true };
 }
+
+export type StudentDivision =
+  | "হিফজ"
+  | "কিতাব"
+  | "নূরানী"
+  | "নাজেরা"
+  | "ইবতেদায়ী"
+  | "সাধারণ";
+
+export type StudentDivisionFilterKey =
+  | "ALL"
+  | "HIFZ"
+  | "KITAB"
+  | "NOORANI"
+  | "NAZERA"
+  | "IBTEDAYI"
+  | "GENERAL";
+
+export type StudentFeeCategory = "লিল্লাহ_ফ্রি" | "মওকুফপ্রাপ্ত" | "পেইং";
+
+/**
+ * Classifies a student into one of the six mutually exclusive divisions
+ * (`হিফজ`, `কিতাব`, `নূরানী`, `নাজেরা`, `ইবতেদায়ী`, `সাধারণ`) so that the
+ * breakdown across divisions ALWAYS sums to 100% of total students.
+ */
+export function classifyStudentDivision(student: any): StudentDivision {
+  const rawClassName =
+    (Array.isArray(student?.classes)
+      ? student.classes[0]?.name
+      : student?.classes?.name) ||
+    student?.class_name ||
+    "";
+  const cName = String(rawClassName)
+    .normalize("NFC")
+    .replace(/\u09AF\u09BC/g, "\u09DF")
+    .toLowerCase();
+
+  if (cName.includes("ইবতেদা") || cName.includes("ibteda")) {
+    return "ইবতেদায়ী";
+  }
+  if (
+    cName.includes("হিফজ") ||
+    cName.includes("তাহফিজ") ||
+    cName.includes("তাহফীজ") ||
+    cName.includes("হাফেজ") ||
+    cName.includes("hifz")
+  ) {
+    return "হিফজ";
+  }
+  if (
+    cName.includes("নাজেরা") ||
+    cName.includes("নাযেরা") ||
+    cName.includes("nazera")
+  ) {
+    return "নাজেরা";
+  }
+  if (cName.includes("কুরআন") || cName.includes("কোরআন")) {
+    return "হিফজ";
+  }
+  if (
+    cName.includes("নূরানী") ||
+    cName.includes("নুরানী") ||
+    cName.includes("নূরানি") ||
+    cName.includes("মক্তব") ||
+    cName.includes("শিশু") ||
+    cName.includes("কায়দা") ||
+    cName.includes("noorani") ||
+    cName.includes("maktab")
+  ) {
+    return "নূরানী";
+  }
+  if (
+    cName.includes("মীযান") ||
+    cName.includes("মিযান") ||
+    cName.includes("মিজান") ||
+    cName.includes("নাহবেমীর") ||
+    cName.includes("নাহবেমির") ||
+    cName.includes("হেদায়াত") ||
+    cName.includes("হেদায়েত") ||
+    cName.includes("হিদায়া") ||
+    cName.includes("কাফিয়া") ||
+    cName.includes("বেকায়া") ||
+    cName.includes("শরহে") ||
+    cName.includes("দহম") ||
+    cName.includes("ইয়াযদাহুম") ||
+    cName.includes("জালালাইন") ||
+    cName.includes("মেশকাত") ||
+    cName.includes("মিশকাত") ||
+    cName.includes("দাওরা") ||
+    cName.includes("তাকমীল") ||
+    cName.includes("তাকমিল") ||
+    cName.includes("ইফতা") ||
+    cName.includes("ফযীলত") ||
+    cName.includes("ফজিলত") ||
+    cName.includes("সানাবিয়া") ||
+    cName.includes("মুতাওয়াসসিতাহ") ||
+    cName.includes("মুতাওয়াসসিতা") ||
+    cName.includes("তাইসীর") ||
+    cName.includes("তাইসির") ||
+    cName.includes("কিতাব") ||
+    cName.includes("kitab")
+  ) {
+    return "কিতাব";
+  }
+  return "সাধারণ";
+}
+
+export function matchesStudentDivisionFilter(
+  division: StudentDivision,
+  filterKey: string
+): boolean {
+  if (!filterKey || filterKey === "ALL") return true;
+  if (filterKey === "HIFZ") return division === "হিফজ";
+  if (filterKey === "KITAB") return division === "কিতাব";
+  if (filterKey === "NOORANI") return division === "নূরানী";
+  if (filterKey === "NAZERA") return division === "নাজেরা";
+  if (filterKey === "IBTEDAYI") return division === "ইবতেদায়ী";
+  if (filterKey === "GENERAL") return division === "সাধারণ";
+  return true;
+}
+
+export function computeDivisionBreakdown(students: any[]) {
+  let hifzCount = 0;
+  let kitabCount = 0;
+  let nooraniCount = 0;
+  let nazeraCount = 0;
+  let ibtedayiCount = 0;
+  let generalCount = 0;
+
+  for (const s of students || []) {
+    const sys = classifyStudentDivision(s);
+    if (sys === "হিফজ") hifzCount++;
+    else if (sys === "কিতাব") kitabCount++;
+    else if (sys === "নূরানী") nooraniCount++;
+    else if (sys === "নাজেরা") nazeraCount++;
+    else if (sys === "ইবতেদায়ী") ibtedayiCount++;
+    else generalCount++;
+  }
+
+  return {
+    total: (students || []).length,
+    hifzCount,
+    kitabCount,
+    nooraniCount,
+    nazeraCount,
+    ibtedayiCount,
+    generalCount,
+  };
+}
+
+/**
+ * Classifies a student's fee category (`লিল্লাহ_ফ্রি`, `মওকুফপ্রাপ্ত`, or `পেইং`).
+ * FOLLOWUP137 Part D2: Missing or zero fee fields (`monthly_fee === 0`, etc.)
+ * MUST NOT by themselves classify a student as `লিল্লাহ_ফ্রি`; an explicit
+ * Lillah/Free/Scholarship/100%-discount profile indicator is required.
+ */
+export function classifyStudentFeeCategory(student: any): StudentFeeCategory {
+  const bType = String(student?.boarding_type || "").trim();
+  const boardingCategory = classifyBoardingCategory(bType);
+  const feeCategoryRaw = String(student?.fee_category || "")
+    .trim()
+    .toUpperCase();
+  const statusRaw = String(student?.student_status || "")
+    .trim()
+    .toUpperCase();
+
+  const discount = Number(student?.fee_discount || 0);
+  const monthlyFee = Number(student?.monthly_fee || 0);
+  const khorakiFee = Number(student?.khoraki_fee || 0);
+  const accommodationFee = Number(student?.accommodation_fee || 0);
+  const transportFee = Number(student?.transport_fee || 0);
+  const otherFee = Number(student?.other_fee || 0);
+  const grossFee =
+    monthlyFee + khorakiFee + accommodationFee + transportFee + otherFee;
+  const hasExplicitFullDiscount = grossFee > 0 && discount >= grossFee;
+
+  const isFree =
+    boardingCategory === "LILLAH" ||
+    bType.includes("সম্পূর্ণ ফ্রি") ||
+    student?.is_free === true ||
+    student?.free_student === true ||
+    statusRaw === "SCHOLARSHIP" ||
+    feeCategoryRaw === "FREE" ||
+    feeCategoryRaw === "LILLAH" ||
+    hasExplicitFullDiscount;
+
+  if (isFree) return "লিল্লাহ_ফ্রি";
+  if (
+    discount > 0 ||
+    boardingCategory === "HALF" ||
+    bType.includes("মওকুফ") ||
+    feeCategoryRaw === "DISCOUNTED" ||
+    feeCategoryRaw === "WAIVED"
+  ) {
+    return "মওকুফপ্রাপ্ত";
+  }
+  return "পেইং";
+}
+

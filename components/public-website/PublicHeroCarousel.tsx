@@ -14,6 +14,7 @@ import type {
   PublicWebsiteHeroSlide,
   WebsiteThemePreset,
 } from "@/lib/public-website";
+import { SafePublicLogo } from "@/components/public-website/SafePublicImage";
 
 export interface PublicHeroCarouselProps {
   slides: PublicWebsiteHeroSlide[];
@@ -150,13 +151,12 @@ export function PublicHeroCarousel({
           <SlideBackgroundImage imageUrl={slide.image_url} alt={slide.title} />
         )}
         <div className="relative z-10 max-w-4xl mx-auto px-12 sm:px-16 py-16 sm:py-24 text-center space-y-5">
-          {logoUrl && (
-            <img
-              src={logoUrl}
-              alt={madrasaName}
-              className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
-            />
-          )}
+          <SafePublicLogo
+            imageUrl={logoUrl}
+            madrasaName={madrasaName}
+            hideOnError
+            className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-white/30 shadow-lg mx-auto bg-white"
+          />
           {welcomeEyebrow && (
             <p className="text-xs sm:text-sm font-bold tracking-wide text-white/90 uppercase">
               {welcomeEyebrow}

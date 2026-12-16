@@ -1,7 +1,6 @@
 "use client";
 
 import { toDhakaDateString } from "@/lib/date-utils";
-import { classifyBoardingCategory } from "@/lib/finance/boarding-charges";
 import React, { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
@@ -35,7 +34,15 @@ import {
   FileSpreadsheet,
   AlertTriangle,
 } from "lucide-react";
-import { getStudentIdNumber, convertToBanglaNumber, setActiveMadrasaPrefix, setActiveShowStudentIdPrefix } from "@/lib/student-utils";
+import {
+  getStudentIdNumber,
+  convertToBanglaNumber,
+  setActiveMadrasaPrefix,
+  setActiveShowStudentIdPrefix,
+  classifyStudentDivision,
+  classifyStudentFeeCategory,
+  matchesStudentDivisionFilter,
+} from "@/lib/student-utils";
 import { resolveShowStudentIdPrefix } from "@/lib/madrasa-prefix";
 import { normalizeStudentFeeFilterParam } from "@/lib/search-normalize";
 import { deleteStudent } from "@/app/actions/students";
@@ -252,77 +259,11 @@ export default function StudentsListClient({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, "bn"));
   }, [classes, students]);
 
-  // System/Department classification helper (F5/B10: normalize য় U+09AF+U+09BC and য় U+09DF)
-  const getStudentSystem = (student: any): "হিফজ" | "কিতাব" | "নূরানী" | "নাজেরা" | "সাধারণ" => {
-    const cName = (
-      (Array.isArray(student.classes) ? student.classes[0]?.name : student.classes?.name) ||
-      student.class_name ||
-      ""
-    )
-      .normalize("NFC")
-      .replace(/\u09AF\u09BC/g, "\u09DF")
-      .toLowerCase();
+  // System/Department classification helper (FOLLOWUP137 Part D1: all divisions incl. ইবতেদায়ী & সাধারণ sum to total)
+  const getStudentSystem = classifyStudentDivision;
 
-    if (cName.includes("হিফজ") || cName.includes("তাহফিজ") || cName.includes("কুরআন")) {
-      return "হিফজ";
-    }
-    if (cName.includes("নাজেরা")) {
-      return "নাজেরা";
-    }
-    if (cName.includes("নূরানী") || cName.includes("মক্তব") || cName.includes("শিশু")) {
-      return "নূরানী";
-    }
-    if (
-      cName.includes("মীযান") ||
-      cName.includes("মিযান") ||
-      cName.includes("মিজান") ||
-      cName.includes("নাহবেমীর") ||
-      cName.includes("হেদায়াত") ||
-      cName.includes("হিদায়া") ||
-      cName.includes("কাফিয়া") ||
-      cName.includes("বেকায়া") ||
-      cName.includes("শরহে") ||
-      cName.includes("দহম") ||
-      cName.includes("ইয়াযদাহুম") ||
-      cName.includes("জালালাইন") ||
-      cName.includes("মেশকাত") ||
-      cName.includes("দাওরা") ||
-      cName.includes("তাকমীল") ||
-      cName.includes("ইফতা") ||
-      cName.includes("ফযীলত") ||
-      cName.includes("ফজিলত") ||
-      cName.includes("সানাবিয়া") ||
-      cName.includes("মুতাওয়াসসিতাহ") ||
-      cName.includes("কিতাব")
-    ) {
-      return "কিতাব";
-    }
-    return "সাধারণ";
-  };
-
-  // Fee category classification helper (B09: detect Lillah Boarding & explicit 100% free students)
-  const getStudentFeeCategory = (student: any): "লিল্লাহ_ফ্রি" | "মওকুফপ্রাপ্ত" | "পেইং" => {
-    const bType = String(student.boarding_type || "");
-    const boardingCategory = classifyBoardingCategory(bType);
-    const discount = Number(student.fee_discount || 0);
-    const monthlyFee = Number(student.monthly_fee || 0);
-    const khorakiFee = Number(student.khoraki_fee || 0);
-    const totalFee =
-      student.total_monthly_fee !== undefined && student.total_monthly_fee !== null
-        ? Number(student.total_monthly_fee)
-        : Math.max(0, monthlyFee + khorakiFee - discount);
-    const isFree =
-      boardingCategory === "LILLAH" ||
-      bType.includes("সম্পূর্ণ ফ্রি") ||
-      student.is_free === true ||
-      student.free_student === true ||
-      student.student_status === "SCHOLARSHIP" ||
-      (monthlyFee === 0 && khorakiFee === 0 && totalFee === 0);
-
-    if (isFree) return "লিল্লাহ_ফ্রি";
-    if (discount > 0 || boardingCategory === "HALF" || bType.includes("মওকুফ")) return "মওকুফপ্রাপ্ত";
-    return "পেইং";
-  };
+  // Fee category classification helper (FOLLOWUP137 Part D2: explicit profile required, never missing/zero fee fields)
+  const getStudentFeeCategory = classifyStudentFeeCategory;
 
   // Quick stats calculation (B08: align nonResidential count with filteredStudents)
   const stats = useMemo(() => {
@@ -334,6 +275,8 @@ export default function StudentsListClient({
     let kitabCount = 0;
     let nooraniCount = 0;
     let nazeraCount = 0;
+    let ibtedayiCount = 0;
+    let generalCount = 0;
     let freeCount = 0;
     let discountedCount = 0;
 
@@ -351,6 +294,8 @@ export default function StudentsListClient({
       else if (sys === "কিতাব") kitabCount++;
       else if (sys === "নূরানী") nooraniCount++;
       else if (sys === "নাজেরা") nazeraCount++;
+      else if (sys === "ইবতেদায়ী") ibtedayiCount++;
+      else generalCount++;
 
       const feeCat = getStudentFeeCategory(s);
       if (feeCat === "লিল্লাহ_ফ্রি") freeCount++;
@@ -366,6 +311,8 @@ export default function StudentsListClient({
       kitabCount,
       nooraniCount,
       nazeraCount,
+      ibtedayiCount,
+      generalCount,
       freeCount,
       discountedCount,
       classesCount: consolidatedClasses.length,
@@ -484,10 +431,7 @@ export default function StudentsListClient({
         // 3. System / Department Filter
         if (selectedSystem !== "ALL") {
           const sys = getStudentSystem(student);
-          if (selectedSystem === "HIFZ" && sys !== "হিফজ") return false;
-          if (selectedSystem === "KITAB" && sys !== "কিতাব") return false;
-          if (selectedSystem === "NOORANI" && sys !== "নূরানী") return false;
-          if (selectedSystem === "NAZERA" && sys !== "নাজেরা") return false;
+          if (!matchesStudentDivisionFilter(sys, selectedSystem)) return false;
         }
 
         // 4. Fee / Scholarship Category Filter
@@ -948,6 +892,8 @@ export default function StudentsListClient({
                     <option value="KITAB">কিতাব বিভাগ ({convertToBanglaNumber(stats.kitabCount)})</option>
                     <option value="NOORANI">নূরানী ও মক্তব ({convertToBanglaNumber(stats.nooraniCount)})</option>
                     <option value="NAZERA">নাজেরা বিভাগ ({convertToBanglaNumber(stats.nazeraCount)})</option>
+                    <option value="IBTEDAYI">ইবতেদায়ী বিভাগ ({convertToBanglaNumber(stats.ibtedayiCount)})</option>
+                    <option value="GENERAL">সাধারণ বিভাগ ({convertToBanglaNumber(stats.generalCount)})</option>
                   </select>
                   <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
@@ -1308,6 +1254,32 @@ export default function StudentsListClient({
               <span className="text-[10px] opacity-90">({convertToBanglaNumber(stats.nazeraCount)})</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setSelectedSystem(selectedSystem === "IBTEDAYI" ? "ALL" : "IBTEDAYI")}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 transition cursor-pointer flex items-center gap-1 ${
+                selectedSystem === "IBTEDAYI"
+                  ? "bg-sky-700 text-white shadow-2xs font-bold"
+                  : "bg-white text-sky-800 border border-sky-200 hover:bg-sky-50"
+              }`}
+            >
+              <span>📘 ইবতেদায়ী</span>
+              <span className="text-[10px] opacity-90">({convertToBanglaNumber(stats.ibtedayiCount)})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedSystem(selectedSystem === "GENERAL" ? "ALL" : "GENERAL")}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 transition cursor-pointer flex items-center gap-1 ${
+                selectedSystem === "GENERAL"
+                  ? "bg-slate-700 text-white shadow-2xs font-bold"
+                  : "bg-white text-slate-700 border border-slate-300 hover:bg-slate-100"
+              }`}
+            >
+              <span>🏷️ সাধারণ</span>
+              <span className="text-[10px] opacity-90">({convertToBanglaNumber(stats.generalCount)})</span>
+            </button>
+
             {/* Residential Quick Chips */}
             <button
               type="button"
@@ -1408,7 +1380,11 @@ export default function StudentsListClient({
                       ? "কিতাব"
                       : selectedSystem === "NOORANI"
                       ? "নূরানী"
-                      : "নাজেরা"}
+                      : selectedSystem === "NAZERA"
+                      ? "নাজেরা"
+                      : selectedSystem === "IBTEDAYI"
+                      ? "ইবতেদায়ী"
+                      : "সাধারণ"}
                     <button
                       type="button"
                       onClick={() => setSelectedSystem("ALL")}

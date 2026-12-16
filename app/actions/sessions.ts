@@ -151,7 +151,7 @@ export async function createAcademicSession(prevState: any, formData: FormData) 
       return { error: "শেষের তারিখ শুরুর তারিখের আগের হতে পারে না।" };
     }
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const meta = await getMadrasaMetadata(madrasaId, true);
     let sessions = meta.sessions || [];
 
     // Prevent duplicate session name
@@ -365,7 +365,7 @@ export async function archiveAcademicSession(sessionId: string) {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const meta = await getMadrasaMetadata(madrasaId, true);
     let sessions = meta.sessions || [];
 
     const target = sessions.find((s) => s.id === sessionId);
@@ -422,7 +422,7 @@ export async function unarchiveAcademicSession(sessionId: string) {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const meta = await getMadrasaMetadata(madrasaId, true);
     let sessions = meta.sessions || [];
 
     const target = sessions.find((s) => s.id === sessionId);
@@ -467,7 +467,7 @@ export async function deleteAcademicSession(sessionId: string) {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const meta = await getMadrasaMetadata(madrasaId, true);
     let sessions = meta.sessions || [];
 
     const target = sessions.find((s) => s.id === sessionId);
@@ -891,7 +891,7 @@ export async function syncExistingStudentsWithCurrentSession() {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "Madrasa not found" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const meta = await getMadrasaMetadata(madrasaId, true);
     const sessions = meta.sessions || [];
     const currentSession = sessions.find((s) => s.is_current) || sessions[0];
 

@@ -16,6 +16,7 @@ import {
   detectNegativeFundBalances,
   detectPaymentVoidSpikes,
   detectUnbilledActiveStudents,
+  detectUnverifiedFundRecords,
   isStudentExemptFromMonthlyInvoice,
   resolveLatestEligibleBillingPeriod,
   type AnomalySeverity,
@@ -24,10 +25,11 @@ import {
   type TimeSeriesPoint,
   type WaiverRecord,
 } from "@/lib/anomaly-detection";
-import { getFeeMetadata, getFeePaymentsForLedger } from "@/lib/fee-store";
+import { getFeeMetadata } from "@/lib/fee-store";
 import { readBooks } from "@/lib/finance/read-books";
 import { ledgerEntries, money } from "@/lib/finance/entries";
 import { journalLegs } from "@/lib/finance/journal";
+import { isVoidedExpense } from "@/lib/fund-utils";
 
 const FALLBACK_NAMESPACE = "anomaly";
 const FALLBACK_KEY = "financial_anomalies";
@@ -63,6 +65,9 @@ export interface AnomalyCheckSummary {
   scannedCount: number;
   detectedCount: number;
   scope: string;
+  status?: "ok" | "skipped" | "error";
+  error?: string;
+  note?: string;
 }
 
 export interface AnomalyScanResult {
@@ -74,6 +79,16 @@ export interface AnomalyScanResult {
   deduplicatedCount: number;
   anomalies: FinancialAnomalyRecord[];
   checkSummaries?: AnomalyCheckSummary[];
+  checkErrors?: Array<{ checkKey: string; label: string; error: string }>;
+}
+
+function formatQueryError(err: unknown): string {
+  if (!err) return "";
+  if (typeof err === "string") return err;
+  if (typeof err === "object" && "message" in err && (err as any).message) {
+    return String((err as any).message);
+  }
+  return "ডাটাবেস যাচাই ব্যর্থ হয়েছে";
 }
 
 async function readFallbackAnomalies(
@@ -145,6 +160,7 @@ export async function runFinancialAnomalyScan(
       newlyCreatedCount: 0,
       deduplicatedCount: 0,
       anomalies: [],
+      checkErrors: [],
     };
   }
 
@@ -159,11 +175,12 @@ export async function runFinancialAnomalyScan(
       admin
         .from("bazar_expenses")
         .select("id, amount, expense_date, items_details, created_at")
-        .eq("madrasa_id", madrasaId).neq("status","VOID")
+        .eq("madrasa_id", madrasaId)
+        .neq("status", "VOID")
         .gte("expense_date", cutoffStr),
       admin
         .from("expenses")
-        .select("id, category, amount, expense_date, description, created_at")
+        .select("id, category, amount, expense_date, description, status, created_at")
         .eq("madrasa_id", madrasaId)
         .gte("expense_date", cutoffStr),
       admin
@@ -173,174 +190,300 @@ export async function runFinancialAnomalyScan(
       admin
         .from("approval_requests")
         .select(
-          "id, request_type, status, amount, requested_by, requester_id, final_decision_by, requested_by_name, final_decision_by_name, created_at"
+          "id, request_type, status, amount, requested_by, final_decision_by, requested_by_name, final_decision_by_name, created_at"
         )
         .eq("madrasa_id", madrasaId)
         .in("request_type", ["FEE_WAIVER", "FEE_DISCOUNT"]),
       admin
         .from("fee_payments")
-        .select("id, amount, status, payment_date, created_at")
+        .select("id, total_amount_received, status, payment_date, created_at")
         .eq("madrasa_id", madrasaId),
     ]);
 
-  const bazarRows = bazarRes.data || [];
-  const expenseRows = expensesRes.data || [];
-  const waiverRows = waiversRes.data || [];
-  const approvalRows = approvalsRes.data || [];
-  const paymentRows = paymentsRes.data || [];
+  const bazarError = bazarRes?.error ? formatQueryError(bazarRes.error) : "";
+  const expensesError = expensesRes?.error ? formatQueryError(expensesRes.error) : "";
+  const waiversError =
+    waiversRes?.error && !isMissingTableError(waiversRes.error)
+      ? formatQueryError(waiversRes.error)
+      : "";
+  const approvalsError =
+    approvalsRes?.error && !isMissingTableError(approvalsRes.error)
+      ? formatQueryError(approvalsRes.error)
+      : "";
+  const paymentsError =
+    paymentsRes?.error && !isMissingTableError(paymentsRes.error)
+      ? formatQueryError(paymentsRes.error)
+      : "";
+
+  const bazarRows = bazarError
+    ? []
+    : (bazarRes?.data || []).filter((b: any) => !isVoidedExpense(b));
+  const expenseRows = expensesError
+    ? []
+    : (expensesRes?.data || []).filter((e: any) => !isVoidedExpense(e));
+  const waiverRows = waiversError ? [] : waiversRes?.data || [];
+  const approvalRows = approvalsError ? [] : approvalsRes?.data || [];
+  const relationalPaymentRows = paymentsError ? [] : paymentsRes?.data || [];
 
   const detected: DetectedAnomaly[] = [];
   const checkSummaries: AnomalyCheckSummary[] = [];
+  const checkErrors: Array<{ checkKey: string; label: string; error: string }> = [];
   const todayStr = toDhakaDateString();
 
-  // 1. Boarding bazar spike (Moving Average + Z-Score)
-  const bazarSeries = buildDailySeries(
-    bazarRows.map((b: any) => ({
-      dateRaw: b.expense_date || b.created_at,
-      amount: b.amount,
-    })),
-    "Bazar"
-  );
-  const bazarAnoms = detectMovingAverageZScoreAnomalies(bazarSeries, {
-    anomalyType: "BAZAR_SPIKE",
-    entityType: "bazar_expenses",
-    titlePrefix: "বোর্ডিং বাজার খরচে অস্বাভাবিক বৃদ্ধি",
-  });
-  detected.push(...bazarAnoms);
-  checkSummaries.push({
-    key: "BAZAR_SPIKE",
-    label: "বোর্ডিং বাজার স্পাইক",
-    scannedCount: bazarRows.length,
-    detectedCount: bazarAnoms.length,
-    scope: `গত ${lookbackDays} দিন`,
-  });
+  const recordCheckError = (checkKey: string, label: string, error: string) => {
+    checkErrors.push({ checkKey, label, error });
+  };
 
-  // 2. General expense spike (Moving Average + Z-Score)
-  const expenseSeries = buildDailySeries(
-    expenseRows.map((e: any) => ({
-      dateRaw: e.expense_date || e.created_at,
-      amount: e.amount,
-    })),
-    "Expenses"
-  );
-  const expenseAnoms = detectMovingAverageZScoreAnomalies(expenseSeries, {
-    anomalyType: "EXPENSE_SPIKE",
-    entityType: "expenses",
-    titlePrefix: "সাধারণ খরচে অস্বাভাবিক বৃদ্ধি",
-  });
-  detected.push(...expenseAnoms);
-  checkSummaries.push({
-    key: "EXPENSE_SPIKE",
-    label: "সাধারণ খরচ স্পাইক",
-    scannedCount: expenseRows.length,
-    detectedCount: expenseAnoms.length,
-    scope: `গত ${lookbackDays} দিন`,
-  });
-
-  // 3. Same-day duplicate vouchers
-  const voucherCandidates = [
-    ...expenseRows.map((e: any) => ({
-      id: String(e.id),
-      expense_date: e.expense_date || toDhakaDateStringFrom(e.created_at),
-      category: e.category || "সাধারণ",
-      amount: Number(e.amount || 0),
-      description: e.description || "",
-    })),
-    ...bazarRows.map((b: any) => ({
-      id: String(b.id),
-      expense_date: b.expense_date || toDhakaDateStringFrom(b.created_at),
-      category: "Bazar",
-      amount: Number(b.amount || 0),
-      description: b.items_details || "",
-    })),
-  ];
-  const dupAnoms = detectDuplicateVouchers(voucherCandidates);
-  detected.push(...dupAnoms);
-  checkSummaries.push({
-    key: "DUPLICATE_VOUCHER",
-    label: "ডুপ্লিকেট ভাউচার",
-    scannedCount: voucherCandidates.length,
-    detectedCount: dupAnoms.length,
-    scope: `গত ${lookbackDays} দিন`,
-  });
-
-  // 4. Excessive fee waivers by user
-  const combinedWaivers: WaiverRecord[] = [
-    ...waiverRows.map((w: any) => ({
-      id: String(w.id),
-      approved_by: w.approved_by,
-      value: Number(w.value || 0),
-      amount: Number(w.value || 0),
-      status: w.status,
-      created_at: w.created_at,
-    })),
-    ...approvalRows
-      .filter((a: any) => String(a.status || "").toUpperCase() === "APPROVED")
-      .map((a: any) => ({
-        id: String(a.id),
-        approved_by: a.final_decision_by || a.requester_id || a.requested_by,
-        actor_name: a.final_decision_by_name || a.requested_by_name || null,
-        value: Number(a.amount || 0),
-        amount: Number(a.amount || 0),
-        status: a.status,
-        created_at: a.created_at,
-      })),
-  ];
-  const waiverAnoms = detectExcessiveWaivers(combinedWaivers);
-  detected.push(...waiverAnoms);
-  checkSummaries.push({
-    key: "EXCESSIVE_WAIVER",
-    label: "অতিরিক্ত ফি মওকুফ",
-    scannedCount: combinedWaivers.length,
-    detectedCount: waiverAnoms.length,
-    scope: "মোট অনুমোদিত মওকুফ",
-  });
-
-  // 5. Payment void/reversal spikes
-  const voidAnoms = detectPaymentVoidSpikes(
-    paymentRows.map((p: any) => ({
-      id: String(p.id),
-      status: p.status,
-      amount: Number(p.amount || 0),
-      payment_date: p.payment_date || toDhakaDateStringFrom(p.created_at),
-      created_at: p.created_at,
-    }))
-  );
-  detected.push(...voidAnoms);
-  checkSummaries.push({
-    key: "PAYMENT_VOID_SPIKE",
-    label: "পেমেন্ট বাতিল স্পাইক",
-    scannedCount: paymentRows.length,
-    detectedCount: voidAnoms.length,
-    scope: "মোট পেমেন্ট রসিদ",
-  });
-
-  // 6, 7, 8, 9. Fund Balance & Student Fee Integrity Checks (P4 / B27)
-  let scannedFunds = 0;
-  let negFundAnoms: DetectedAnomaly[] = [];
-  let scannedAgreementRecords = 0;
-  let agreementAnoms: DetectedAnomaly[] = [];
-  let scannedActiveStudents = 0;
-  let unbilledAnoms: DetectedAnomaly[] = [];
-  let scannedInvoices = 0;
-  let dueCalcAnoms: DetectedAnomaly[] = [];
-
+  // Load fee metadata + students upfront so payment-void check can also scan merged metadata payments
+  let feeMeta: Awaited<ReturnType<typeof getFeeMetadata>> | null = null;
+  let feeMetaError = "";
+  let studentsRows: any[] = [];
+  let studentsError = "";
   try {
-    const [feeMeta, studentsRes] = await Promise.all([
-      getFeeMetadata(madrasaId),
+    const [metaResult, studentsRes] = await Promise.all([
+      getFeeMetadata(madrasaId).catch((err) => {
+        feeMetaError = formatQueryError(err);
+        return null;
+      }),
       admin
         .from("students")
-        .select("id, first_name, last_name, roll_number, class_id, classes(id, name)")
+        .select("id, first_name, last_name, roll_number, class_id, class_name, classes(id, name)")
         .eq("madrasa_id", madrasaId),
     ]);
+    feeMeta = metaResult;
+    if (studentsRes?.error) {
+      studentsError = formatQueryError(studentsRes.error);
+    } else if (Array.isArray(studentsRes?.data)) {
+      studentsRows = studentsRes.data;
+    }
+  } catch (err) {
+    const msg = formatQueryError(err);
+    if (!feeMetaError) feeMetaError = msg;
+    if (!studentsError) studentsError = msg;
+  }
 
-    // 6. Negative Fund Balances — use feeMeta with readBooks so fee collection receipts (e.g. General + Lillah hostel fees) are included identically to loadFundOverview
+  // 1. Boarding bazar spike (Moving Average + Z-Score)
+  if (bazarError) {
+    recordCheckError("BAZAR_SPIKE", "বোর্ডিং বাজার স্পাইক", bazarError);
+    checkSummaries.push({
+      key: "BAZAR_SPIKE",
+      label: "বোর্ডিং বাজার স্পাইক",
+      scannedCount: 0,
+      detectedCount: 0,
+      scope: `গত ${lookbackDays} দিন`,
+      status: "error",
+      error: bazarError,
+    });
+  } else {
+    const bazarSeries = buildDailySeries(
+      bazarRows.map((b: any) => ({
+        dateRaw: b.expense_date || b.created_at,
+        amount: b.amount,
+      })),
+      "Bazar"
+    );
+    const bazarAnoms = detectMovingAverageZScoreAnomalies(bazarSeries, {
+      anomalyType: "BAZAR_SPIKE",
+      entityType: "bazar_expenses",
+      titlePrefix: "বোর্ডিং বাজার খরচে অস্বাভাবিক বৃদ্ধি",
+    });
+    detected.push(...bazarAnoms);
+    checkSummaries.push({
+      key: "BAZAR_SPIKE",
+      label: "বোর্ডিং বাজার স্পাইক",
+      scannedCount: bazarRows.length,
+      detectedCount: bazarAnoms.length,
+      scope: `গত ${lookbackDays} দিন`,
+      status: "ok",
+    });
+  }
+
+  // 2. General expense spike (Moving Average + Z-Score)
+  if (expensesError) {
+    recordCheckError("EXPENSE_SPIKE", "সাধারণ খরচ স্পাইক", expensesError);
+    checkSummaries.push({
+      key: "EXPENSE_SPIKE",
+      label: "সাধারণ খরচ স্পাইক",
+      scannedCount: 0,
+      detectedCount: 0,
+      scope: `গত ${lookbackDays} দিন`,
+      status: "error",
+      error: expensesError,
+    });
+  } else {
+    const expenseSeries = buildDailySeries(
+      expenseRows.map((e: any) => ({
+        dateRaw: e.expense_date || e.created_at,
+        amount: e.amount,
+      })),
+      "Expenses"
+    );
+    const expenseAnoms = detectMovingAverageZScoreAnomalies(expenseSeries, {
+      anomalyType: "EXPENSE_SPIKE",
+      entityType: "expenses",
+      titlePrefix: "সাধারণ খরচে অস্বাভাবিক বৃদ্ধি",
+    });
+    detected.push(...expenseAnoms);
+    checkSummaries.push({
+      key: "EXPENSE_SPIKE",
+      label: "সাধারণ খরচ স্পাইক",
+      scannedCount: expenseRows.length,
+      detectedCount: expenseAnoms.length,
+      scope: `গত ${lookbackDays} দিন`,
+      status: "ok",
+    });
+  }
+
+  // 3. Same-day duplicate vouchers
+  if (bazarError || expensesError) {
+    const dupErr = [bazarError, expensesError].filter(Boolean).join("; ");
+    recordCheckError("DUPLICATE_VOUCHER", "ডুপ্লিকেট ভাউচার", dupErr);
+    checkSummaries.push({
+      key: "DUPLICATE_VOUCHER",
+      label: "ডুপ্লিকেট ভাউচার",
+      scannedCount: 0,
+      detectedCount: 0,
+      scope: `গত ${lookbackDays} দিন`,
+      status: "error",
+      error: dupErr,
+    });
+  } else {
+    const voucherCandidates = [
+      ...expenseRows.map((e: any) => ({
+        id: String(e.id),
+        expense_date: e.expense_date || toDhakaDateStringFrom(e.created_at),
+        category: e.category || "সাধারণ",
+        amount: Number(e.amount || 0),
+        description: e.description || "",
+      })),
+      ...bazarRows.map((b: any) => ({
+        id: String(b.id),
+        expense_date: b.expense_date || toDhakaDateStringFrom(b.created_at),
+        category: "Bazar",
+        amount: Number(b.amount || 0),
+        description: b.items_details || "",
+      })),
+    ];
+    const dupAnoms = detectDuplicateVouchers(voucherCandidates);
+    detected.push(...dupAnoms);
+    checkSummaries.push({
+      key: "DUPLICATE_VOUCHER",
+      label: "ডুপ্লিকেট ভাউচার",
+      scannedCount: voucherCandidates.length,
+      detectedCount: dupAnoms.length,
+      scope: `গত ${lookbackDays} দিন`,
+      status: "ok",
+    });
+  }
+
+  // 4. Excessive fee waivers by user
+  if (waiversError || approvalsError) {
+    const errText = [waiversError, approvalsError].filter(Boolean).join("; ");
+    recordCheckError("EXCESSIVE_WAIVER", "অতিরিক্ত ফি মওকুফ", errText);
+    checkSummaries.push({
+      key: "EXCESSIVE_WAIVER",
+      label: "অতিরিক্ত ফি মওকুফ",
+      scannedCount: 0,
+      detectedCount: 0,
+      scope: "মোট অনুমোদিত মওকুফ",
+      status: "error",
+      error: errText,
+    });
+  } else {
+    const combinedWaivers: WaiverRecord[] = [
+      ...waiverRows.map((w: any) => ({
+        id: String(w.id),
+        approved_by: w.approved_by,
+        value: Number(w.value || 0),
+        amount: Number(w.value || 0),
+        status: w.status,
+        created_at: w.created_at,
+      })),
+      ...approvalRows
+        .filter((a: any) => String(a.status || "").toUpperCase() === "APPROVED")
+        .map((a: any) => ({
+          id: String(a.id),
+          approved_by: a.final_decision_by || a.requested_by,
+          actor_name: a.final_decision_by_name || a.requested_by_name || null,
+          value: Number(a.amount || 0),
+          amount: Number(a.amount || 0),
+          status: a.status,
+          created_at: a.created_at,
+        })),
+    ];
+    const waiverAnoms = detectExcessiveWaivers(combinedWaivers);
+    detected.push(...waiverAnoms);
+    checkSummaries.push({
+      key: "EXCESSIVE_WAIVER",
+      label: "অতিরিক্ত ফি মওকুফ",
+      scannedCount: combinedWaivers.length,
+      detectedCount: waiverAnoms.length,
+      scope: "মোট অনুমোদিত মওকুফ",
+      status: "ok",
+    });
+  }
+
+  // 5. Payment void/reversal spikes (uses real column `total_amount_received` + merged metadata payments)
+  if (paymentsError) {
+    recordCheckError("PAYMENT_VOID_SPIKE", "পেমেন্ট বাতিল স্পাইক", paymentsError);
+    checkSummaries.push({
+      key: "PAYMENT_VOID_SPIKE",
+      label: "পেমেন্ট বাতিল স্পাইক",
+      scannedCount: 0,
+      detectedCount: 0,
+      scope: "মোট পেমেন্ট রসিদ",
+      status: "error",
+      error: paymentsError,
+    });
+  } else {
+    const mergedPaymentsById = new Map<string, any>();
+    for (const p of feeMeta?.payments || []) {
+      if (p?.id) mergedPaymentsById.set(String(p.id), p);
+    }
+    for (const p of relationalPaymentRows) {
+      if (p?.id) mergedPaymentsById.set(String(p.id), p);
+    }
+    const mergedPaymentRows = Array.from(mergedPaymentsById.values());
+    const voidAnoms = detectPaymentVoidSpikes(
+      mergedPaymentRows.map((p: any) => ({
+        id: String(p.id),
+        status: p.status,
+        amount: Number(p.total_amount_received ?? 0),
+        payment_date: p.payment_date || toDhakaDateStringFrom(p.created_at),
+        created_at: p.created_at,
+      }))
+    );
+    detected.push(...voidAnoms);
+    checkSummaries.push({
+      key: "PAYMENT_VOID_SPIKE",
+      label: "পেমেন্ট বাতিল স্পাইক",
+      scannedCount: mergedPaymentRows.length,
+      detectedCount: voidAnoms.length,
+      scope: "মোট পেমেন্ট রসিদ",
+      status: "ok",
+    });
+  }
+
+  // 6 & 10. Negative Fund Balances & Unverified (Review-Bucket) Fund Records
+  let scannedFunds = 0;
+  let negFundAnoms: DetectedAnomaly[] = [];
+  let scannedLedgerRecords = 0;
+  let unverifiedFundAnoms: DetectedAnomaly[] = [];
+  let booksError = "";
+
+  if (feeMetaError || !feeMeta) {
+    booksError = feeMetaError || "ফি মেটাডেটা লোড ব্যর্থ হয়েছে";
+  } else {
     try {
-      const books = await readBooks(madrasaId, async () => feeMeta);
+      const books = await readBooks(madrasaId, async () => feeMeta!);
+      const allEntries = ledgerEntries(books);
+      scannedLedgerRecords = allEntries.length;
+      const knownFundIds = new Set(books.funds.map((f) => f.id));
+
       const groups = new Map(
         books.funds.map((f) => [f.id, { income: 0, expense: 0 }])
       );
-      for (const e of ledgerEntries(books)) {
+      for (const e of allEntries) {
         if (e.status === "VOID" || e.reason) continue;
         const g = groups.get(e.fund_id);
         if (!g) continue;
@@ -364,27 +507,99 @@ export async function runFinancialAnomalyScan(
       scannedFunds = fundSnapshots.length;
       negFundAnoms = detectNegativeFundBalances(fundSnapshots, todayStr);
       detected.push(...negFundAnoms);
-    } catch {
-      // non-fatal in isolated mock environments
-    }
 
+      unverifiedFundAnoms = detectUnverifiedFundRecords(
+        allEntries,
+        todayStr,
+        knownFundIds
+      );
+      detected.push(...unverifiedFundAnoms);
+    } catch (err) {
+      booksError = formatQueryError(err);
+    }
+  }
+
+  if (booksError) {
+    recordCheckError("NEGATIVE_FUND_BALANCE", "ঋণাত্মক ফান্ড ব্যালেন্স", booksError);
+    checkSummaries.push({
+      key: "NEGATIVE_FUND_BALANCE",
+      label: "ঋণাত্মক ফান্ড ব্যালেন্স",
+      scannedCount: 0,
+      detectedCount: 0,
+      scope: "সকল সক্রিয় ফান্ড",
+      status: "error",
+      error: booksError,
+    });
+    recordCheckError("UNVERIFIED_FUND_RECORDS", "ফান্ড যাচাই বাকি রেকর্ড", booksError);
+    checkSummaries.push({
+      key: "UNVERIFIED_FUND_RECORDS",
+      label: "ফান্ড যাচাই বাকি রেকর্ড",
+      scannedCount: 0,
+      detectedCount: 0,
+      scope: "সকল সক্রিয় লেজার রেকর্ড",
+      status: "error",
+      error: booksError,
+    });
+  } else {
+    checkSummaries.push({
+      key: "NEGATIVE_FUND_BALANCE",
+      label: "ঋণাত্মক ফান্ড ব্যালেন্স",
+      scannedCount: scannedFunds,
+      detectedCount: negFundAnoms.length,
+      scope: "সকল সক্রিয় ফান্ড",
+      status: "ok",
+    });
+    checkSummaries.push({
+      key: "UNVERIFIED_FUND_RECORDS",
+      label: "ফান্ড যাচাই বাকি রেকর্ড",
+      scannedCount: scannedLedgerRecords,
+      detectedCount: unverifiedFundAnoms.length,
+      scope: "সকল সক্রিয় লেজার রেকর্ড",
+      status: "ok",
+    });
+  }
+
+  // 7, 8, 9. Student Fee Integrity Checks
+  if (feeMetaError || !feeMeta) {
+    const errMsg = feeMetaError || "ফি মেটাডেটা লোড ব্যর্থ হয়েছে";
+    recordCheckError("FEE_AGREEMENT_MISMATCH", "চুক্তিবদ্ধ বনাম ধার্য ফি মিল", errMsg);
+    recordCheckError("MISSING_STUDENT_INVOICE", "ইনভয়েসহীন সক্রিয় শিক্ষার্থী", errMsg);
+    recordCheckError("DUE_CALCULATION_MISMATCH", "বকেয়া বনাম জেনারেট হিসাব", errMsg);
+    checkSummaries.push(
+      {
+        key: "FEE_AGREEMENT_MISMATCH",
+        label: "চুক্তিবদ্ধ বনাম ধার্য ফি মিল",
+        scannedCount: 0,
+        detectedCount: 0,
+        scope: "মাসিক ফি চুক্তি",
+        status: "error",
+        error: errMsg,
+      },
+      {
+        key: "MISSING_STUDENT_INVOICE",
+        label: "ইনভয়েসহীন সক্রিয় শিক্ষার্থী",
+        scannedCount: 0,
+        detectedCount: 0,
+        scope: "সর্বশেষ বিলিং মাস",
+        status: "error",
+        error: errMsg,
+      },
+      {
+        key: "DUE_CALCULATION_MISMATCH",
+        label: "বকেয়া বনাম জেনারেট হিসাব",
+        scannedCount: 0,
+        detectedCount: 0,
+        scope: "সকল ফি ইনভয়েস",
+        status: "error",
+        error: errMsg,
+      }
+    );
+  } else {
     const studentFees = feeMeta.student_fees || [];
-    scannedInvoices = studentFees.length;
+    const scannedInvoices = studentFees.length;
     const studentProfiles = feeMeta.student_profiles || {};
 
-    const allStudents = Array.isArray(studentsRes.data) ? studentsRes.data : [];
-    const activeStudents = allStudents.filter((s: any) => {
-      const prof: any = studentProfiles[s.id];
-      const stStatus = String(
-        prof?.student_status || s.student_status || s.status || "ACTIVE"
-      ).toUpperCase();
-      return !["INACTIVE", "TC_ISSUED", "GRADUATED", "DROPPED", "ARCHIVED"].includes(
-        stStatus
-      );
-    });
-    scannedActiveStudents = activeStudents.length;
-
-    // 7. Fee Agreement vs Billed Monthly Amount (including legacy ৳0 profiles like Tahmid & Salman)
+    // 7. Fee Agreement vs Billed Monthly Amount
     const monthlyByStudentPeriod = new Map<
       string,
       { studentId: string; studentName: string; billingPeriod: string; total: number }
@@ -447,51 +662,105 @@ export async function runFinancialAnomalyScan(
         });
       }
     }
-    scannedAgreementRecords = agreementInputs.length;
-    agreementAnoms = detectFeeAgreementMismatches(agreementInputs, todayStr);
+    const agreementAnoms = detectFeeAgreementMismatches(agreementInputs, todayStr);
     detected.push(...agreementAnoms);
-
-    // 8. Unbilled Active Students in Latest Eligible (Current/Past) Billing Period (FOLLOWUP140)
-    const latestPeriod = resolveLatestEligibleBillingPeriod(
-      studentFees.map((f) => f.billing_period),
-      todayStr
-    );
-    const allDiscounts = Array.isArray(feeMeta.discounts) ? feeMeta.discounts : [];
-    const billableActiveStudents = activeStudents.filter((s: any) => {
-      const prof: any = studentProfiles[s.id];
-      const studentDiscounts = allDiscounts.filter(
-        (d: any) => String(d?.student_id || "") === String(s.id)
-      );
-      return !isStudentExemptFromMonthlyInvoice(s, prof, studentDiscounts);
+    checkSummaries.push({
+      key: "FEE_AGREEMENT_MISMATCH",
+      label: "চুক্তিবদ্ধ বনাম ধার্য ফি মিল",
+      scannedCount: agreementInputs.length,
+      detectedCount: agreementAnoms.length,
+      scope: "মাসিক ফি চুক্তি",
+      status: "ok",
     });
-    scannedActiveStudents = billableActiveStudents.length;
-    if (latestPeriod && billableActiveStudents.length > 0) {
-      const billedIds = new Set(
-        studentFees
-          .filter((f) => billPeriodKey(f.billing_period || "") === latestPeriod)
-          .map((f) => f.student_id)
+
+    // 8. Unbilled Active Students in Latest Eligible (Current/Past) Billing Period
+    if (studentsError) {
+      recordCheckError(
+        "MISSING_STUDENT_INVOICE",
+        "ইনভয়েসহীন সক্রিয় শিক্ষার্থী",
+        studentsError
       );
-      unbilledAnoms = detectUnbilledActiveStudents(
-        {
-          latestPeriod,
-          activeStudents: billableActiveStudents.map((s: any) => {
-            const prof: any = studentProfiles[s.id];
-            const clsObj = Array.isArray(s.classes) ? s.classes[0] : s.classes;
-            return {
-              id: s.id,
-              name: `${s.first_name || ""} ${s.last_name || ""}`.trim() || "শিক্ষার্থী",
-              className: clsObj?.name || prof?.class_name || s.class_name || "",
-            };
-          }),
-          billedStudentIds: billedIds,
-        },
+      checkSummaries.push({
+        key: "MISSING_STUDENT_INVOICE",
+        label: "ইনভয়েসহীন সক্রিয় শিক্ষার্থী",
+        scannedCount: 0,
+        detectedCount: 0,
+        scope: "সর্বশেষ বিলিং মাস",
+        status: "error",
+        error: studentsError,
+      });
+    } else {
+      const activeStudents = studentsRows.filter((s: any) => {
+        const prof: any = studentProfiles[s.id];
+        const stStatus = String(
+          prof?.student_status || s.student_status || s.status || "ACTIVE"
+        ).toUpperCase();
+        return !["INACTIVE", "TC_ISSUED", "GRADUATED", "DROPPED", "ARCHIVED"].includes(
+          stStatus
+        );
+      });
+      const latestPeriod = resolveLatestEligibleBillingPeriod(
+        studentFees.map((f) => f.billing_period),
         todayStr
       );
-      detected.push(...unbilledAnoms);
+      const allDiscounts = Array.isArray(feeMeta.discounts) ? feeMeta.discounts : [];
+      const billableActiveStudents = activeStudents.filter((s: any) => {
+        const prof: any = studentProfiles[s.id];
+        const studentDiscounts = allDiscounts.filter(
+          (d: any) => String(d?.student_id || "") === String(s.id)
+        );
+        return !isStudentExemptFromMonthlyInvoice(s, prof, studentDiscounts);
+      });
+
+      if (!latestPeriod) {
+        checkSummaries.push({
+          key: "MISSING_STUDENT_INVOICE",
+          label: "ইনভয়েসহীন সক্রিয় শিক্ষার্থী",
+          scannedCount: 0,
+          detectedCount: 0,
+          scope: "কোনো বিলিং পিরিয়ড নেই",
+          status: "skipped",
+          note: "কোনো বিলিং পিরিয়ড নেই",
+        });
+      } else {
+        let unbilledAnoms: DetectedAnomaly[] = [];
+        if (billableActiveStudents.length > 0) {
+          const billedIds = new Set(
+            studentFees
+              .filter((f) => billPeriodKey(f.billing_period || "") === latestPeriod)
+              .map((f) => f.student_id)
+          );
+          unbilledAnoms = detectUnbilledActiveStudents(
+            {
+              latestPeriod,
+              activeStudents: billableActiveStudents.map((s: any) => {
+                const prof: any = studentProfiles[s.id];
+                const clsObj = Array.isArray(s.classes) ? s.classes[0] : s.classes;
+                return {
+                  id: s.id,
+                  name: `${s.first_name || ""} ${s.last_name || ""}`.trim() || "শিক্ষার্থী",
+                  className: clsObj?.name || prof?.class_name || s.class_name || "",
+                };
+              }),
+              billedStudentIds: billedIds,
+            },
+            todayStr
+          );
+          detected.push(...unbilledAnoms);
+        }
+        checkSummaries.push({
+          key: "MISSING_STUDENT_INVOICE",
+          label: "ইনভয়েসহীন সক্রিয় শিক্ষার্থী",
+          scannedCount: billableActiveStudents.length,
+          detectedCount: unbilledAnoms.length,
+          scope: `সর্বশেষ বিলিং মাস (${latestPeriod})`,
+          status: "ok",
+        });
+      }
     }
 
     // 9. Due vs Generated Formula Integrity
-    dueCalcAnoms = detectDueCalculationMismatches(
+    const dueCalcAnoms = detectDueCalculationMismatches(
       studentFees.map((f) => ({
         id: f.id,
         studentName: f.student_name || "শিক্ষার্থী",
@@ -507,41 +776,15 @@ export async function runFinancialAnomalyScan(
       todayStr
     );
     detected.push(...dueCalcAnoms);
-  } catch {
-    // non-fatal in isolated mock environments
-  }
-
-  checkSummaries.push({
-    key: "NEGATIVE_FUND_BALANCE",
-    label: "ঋণাত্মক ফান্ড ব্যালেন্স",
-    scannedCount: scannedFunds,
-    detectedCount: negFundAnoms.length,
-    scope: "সকল সক্রিয় ফান্ড",
-  });
-
-  checkSummaries.push(
-    {
-      key: "FEE_AGREEMENT_MISMATCH",
-      label: "চুক্তিবদ্ধ বনাম ধার্য ফি মিল",
-      scannedCount: scannedAgreementRecords,
-      detectedCount: agreementAnoms.length,
-      scope: "মাসিক ফি চুক্তি",
-    },
-    {
-      key: "MISSING_STUDENT_INVOICE",
-      label: "ইনভয়েসহীন সক্রিয় শিক্ষার্থী",
-      scannedCount: scannedActiveStudents,
-      detectedCount: unbilledAnoms.length,
-      scope: "সর্বশেষ বিলিং মাস",
-    },
-    {
+    checkSummaries.push({
       key: "DUE_CALCULATION_MISMATCH",
       label: "বকেয়া বনাম জেনারেট হিসাব",
       scannedCount: scannedInvoices,
       detectedCount: dueCalcAnoms.length,
       scope: "সকল ফি ইনভয়েস",
-    }
-  );
+      status: "ok",
+    });
+  }
 
   // Deduplicate against existing OPEN/INVESTIGATING anomalies, and update existing open alerts with fresh metrics/descriptions (R3 / B27)
   let useFallback = false;
@@ -731,6 +974,7 @@ export async function runFinancialAnomalyScan(
     deduplicatedCount: detected.length - newDetected.length,
     anomalies: persistedNew,
     checkSummaries,
+    checkErrors,
   };
 }
 

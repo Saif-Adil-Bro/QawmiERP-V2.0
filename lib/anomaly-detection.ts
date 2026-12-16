@@ -428,7 +428,12 @@ export function detectPaymentVoidSpikes(
     cur.total += 1;
 
     const status = String(p.status || "").toUpperCase().trim();
-    if (status === "VOID" || status === "REVERSED" || status === "CANCELLED") {
+    if (
+      status === "VOID" ||
+      status === "VOIDED" ||
+      status === "REVERSED" ||
+      status === "CANCELLED"
+    ) {
       cur.voidCount += 1;
       cur.voidAmount += Math.max(0, Number(p.amount || 0));
       cur.voidIds.push(String(p.id));
@@ -807,3 +812,78 @@ export function detectDueCalculationMismatches(
   }
   return anomalies;
 }
+
+/**
+ * 10. Unverified / Review-Bucket Fund Records Detector (FOLLOWUP137 Part B)
+ * Flags active (non-VOID) ledger entries parked in the manual review bucket
+ * (`fund-review` or carrying a `reason`), reporting both count and total amount.
+ */
+export function detectUnverifiedFundRecords(
+  entries: Array<{
+    id: string;
+    fund_id?: string | null;
+    fund_name?: string | null;
+    amount: number;
+    date?: string | null;
+    voucher_no?: string | null;
+    income?: boolean;
+    source?: string | null;
+    status?: string | null;
+    reason?: string | null;
+  }>,
+  todayStr: string,
+  knownFundIds?: Set<string>
+): DetectedAnomaly[] {
+  const reviewEntries = (entries || []).filter((e) => {
+    if (!e) return false;
+    if (String(e.status || "").trim().toUpperCase() === "VOID") return false;
+    return (
+      Boolean(e.reason) ||
+      e.fund_id === "fund-review" ||
+      (knownFundIds ? !knownFundIds.has(String(e.fund_id || "")) : false)
+    );
+  });
+  if (reviewEntries.length === 0) return [];
+
+  const count = reviewEntries.length;
+  const totalAmount = round2(
+    reviewEntries.reduce((sum, e) => sum + Math.max(0, Number(e.amount || 0)), 0)
+  );
+  const severity: AnomalySeverity =
+    count >= 3 || totalAmount >= 5000 ? "CRITICAL" : "WARNING";
+
+  return [
+    {
+      anomalyType: "UNVERIFIED_FUND_RECORDS",
+      severity,
+      title: `ফান্ড যাচাই বাকি রেকর্ড: ${toBanglaNumber(count)}টি (৳${formatBanglaCurrency(totalAmount)})`,
+      description: `মোট ${toBanglaNumber(count)}টি সক্রিয় লেজার রেকর্ড (মোট ৳${formatBanglaCurrency(
+        totalAmount
+      )}) নিশ্চিত ফান্ডে বরাদ্দ না হয়ে ম্যানুয়াল যাচাই তালিকায় আটকে আছে। ফান্ড সমন্বয় পেজ থেকে যাচাই করুন।`,
+      entityType: "funds",
+      entityId: "fund-review",
+      metricValue: totalAmount,
+      baselineValue: 0,
+      baselineMean: 0,
+      baselineStdDev: 0,
+      zScore: null,
+      z_score: null,
+      detectedDate: todayStr,
+      date: todayStr,
+      dedupKey: `unverified_fund_records:${count}:${totalAmount}`,
+      metadata: {
+        count,
+        totalAmount,
+        records: reviewEntries.slice(0, 30).map((e) => ({
+          id: e.id,
+          voucher: e.voucher_no || "",
+          date: e.date || "",
+          amount: round2(Number(e.amount || 0)),
+          source: e.source || "",
+          reason: e.reason || "অজানা ফান্ড",
+        })),
+      },
+    },
+  ];
+}
+

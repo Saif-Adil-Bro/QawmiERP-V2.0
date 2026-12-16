@@ -305,3 +305,15 @@ export function ledgerEntries({
     }
   return entries;
 }
+
+/**
+ * Returns true when a ledger entry is a non-fee donation/charitable income entry.
+ * Student fee receipts (`source === "fee"`) belong to fee collections and fund
+ * ledgers, never the donation audit.
+ */
+export function isDonationIncomeEntry(
+  entry: Pick<Entry, "income" | "source"> | null | undefined,
+): boolean {
+  return Boolean(entry && entry.income && entry.source !== "fee");
+}
+

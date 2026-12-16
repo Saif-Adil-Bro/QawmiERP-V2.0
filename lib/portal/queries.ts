@@ -1,4 +1,5 @@
 import { parseRoutineItem } from "../routine-helper";
+import { extractHolidayRefId, stripHolidayRefTag } from "../holidays";
 
 // A complete snapshot must not silently stop at PostgREST's max_rows, or turn an error into [].
 export async function rows(
@@ -38,10 +39,16 @@ export async function notices(
       ? q.or(`class_id.is.null,class_id.in.(${classIds.join(",")})`)
       : q.is("class_id", null);
   });
-  return list.filter((n) => {
-    const ref = n.content?.match(/\[HOLIDAY_REF:([^\]]+)\]/)?.[1];
-    return !ref || visible.has(ref);
-  });
+  return list
+    .filter((n) => {
+      const ref = extractHolidayRefId(n.content);
+      return !ref || visible.has(ref);
+    })
+    .map((n) =>
+      typeof n.content === "string"
+        ? { ...n, content: stripHolidayRefTag(n.content) }
+        : n,
+    );
 }
 export async function routines(
   db: any,

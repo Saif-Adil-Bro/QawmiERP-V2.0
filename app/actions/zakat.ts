@@ -9,7 +9,7 @@ import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import {isPostingUuid as isUuid} from "@/lib/finance/collection-links";
 import {journalLegs} from '@/lib/finance/journal';
 import {isSalaryVoucher,salaryAccess} from "@/lib/finance/staff-access";
-import {ledgerEntries,money} from "@/lib/finance/entries";
+import {isDonationIncomeEntry,ledgerEntries,money} from "@/lib/finance/entries";
 import {feePortions} from "@/lib/finance/fee-portions";
 import {readBooks} from "@/lib/finance/read-books";
 import {reconcilePayments} from "@/lib/portal/ledger";
@@ -31,7 +31,19 @@ import {
   aggregateFundOverview,
   aggregateZakatReportStats,
   normalizeDonorType,
+  type FundReviewTotals,
 } from "@/lib/zakat-report-totals";
+
+const EMPTY_REVIEW_TOTALS: FundReviewTotals = {
+  total_collected: 0,
+  total_expense: 0,
+  journal_in: 0,
+  journal_out: 0,
+  net_movement: 0,
+  current_balance: 0,
+  donations_count: 0,
+  unique_donors_count: 0,
+};
 
 // The number is a proposal, not a reservation; the database rejects concurrent collisions.
 export async function getNextDonationReceiptNo(tenant:string,prefix="ZR") {
@@ -98,25 +110,25 @@ export async function getFundChoices(includeArchived = false): Promise<FundItem[
 }
 export async function getFundOverview() {
   const guard = await writeGuard("financeRead");
-  if (!guard.allowed) return { funds: [], review: [], error: "অনুমতি নেই।" };
+  if (!guard.allowed) return { funds: [], review: [], reviewTotals: { ...EMPTY_REVIEW_TOTALS }, error: "অনুমতি নেই।" };
   return loadFundOverview(guard.madrasaId);
 }
-async function loadFundOverview(expectedTenant?: string): Promise<{funds: FundItem[]; review: ReviewRow[]; error?: string}> {
+async function loadFundOverview(expectedTenant?: string): Promise<{funds: FundItem[]; review: ReviewRow[]; reviewTotals: FundReviewTotals; error?: string}> {
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     const finalMadrasaId = user && await getAuthMadrasaId(supabase,user);
-    if (!finalMadrasaId || (expectedTenant && expectedTenant !== finalMadrasaId)) return {funds: [],review: [],error:"প্রতিষ্ঠানের পরিচয় মেলেনি।"};
+    if (!finalMadrasaId || (expectedTenant && expectedTenant !== finalMadrasaId)) return {funds: [],review: [],reviewTotals: { ...EMPTY_REVIEW_TOTALS },error:"প্রতিষ্ঠানের পরিচয় মেলেনি।"};
     const books = await readBooks(finalMadrasaId, getFeeMetadata);
-    const { funds, review } = aggregateFundOverview({
+    const { funds, review, reviewTotals } = aggregateFundOverview({
       funds: books.funds,
       entries: ledgerEntries(books),
       legs: journalLegs(books.journals, books.funds),
     });
-    return { funds, review };
+    return { funds, review, reviewTotals };
   } catch (err) {
     console.error("Error in getFunds:", err);
-    return {funds: [],review: [],error: "ফান্ডের পূর্ণ হিসাব পড়া যায়নি।"};
+    return {funds: [],review: [],reviewTotals: { ...EMPTY_REVIEW_TOTALS },error: "ফান্ডের পূর্ণ হিসাব পড়া যায়নি।"};
   }
 }
 
@@ -647,7 +659,7 @@ export async function getDonations(filters?: {
   const {allowUnmasked}=await getCurrentUserMaskingContext('zakat','phone');
   const books=await readBooks(tenant,getFeeMetadata,true);
   const fundByLabel=filters?.donation_type && filters.donation_type!=='ALL' ? exactFundLabel(books.funds,filters.donation_type)?.id || 'unknown' : null;
-  return ledgerEntries(books).filter(e=>e.income && (!filters?.fund_id || e.fund_id===filters.fund_id) &&
+  return ledgerEntries(books).filter(e=>isDonationIncomeEntry(e) && (!filters?.fund_id || e.fund_id===filters.fund_id) &&
     (!fundByLabel || e.fund_id===fundByLabel) && (!filters?.donor_id || e.donor_id===filters.donor_id) &&
     (!filters?.startDate || e.date>=filters.startDate) && (!filters?.endDate || e.date<=filters.endDate))
     .sort((a,b)=>b.date.localeCompare(a.date)).map(e=>({id:e.id,madrasa_id:tenant,donor_id:e.donor_id,amount:e.amount,
@@ -1088,7 +1100,7 @@ export async function getZakatReportStats() {
     );
 
     const incomeDonations: DonationItem[] = entries
-      .filter((e) => e.income)
+      .filter((e) => isDonationIncomeEntry(e))
       .sort((a, b) => b.date.localeCompare(a.date))
       .map((e) => ({
         id: e.id,

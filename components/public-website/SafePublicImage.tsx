@@ -76,3 +76,65 @@ export function SafePublicStudentAvatar({
     />
   );
 }
+
+export function isValidPublicImageUrl(raw?: string | null): boolean {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (s.startsWith("/") && !s.startsWith("//")) return true;
+  try {
+    const u = new URL(s);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Renders a public madrasa logo with broken-image resilience:
+ * - Rejects empty/malformed/non-http(s) URLs upfront.
+ * - Falls back on `onError` to either a themed initials badge (`fallbackClassName`)
+ *   or `null` (`hideOnError`), never leaving a broken-image icon in the header or hero.
+ */
+export function SafePublicLogo({
+  imageUrl,
+  madrasaName,
+  className = "w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover border border-slate-200 bg-white shrink-0",
+  fallbackClassName,
+  hideOnError = false,
+}: {
+  imageUrl?: string | null;
+  madrasaName: string;
+  className?: string;
+  fallbackClassName?: string;
+  hideOnError?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  const validSrc = isValidPublicImageUrl(imageUrl) ? String(imageUrl).trim() : "";
+
+  if (!validSrc || failed) {
+    if (hideOnError) return null;
+    const initial = String(madrasaName || "ম").trim().charAt(0) || "ম";
+    return (
+      <div
+        aria-hidden="true"
+        data-testid="public-logo-fallback"
+        className={
+          fallbackClassName ||
+          "w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center font-black text-white bg-emerald-700 shrink-0"
+        }
+      >
+        {initial}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={validSrc}
+      alt={madrasaName}
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+

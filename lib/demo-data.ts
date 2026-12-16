@@ -3,8 +3,10 @@
  * মাদ্রাসাতুল মুসলিমিন — একটি সম্পূর্ণ ও বাস্তবসম্মত ডেমো ডেটাসেট
  */
 
-import { toDhakaDateString } from "./date-utils";
+import { toDhakaDateString, toDhakaMonthString } from "./date-utils";
 import type { AcademicSession } from "./sessions";
+import type { StaffMember } from "./staff-management";
+import type { FeeStructure, FeeType, StudentFee, FeePayment } from "./fee-management";
 import { getDefaultInventorySeed } from "./inventory";
 
 export const DEMO_MADRASA_NAME = "মাদ্রাসাতুল মুসলিমিন";
@@ -12,6 +14,11 @@ export const DEMO_MADRASA_PREFIX = "MM";
 export const DEMO_ADMIN_EMAIL = "demo@qawmierp.com";
 export const DEMO_ADMIN_PASSWORD = "demo@qawmierp.com";
 export const DEMO_ADMIN_NAME = "মাওলানা আহমাদ ওসামা (মুহতামিম)";
+
+const GENERAL_FUND_ID = "fund-general";
+const GENERAL_FUND_NAME = "সাধারণ ফান্ড (General Fund)";
+const DEV_FUND_ID = "fund-dev";
+const DEV_FUND_NAME = "মসজিদ ও উন্নয়ন ফান্ড (Development Fund)";
 
 /**
  * Valid RFC4122 v4 deterministic UUID generator for stable demo records
@@ -25,6 +32,7 @@ export function makeDemoUuid(prefix: number, index: number): string {
 export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
   const now = new Date().toISOString();
   const todayStr = toDhakaDateString(new Date());
+  const currentMonthStr = toDhakaMonthString(new Date());
 
   // Past dates in YYYY-MM-DD for attendance history
   const d1 = new Date();
@@ -39,7 +47,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
   d3.setDate(d3.getDate() - 3);
   const dayMinus3 = toDhakaDateString(d3);
 
-  // 1. Classes (UUIDs & standard SQL columns: id, madrasa_id, name, description)
+  // 1. Classes (UUIDs & standard SQL columns: id, madrasa_id, name, description with [seq:N] order prefixes)
   const classNooraniId = makeDemoUuid(1, 1);
   const classHifzId = makeDemoUuid(1, 2);
   const classIbtedayiId = makeDemoUuid(1, 3);
@@ -50,14 +58,14 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
   const classDawrahId = makeDemoUuid(1, 8);
 
   const classes = [
-    { id: classNooraniId, madrasa_id: madrasaId, name: "নূরানী ও নাজেরা", description: "নূরানী ও নাজেরা কুরআন প্রশিক্ষণ বিভাগ" },
-    { id: classHifzId, madrasa_id: madrasaId, name: "হিফজুল কুরআন বিভাগ", description: "হিফজুল কুরআন ও হুসনে সওত বিভাগ" },
-    { id: classIbtedayiId, madrasa_id: madrasaId, name: "ইবতেদায়ি ১ম বর্ষ", description: "কওমি ইবতেদায়ি প্রাথমিক শিক্ষা বিভাগ" },
-    { id: classMizanId, madrasa_id: madrasaId, name: "মিজান জামাত", description: "আরবি ব্যাকরণ ও সরফ প্রাথমিক" },
-    { id: classNahbemirId, madrasa_id: madrasaId, name: "নাহবেমীর জামাত", description: "আরবি নাহু ও ব্যাকরণ বিভাগ" },
-    { id: classHedayahId, madrasa_id: madrasaId, name: "হেদায়াতুন্নাহব জামাত", description: "উচ্চতর আরবি নাহু ও সাহিত্য" },
-    { id: classJalalainId, madrasa_id: madrasaId, name: "জালালাইন জামাত", description: "তাফসির ও উসুলুল হাদিস বিভাগ" },
-    { id: classDawrahId, madrasa_id: madrasaId, name: "দাওরায়ে হাদিস (তাকমীল)", description: "মাস্টার্স সমমান সর্বোচ্চ হাদিস গবেষণা বিভাগ" },
+    { id: classNooraniId, madrasa_id: madrasaId, name: "নূরানী ও নাজেরা", description: "[seq:1] নূরানী ও নাজেরা কুরআন প্রশিক্ষণ বিভাগ" },
+    { id: classHifzId, madrasa_id: madrasaId, name: "হিফজুল কুরআন বিভাগ", description: "[seq:2] হিফজুল কুরআন ও হুসনে সওত বিভাগ" },
+    { id: classIbtedayiId, madrasa_id: madrasaId, name: "ইবতেদায়ি ১ম বর্ষ", description: "[seq:3] কওমি ইবতেদায়ি প্রাথমিক শিক্ষা বিভাগ" },
+    { id: classMizanId, madrasa_id: madrasaId, name: "মিজান জামাত", description: "[seq:4] আরবি ব্যাকরণ ও সরফ প্রাথমিক" },
+    { id: classNahbemirId, madrasa_id: madrasaId, name: "নাহবেমীর জামাত", description: "[seq:5] আরবি নাহু ও ব্যাকরণ বিভাগ" },
+    { id: classHedayahId, madrasa_id: madrasaId, name: "হেদায়াতুন্নাহব জামাত", description: "[seq:6] উচ্চতর আরবি নাহু ও সাহিত্য" },
+    { id: classJalalainId, madrasa_id: madrasaId, name: "জালালাইন জামাত", description: "[seq:7] তাফসির ও উসুলুল হাদিস বিভাগ" },
+    { id: classDawrahId, madrasa_id: madrasaId, name: "দাওরায়ে হাদিস (তাকমীল)", description: "[seq:8] মাস্টার্স সমমান সর্বোচ্চ হাদিস গবেষণা বিভাগ" },
   ];
 
   // 2. Subjects (UUIDs & standard SQL columns: id, madrasa_id, name, code, description)
@@ -509,20 +517,8 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     },
   ];
 
-  // 9. Funds
-  const fundGenId = makeDemoUuid(16, 1);
-  const fundLillahId = makeDemoUuid(16, 2);
-  const fundBldId = makeDemoUuid(16, 3);
-  const fundMhfId = makeDemoUuid(16, 4);
-
-  const funds = [
-    { id: fundGenId, name: "সাধারণ তহবিল (General Fund)", code: "GEN", balance: 145000, total_collected: 185000 },
-    { id: fundLillahId, name: "লিল্লাহ বোর্ডিং ও যাকাত তহবিল (Zakat / Lillah)", code: "ZAKAT", balance: 380000, total_collected: 380000 },
-    { id: fundBldId, name: "মাদরাসা ভবন নির্মাণ ও উন্নয়ন তহবিল", code: "BLD", balance: 250000, total_collected: 250000 },
-    { id: fundMhfId, name: "বার্ষিক ওয়াজ মাহফিল ও সম্মেলন তহবিল", code: "MHF", balance: 85000, total_collected: 85000 },
-  ];
-
-  // 10. Expenses (Standard SQL columns: id, madrasa_id, category, amount, expense_date, description)
+  // 9. Expenses (Standard SQL columns with canonical [FUND: id | name][VOUCHER: ...] tags;
+  //    boarding/food expenses route to General, NEVER Lillah)
   const expenses = [
     {
       id: makeDemoUuid(7, 1),
@@ -530,7 +526,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       category: "Salary",
       amount: 145000,
       expense_date: todayStr,
-      description: "[ভাউচার: V-2026-0001 | সাধারণ তহবিল] শিক্ষক ও খাদেমবৃন্দের শাওয়াল মাসের বেতনভাতা ব্যাংক ও ক্যাশে পরিশোধ",
+      description: `[FUND: ${GENERAL_FUND_ID} | ${GENERAL_FUND_NAME}][VOUCHER: V-2026-0001] শিক্ষক ও খাদেমবৃন্দের শাওয়াল মাসের বেতনভাতা ব্যাংক ও ক্যাশে পরিশোধ`,
     },
     {
       id: makeDemoUuid(7, 2),
@@ -538,7 +534,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       category: "Food",
       amount: 48500,
       expense_date: todayStr,
-      description: "[ভাউচার: V-2026-0002 | লিল্লাহ বোর্ডিং ফান্ড] ছাত্রাবাস মেস বাজার ও ৫০ বস্তা চাল-ডাল ক্রয়",
+      description: `[FUND: ${GENERAL_FUND_ID} | ${GENERAL_FUND_NAME}][VOUCHER: V-2026-0002] ছাত্রাবাস মেস বাজার ও ৫০ বস্তা চাল-ডাল ক্রয়`,
     },
     {
       id: makeDemoUuid(7, 3),
@@ -546,7 +542,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       category: "Utility",
       amount: 12800,
       expense_date: todayStr,
-      description: "[ভাউচার: V-2026-0003 | সাধারণ তহবিল] ডেসকো বিদ্যুৎ বিল ও পানির পাম্প বিল পরিশোধ",
+      description: `[FUND: ${GENERAL_FUND_ID} | ${GENERAL_FUND_NAME}][VOUCHER: V-2026-0003] ডেসকো বিদ্যুৎ বিল ও পানির পাম্প বিল পরিশোধ`,
     },
     {
       id: makeDemoUuid(7, 4),
@@ -554,7 +550,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       category: "Maintenance",
       amount: 6500,
       expense_date: todayStr,
-      description: "[ভাউচার: V-2026-0004 | ভবন উন্নয়ন তহবিল] হিফজখানা ও মাদরাসা কক্ষের সিলিং ফ্যান ও লাইট ওয়্যারিং",
+      description: `[FUND: ${DEV_FUND_ID} | ${DEV_FUND_NAME}][VOUCHER: V-2026-0004] হিফজখানা ও মাদরাসা কক্ষের সিলিং ফ্যান ও লাইট ওয়্যারিং`,
     },
     {
       id: makeDemoUuid(7, 5),
@@ -562,21 +558,21 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       category: "Other",
       amount: 18200,
       expense_date: todayStr,
-      description: "[ভাউচার: V-2026-0005 | সাধারণ তহবিল] ১ম সাময়িক পরীক্ষার খাতা ও প্রশ্নপত্র প্রিন্টিং বিল",
+      description: `[FUND: ${GENERAL_FUND_ID} | ${GENERAL_FUND_NAME}][VOUCHER: V-2026-0005] ১ম সাময়িক পরীক্ষার খাতা ও প্রশ্নপত্র প্রিন্টিং বিল`,
     },
   ];
 
-  // 11. Donors & Donations (Relational SQL tables: donors & donations)
+  // 10. Donors & Donations (Relational SQL tables: donors & donations)
   const donor1Id = makeDemoUuid(8, 1);
   const donor2Id = makeDemoUuid(8, 2);
   const donor3Id = makeDemoUuid(8, 3);
   const donor4Id = makeDemoUuid(8, 4);
 
   const donors = [
-    { id: donor1Id, madrasa_id: madrasaId, name: "আলহাজ্ব হারুনুর রশিদ", phone: "01711-554433", address: "চকবাজার, ঢাকা", donor_type: "Zakat" },
-    { id: donor2Id, madrasa_id: madrasaId, name: "মোঃ আকতারুজ্জামান (প্রবাসী)", phone: "01811-998877", address: "দুবাই / মিরপুর, ঢাকা", donor_type: "General" },
-    { id: donor3Id, madrasa_id: madrasaId, name: "হাফেজ মাওলানা আবুল বাশার", phone: "01911-776655", address: "উত্তরা, ঢাকা", donor_type: "Lillah" },
-    { id: donor4Id, madrasa_id: madrasaId, name: "কেন্দ্রীয় দানবাক্স কালেকশন", phone: "01700-000000", address: "মাদরাসা ফটক", donor_type: "General" },
+    { id: donor1Id, madrasa_id: madrasaId, name: "আলহাজ্ব হারুনুর রশিদ", phone: "01711-554433", address: "চকবাজার, ঢাকা", donor_type: "Annual" },
+    { id: donor2Id, madrasa_id: madrasaId, name: "মোঃ আকতারুজ্জামান (প্রবাসী)", phone: "01811-998877", address: "দুবাই / মিরপুর, ঢাকা", donor_type: "Monthly" },
+    { id: donor3Id, madrasa_id: madrasaId, name: "হাফেজ মাওলানা আবুল বাশার", phone: "01911-776655", address: "উত্তরা, ঢাকা", donor_type: "OneTime" },
+    { id: donor4Id, madrasa_id: madrasaId, name: "কেন্দ্রীয় দানবাক্স কালেকশন", phone: "01700-000000", address: "মাদরাসা ফটক", donor_type: "OneTime" },
   ];
 
   const donations = [
@@ -588,7 +584,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       donation_type: "Zakat",
       donation_date: todayStr,
       receipt_no: "DON-2026-0001",
-      notes: "[রিসিট: DON-2026-0001 | ব্যাংক ট্রান্সফার] ব্যবসায়ী সমিতির বার্ষিক যাকাত ফান্ড থেকে লিল্লাহ বোর্ডিং",
+      notes: "[রিসিট: DON-2026-0001 | ব্যাংক ট্রান্সফার] ব্যবসায়ী সমিতির বার্ষিক যাকাত অনুদান",
     },
     {
       id: makeDemoUuid(9, 2),
@@ -608,7 +604,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       donation_type: "Lillah",
       donation_date: todayStr,
       receipt_no: "DON-2026-0003",
-      notes: "[রিসিট: DON-2026-0003 | ক্যাশ] পিতার ইছালে সাওয়াবের নিয়তে মাদরাসায় সাধারণ সদকা",
+      notes: "[রিসিট: DON-2026-0003 | ক্যাশ] পিতার ইছালে সাওয়াবের নিয়তে লিল্লাহ ফান্ডে অনুদান",
     },
     {
       id: makeDemoUuid(9, 4),
@@ -618,11 +614,11 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
       donation_type: "General",
       donation_date: todayStr,
       receipt_no: "DON-2026-0004",
-      notes: "[দানবাক্স কালেকশন: DON-2026-0004] জুমার নামাজের পর প্রধান ফটকের দানবাক্স উন্মুক্তকরণ",
+      notes: "[রিসিট: DON-2026-0004 | ক্যাশ] জুমার নামাজের পর প্রধান ফটকের সাধারণ অনুদান সংগ্রহ",
     },
   ];
 
-  // 12. Student Fees (Relational SQL table: fees)
+  // 11. Student Fees (Relational SQL table: fees — exact mirrors of the 3 metadata receipts = ৳6,800)
   const fees = [
     {
       id: makeDemoUuid(10, 1),
@@ -670,25 +666,25 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     },
   ];
 
-  // 13. Bazar Expenses (Relational SQL table: bazar_expenses)
+  // 12. Bazar Expenses (Relational SQL table: bazar_expenses — routed to General, NEVER Lillah)
   const bazar_expenses = [
     {
       id: makeDemoUuid(11, 1),
       madrasa_id: madrasaId,
       amount: 8600,
       expense_date: todayStr,
-      items_details: "মিনিকেট চাল ৫০ কেজি ২ বস্তা ও মসুর ডাল ১০ কেজি (ক্রেতা: হাফেজ ইমরান বিন কাসেম)",
+      items_details: `[FUND: ${GENERAL_FUND_ID} | ${GENERAL_FUND_NAME}] মিনিকেট চাল ৫০ কেজি ২ বস্তা ও মসুর ডাল ১০ কেজি (ক্রেতা: হাফেজ ইমরান বিন কাসেম)`,
     },
     {
       id: makeDemoUuid(11, 2),
       madrasa_id: madrasaId,
       amount: 5400,
       expense_date: todayStr,
-      items_details: "রুই মাছ ১২ কেজি, আলু, পেঁয়াজ, কাঁচামরিচ ও শাকসবজি (ক্রেতা: হাফেজ ইমরান বিন কাসেম)",
+      items_details: `[FUND: ${GENERAL_FUND_ID} | ${GENERAL_FUND_NAME}] রুই মাছ ১২ কেজি, আলু, পেঁয়াজ, কাঁচামরিচ ও শাকসবজি (ক্রেতা: হাফেজ ইমরান বিন কাসেম)`,
     },
   ];
 
-  // 14. Boarding Meals (Relational SQL table: meal_entries)
+  // 13. Boarding Meals (Relational SQL table: meal_entries)
   const meal_entries = [
     studentIds[0],
     studentIds[1],
@@ -705,7 +701,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     meal_status: "On",
   }));
 
-  // 15. Exams & Results (Relational SQL tables: exams, exam_results)
+  // 14. Exams & Results (Relational SQL tables: exams, exam_results)
   const examId = makeDemoUuid(12, 1);
   const exams = [
     {
@@ -766,291 +762,710 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     },
   ];
 
-  // 16. Fee Types & Invoices for Metadata
-  const fee_types = [
-    { id: "ft_monthly", name: "মাসিক পড়াশোনা ফি (Tuition)", default_amount: 1500, fund_id: fundGenId, fund_name: "সাধারণ তহবিল" },
-    { id: "ft_khoraki", name: "ছাত্রাবাস খোরাকি ও মেস ফি", default_amount: 2500, fund_id: fundLillahId, fund_name: "লিল্লাহ বোর্ডিং ও যাকাত তহবিল" },
-    { id: "ft_exam", name: "১ম সাময়িক পরীক্ষা ফি", default_amount: 500, fund_id: fundGenId, fund_name: "সাধারণ তহবিল" },
+  // 15. Fee Types, Fee Structures, Bills & Payments for Metadata
+  //     Boarding/khoraki fees ALWAYS route to General/Boarding fund, NEVER Lillah or Zakat.
+  const fee_types: FeeType[] = [
+    {
+      id: "ft_monthly",
+      name: "মাসিক পড়াশোনা ফি (Tuition)",
+      code: "MONTHLY",
+      category: "ACADEMIC",
+      frequency: "MONTHLY",
+      default_amount: 1500,
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      is_active: true,
+      is_system: true,
+    },
+    {
+      id: "ft_khoraki",
+      name: "ছাত্রাবাস খোরাকি ও মেস ফি",
+      code: "KHORAKI",
+      category: "BOARDING",
+      frequency: "MONTHLY",
+      default_amount: 2500,
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      is_active: true,
+      is_system: true,
+    },
+    {
+      id: "ft_exam",
+      name: "১ম সাময়িক পরীক্ষা ফি",
+      code: "EXAM",
+      category: "ACADEMIC",
+      frequency: "TERM",
+      default_amount: 500,
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      is_active: true,
+      is_system: true,
+    },
   ];
 
-  const student_fees = [
+  const fee_structures: FeeStructure[] = [
+    {
+      id: makeDemoUuid(25, 1),
+      madrasa_id: madrasaId,
+      session_id: sessionId,
+      class_id: classHifzId,
+      class_name: "হিফজুল কুরআন বিভাগ",
+      student_category: "RESIDENTIAL",
+      name: "হিফজ বিভাগ — আবাসিক ফি কাঠামো",
+      items: [
+        {
+          fee_type_id: "ft_monthly",
+          fee_type_name: "মাসিক পড়াশোনা ফি (Tuition)",
+          amount: 1500,
+          frequency: "MONTHLY",
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+        },
+        {
+          fee_type_id: "ft_khoraki",
+          fee_type_name: "ছাত্রাবাস খোরাকি ও মেস ফি",
+          amount: 2500,
+          frequency: "MONTHLY",
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+        },
+        {
+          fee_type_id: "ft_exam",
+          fee_type_name: "১ম সাময়িক পরীক্ষা ফি",
+          amount: 500,
+          frequency: "TERM",
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+        },
+      ],
+      total_monthly_amount: 4000,
+      total_onetime_amount: 500,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: makeDemoUuid(25, 2),
+      madrasa_id: madrasaId,
+      session_id: sessionId,
+      class_id: classNahbemirId,
+      class_name: "নাহবেমীর জামাত",
+      student_category: "ALL",
+      name: "কিতাব বিভাগ — মাসিক ফি কাঠামো",
+      items: [
+        {
+          fee_type_id: "ft_monthly",
+          fee_type_name: "মাসিক পড়াশোনা ফি (Tuition)",
+          amount: 1800,
+          frequency: "MONTHLY",
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+        },
+        {
+          fee_type_id: "ft_exam",
+          fee_type_name: "১ম সাময়িক পরীক্ষা ফি",
+          amount: 500,
+          frequency: "TERM",
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+        },
+      ],
+      total_monthly_amount: 1800,
+      total_onetime_amount: 500,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
+  const student_fees: StudentFee[] = [
     {
       id: makeDemoUuid(17, 1),
+      madrasa_id: madrasaId,
+      session_id: sessionId,
       student_id: studentIds[0],
       student_name: "আহমেদ আবদুল্লাহ",
       student_roll: "১",
+      class_id: classHifzId,
       class_name: "হিফজুল কুরআন বিভাগ",
       fee_type_id: "ft_monthly",
       fee_type_name: "মাসিক বেতন",
-      billing_period: "শাওয়াল ১৪৪৭",
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      billing_period: currentMonthStr,
+      base_amount: 1500,
+      discount_amount: 0,
+      fine_amount: 0,
       payable_amount: 1500,
       paid_amount: 1500,
       due_amount: 0,
       status: "PAID",
       due_date: todayStr,
+      created_at: now,
+      updated_at: now,
     },
     {
       id: makeDemoUuid(17, 2),
+      madrasa_id: madrasaId,
+      session_id: sessionId,
       student_id: studentIds[0],
       student_name: "আহমেদ আবদুল্লাহ",
       student_roll: "১",
+      class_id: classHifzId,
       class_name: "হিফজুল কুরআন বিভাগ",
       fee_type_id: "ft_khoraki",
       fee_type_name: "খোরাকি ফি",
-      billing_period: "শাওয়াল ১৪৪৭",
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      billing_period: currentMonthStr,
+      base_amount: 2500,
+      discount_amount: 0,
+      fine_amount: 0,
       payable_amount: 2500,
       paid_amount: 2500,
       due_amount: 0,
       status: "PAID",
       due_date: todayStr,
+      created_at: now,
+      updated_at: now,
     },
     {
       id: makeDemoUuid(17, 3),
+      madrasa_id: madrasaId,
+      session_id: sessionId,
       student_id: studentIds[4],
       student_name: "সাজিদুর রহমান",
       student_roll: "১",
+      class_id: classNahbemirId,
       class_name: "নাহবেমীর জামাত",
       fee_type_id: "ft_monthly",
       fee_type_name: "মাসিক বেতন",
-      billing_period: "শাওয়াল ১৪৪৭",
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      billing_period: currentMonthStr,
+      base_amount: 1800,
+      discount_amount: 0,
+      fine_amount: 0,
       payable_amount: 1800,
       paid_amount: 1800,
       due_amount: 0,
       status: "PAID",
       due_date: todayStr,
+      created_at: now,
+      updated_at: now,
     },
     {
       id: makeDemoUuid(17, 4),
+      madrasa_id: madrasaId,
+      session_id: sessionId,
       student_id: studentIds[5],
       student_name: "তৌহিদুল ইসলাম",
       student_roll: "২",
+      class_id: classHedayahId,
       class_name: "হেদায়াতুন্নাহব জামাত",
       fee_type_id: "ft_monthly",
       fee_type_name: "মাসিক বেতন",
-      billing_period: "শাওয়াল ১৪৪৭",
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      billing_period: currentMonthStr,
+      base_amount: 2000,
+      discount_amount: 0,
+      fine_amount: 0,
       payable_amount: 2000,
       paid_amount: 1000,
       due_amount: 1000,
       status: "PARTIAL",
       due_date: todayStr,
+      created_at: now,
+      updated_at: now,
     },
   ];
 
-  const fee_payments = [
+  // Metadata receipts live under `payments` (NOT `fee_payments`), totaling ৳6,800 across 3 receipts.
+  // MR-2026-0001 omits `db_fee_id` so reconcilePayments Pass 1.5 pairs it with the two legacy `fees` rows (1500+2500=4000).
+  const payments: FeePayment[] = [
     {
       id: makeDemoUuid(18, 1),
       receipt_no: "MR-2026-0001",
+      madrasa_id: madrasaId,
+      session_id: sessionId,
       student_id: studentIds[0],
       student_name: "আহমেদ আবদুল্লাহ",
+      student_roll: "১",
       class_name: "হিফজুল কুরআন বিভাগ",
-      total_amount: 4000,
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      total_amount_received: 4000,
       payment_date: todayStr,
       payment_method: "Cash",
-      collected_by: "মুহাম্মদ শরিফুল ইসলাম",
+      discount_total: 0,
+      fine_total: 0,
+      advance_amount: 0,
+      collector_name: "মুহাম্মদ শরিফুল ইসলাম",
+      status: "COMPLETED",
       allocations: [
-        { fee_id: makeDemoUuid(17, 1), fee_type_name: "মাসিক বেতন", allocated_amount: 1500, fund_name: "সাধারণ তহবিল" },
-        { fee_id: makeDemoUuid(17, 2), fee_type_name: "খোরাকি ফি", allocated_amount: 2500, fund_name: "লিল্লাহ বোর্ডিং ও যাকাত তহবিল" },
+        {
+          student_fee_id: makeDemoUuid(17, 1),
+          fee_type_id: "ft_monthly",
+          fee_type_name: "মাসিক বেতন",
+          billing_period: currentMonthStr,
+          allocated_amount: 1500,
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+          discount_applied: 0,
+          fine_applied: 0,
+        },
+        {
+          student_fee_id: makeDemoUuid(17, 2),
+          fee_type_id: "ft_khoraki",
+          fee_type_name: "খোরাকি ফি",
+          billing_period: currentMonthStr,
+          allocated_amount: 2500,
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+          discount_applied: 0,
+          fine_applied: 0,
+        },
       ],
+      created_at: now,
     },
     {
       id: makeDemoUuid(18, 2),
       receipt_no: "MR-2026-0002",
+      madrasa_id: madrasaId,
+      session_id: sessionId,
       student_id: studentIds[4],
       student_name: "সাজিদুর রহমান",
+      student_roll: "১",
       class_name: "নাহবেমীর জামাত",
-      total_amount: 1800,
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      total_amount_received: 1800,
       payment_date: todayStr,
       payment_method: "bKash",
-      collected_by: "মুহাম্মদ শরিফুল ইসলাম",
+      discount_total: 0,
+      fine_total: 0,
+      advance_amount: 0,
+      collector_name: "মুহাম্মদ শরিফুল ইসলাম",
+      status: "COMPLETED",
+      db_fee_id: makeDemoUuid(10, 3),
       allocations: [
-        { fee_id: makeDemoUuid(17, 3), fee_type_name: "মাসিক বেতন", allocated_amount: 1800, fund_name: "সাধারণ তহবিল" },
+        {
+          student_fee_id: makeDemoUuid(17, 3),
+          fee_type_id: "ft_monthly",
+          fee_type_name: "মাসিক বেতন",
+          billing_period: currentMonthStr,
+          allocated_amount: 1800,
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+          discount_applied: 0,
+          fine_applied: 0,
+        },
       ],
+      created_at: now,
+    },
+    {
+      id: makeDemoUuid(18, 3),
+      receipt_no: "MR-2026-0003",
+      madrasa_id: madrasaId,
+      session_id: sessionId,
+      student_id: studentIds[5],
+      student_name: "তৌহিদুল ইসলাম",
+      student_roll: "২",
+      class_name: "হেদায়াতুন্নাহব জামাত",
+      fund_id: GENERAL_FUND_ID,
+      fund_name: GENERAL_FUND_NAME,
+      total_amount_received: 1000,
+      payment_date: todayStr,
+      payment_method: "Cash",
+      discount_total: 0,
+      fine_total: 0,
+      advance_amount: 0,
+      collector_name: "মুহাম্মদ শরিফুল ইসলাম",
+      status: "COMPLETED",
+      db_fee_id: makeDemoUuid(10, 4),
+      allocations: [
+        {
+          student_fee_id: makeDemoUuid(17, 4),
+          fee_type_id: "ft_monthly",
+          fee_type_name: "মাসিক বেতন",
+          billing_period: currentMonthStr,
+          allocated_amount: 1000,
+          fund_id: GENERAL_FUND_ID,
+          fund_name: GENERAL_FUND_NAME,
+          discount_applied: 0,
+          fine_applied: 0,
+        },
+      ],
+      created_at: now,
     },
   ];
 
-  // 17. Staff Members Metadata (For /dashboard/staff full HR module)
-  const staff_members = [
+  // 16. Staff Members Metadata (Canonical StaffMember shape: personal / contact / employment / salary)
+  const staff_members: StaffMember[] = [
     {
       id: teacherMuhtamimId,
+      legacy_id: teacherMuhtamimId,
       madrasa_id: madrasaId,
       staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-001`,
-      verification_token: "STF-TOK-001",
-      personal_info: {
+      auth_user_id: adminUserId,
+      auth_role: "admin",
+      personal: {
         first_name: "মাওলানা আহমাদ",
         last_name: "ওসামা",
         full_name_bn: "মাওলানা আহমাদ ওসামা",
-        gender: "MALE" as const,
+        father_name: "মুহাম্মদ মুস্তাফিজুর রহমান",
+        gender: "MALE",
+      },
+      contact: {
         phone: "01711-987654",
         email: "demo@qawmierp.com",
-        father_name: "মুহাম্মদ মুস্তাফিজুর রহমান",
-        address: "ঢাকা, বাংলাদেশ",
+        present_address: "ঢাকা, বাংলাদেশ",
       },
-      employment_info: {
-        status: "ACTIVE" as const,
-        employment_type: "FULL_TIME" as const,
+      employment: {
+        staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-001`,
+        category_id: "cat-management",
+        category_name: "ব্যবস্থাপনা ও মুহতামিম (Management)",
+        department_id: "dept-admin",
+        department_name: "সাধারণ প্রশাসন ও দপ্তর",
+        designation: "মুহতামিম ও শায়খুল হাদিস",
         joining_date: "2020-01-01",
-        category_code: "teaching" as const,
-        category_name: "শিক্ষক / ওস্তাদ",
-        designation_name: "মুহতামিম ও শায়খুল হাদিস",
-        department_name: "শিক্ষা ও প্রশাসন",
+        employment_type: "FULL_TIME",
+        status: "ACTIVE",
       },
-      financial_info: {
+      salary: {
         basic_salary: 45000,
-        gross_salary: 50000,
-        payment_method: "BANK_TRANSFER" as const,
+        allowances: { housing: 3000, medical: 2000 },
+        deductions: { advance: 0, loan: 0, absence: 0, other: 0 },
+        net_salary: 50000,
+        payment_method: "BANK",
       },
+      id_card: {
+        card_number: `${DEMO_MADRASA_PREFIX}-STF-001`,
+        issue_date: "2026-01-01",
+        expiry_date: "2027-12-31",
+        verification_token: "STF-TOK-001",
+        is_revoked: false,
+      },
+      created_at: now,
+      updated_at: now,
     },
     {
       id: teacherNaibId,
+      legacy_id: teacherNaibId,
       madrasa_id: madrasaId,
       staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-002`,
-      verification_token: "STF-TOK-002",
-      personal_info: {
+      auth_role: "teacher",
+      personal: {
         first_name: "মাওলানা মুশতাক",
         last_name: "আহমদ",
         full_name_bn: "মাওলানা মুশতাক আহমদ",
-        gender: "MALE" as const,
+        father_name: "মুহাম্মদ সামিউল্লাহ",
+        gender: "MALE",
+      },
+      contact: {
         phone: "01712-112233",
         email: "mushtaq@qawmi.app",
-        father_name: "মুহাম্মদ সামিউল্লাহ",
-        address: "ঢাকা",
+        present_address: "ঢাকা",
       },
-      employment_info: {
-        status: "ACTIVE" as const,
-        employment_type: "FULL_TIME" as const,
+      employment: {
+        staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-002`,
+        category_id: "cat-teaching",
+        category_name: "শিক্ষক মণ্ডলী (Teaching Staff)",
+        department_id: "dept-academic",
+        department_name: "একাডেমিক ও পাঠদান বিভাগ",
+        designation: "নায়েবে মুহতামিম ও শিক্ষাসচিব",
         joining_date: "2021-03-01",
-        category_code: "teaching" as const,
-        category_name: "শিক্ষক / ওস্তাদ",
-        designation_name: "নায়েবে মুহতামিম ও শিক্ষাসচিব",
-        department_name: "শিক্ষা বিভাগ",
+        employment_type: "FULL_TIME",
+        status: "ACTIVE",
       },
-      financial_info: {
+      salary: {
         basic_salary: 35000,
-        gross_salary: 38000,
-        payment_method: "BANK_TRANSFER" as const,
+        allowances: { housing: 2000, medical: 1000 },
+        deductions: { advance: 0, loan: 0, absence: 0, other: 0 },
+        net_salary: 38000,
+        payment_method: "BANK",
       },
+      id_card: {
+        card_number: `${DEMO_MADRASA_PREFIX}-STF-002`,
+        issue_date: "2026-01-01",
+        expiry_date: "2027-12-31",
+        verification_token: "STF-TOK-002",
+        is_revoked: false,
+      },
+      created_at: now,
+      updated_at: now,
     },
     {
       id: teacherHifz1Id,
+      legacy_id: teacherHifz1Id,
       madrasa_id: madrasaId,
       staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-003`,
-      verification_token: "STF-TOK-003",
-      personal_info: {
+      auth_role: "teacher",
+      personal: {
         first_name: "হাফেজ ক্বারী সাঈদ",
         last_name: "হাসান",
         full_name_bn: "হাফেজ ক্বারী সাঈদ হাসান",
-        gender: "MALE" as const,
+        father_name: "হাফেজ আব্দুল ওয়াহহাব",
+        gender: "MALE",
+      },
+      contact: {
         phone: "01819-223344",
         email: "sayeed.hifz@qawmi.app",
-        father_name: "হাফেজ আব্দুল ওয়াহহাব",
-        address: "ঢাকা",
+        present_address: "ঢাকা",
       },
-      employment_info: {
-        status: "ACTIVE" as const,
-        employment_type: "FULL_TIME" as const,
+      employment: {
+        staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-003`,
+        category_id: "cat-teaching",
+        category_name: "শিক্ষক মণ্ডলী (Teaching Staff)",
+        department_id: "dept-academic",
+        department_name: "একাডেমিক ও পাঠদান বিভাগ",
+        designation: "প্রধান হিফজ শিক্ষক",
         joining_date: "2022-01-15",
-        category_code: "teaching" as const,
-        category_name: "শিক্ষক / ওস্তাদ",
-        designation_name: "প্রধান হিফজ শিক্ষক",
-        department_name: "হিফজুল কুরআন বিভাগ",
+        employment_type: "FULL_TIME",
+        status: "ACTIVE",
       },
-      financial_info: {
+      salary: {
         basic_salary: 22000,
-        gross_salary: 25000,
-        payment_method: "CASH" as const,
+        allowances: { food: 2000, medical: 1000 },
+        deductions: { advance: 0, loan: 0, absence: 0, other: 0 },
+        net_salary: 25000,
+        payment_method: "CASH",
       },
+      id_card: {
+        card_number: `${DEMO_MADRASA_PREFIX}-STF-003`,
+        issue_date: "2026-01-01",
+        expiry_date: "2027-12-31",
+        verification_token: "STF-TOK-003",
+        is_revoked: false,
+      },
+      created_at: now,
+      updated_at: now,
     },
     {
       id: teacherHifz2Id,
+      legacy_id: teacherHifz2Id,
       madrasa_id: madrasaId,
       staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-004`,
-      verification_token: "STF-TOK-004",
-      personal_info: {
+      auth_role: "teacher",
+      personal: {
         first_name: "হাফেজ ইমরান",
         last_name: "বিন কাসেম",
         full_name_bn: "হাফেজ ইমরান বিন কাসেম",
-        gender: "MALE" as const,
+        father_name: "কাসেম আলী",
+        gender: "MALE",
+      },
+      contact: {
         phone: "01911-334455",
         email: "imran.hifz@qawmi.app",
-        father_name: "কাসেম আলী",
-        address: "ঢাকা",
+        present_address: "ঢাকা",
       },
-      employment_info: {
-        status: "ACTIVE" as const,
-        employment_type: "FULL_TIME" as const,
+      employment: {
+        staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-004`,
+        category_id: "cat-teaching",
+        category_name: "শিক্ষক মণ্ডলী (Teaching Staff)",
+        department_id: "dept-academic",
+        department_name: "একাডেমিক ও পাঠদান বিভাগ",
+        designation: "সহকারী হিফজ শিক্ষক",
         joining_date: "2023-05-01",
-        category_code: "teaching" as const,
-        category_name: "শিক্ষক / ওস্তাদ",
-        designation_name: "সহকারী হিফজ শিক্ষক",
-        department_name: "হিফজুল কুরআন বিভাগ",
+        employment_type: "FULL_TIME",
+        status: "ACTIVE",
       },
-      financial_info: {
+      salary: {
         basic_salary: 18000,
-        gross_salary: 20000,
-        payment_method: "CASH" as const,
+        allowances: { food: 1500, medical: 500 },
+        deductions: { advance: 0, loan: 0, absence: 0, other: 0 },
+        net_salary: 20000,
+        payment_method: "CASH",
       },
+      id_card: {
+        card_number: `${DEMO_MADRASA_PREFIX}-STF-004`,
+        issue_date: "2026-01-01",
+        expiry_date: "2027-12-31",
+        verification_token: "STF-TOK-004",
+        is_revoked: false,
+      },
+      created_at: now,
+      updated_at: now,
     },
     {
       id: teacherKitabId,
+      legacy_id: teacherKitabId,
       madrasa_id: madrasaId,
       staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-005`,
-      verification_token: "STF-TOK-005",
-      personal_info: {
+      auth_role: "teacher",
+      personal: {
         first_name: "মাওলানা হাবিবুর",
         last_name: "রহমান",
         full_name_bn: "মাওলানা হাবিবুর রহমান",
-        gender: "MALE" as const,
+        father_name: "মাওলানা নুরুল্লাহ",
+        gender: "MALE",
+      },
+      contact: {
         phone: "01611-445566",
         email: "habib.kitab@qawmi.app",
-        father_name: "মাওলানা নুরুল্লাহ",
-        address: "ঢাকা",
+        present_address: "ঢাকা",
       },
-      employment_info: {
-        status: "ACTIVE" as const,
-        employment_type: "FULL_TIME" as const,
+      employment: {
+        staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-005`,
+        category_id: "cat-teaching",
+        category_name: "শিক্ষক মণ্ডলী (Teaching Staff)",
+        department_id: "dept-academic",
+        department_name: "একাডেমিক ও পাঠদান বিভাগ",
+        designation: "সিনিয়র কিতাব শিক্ষক",
         joining_date: "2021-08-01",
-        category_code: "teaching" as const,
-        category_name: "শিক্ষক / ওস্তাদ",
-        designation_name: "সিনিয়র কিতাব শিক্ষক",
-        department_name: "কিতাব বিভাগ",
+        employment_type: "FULL_TIME",
+        status: "ACTIVE",
       },
-      financial_info: {
+      salary: {
         basic_salary: 25000,
-        gross_salary: 28000,
-        payment_method: "BANK_TRANSFER" as const,
+        allowances: { housing: 2000, medical: 1000 },
+        deductions: { advance: 0, loan: 0, absence: 0, other: 0 },
+        net_salary: 28000,
+        payment_method: "BANK",
       },
+      id_card: {
+        card_number: `${DEMO_MADRASA_PREFIX}-STF-005`,
+        issue_date: "2026-01-01",
+        expiry_date: "2027-12-31",
+        verification_token: "STF-TOK-005",
+        is_revoked: false,
+      },
+      created_at: now,
+      updated_at: now,
     },
     {
       id: teacherAccId,
+      legacy_id: teacherAccId,
       madrasa_id: madrasaId,
       staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-006`,
-      verification_token: "STF-TOK-006",
-      personal_info: {
+      auth_role: "staff",
+      personal: {
         first_name: "মুহাম্মদ শরিফুল",
         last_name: "ইসলাম",
         full_name_bn: "মুহাম্মদ শরিফুল ইসলাম",
-        gender: "MALE" as const,
+        father_name: "মোহাম্মদ গোলাম মোস্তফা",
+        gender: "MALE",
+      },
+      contact: {
         phone: "01511-556677",
         email: "accounts@qawmi.app",
-        father_name: "মোহাম্মদ গোলাম মোস্তফা",
-        address: "ঢাকা",
+        present_address: "ঢাকা",
       },
-      employment_info: {
-        status: "ACTIVE" as const,
-        employment_type: "FULL_TIME" as const,
+      employment: {
+        staff_id_code: `${DEMO_MADRASA_PREFIX}-STF-006`,
+        category_id: "cat-admin",
+        category_name: "প্রশাসনিক স্টাফ (Administrative Staff)",
+        department_id: "dept-accounts",
+        department_name: "হিসাব ও অর্থ বিভাগ",
+        designation: "প্রধান হিসাবরক্ষক",
         joining_date: "2022-02-01",
-        category_code: "administration" as const,
-        category_name: "প্রশাসন ও কর্মকর্তা",
-        designation_name: "প্রধান হিসাবরক্ষক",
-        department_name: "হিসাব বিভাগ",
+        employment_type: "FULL_TIME",
+        status: "ACTIVE",
       },
-      financial_info: {
+      salary: {
         basic_salary: 24000,
-        gross_salary: 26000,
-        payment_method: "BANK_TRANSFER" as const,
+        allowances: { transport: 1000, medical: 1000 },
+        deductions: { advance: 0, loan: 0, absence: 0, other: 0 },
+        net_salary: 26000,
+        payment_method: "BANK",
       },
+      id_card: {
+        card_number: `${DEMO_MADRASA_PREFIX}-STF-006`,
+        issue_date: "2026-01-01",
+        expiry_date: "2027-12-31",
+        verification_token: "STF-TOK-006",
+        is_revoked: false,
+      },
+      created_at: now,
+      updated_at: now,
     },
   ];
+
+  // 17. Class Teacher Assignments
+  const class_teachers: Record<
+    string,
+    {
+      teacher_id: string;
+      teacher_name: string;
+      teacher_code: string;
+      teacher_designation: string;
+      teacher_phone: string;
+      assigned_at: string;
+      assigned_by: string;
+    }
+  > = {
+    [classNooraniId]: {
+      teacher_id: teacherHifz2Id,
+      teacher_name: "হাফেজ ইমরান বিন কাসেম",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-004`,
+      teacher_designation: "সহকারী হিফজ শিক্ষক",
+      teacher_phone: "01911-334455",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+    [classHifzId]: {
+      teacher_id: teacherHifz1Id,
+      teacher_name: "হাফেজ ক্বারী সাঈদ হাসান",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-003`,
+      teacher_designation: "প্রধান হিফজ শিক্ষক",
+      teacher_phone: "01819-223344",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+    [classIbtedayiId]: {
+      teacher_id: teacherKitabId,
+      teacher_name: "মাওলানা হাবিবুর রহমান",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-005`,
+      teacher_designation: "সিনিয়র কিতাব শিক্ষক",
+      teacher_phone: "01611-445566",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+    [classMizanId]: {
+      teacher_id: teacherKitabId,
+      teacher_name: "মাওলানা হাবিবুর রহমান",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-005`,
+      teacher_designation: "সিনিয়র কিতাব শিক্ষক",
+      teacher_phone: "01611-445566",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+    [classNahbemirId]: {
+      teacher_id: teacherKitabId,
+      teacher_name: "মাওলানা হাবিবুর রহমান",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-005`,
+      teacher_designation: "সিনিয়র কিতাব শিক্ষক",
+      teacher_phone: "01611-445566",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+    [classHedayahId]: {
+      teacher_id: teacherNaibId,
+      teacher_name: "মাওলানা মুশতাক আহমদ",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-002`,
+      teacher_designation: "নায়েবে মুহতামিম ও শিক্ষাসচিব",
+      teacher_phone: "01712-112233",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+    [classJalalainId]: {
+      teacher_id: teacherNaibId,
+      teacher_name: "মাওলানা মুশতাক আহমদ",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-002`,
+      teacher_designation: "নায়েবে মুহতামিম ও শিক্ষাসচিব",
+      teacher_phone: "01712-112233",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+    [classDawrahId]: {
+      teacher_id: teacherMuhtamimId,
+      teacher_name: "মাওলানা আহমাদ ওসামা",
+      teacher_code: `${DEMO_MADRASA_PREFIX}-STF-001`,
+      teacher_designation: "মুহতামিম ও শায়খুল হাদিস",
+      teacher_phone: "01711-987654",
+      assigned_at: now,
+      assigned_by: DEMO_ADMIN_EMAIL,
+    },
+  };
 
   // 18. Fundraising Special (Mahfil & Donation Box)
   const mahfils = [
@@ -1104,7 +1519,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     },
     {
       id: makeDemoUuid(23, 2),
-      title: "মাসিক লিল্লাহ বোর্ডিং ও বেতন পরিশোধ সংক্রান্ত নোটিশ",
+      title: "মাসিক বোর্ডিং ও বেতন পরিশোধ সংক্রান্ত নোটিশ",
       content: "সকল অভিভাবককে চলতি মাসের ১০ তারিখের মধ্যে মাদরাসার হিসাব বিভাগে অথবা অনলাইন পোর্টালের মাধ্যমে বেতন ও বোর্ডিং ফি পরিশোধের জন্য বিনীত অনুরোধ করা হচ্ছে।",
       category: "ACCOUNTS",
       published_by: "হিসাব বিভাগ",
@@ -1147,19 +1562,23 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     },
   ];
 
-  // Root metadata object to be merged into madrasas registration_no
+  // Root metadata object to be merged into madrasas registration_no.
+  // No fake `funds` balances and no `fee_payments` / duplicate SQL mirrors.
   const metadata = {
     prefix: DEMO_MADRASA_PREFIX,
     short_code: DEMO_MADRASA_PREFIX,
+    established_year: "১৯৯৫",
+    reg_no: "MM-REG-1995",
+    registration_no: "MM-REG-1995",
+    principal_name: DEMO_ADMIN_NAME,
     sessions,
     student_profiles,
     staff_members,
-    funds,
+    class_teachers,
     fee_types,
+    fee_structures,
     student_fees,
-    fee_payments,
-    bazar_expenses,
-    donations,
+    payments,
     mahfils,
     donation_boxes,
     inventory: inventoryData,
@@ -1176,11 +1595,7 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
         note: "সকল অভিভাবক ও ছাত্রদের দৃষ্টি আকর্ষণ: ১ম সাময়িক পরীক্ষার ফলাফল প্রকাশিত হয়েছে।",
       },
     },
-    receipt_counter: {
-      DON: 5,
-      MR: 3,
-      V: 6,
-    },
+    receipt_counter: 3,
   };
 
   return {

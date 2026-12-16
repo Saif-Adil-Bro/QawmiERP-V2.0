@@ -30,6 +30,9 @@ export default async function AccountingDashboardPage() {
   ]);
   const overview = overviewData || {
     totalCollected: 0,
+    verifiedCollected: 0,
+    reviewCollected: 0,
+    reviewPaymentsCount: 0,
     totalDue: 0,
     sessionPayable: 0,
     sessionCollected: 0,
@@ -116,6 +119,15 @@ export default async function AccountingDashboardPage() {
           <span className="text-[11px] text-emerald-700 font-medium block">
             সর্বমোট আদায়: ৳ {formatBanglaCurrency(overview.totalCollected)}
           </span>
+          {(overview.reviewCollected || 0) > 0 && (
+            <Link
+              href="/dashboard/zakat/funds#reconciliation"
+              data-testid="overview-review-collected"
+              className="text-[11px] text-amber-700 font-bold hover:underline block"
+            >
+              যাচাই বাকি আদায়: ৳ {formatBanglaCurrency(overview.reviewCollected)} ({toBanglaNumber(overview.reviewPaymentsCount || 0)} টি)
+            </Link>
+          )}
         </div>
 
         {/* Total Due */}
