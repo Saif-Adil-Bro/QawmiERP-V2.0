@@ -43,6 +43,7 @@ import {
 import {
   DEFAULT_SMS_GATEWAY_CONFIG,
   SMSGatewayConfig,
+  isSMSGatewayConfigured,
 } from "@/lib/sms-gateway";
 import SMSGatewaySettings from "@/components/communication/SMSGatewaySettings";
 import {
@@ -405,7 +406,11 @@ export default function SMSClient({
     formData.append("message_template", modalTemplateContent.trim());
 
     try {
-      await saveSMSTemplate(formData);
+      const res: any = await saveSMSTemplate(formData);
+      if (res?.error) {
+        alert(res.error);
+        return;
+      }
 
       // Update local state
       if (editingTemplate) {
@@ -423,7 +428,7 @@ export default function SMSClient({
           )
         );
       } else {
-        const newTpl: SMSTemplate = {
+        const newTpl: SMSTemplate = res?.template || {
           id: `custom-${Date.now()}`,
           title: modalTitle.trim(),
           category: modalCategory,
@@ -453,7 +458,11 @@ export default function SMSClient({
     if (!confirm("আপনি কি নিশ্চিতভাবে এই টেমপ্লেটটি মুছে ফেলতে চান?")) return;
 
     try {
-      await deleteSMSTemplate(id);
+      const res: any = await deleteSMSTemplate(id);
+      if (res?.error) {
+        alert(res.error);
+        return;
+      }
       setTemplates((prev) => prev.filter((t) => t.id !== id));
       if (selectedTemplateId === id) {
         setSelectedTemplateId("");
@@ -491,10 +500,26 @@ export default function SMSClient({
     formData.append("message_type", messageType);
 
     try {
-      const res = await sendSMS(formData);
-      if (res && res.success) {
+      const res: any = await sendSMS(formData);
+      if (res?.simulated || res?.status === "Simulated") {
+        setSendErrorMessage(
+          res?.error ||
+            "এসএমএস গেটওয়ে কনফিগার করা হয়নি বা নিষ্ক্রিয় আছে — কোনো লাইভ এসএমএস পাঠানো হয়নি (সিমুলেটেড লগ)।"
+        );
+        setLogs((prev) => [
+          {
+            id: `log-${Date.now()}`,
+            recipient_name: recipientName || "অজ্ঞাত",
+            recipient_phone: recipientPhone,
+            message: resolvedMessage,
+            message_type: messageType,
+            status: "Simulated",
+            sent_at: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      } else if (res && res.success) {
         setSendSuccessMessage(`সফলভাবে "${recipientName || recipientPhone}" নম্বরে এসএমএস পাঠানো হয়েছে!`);
-        // Update logs
         setLogs((prev) => [
           {
             id: `log-${Date.now()}`,
@@ -508,7 +533,7 @@ export default function SMSClient({
           ...prev,
         ]);
       } else {
-        const errorDetail = res?.error || res?.gatewayResponse || "গেGateওয়ে সাড়া দেয়নি বা ত্রুটি দেখিয়েছে।";
+        const errorDetail = res?.error || res?.gatewayResponse || "গেটওয়ে সাড়া দেয়নি বা ত্রুটি দেখিয়েছে।";
         setSendErrorMessage(`এসএমএস পাঠাতে ব্যর্থ হয়েছে! ত্রুটি: ${errorDetail}`);
         setLogs((prev) => [
           {
@@ -570,7 +595,25 @@ export default function SMSClient({
     });
 
     try {
-      const res = await sendBulkSMS(messagesToSend);
+      const res: any = await sendBulkSMS(messagesToSend);
+      if (res?.simulated || res?.mode === "Simulated") {
+        setSendErrorMessage(
+          res?.error ||
+            "এসএমএস গেটওয়ে কনফিগার করা হয়নি বা নিষ্ক্রিয় আছে — কোনো লাইভ এসএমএস পাঠানো হয়নি (সিমুলেটেড)।"
+        );
+        const simLogs = messagesToSend.map((m, idx) => ({
+          id: `bulk-log-${Date.now()}-${idx}`,
+          recipient_name: m.recipient_name,
+          recipient_phone: m.recipient_phone,
+          message: m.message,
+          message_type: m.message_type,
+          status: "Simulated" as const,
+          sent_at: new Date().toISOString(),
+        }));
+        setLogs((prev) => [...simLogs, ...prev]);
+        return;
+      }
+
       if (res && (res.successCount || 0) > 0) {
         if (res.failCount && res.failCount > 0) {
           setSendSuccessMessage(
@@ -585,11 +628,10 @@ export default function SMSClient({
           );
         }
       } else {
-        const errorDetail = res?.lastError || "এসএমএস প্রোভাইডার অনুরোধ রিজেক্ট করেছে বা সংযোগ ব্যর্থ হয়েছে।";
+        const errorDetail = res?.error || res?.lastError || "এসএমএস প্রোভাইডার অনুরোধ রিজেক্ট করেছে বা সংযোগ ব্যর্থ হয়েছে।";
         setSendErrorMessage(`বাল্ক এসএমএস পাঠাতে সম্পূর্ণ ব্যর্থ হয়েছে! (ব্যর্থ: ${toBengaliNumber(messagesToSend.length)} টি)। ত্রুটি: ${errorDetail}`);
       }
 
-      // Add to logs
       const isSuccessAll = res && (res.successCount || 0) > 0 && (!res.failCount || res.failCount === 0);
       const newLogs = messagesToSend.map((m, idx) => ({
         id: `bulk-log-${Date.now()}-${idx}`,
@@ -690,10 +732,10 @@ export default function SMSClient({
           >
             <Server className="w-4 h-4" />
             <span>গেটওয়ে ও API</span>
-            {gatewayConfig?.isEnabled && gatewayConfig?.apiKey ? (
+            {isSMSGatewayConfigured(gatewayConfig) ? (
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-1" title="লাইভ গেটওয়ে সক্রিয়" />
             ) : (
-              <span className="w-2 h-2 rounded-full bg-amber-400 ml-1" title="API কনফিগার করুন" />
+              <span className="w-2 h-2 rounded-full bg-amber-400 ml-1" title="গেটওয়ে কনফিগার করা হয়নি" />
             )}
           </button>
         </div>
@@ -710,7 +752,7 @@ export default function SMSClient({
               <div className="flex items-center justify-between px-3.5 py-2 bg-slate-50 border border-slate-200/80 rounded-xl text-xs">
                 <div className="flex items-center gap-2">
                   <span className="text-slate-500 font-medium">ডেলিভারি মোড:</span>
-                  {gatewayConfig?.isEnabled && gatewayConfig?.apiKey ? (
+                  {isSMSGatewayConfigured(gatewayConfig) ? (
                     <span className="inline-flex items-center gap-1.5 text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                       {gatewayConfig.provider === "mram"
@@ -719,12 +761,16 @@ export default function SMSClient({
                         ? "Greenweb (সক্রিয়)"
                         : gatewayConfig.provider === "bulksmsbd"
                         ? "BulkSMS BD (সক্রিয়)"
+                        : gatewayConfig.provider === "alphasms"
+                        ? "Alpha SMS (সক্রিয়)"
+                        : gatewayConfig.provider === "elitbuzz"
+                        ? "ElitBuzz SMS (সক্রিয়)"
                         : "কাস্টম API (সক্রিয়)"}
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-amber-800 font-semibold bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
                       <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                      সিমুলেশন মোড (Sandbox)
+                      গেটওয়ে কনফিগার করা হয়নি (সিমুলেশন মোড)
                     </span>
                   )}
                 </div>
@@ -733,7 +779,7 @@ export default function SMSClient({
                   onClick={() => setActiveTab("gateway")}
                   className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 hover:underline flex items-center gap-1 cursor-pointer"
                 >
-                  <span>{gatewayConfig?.isEnabled && gatewayConfig?.apiKey ? "গেটওয়ে সেটিংস" : "API কনফিগার করুন"}</span>
+                  <span>{isSMSGatewayConfigured(gatewayConfig) ? "গেটওয়ে সেটিংস" : "API কনফিগার করুন"}</span>
                   <span>→</span>
                 </button>
               </div>
@@ -1470,7 +1516,12 @@ export default function SMSClient({
               </p>
             </div>
             <div className="text-xs font-semibold text-slate-600">
-              মোট প্রেরিত: {toBengaliNumber(logs.length)} টি
+              মোট প্রেরিত: {toBengaliNumber(logs.filter((l: any) => l.status === "Sent").length)} টি
+              {logs.some((l: any) => l.status === "Simulated") ? (
+                <span className="ml-2 text-amber-700">
+                  (সিমুলেটেড: {toBengaliNumber(logs.filter((l: any) => l.status === "Simulated").length)} টি)
+                </span>
+              ) : null}
             </div>
           </div>
 
@@ -1511,10 +1562,22 @@ export default function SMSClient({
                       </span>
                     </td>
                     <td className="p-4 whitespace-nowrap text-right">
-                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-600" />
-                        সফল (Sent)
-                      </span>
+                      {log.status === "Sent" ? (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-600" />
+                          সফল (Sent)
+                        </span>
+                      ) : log.status === "Simulated" ? (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                          <AlertCircle className="w-3 h-3 mr-1 text-amber-600" />
+                          সিমুলেটেড (গেটওয়ে বন্ধ)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                          <AlertCircle className="w-3 h-3 mr-1 text-rose-600" />
+                          ব্যর্থ (Failed)
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}

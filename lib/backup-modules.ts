@@ -286,6 +286,7 @@ const BACKUP_MODULE_SPECS: Record<string, BackupModuleSpec> = {
       "audit_settings",
       "id_year_format",
       "mohtamim_name",
+      "committees",
     ],
   },
   audit_logs: {

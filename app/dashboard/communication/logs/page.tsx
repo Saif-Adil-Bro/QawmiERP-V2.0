@@ -52,6 +52,10 @@ export default async function SMSLogsPage() {
                       <span className="inline-flex items-center text-emerald-600 text-sm font-medium">
                         <CheckCircle className="w-4 h-4 mr-1" /> পাঠানো হয়েছে
                       </span>
+                    ) : log.status === 'Simulated' ? (
+                      <span className="inline-flex items-center text-amber-700 text-sm font-medium">
+                        সিমুলেটেড (গেটওয়ে বন্ধ)
+                      </span>
                     ) : (
                       <span className="inline-flex items-center text-red-600 text-sm font-medium">
                         <XCircle className="w-4 h-4 mr-1" /> ব্যর্থ

@@ -512,9 +512,17 @@ export async function getMonthlyExecutiveSummary(
   studentFees.forEach((fee: any) => {
     const sId = String(fee.student_id || fee.studentId || "");
     const due = Number(fee.due_amount || fee.due || 0);
+    const statusUpper = String(fee.status || "").trim().toUpperCase();
+    const isExcludedStatus =
+      statusUpper === "PAID" ||
+      statusUpper === "WAIVED" ||
+      statusUpper === "CANCELLED" ||
+      statusUpper === "CANCELED" ||
+      statusUpper === "VOID" ||
+      statusUpper === "VOIDED";
     const isStudentActive = activeStudentIdSet.size > 0 ? (sId ? activeStudentIdSet.has(sId) : true) : true;
-    
-    if (due > 0 && fee.status !== "PAID" && isStudentActive) {
+
+    if (due > 0 && !isExcludedStatus && isStudentActive) {
       totalDueAmount += due;
       if (sId) {
         distinctDueStudents.add(sId);

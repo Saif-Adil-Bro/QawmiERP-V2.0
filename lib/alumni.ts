@@ -59,6 +59,146 @@ export const ALUMNI_OCCUPATION_LABELS_BN: Record<AlumniMember["current_occupatio
   OTHER: "অন্যান্য খেদমত",
 };
 
+export const VALID_ALUMNI_GRADUATION_TYPES = Object.keys(
+  ALUMNI_GRADUATION_LABELS_BN
+) as Array<AlumniMember["graduation_type"]>;
+
+export const VALID_ALUMNI_OCCUPATION_TYPES = Object.keys(
+  ALUMNI_OCCUPATION_LABELS_BN
+) as Array<AlumniMember["current_occupation_type"]>;
+
+export const ALUMNI_BULK_UPDATE_ALLOWED_FIELDS = [
+  "is_archived",
+  "mahfil_invite_preferred",
+  "is_active_donor",
+  "willing_to_mentor",
+] as const;
+
+export type AlumniBulkUpdateField = (typeof ALUMNI_BULK_UPDATE_ALLOWED_FIELDS)[number];
+
+export function isValidAlumniGraduationType(
+  value: unknown
+): value is AlumniMember["graduation_type"] {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(ALUMNI_GRADUATION_LABELS_BN, value)
+  );
+}
+
+export function isValidAlumniOccupationType(
+  value: unknown
+): value is AlumniMember["current_occupation_type"] {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(ALUMNI_OCCUPATION_LABELS_BN, value)
+  );
+}
+
+/**
+ * Validates an alumni phone number (accepts Bangla or English digits with standard
+ * separators like spaces, hyphens, parentheses, and optional leading +).
+ * Enforces 7–15 digits overall, and standard BD length (11 for 01..., 13 for 8801...).
+ */
+export function isValidAlumniPhone(phone?: string | null): boolean {
+  const raw = banglaToEnglishDigits(String(phone ?? "")).trim();
+  if (!raw) return false;
+  if (!/^[+\d\s\-()]+$/.test(raw)) return false;
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return false;
+  if (digits.startsWith("01") && digits.length !== 11) return false;
+  if (digits.startsWith("8801") && digits.length !== 13) return false;
+  return true;
+}
+
+/**
+ * Normalizes either a canonical `AlumniMember` or a legacy mobile `alumni_records`
+ * entry (`full_name`, `batch`, `occupation`, etc.) into the canonical `AlumniMember` shape
+ * without fabricating defaults.
+ */
+export function normalizeAlumniRecord(
+  raw: any,
+  fallbackMadrasaId = ""
+): AlumniMember | null {
+  if (!raw || typeof raw !== "object") return null;
+  const id = String(raw.id || "").trim();
+  if (!id) return null;
+
+  const nameBn = String(raw.name_bn ?? raw.full_name ?? "").trim();
+  const rawGrad = String(raw.graduation_type || "").trim();
+  const graduationType: AlumniMember["graduation_type"] = isValidAlumniGraduationType(rawGrad)
+    ? rawGrad
+    : "OTHER";
+  const rawOcc = String(raw.current_occupation_type || "").trim();
+  const occupationType: AlumniMember["current_occupation_type"] = isValidAlumniOccupationType(rawOcc)
+    ? rawOcc
+    : "OTHER";
+  const nowFallback = String(raw.created_at || raw.updated_at || "");
+
+  return {
+    id,
+    madrasa_id: String(raw.madrasa_id || fallbackMadrasaId || ""),
+    name_bn: nameBn,
+    name_en: String(raw.name_en || "").trim(),
+    graduation_type: graduationType,
+    graduation_year_hijri: String(raw.graduation_year_hijri || "").trim(),
+    graduation_year_ce: String(raw.graduation_year_ce ?? raw.batch ?? "").trim(),
+    student_id: raw.student_id ? String(raw.student_id).trim() : undefined,
+    photo_url: raw.photo_url ? String(raw.photo_url).trim() : undefined,
+    phone: String(raw.phone || "").trim(),
+    alternative_phone: String(raw.alternative_phone || "").trim(),
+    email: String(raw.email || "").trim(),
+    blood_group: String(raw.blood_group || "").trim(),
+    present_address: String(raw.present_address ?? raw.address ?? "").trim(),
+    permanent_address: String(raw.permanent_address || "").trim(),
+    district: String(raw.district || "").trim(),
+    current_occupation_type: occupationType,
+    designation_title: String(raw.designation_title ?? raw.occupation ?? "").trim(),
+    institution_or_org: String(raw.institution_or_org ?? raw.workplace ?? "").trim(),
+    workplace_address: String(raw.workplace_address || "").trim(),
+    is_active_donor: Boolean(raw.is_active_donor),
+    mahfil_invite_preferred: Boolean(raw.mahfil_invite_preferred),
+    willing_to_mentor: Boolean(raw.willing_to_mentor),
+    notes_or_achievements: String(raw.notes_or_achievements ?? raw.notes ?? "").trim(),
+    ...(raw.is_archived !== undefined ? { is_archived: Boolean(raw.is_archived) } : {}),
+    created_at: String(raw.created_at || nowFallback),
+    updated_at: String(raw.updated_at || nowFallback),
+  };
+}
+
+/**
+ * Reads canonical `meta.alumni` merged with any legacy `meta.alumni_records` entries
+ * (deduplicated by `id`, canonical wins) so mobile and web share one unified store
+ * without data loss.
+ */
+export function readMergedAlumniRecords(
+  meta: Record<string, any> | null | undefined,
+  fallbackMadrasaId = ""
+): { records: AlumniMember[]; hadLegacyRecords: boolean } {
+  const canonicalRaw = Array.isArray(meta?.alumni) ? meta!.alumni : [];
+  const legacyRaw = Array.isArray(meta?.alumni_records) ? meta!.alumni_records : [];
+  const hadLegacyRecords = legacyRaw.length > 0;
+
+  const seenIds = new Set<string>();
+  const records: AlumniMember[] = [];
+
+  for (const item of canonicalRaw) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.id || "").trim();
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    records.push(item as AlumniMember);
+  }
+
+  for (const item of legacyRaw) {
+    const normalized = normalizeAlumniRecord(item, fallbackMadrasaId);
+    if (!normalized || seenIds.has(normalized.id)) continue;
+    seenIds.add(normalized.id);
+    records.push(normalized);
+  }
+
+  return { records, hadLegacyRecords };
+}
+
 export function getAlumniGraduationLabelBn(type?: string | null): string {
   if (!type) return "";
   return (

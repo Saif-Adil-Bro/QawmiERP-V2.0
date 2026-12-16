@@ -432,12 +432,24 @@ function normalizeExamRows(rows: any[]): BiSessionExamResultRow[] {
   }));
 }
 
-function classDues(
+const CANCELLED_FEE_BILL_STATUSES = new Set([
+  "CANCELLED",
+  "CANCELED",
+  "VOID",
+  "VOIDED",
+]);
+
+export function isCancelledFeeBill(bill: { status?: string | null } | null | undefined): boolean {
+  const st = String(bill?.status || "").trim().toUpperCase();
+  return CANCELLED_FEE_BILL_STATUSES.has(st);
+}
+
+export function classDues(
   feeRows: any[],
   studentClassMap?: Map<string, { classId: string; className: string }>,
   classNameById?: Map<string, string>,
 ) {
-  // 3. Class-wise fee dues
+  // 3. Class-wise fee dues (excluding cancelled/void bills)
   const classDueMap = new Map<
     string,
     {
@@ -452,6 +464,8 @@ function classDues(
   >();
 
   for (const sf of feeRows) {
+    if (isCancelledFeeBill(sf)) continue;
+    const statusUpper = String(sf.status || "").trim().toUpperCase();
     const sid = sf.student_id ? String(sf.student_id) : "";
     const studentInfo = sid ? studentClassMap?.get(sid) : undefined;
     const rawClassId = sf.class_id ? String(sf.class_id).trim() : "";
@@ -494,7 +508,8 @@ function classDues(
     if (sid) entry.studentIds.add(sid);
     entry.payable = safeRound(entry.payable + safeNum(sf.payable_amount));
     entry.paid = safeRound(entry.paid + safeNum(sf.paid_amount));
-    entry.due = safeRound(entry.due + safeNum(sf.due_amount));
+    const effectiveDue = statusUpper === "WAIVED" || statusUpper === "PAID" ? 0 : safeNum(sf.due_amount);
+    entry.due = safeRound(entry.due + effectiveDue);
   }
 
   const classFeeDues: BiClassFeeDueRow[] = Array.from(classDueMap.values())
@@ -572,7 +587,7 @@ async function liveFinance(tenant: string, session: string | null, through = toD
     }
   }
   const billRows = (books.bills || []).filter(
-    (b) => !session || b.session_id === session,
+    (b) => !isCancelledFeeBill(b) && (!session || b.session_id === session),
   );
   // Dues belong to the billing period; cash belongs to the receipt date. A
   // December collection towards a November meal bill is December income.
@@ -1042,17 +1057,21 @@ export async function executeCustomReport(
   if (dataset === "fees") {
     const book = await getFeeMetadata(madrasaId);
     for (const r of book.student_fees || []) {
+      if (isCancelledFeeBill(r)) continue;
       if (query.sessionId && r.session_id !== query.sessionId) continue;
       const refDate =
         r.due_date ||
         (r.billing_period ? `${r.billing_period}-01` : r.created_at);
       if (!inDateRange(refDate)) continue;
+      const statusUpper = String(r.status || "").trim().toUpperCase();
+      const effectiveDue =
+        statusUpper === "WAIVED" || statusUpper === "PAID" ? 0 : safeNum(r.due_amount);
       const gKey = String((r as any)[groupBy] || "অনির্ধারিত");
       addToGroup(
         gKey,
         safeNum(r.payable_amount),
         safeNum(r.paid_amount),
-        safeNum(r.due_amount),
+        effectiveDue,
       );
     }
   } else if (dataset === "fee_payments") {

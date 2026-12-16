@@ -502,10 +502,10 @@ export async function getBackupOverviewStats(): Promise<{
       "subscription_payments", "qurbani_leathers", "donation_boxes", "box_collections",
       "online_donations", "online_settings", "payment_gateway_config", "id_cards", "id_card_templates",
       "certificates", "certificate_templates", "student_leaves", "teacher_leaves",
-      "alumni", "inventory", "parent_feedbacks", "parent_appointments", "absence_alert_settings",
+      "alumni", "inventory", "parent_feedbacks", "parent_appointments", "absence_alerts",
       "fee_alert_settings", "syllabus", "published_exams", "kitab_logs", "sms_logs",
       "donors", "donations", "funds", "zakat_funds", "routines", "exam_routines", "question_bank",
-      "exam_papers", "bazar_expenses", "gateways", "read_notification_ids", "staff_members"
+      "exam_papers", "bazar_expenses", "gateways", "read_notification_ids", "staff_members", "committees"
     ]);
 
     let dynamicExtensionsCount = 0;
@@ -961,7 +961,8 @@ export async function analyzeBackupFile(fileContent: string): Promise<{
       "hifz_logs", "kitab_logs", "meal_entries", "books", "book_issues", "notices",
       "sms_templates", "sms_logs", "syllabus", "sessions", "academic_holidays",
       "madrasa", "metadata", "published_exams", "receipt_counter", "audit_logs", "backup_history",
-      "fee_payments", "fee_payment_allocations", "fee_structure_items", "fee_discount_waivers", "fee_audit_logs"
+      "fee_payments", "fee_payment_allocations", "fee_structure_items", "fee_discount_waivers", "fee_audit_logs",
+      "absence_alerts", "committees"
     ]);
 
     let dynamicExtCount = 0;

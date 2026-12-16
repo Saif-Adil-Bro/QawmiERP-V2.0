@@ -32,14 +32,29 @@ import {
 } from "@/components/student-health/HealthUI";
 import { MessageSquare, Phone, Send } from "lucide-react";
 type Common = { close: () => void; done: (message: string) => void };
-export function classChoices(students: HealthStudent[]) {
-  return [
-    ...new Map(
-      students
-        .filter((s) => s.class_id)
-        .map((s) => [s.class_id!, s.class_name || "নামহীন জামাত"]),
-    ).entries(),
-  ].sort((a, b) => a[1].localeCompare(b[1], "bn"));
+export function classChoices(
+  students: HealthStudent[],
+  classes: Array<{ id: string; name?: string | null }> = [],
+) {
+  const byId = new Map<string, string>();
+  for (const c of classes) {
+    const id = String(c?.id || "").trim();
+    if (!id) continue;
+    const name = String(c?.name || "").trim() || "নামহীন জামাত";
+    byId.set(id, name);
+  }
+  for (const s of students) {
+    const id = String(s.class_id || "").trim();
+    if (!id) continue;
+    const studentClassName = String(s.class_name || "").trim();
+    const existing = byId.get(id);
+    if (!existing) {
+      byId.set(id, studentClassName || "নামহীন জামাত");
+    } else if (existing === "নামহীন জামাত" && studentClassName) {
+      byId.set(id, studentClassName);
+    }
+  }
+  return [...byId.entries()].sort((a, b) => a[1].localeCompare(b[1], "bn"));
 }
 function useSubmit(done: Common["done"]) {
   const [busy, setBusy] = useState(false),

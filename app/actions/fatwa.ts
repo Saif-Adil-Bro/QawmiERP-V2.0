@@ -49,12 +49,19 @@ export interface FatwaWorkspaceData {
 }
 
 export async function getFatwaWorkspaceData(): Promise<FatwaWorkspaceData> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) {
-    throw new Error("প্রতিষ্ঠান পাওয়া যায়নি।");
+  const guard = await writeGuard("classes");
+  if (!guard.allowed || !guard.madrasaId) {
+    return {
+      migrationMissing: false,
+      error: guard.allowed ? "প্রতিষ্ঠান পাওয়া যায়নি।" : guard.error,
+      questions: [],
+      staffUsers: [],
+      summary: computeFatwaSummary([]),
+      publicWebsiteSlug: null,
+      publicWebsiteEnabled: false,
+    };
   }
+  const madrasaId = guard.madrasaId;
 
   const adminClient = await createAdminClient();
 
@@ -579,6 +586,53 @@ export async function getPublicFatwaById(
   return { site, fatwa };
 }
 
+const PUBLIC_FATWA_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const PUBLIC_FATWA_RATE_LIMIT_MAX = 5;
+const publicFatwaRateBuckets = new Map<string, number[]>();
+
+async function checkPublicFatwaRateLimit(slug: string): Promise<boolean> {
+  let clientIp = "unknown";
+  try {
+    const { headers } = await import("next/headers");
+    const hdrs = await headers();
+    const xff = hdrs.get("x-forwarded-for");
+    const realIp = hdrs.get("x-real-ip");
+    const picked = (xff ? xff.split(",")[0] : realIp || "").trim();
+    if (picked) clientIp = picked.slice(0, 64);
+  } catch {
+    // Non-request / unit-test execution without Next headers context
+  }
+
+  const now = Date.now();
+  const cutoff = now - PUBLIC_FATWA_RATE_LIMIT_WINDOW_MS;
+  const bucketKey = `${String(slug || "").trim().toLowerCase()}:${clientIp}`;
+
+  const existing = publicFatwaRateBuckets.get(bucketKey) || [];
+  const recent = existing.filter((ts) => ts > cutoff);
+
+  if (recent.length >= PUBLIC_FATWA_RATE_LIMIT_MAX) {
+    publicFatwaRateBuckets.set(bucketKey, recent);
+    return false;
+  }
+
+  recent.push(now);
+  publicFatwaRateBuckets.set(bucketKey, recent);
+
+  // Prevent unbounded growth across long-lived processes
+  if (publicFatwaRateBuckets.size > 2000) {
+    for (const [k, stamps] of publicFatwaRateBuckets.entries()) {
+      const active = stamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) {
+        publicFatwaRateBuckets.delete(k);
+      } else {
+        publicFatwaRateBuckets.set(k, active);
+      }
+    }
+  }
+
+  return true;
+}
+
 /**
  * Public question submission for `/s/[slug]/ifta` (no login required).
  * Resolves tenant exclusively from the public website slug; refuses if website is OFF.
@@ -594,6 +648,14 @@ export async function submitPublicFatwaQuestion(input: {
   const validation = validateFatwaSubmission(input);
   if (!validation.valid) {
     return { error: validation.error };
+  }
+
+  const withinLimit = await checkPublicFatwaRateLimit(input.slug);
+  if (!withinLimit) {
+    return {
+      error:
+        "অল্প সময়ে অনেকগুলো প্রশ্ন জমা দেওয়া হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+    };
   }
 
   try {

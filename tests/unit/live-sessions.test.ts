@@ -49,6 +49,18 @@ vi.mock("@/lib/action-authorization", () => ({
 }));
 
 vi.mock("@/lib/portal/identity", () => ({
+  webIdentity: vi.fn(async () => ({
+    tenant: stHolder.current.activeMadrasaId,
+    user: { id: stHolder.current.activeUserId, email: "portal@test.com" },
+    role: stHolder.current.mode === "admin" ? "admin" : "teacher",
+    roles: [stHolder.current.mode === "admin" ? "admin" : "teacher"],
+  })),
+  hasRole: vi.fn((identity: any, allowed: string[]) =>
+    allowed.includes(String(identity?.role || "").toLowerCase())
+  ),
+  linkedStudents: vi.fn(async () => ({
+    students: [{ id: "stu-1", class_id: "jamaat-A" }],
+  })),
   webTeacher: vi.fn(async () => {
     if (stHolder.current.mode !== "teacher") return null;
     return {
@@ -69,10 +81,21 @@ vi.mock("@/lib/portal/identity", () => ({
 
 vi.mock("@/lib/supabase/server", () => ({
   createAdminClient: vi.fn(async () => ({
-    from: () => ({
+    from: (table: string) => ({
       select: () => ({
-        eq: () => ({
+        eq: (_col1: string, val1: string) => ({
           order: async () => ({ data: [], error: null }),
+          eq: (_col2: string, val2: string) => ({
+            maybeSingle: async () => {
+              if (table === "classes" && val2 === stHolder.current.activeMadrasaId) {
+                return { data: { id: val1 }, error: null };
+              }
+              if (table === "teachers" && val2 === stHolder.current.activeMadrasaId) {
+                return { data: { id: val1 }, error: null };
+              }
+              return { data: null, error: null };
+            },
+          }),
         }),
       }),
     }),

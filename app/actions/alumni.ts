@@ -4,10 +4,18 @@ import { writeGuard } from "@/lib/action-authorization";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
-import { AlumniMember } from "@/lib/alumni";
+import {
+  ALUMNI_BULK_UPDATE_ALLOWED_FIELDS,
+  AlumniMember,
+  isValidAlumniGraduationType,
+  isValidAlumniOccupationType,
+  isValidAlumniPhone,
+  readMergedAlumniRecords,
+} from "@/lib/alumni";
 import { revalidatePath } from "next/cache";
 
 const INVALID_TENANT_ERROR = "প্রতিষ্ঠানের তথ্য যাচাই করা যায়নি।";
+const ALLOWED_BULK_FIELD_SET = new Set<string>(ALUMNI_BULK_UPDATE_ALLOWED_FIELDS);
 
 async function resolveVerifiedTenantId(authz: {
   madrasaId?: string | null;
@@ -25,8 +33,11 @@ async function resolveVerifiedTenantId(authz: {
   return tenantId;
 }
 
-function readAlumniList(meta: Record<string, any> | null | undefined): AlumniMember[] {
-  return Array.isArray(meta?.alumni) ? [...meta.alumni] : [];
+function readAlumniList(
+  meta: Record<string, any> | null | undefined,
+  tenantId = ""
+): { records: AlumniMember[]; hadLegacyRecords: boolean } {
+  return readMergedAlumniRecords(meta, tenantId);
 }
 
 export async function getAlumniMembers(filters?: {
@@ -35,9 +46,7 @@ export async function getAlumniMembers(filters?: {
   search?: string;
   mahfil_invite_only?: boolean;
 }): Promise<AlumniMember[]> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("generic");
+  const __authz = await writeGuard("students");
   if (!__authz.allowed) return [];
 
   try {
@@ -45,7 +54,7 @@ export async function getAlumniMembers(filters?: {
     if (!tenantId) return [];
 
     const meta = await getMadrasaMetadata(tenantId);
-    let list: AlumniMember[] = readAlumniList(meta);
+    let list: AlumniMember[] = readAlumniList(meta, tenantId).records;
 
     if (filters?.graduation_type && filters.graduation_type !== "ALL") {
       list = list.filter((m) => m.graduation_type === filters.graduation_type);
@@ -84,7 +93,7 @@ export async function getAlumniMembers(filters?: {
 }
 
 export async function getAlumniMemberById(id: string): Promise<AlumniMember | null> {
-  const __authz = await writeGuard("generic");
+  const __authz = await writeGuard("students");
   if (!__authz.allowed) return null;
 
   try {
@@ -95,7 +104,7 @@ export async function getAlumniMemberById(id: string): Promise<AlumniMember | nu
     if (!cleanId) return null;
 
     const meta = await getMadrasaMetadata(tenantId);
-    const list: AlumniMember[] = readAlumniList(meta);
+    const list: AlumniMember[] = readAlumniList(meta, tenantId).records;
 
     const found = list.find(
       (m) => m.id === cleanId && (!m.madrasa_id || m.madrasa_id === tenantId)
@@ -114,9 +123,7 @@ export async function saveAlumniMember(
     graduation_type: AlumniMember["graduation_type"];
   }
 ): Promise<{ success?: boolean; error?: string; id?: string; member?: AlumniMember }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("generic");
+  const __authz = await writeGuard("students");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
@@ -128,9 +135,30 @@ export async function saveAlumniMember(
     if (!cleanNameBn || !cleanPhone) {
       return { error: "শিক্ষার্থীর পূর্ণ নাম (বাংলা) এবং মোবাইল নম্বর আবশ্যক।" };
     }
+    if (!isValidAlumniPhone(cleanPhone)) {
+      return { error: "সঠিক মোবাইল নম্বর প্রদান করুন।" };
+    }
+
+    const cleanAltPhone = String(data.alternative_phone || "").trim();
+    if (cleanAltPhone && !isValidAlumniPhone(cleanAltPhone)) {
+      return { error: "বিকল্প মোবাইল নম্বরটি সঠিক নয়।" };
+    }
+
+    if (!isValidAlumniGraduationType(data.graduation_type)) {
+      return { error: "অবৈধ ফারেগীন বিভাগ নির্বাচন করা হয়েছে।" };
+    }
+
+    if (
+      data.current_occupation_type !== undefined &&
+      String(data.current_occupation_type).trim() !== "" &&
+      !isValidAlumniOccupationType(data.current_occupation_type)
+    ) {
+      return { error: "অবৈধ পেশা/খেদমত নির্বাচন করা হয়েছে।" };
+    }
 
     const meta = await getMadrasaMetadata(tenantId);
-    let list: AlumniMember[] = readAlumniList(meta);
+    const merged = readAlumniList(meta, tenantId);
+    let list: AlumniMember[] = merged.records;
 
     const now = new Date().toISOString();
     let savedMember: AlumniMember;
@@ -148,7 +176,7 @@ export async function saveAlumniMember(
         madrasa_id: tenantId,
         name_bn: cleanNameBn,
         name_en: (data.name_en ?? existing.name_en ?? "").trim(),
-        graduation_type: data.graduation_type || existing.graduation_type,
+        graduation_type: data.graduation_type,
         graduation_year_hijri: (
           data.graduation_year_hijri ??
           existing.graduation_year_hijri ??
@@ -224,7 +252,7 @@ export async function saveAlumniMember(
         graduation_year_hijri: (data.graduation_year_hijri || "").trim(),
         graduation_year_ce: (data.graduation_year_ce || "").trim(),
         phone: cleanPhone,
-        alternative_phone: (data.alternative_phone || "").trim(),
+        alternative_phone: cleanAltPhone,
         email: (data.email || "").trim(),
         blood_group: (data.blood_group || "").trim(),
         present_address: (data.present_address || "").trim(),
@@ -245,7 +273,14 @@ export async function saveAlumniMember(
     }
 
     meta.alumni = list;
-    const saved = await saveMadrasaMetadata(tenantId, meta);
+    if (merged.hadLegacyRecords) {
+      delete meta.alumni_records;
+    }
+    const saved = await saveMadrasaMetadata(
+      tenantId,
+      meta,
+      merged.hadLegacyRecords ? { deleteKeys: ["alumni_records"] } : undefined
+    );
     if (!saved) return { error: "তথ্য সংরক্ষণ করা যায়নি।" };
 
     revalidatePath("/dashboard/alumni");
@@ -259,9 +294,7 @@ export async function saveAlumniMember(
 export async function deleteAlumniMember(
   id: string
 ): Promise<{ success?: boolean; error?: string }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("generic");
+  const __authz = await writeGuard("students");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
@@ -269,14 +302,22 @@ export async function deleteAlumniMember(
     if (!tenantId) return { error: INVALID_TENANT_ERROR };
 
     const meta = await getMadrasaMetadata(tenantId);
-    const list: AlumniMember[] = readAlumniList(meta);
+    const merged = readAlumniList(meta, tenantId);
+    const list: AlumniMember[] = merged.records;
     const nextList = list.filter((m) => m.id !== id);
     if (nextList.length === list.length) {
       return { error: "ফারিগীন সদস্য পাওয়া যায়নি।" };
     }
 
     meta.alumni = nextList;
-    const saved = await saveMadrasaMetadata(tenantId, meta);
+    if (merged.hadLegacyRecords) {
+      delete meta.alumni_records;
+    }
+    const saved = await saveMadrasaMetadata(
+      tenantId,
+      meta,
+      merged.hadLegacyRecords ? { deleteKeys: ["alumni_records"] } : undefined
+    );
     if (!saved) return { error: "মুছে ফেলা সম্ভব হয়নি।" };
 
     revalidatePath("/dashboard/alumni");
@@ -290,9 +331,7 @@ export async function toggleArchiveAlumniMember(
   id: string,
   isArchived: boolean
 ): Promise<{ success?: boolean; error?: string }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("generic");
+  const __authz = await writeGuard("students");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
@@ -300,19 +339,27 @@ export async function toggleArchiveAlumniMember(
     if (!tenantId) return { error: INVALID_TENANT_ERROR };
 
     const meta = await getMadrasaMetadata(tenantId);
-    const list: AlumniMember[] = readAlumniList(meta);
+    const merged = readAlumniList(meta, tenantId);
+    const list: AlumniMember[] = merged.records;
 
     const index = list.findIndex((m) => m.id === id);
     if (index === -1) return { error: "সদস্য পাওয়া যায়নি।" };
 
     list[index] = {
       ...list[index],
-      is_archived: isArchived,
+      is_archived: Boolean(isArchived),
       updated_at: new Date().toISOString(),
     };
 
     meta.alumni = list;
-    const saved = await saveMadrasaMetadata(tenantId, meta);
+    if (merged.hadLegacyRecords) {
+      delete meta.alumni_records;
+    }
+    const saved = await saveMadrasaMetadata(
+      tenantId,
+      meta,
+      merged.hadLegacyRecords ? { deleteKeys: ["alumni_records"] } : undefined
+    );
     if (!saved) return { error: "আর্কাইভ স্ট্যাটাস পরিবর্তন ব্যর্থ হয়েছে।" };
 
     revalidatePath("/dashboard/alumni");
@@ -326,9 +373,7 @@ export async function bulkUpdateAlumni(
   ids: string[],
   updates: Partial<AlumniMember>
 ): Promise<{ success?: boolean; count?: number; failedCount?: number; error?: string }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("generic");
+  const __authz = await writeGuard("students");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
@@ -340,15 +385,40 @@ export async function bulkUpdateAlumni(
       return { error: "কোনো সদস্য নির্বাচন করা হয়নি।" };
     }
 
-    const {
-      id: _ignoreId,
-      madrasa_id: _ignoreTenant,
-      created_at: _ignoreCreatedAt,
-      ...safeUpdates
-    } = updates;
+    if (!updates || typeof updates !== "object") {
+      return { error: "বাল্ক আপডেটের তথ্য সঠিক নয়।" };
+    }
+
+    const inputEntries = Object.entries(updates).filter(([, value]) => value !== undefined);
+    const disallowedKeys = inputEntries
+      .map(([key]) => key)
+      .filter((key) => !ALLOWED_BULK_FIELD_SET.has(key));
+    if (disallowedKeys.length > 0) {
+      return {
+        error: `বাল্ক আপডেটে এই ফিল্ড পরিবর্তন অনুমোদিত নয়: ${disallowedKeys.join(", ")}`,
+      };
+    }
+
+    const safeUpdates: Partial<
+      Pick<
+        AlumniMember,
+        "is_archived" | "mahfil_invite_preferred" | "is_active_donor" | "willing_to_mentor"
+      >
+    > = {};
+    for (const [key, value] of inputEntries) {
+      if (key === "is_archived") safeUpdates.is_archived = Boolean(value);
+      else if (key === "mahfil_invite_preferred") safeUpdates.mahfil_invite_preferred = Boolean(value);
+      else if (key === "is_active_donor") safeUpdates.is_active_donor = Boolean(value);
+      else if (key === "willing_to_mentor") safeUpdates.willing_to_mentor = Boolean(value);
+    }
+
+    if (Object.keys(safeUpdates).length === 0) {
+      return { error: "বাল্ক আপডেটের জন্য অন্তত একটি অনুমোদিত ফিল্ড দিন।" };
+    }
 
     const meta = await getMadrasaMetadata(tenantId);
-    const list: AlumniMember[] = readAlumniList(meta);
+    const merged = readAlumniList(meta, tenantId);
+    const list: AlumniMember[] = merged.records;
     const idSet = new Set(uniqueIds);
 
     const now = new Date().toISOString();
@@ -377,7 +447,14 @@ export async function bulkUpdateAlumni(
     }
 
     meta.alumni = nextList;
-    const saved = await saveMadrasaMetadata(tenantId, meta);
+    if (merged.hadLegacyRecords) {
+      delete meta.alumni_records;
+    }
+    const saved = await saveMadrasaMetadata(
+      tenantId,
+      meta,
+      merged.hadLegacyRecords ? { deleteKeys: ["alumni_records"] } : undefined
+    );
     if (!saved) {
       return {
         error: "বাল্ক আপডেট সংরক্ষণ করা যায়নি।",

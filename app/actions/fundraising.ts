@@ -2484,13 +2484,22 @@ export async function sendDonationNotificationSMS(params: {
     const madrasaName = madrasa?.name || "আলহাজ্ব আবুল হোসেন হাফিজিয়া মাদ্রাসা";
     const msg = `মুহতারাম ${params.donor_name}, ${madrasaName}-এ আপনার ৳${params.amount} অনুদান (${params.fund_category || "সাধারণ"}) সফলভাবে গৃহীত ও অনুমোদিত হয়েছে। রসিদ নং: ${params.receipt_no}। জাযাকুমুল্লাহু খাইরান।`;
 
-    const { getSMSGatewayConfig } = await import("./communication");
-    const { dispatchSMSGatewayRequest } = await import("@/lib/sms-gateway");
-    const gatewayConfig = await getSMSGatewayConfig();
+    const {
+      DEFAULT_SMS_GATEWAY_CONFIG,
+      dispatchSMSGatewayRequest,
+      isSMSGatewayConfigured,
+    } = await import("@/lib/sms-gateway");
+    const tenantMeta = await getMadrasaMetadata(finalMadrasaId);
+    const gatewayConfig = {
+      ...DEFAULT_SMS_GATEWAY_CONFIG,
+      ...(tenantMeta?.sms_gateway && typeof tenantMeta.sms_gateway === "object"
+        ? tenantMeta.sms_gateway
+        : {}),
+    };
 
-    if (gatewayConfig.isEnabled && gatewayConfig.apiKey) {
+    if (isSMSGatewayConfigured(gatewayConfig)) {
       const dispatchRes = await dispatchSMSGatewayRequest(gatewayConfig, params.phone, msg);
-      
+
       const isSuccess = dispatchRes.success;
       try {
         await adminClient.from("sms_logs").insert({
@@ -2500,7 +2509,7 @@ export async function sendDonationNotificationSMS(params: {
           message: msg,
           message_type: "Donation Receipt",
           status: isSuccess ? "Sent" : "Failed",
-          created_at: new Date().toISOString(),
+          sent_at: new Date().toISOString(),
         });
       } catch {}
 
@@ -2512,11 +2521,12 @@ export async function sendDonationNotificationSMS(params: {
       } else {
         const errorDetail = dispatchRes.error || dispatchRes.rawResponse || "গেটওয়ে এপিআই ত্রুটি";
         return {
+          success: false,
           error: `এসএমএস পাঠানো ব্যর্থ হয়েছে (${gatewayConfig.provider.toUpperCase()}): ${errorDetail}। অনুগ্রহ করে এসএমএস ব্যালেন্স ও সেটিংস চেক করুন।`,
         };
       }
     } else {
-      // Gateway is not configured or disabled
+      // Gateway is not configured or disabled — honestly log as Simulated, never Sent
       try {
         await adminClient.from("sms_logs").insert({
           madrasa_id: finalMadrasaId,
@@ -2524,14 +2534,15 @@ export async function sendDonationNotificationSMS(params: {
           recipient_phone: params.phone,
           message: msg,
           message_type: "Donation Receipt",
-          status: "Sent",
-          created_at: new Date().toISOString(),
+          status: "Simulated",
+          sent_at: new Date().toISOString(),
         });
       } catch {}
 
       return {
-        success: true,
-        message: "এসএমএস রেকর্ড সংরক্ষণ করা হয়েছে। সরাসরি লাইভ মোবাইলে এসএমএস পাঠাতে যোগাযোগ ➔ এসএমএস গেটওয়ে সেটিংস থেকে আপনার API Key ও Sender ID সেট করুন।",
+        success: false,
+        simulated: true,
+        error: "এসএমএস গেটওয়ে কনফিগার করা হয়নি বা নিষ্ক্রিয় আছে। কোনো লাইভ এসএমএস পাঠানো হয়নি (সিমুলেটেড হিসেবে রেকর্ড হয়েছে)। যোগাযোগ ➔ এসএমএস গেটওয়ে সেটিংস থেকে API Key ও Sender ID সেট করুন।",
       };
     }
   } catch (err: any) {

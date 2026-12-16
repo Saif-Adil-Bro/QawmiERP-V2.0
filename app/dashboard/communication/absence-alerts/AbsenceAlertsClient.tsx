@@ -177,13 +177,26 @@ export default function AbsenceAlertsClient({ initialData, classes, initialClass
       message: s.customMessage,
     }));
 
-    const res = await sendAbsenceAlertSMS(payload);
+    const res: any = await sendAbsenceAlertSMS(payload);
     setIsSendingSMS(false);
 
-    if (res.error) {
-      setAlertStatus({ type: "error", text: res.error });
+    if (res?.simulated || res?.mode === "Simulated") {
+      setAlertStatus({
+        type: "error",
+        text:
+          res?.error ||
+          "এসএমএস গেটওয়ে কনফিগার করা হয়নি বা নিষ্ক্রিয় আছে। কোনো লাইভ এসএমএস পাঠানো হয়নি।",
+      });
+    } else if (res?.error || !res?.success || Number(res?.successCount || 0) === 0) {
+      setAlertStatus({
+        type: "error",
+        text:
+          res?.error ||
+          res?.lastError ||
+          "এসএমএস পাঠানো যায়নি। অনুগ্রহ করে এসএমএস গেটওয়ে সেটিংস যাচাই করুন।",
+      });
     } else {
-      const count = (res as any).successCount || selectedList.length;
+      const count = Number(res.successCount || 0);
       setAlertStatus({
         type: "success",
         text: `মোট ${toBanglaNumber(count)} জন অনুপস্থিত ছাত্রের অভিভাবককে সফলভাবে এসএমএস পাঠানো হয়েছে!`,

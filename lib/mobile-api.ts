@@ -331,33 +331,72 @@ export async function authenticateMobileRequest(
 
     // Generic finance tables are school-wide. Guardians and teachers use the linked-portal
     // routes; an unrelated staff role cannot read the school's receipts or donor directory.
-    if (options.module && ['finance','zakat','fundraising'].includes(options.module)) {
-      if (isPortalUser || !canReadSchoolFinance([String(userRow?.role),primaryRole,...roles],permissions))
+    const allUserRoles = Array.from(
+      new Set([String(userRow?.role || "").toLowerCase(), primaryRole, ...roles].filter(Boolean))
+    );
+    const isSuperAdmin =
+      primaryRole === "super_admin" || allUserRoles.includes("super_admin");
+    const isFinanceModule = Boolean(
+      options.module && ["finance", "zakat", "fundraising"].includes(options.module)
+    );
+
+    if (isFinanceModule) {
+      if (isPortalUser || !canReadSchoolFinance(allUserRoles, permissions))
         return {ok:false,response:mobileError('হিসাব দেখার অনুমতি নেই।',403,'PERMISSION_DENIED')};
     }
-    // If write operation is requested, enforce portal block & module policy
-    if (options.requireWrite) {
-      if (isPortalUser && !options.allowPortalRoles) {
-        return {
-          ok: false,
-          response: mobileError(
-            "শিক্ষার্থী/অভিভাবক পোর্টাল থেকে এই পরিবর্তন করার অনুমতি নেই।",
-            403,
-            "PORTAL_WRITE_FORBIDDEN"
-          ),
-        };
-      }
 
-      if (options.module) {
-        const policy = MODULE_POLICIES[options.module];
-        const isSuperAdmin =
-          primaryRole === "super_admin" || roles.includes("super_admin");
-        if (policy && !isSuperAdmin) {
+    // Enforce module policy for BOTH reads and writes (keeping finance read exception above)
+    if (options.requireWrite && isPortalUser && !options.allowPortalRoles) {
+      return {
+        ok: false,
+        response: mobileError(
+          "শিক্ষার্থী/অভিভাবক পোর্টাল থেকে এই পরিবর্তন করার অনুমতি নেই।",
+          403,
+          "PORTAL_WRITE_FORBIDDEN"
+        ),
+      };
+    }
+
+    if (options.module) {
+      const policy = MODULE_POLICIES[options.module];
+      if (policy) {
+        // Enforce denyRoles when not explicitly opted-in for portal read
+        if (
+          !options.allowPortalRoles &&
+          policy.denyRoles?.some((r) => allUserRoles.includes(r.toLowerCase()))
+        ) {
+          return {
+            ok: false,
+            response: mobileError(
+              policy.errorMessage || "এই মডিউলে আপনার প্রয়োজনীয় অনুমতি নেই।",
+              403,
+              "PERMISSION_DENIED"
+            ),
+          };
+        }
+
+        const shouldCheckPolicyAccess =
+          !isSuperAdmin &&
+          !(options.allowPortalRoles && isPortalUser && !options.requireWrite) &&
+          !(isFinanceModule && !options.requireWrite) &&
+          Boolean((policy.roles && policy.roles.length > 0) || (policy.permissions && policy.permissions.length > 0));
+
+        if (shouldCheckPolicyAccess) {
           const hasRole =
-            policy.roles?.some((r) => roles.includes(r.toLowerCase())) ?? false;
-          const hasPerm =
+            policy.roles?.some((r) => allUserRoles.includes(r.toLowerCase())) ?? false;
+          const hasWritePerm =
             policy.permissions?.some((p) => permissions.includes(p)) ?? false;
-          if (!hasRole && !hasPerm) {
+          let hasReadPerm = false;
+          if (!options.requireWrite && policy.permissions && policy.permissions.length > 0) {
+            const readPerms = new Set<string>();
+            for (const p of policy.permissions) {
+              const prefix = p.split(".")[0];
+              if (prefix) readPerms.add(`${prefix}.view`);
+            }
+            hasReadPerm = permissions.some((p) => readPerms.has(p));
+          }
+
+          if (!hasRole && !hasWritePerm && !hasReadPerm) {
             return {
               ok: false,
               response: mobileError(

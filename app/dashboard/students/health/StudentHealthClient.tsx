@@ -100,11 +100,13 @@ function KitchenSheet({
 export default function StudentHealthClient({
   records,
   students,
+  classes = [],
   initialNew,
   initialNotify,
 }: {
   records: StaffCase[];
   students: HealthStudent[];
+  classes?: Array<{ id: string; name: string }>;
   initialNew?: boolean;
   initialNotify?: string;
 }) {
@@ -220,7 +222,7 @@ export default function StudentHealthClient({
               onChange={(e) => setGroup(e.target.value)}
             >
               <option value="">সকল জামাত</option>
-              {classChoices(students).map(([k, v]) => (
+              {classChoices(students, classes).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
                 </option>

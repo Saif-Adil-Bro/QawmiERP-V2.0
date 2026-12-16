@@ -83,11 +83,31 @@ export function joinStudents(
 }
 export async function workspace() {
   const c = await staffContext();
-  const [records, students] = await Promise.all([
+  const [records, students, allClasses, teacherCtx] = await Promise.all([
     readCases(c.db, c.tenant),
     roster(c),
+    rows(() =>
+      c.db
+        .from("classes")
+        .select("id, name")
+        .eq("madrasa_id", c.tenant)
+        .order("name", { ascending: true }),
+    ),
+    webTeacher(),
   ]);
-  return { records: joinStudents(records, students), students };
+  const isStrictTeacher =
+    teacherCtx &&
+    !hasRole(teacherCtx.i, ["super_admin", "admin", "muhtamim", "hostel_manager"]);
+  const rawClasses = isStrictTeacher
+    ? (teacherCtx.scope.classes || [])
+    : allClasses;
+  const classes = rawClasses
+    .filter((cls: any) => cls?.id)
+    .map((cls: any) => ({
+      id: String(cls.id),
+      name: String(cls.name || "").trim() || "নামহীন জামাত",
+    }));
+  return { records: joinStudents(records, students), students, classes };
 }
 export async function healthWidget(expected?: {
   tenant: string;

@@ -174,7 +174,10 @@ export async function createCommittee(input: {
       committees: [committee, ...store.committees],
       meetings: store.meetings,
     };
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -246,7 +249,10 @@ export async function updateCommittee(
 
     store.committees[idx] = updated;
     meta.committees = store;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -318,7 +324,10 @@ export async function addCommitteeMember(
     committee.updated_at = new Date().toISOString();
     store.committees[idx] = committee;
     meta.committees = store;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -405,7 +414,10 @@ export async function updateCommitteeMember(
     committee.updated_at = new Date().toISOString();
     store.committees[idx] = committee;
     meta.committees = store;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -457,7 +469,10 @@ export async function removeCommitteeMember(
     committee.updated_at = new Date().toISOString();
     store.committees[idx] = committee;
     meta.committees = store;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -549,7 +564,10 @@ export async function recordCommitteeMeeting(input: {
       committees: store.committees,
       meetings: cappedMeetings,
     };
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -650,7 +668,10 @@ export async function updateCommitteeMeeting(
       committees: store.committees,
       meetings: enforceMeetingRetentionCap(store.meetings, MAX_COMMITTEE_MEETINGS),
     };
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "তথ্য সংরক্ষণ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,

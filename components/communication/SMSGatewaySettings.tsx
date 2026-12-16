@@ -140,13 +140,15 @@ export default function SMSGatewaySettings({
     }
   };
 
+  const hasConfiguredKey = Boolean(config.apiKey?.trim() || config.hasApiKey);
+
   // Handle Test SMS Dispatch
   const handleRunTest = async () => {
     if (!testPhone) {
       alert("অনুগ্রহ করে যাচাইকরণ মোবাইল নম্বর প্রদান করুন।");
       return;
     }
-    if (!config.apiKey && config.provider !== "custom") {
+    if (!hasConfiguredKey && config.provider !== "custom") {
       alert("অনুগ্রহ করে প্রথমে এপিআই কী (API Key) প্রদান করুন।");
       return;
     }
@@ -174,7 +176,7 @@ export default function SMSGatewaySettings({
 
   // Handle Live Balance Check
   const handleCheckBalance = async () => {
-    if (!config.apiKey) {
+    if (!hasConfiguredKey) {
       alert("ব্যালেন্স চেক করতে এপিআই কী দেওয়া আবশ্যক।");
       return;
     }
@@ -202,17 +204,25 @@ export default function SMSGatewaySettings({
     setIsRetrievingKey(true);
     setRetrieveKeyError(null);
     try {
-      const res = await retrieveMramApiKey(mramUsername, mramPassword);
+      const res: any = await retrieveMramApiKey(mramUsername, mramPassword);
       if (res.error) {
         setRetrieveKeyError(res.error);
-      } else if (res.apiKey) {
-        setConfig((prev) => ({
-          ...prev,
-          apiKey: res.apiKey,
-          provider: "mram",
-        }));
+      } else if (res.success && (res.hasApiKey || res.config)) {
+        const nextCfg = res.config || {
+          ...config,
+          apiKey: "",
+          hasApiKey: true,
+          apiKeyMasked: res.apiKeyMasked || "****",
+          provider: "mram" as SMSProvider,
+        };
+        setConfig(nextCfg);
+        if (onConfigUpdated) {
+          onConfigUpdated(nextCfg);
+        }
         setShowMramKeyModal(false);
-        setSaveSuccess(`Mram API Key সফলভাবে রিট্রিভ হয়েছে (${res.apiKey.substring(0, 8)}...)`);
+        setSaveSuccess(
+          `Mram API Key সফলভাবে সংগ্রহ ও সার্ভারে সংরক্ষিত হয়েছে (${res.apiKeyMasked || "****"})`
+        );
       }
     } catch (err: any) {
       setRetrieveKeyError(err.message || "রিট্রিভ ব্যর্থ হয়েছে");
@@ -237,7 +247,7 @@ export default function SMSGatewaySettings({
               <h2 className="text-lg sm:text-xl font-bold tracking-tight">
                 এসএমএস এপিআই ও কাস্টম গেটওয়ে সেটিংস
               </h2>
-              {config.isEnabled && config.apiKey ? (
+              {config.isEnabled && (hasConfiguredKey || config.provider === "custom") ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                   সক্রিয় লাইভ গেটওয়ে
@@ -245,7 +255,7 @@ export default function SMSGatewaySettings({
               ) : (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
                   <span className="w-2 h-2 rounded-full bg-amber-400" />
-                  সিমুলেশন / ডেমো মোড
+                  গেটওয়ে কনফিগার করা হয়নি (সিমুলেশন)
                 </span>
               )}
             </div>
@@ -264,7 +274,7 @@ export default function SMSGatewaySettings({
               <button
                 type="button"
                 onClick={handleCheckBalance}
-                disabled={isCheckingBalance || !config.apiKey}
+                disabled={isCheckingBalance || !hasConfiguredKey}
                 className="text-[11px] text-indigo-300 hover:text-white flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                 title="ব্যালেন্স রিফ্রেশ করুন"
               >
@@ -277,7 +287,7 @@ export default function SMSGatewaySettings({
                 <span className="text-emerald-300">{balanceData.balance}</span>
               ) : balanceData?.error ? (
                 <span className="text-xs text-amber-300 font-normal">{balanceData.error}</span>
-              ) : config.apiKey ? (
+              ) : hasConfiguredKey ? (
                 <span className="text-xs text-slate-400 font-normal">চেক বাটনে চাপুন</span>
               ) : (
                 <span className="text-xs text-slate-400 font-normal">API কী দিন</span>
@@ -476,7 +486,13 @@ export default function SMSGatewaySettings({
                     type={showApiKey ? "text" : "password"}
                     value={config.apiKey}
                     onChange={(e) => setConfig({ ...config, apiKey: e.target.value })}
-                    placeholder={config.provider === "mram" ? "e.g. 1156426666667788888888" : "e.g. 1928374650abcdef123456"}
+                    placeholder={
+                      config.hasApiKey
+                        ? `সংরক্ষিত (${config.apiKeyMasked || "****"}) — পরিবর্তন করতে নতুন API Key দিন`
+                        : config.provider === "mram"
+                          ? "e.g. 1156426666667788888888"
+                          : "e.g. 1928374650abcdef123456"
+                    }
                     className="w-full px-3.5 py-2.5 pr-10 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                   <button

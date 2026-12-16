@@ -3,7 +3,8 @@
 import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { writeGuard } from "@/lib/action-authorization";
-import { webTeacher } from "@/lib/portal/identity";
+import { hasRole, linkedStudents, webIdentity, webTeacher } from "@/lib/portal/identity";
+import { studentRoles } from "@/lib/portal/rules";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -63,6 +64,52 @@ const LIVE_REVALIDATE_PATHS = [
   "/teacher-portal/routine",
   "/teacher-portal",
 ];
+
+function isValidIsoCalendarDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+async function verifyJamaatAndTeacherInTenant(params: {
+  madrasaId: string;
+  jamaatId: string;
+  teacherId?: string | null;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const adminClient = await createAdminClient();
+
+  const { data: classRow, error: classErr } = await adminClient
+    .from("classes")
+    .select("id")
+    .eq("id", params.jamaatId)
+    .eq("madrasa_id", params.madrasaId)
+    .maybeSingle();
+
+  if (classErr || !classRow) {
+    return { ok: false, error: "নির্বাচিত জামাতটি এই মাদরাসায় পাওয়া যায়নি।" };
+  }
+
+  if (params.teacherId) {
+    const { data: teacherRow, error: teacherErr } = await adminClient
+      .from("teachers")
+      .select("id")
+      .eq("id", params.teacherId)
+      .eq("madrasa_id", params.madrasaId)
+      .maybeSingle();
+
+    if (teacherErr || !teacherRow) {
+      return { ok: false, error: "নির্বাচিত শিক্ষক এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+  }
+
+  return { ok: true };
+}
 
 function revalidateLivePaths() {
   for (const path of LIVE_REVALIDATE_PATHS) {
@@ -186,8 +233,9 @@ export async function getAdminLiveSessionsData(): Promise<AdminLiveSessionsWorks
 }
 
 /**
- * Server-side portal loader for a student's own jamaat ONLY.
- * Enforces strict jamaat isolation: sessions for any other jamaat are NEVER returned.
+ * Authenticated server-side portal loader for a student's own jamaat ONLY.
+ * Verifies authenticated caller identity, tenant match, and student/teacher/staff
+ * jamaat access so arbitrary callers cannot read another tenant's or jamaat's links.
  */
 export async function getPortalLiveSessionsForJamaat(
   madrasaId: string,
@@ -195,9 +243,39 @@ export async function getPortalLiveSessionsForJamaat(
 ): Promise<LiveSessionRecord[]> {
   if (!madrasaId || !jamaatId) return [];
   try {
-    const meta = await getMadrasaMetadata(madrasaId);
+    const cleanMadrasaId = String(madrasaId).trim();
+    const cleanJamaatId = String(jamaatId).trim();
+    if (!cleanMadrasaId || !cleanJamaatId) return [];
+
+    const identity = await webIdentity();
+    if (!identity || String(identity.tenant || "") !== cleanMadrasaId) {
+      return [];
+    }
+
+    if (hasRole(identity, studentRoles)) {
+      const linked = await linkedStudents(identity);
+      const allowedJamaats = new Set(
+        (linked?.students || []).map((s: any) => String(s?.class_id || "")).filter(Boolean)
+      );
+      if (!allowedJamaats.has(cleanJamaatId)) {
+        return [];
+      }
+    } else {
+      const actorAuth = await resolveLiveSessionActor();
+      if (!actorAuth.ok || actorAuth.actor.madrasaId !== cleanMadrasaId) {
+        return [];
+      }
+      if (
+        actorAuth.actor.mode === "teacher" &&
+        !actorAuth.actor.allowedClassIds.includes(cleanJamaatId)
+      ) {
+        return [];
+      }
+    }
+
+    const meta = await getMadrasaMetadata(cleanMadrasaId);
     const all = normalizeLiveSessions(meta.live_sessions);
-    return filterLiveSessionsForJamaat(all, jamaatId);
+    return filterLiveSessionsForJamaat(all, cleanJamaatId);
   } catch {
     return [];
   }
@@ -232,12 +310,14 @@ export async function createLiveSession(input: {
 
   if (!title) return { error: "ক্লাসের শিরোনাম আবশ্যক।" };
   if (!jamaatId) return { error: "জামাত নির্বাচন করুন।" };
+  if (!isValidIsoCalendarDate(date)) {
+    return { error: "সঠিক তারিখ (YYYY-MM-DD) প্রদান করুন।" };
+  }
 
-  // Teacher portal class scope check
+  // Strict fail-closed teacher class scope check: unassigned teachers cannot create sessions
   if (
     actor.mode === "teacher" &&
-    actor.allowedClassIds.length > 0 &&
-    !actor.allowedClassIds.includes(jamaatId)
+    (actor.allowedClassIds.length === 0 || !actor.allowedClassIds.includes(jamaatId))
   ) {
     return {
       error: "আপনি কেবল আপনার নির্ধারিত জামাতের জন্য লাইভ ক্লাস তৈরি করতে পারবেন।",
@@ -270,6 +350,15 @@ export async function createLiveSession(input: {
         : null;
 
   try {
+    const refCheck = await verifyJamaatAndTeacherInTenant({
+      madrasaId: actor.madrasaId,
+      jamaatId,
+      teacherId,
+    });
+    if (!refCheck.ok) {
+      return { error: refCheck.error };
+    }
+
     const meta = await getMadrasaMetadata(actor.madrasaId);
     const existing = normalizeLiveSessions(meta.live_sessions);
     const nowIso = new Date().toISOString();
@@ -297,7 +386,10 @@ export async function createLiveSession(input: {
       [session, ...existing],
       MAX_LIVE_SESSIONS
     );
-    await saveMadrasaMetadata(actor.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(actor.madrasaId, meta);
+    if (!saved) {
+      return { error: "লাইভ ক্লাস সংরক্ষণ করা যায়নি।" };
+    }
 
     await logAuditEvent({
       madrasaId: actor.madrasaId,
@@ -383,10 +475,15 @@ export async function updateLiveSession(
       input.end_time !== undefined ? String(input.end_time).trim() : prev.end_time;
 
     if (!nextTitle) return { error: "ক্লাসের শিরোনাম খালি রাখা যাবে না।" };
+    if (!nextJamaatId) return { error: "জামাত নির্বাচন করুন।" };
+    if (!isValidIsoCalendarDate(nextDate)) {
+      return { error: "সঠিক তারিখ (YYYY-MM-DD) প্রদান করুন।" };
+    }
+
+    // Strict fail-closed teacher class scope check
     if (
       actor.mode === "teacher" &&
-      actor.allowedClassIds.length > 0 &&
-      !actor.allowedClassIds.includes(nextJamaatId)
+      (actor.allowedClassIds.length === 0 || !actor.allowedClassIds.includes(nextJamaatId))
     ) {
       return {
         error: "আপনি কেবল আপনার নির্ধারিত জামাতের জন্য লাইভ ক্লাস নির্ধারণ করতে পারবেন।",
@@ -397,6 +494,24 @@ export async function updateLiveSession(
     const endMin = parseTimeToMinutes(nextEnd);
     if (startMin === null || endMin === null || endMin <= startMin) {
       return { error: "সঠিক শুরুর ও শেষের সময় (HH:MM) প্রদান করুন।" };
+    }
+
+    const nextTeacherId =
+      actor.mode === "teacher"
+        ? prev.teacher_id
+        : input.teacher_id !== undefined
+          ? input.teacher_id
+            ? String(input.teacher_id).trim()
+            : null
+          : prev.teacher_id;
+
+    const refCheck = await verifyJamaatAndTeacherInTenant({
+      madrasaId: actor.madrasaId,
+      jamaatId: nextJamaatId,
+      teacherId: nextTeacherId,
+    });
+    if (!refCheck.ok) {
+      return { error: refCheck.error };
     }
 
     let nextUrl = prev.url;
@@ -421,12 +536,7 @@ export async function updateLiveSession(
           : input.teacher_name !== undefined
             ? String(input.teacher_name).trim() || prev.teacher_name
             : prev.teacher_name,
-      teacher_id:
-        actor.mode === "teacher"
-          ? prev.teacher_id
-          : input.teacher_id !== undefined
-            ? input.teacher_id
-            : prev.teacher_id,
+      teacher_id: nextTeacherId,
       date: nextDate,
       start_time: nextStart,
       end_time: nextEnd,
@@ -439,7 +549,10 @@ export async function updateLiveSession(
 
     sessions[idx] = updated;
     meta.live_sessions = enforceLiveSessionCap(sessions, MAX_LIVE_SESSIONS);
-    await saveMadrasaMetadata(actor.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(actor.madrasaId, meta);
+    if (!saved) {
+      return { error: "লাইভ ক্লাস আপডেট সংরক্ষণ করা যায়নি।" };
+    }
 
     await logAuditEvent({
       madrasaId: actor.madrasaId,
@@ -489,7 +602,10 @@ export async function deleteLiveSession(
     }
 
     meta.live_sessions = sessions.filter((s) => s.id !== id);
-    await saveMadrasaMetadata(actor.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(actor.madrasaId, meta);
+    if (!saved) {
+      return { error: "লাইভ ক্লাস মুছে ফেলা সংরক্ষণ করা যায়নি।" };
+    }
 
     await logAuditEvent({
       madrasaId: actor.madrasaId,
@@ -500,14 +616,13 @@ export async function deleteLiveSession(
       entityType: "live_session",
       entityId: target.id,
       entityLabel: `${target.title} (${target.jamaat_name})`,
-      summary: `লাইভ ক্লাস মুছে ফেলা হয়েছে: ${target.title} (${target.jamaat_name}, ${target.date})`,
-      oldValue: { id: target.id, title: target.title, date: target.date },
-      severity: "WARNING",
+      summary: `লাইভ ক্লাস মুছে ফেলা হয়েছে: ${target.title} (${target.date} ${target.start_time})`,
+      oldValue: { title: target.title, jamaat_id: target.jamaat_id, date: target.date },
     });
 
     revalidateLivePaths();
     return { success: true };
   } catch (error: any) {
-    return { error: error?.message || "লাইভ ক্লাস মুছতে ব্যর্থ হয়েছে।" };
+    return { error: error?.message || "লাইভ ক্লাস মুছে ফেলা ব্যর্থ হয়েছে।" };
   }
 }

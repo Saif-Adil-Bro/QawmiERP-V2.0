@@ -92,8 +92,20 @@ export async function GET(req: NextRequest) {
           today_leave: truth.leaveCount,
           today_late: truth.lateCount,
           today_unmarked: truth.unmarkedCount,
-          ...(finance ? {today_income:finance.todayIncome,today_expense:finance.todayExpense,total_income:finance.totalIncome,total_expense:finance.totalExpense,
-            net_balance:finance.balance,expenses_sum:finance.expensesSum,bazar_sum:finance.bazarSum} : {}),
+          ...(finance
+            ? {
+                today_income: finance.todayIncome,
+                today_expense: finance.todayExpense,
+                total_income: finance.totalIncome,
+                total_expense: finance.totalExpense,
+                net_balance: finance.balance,
+                review_balance: finance.reviewBalance,
+                review_count: finance.reviewCount,
+                ledger_net_balance: finance.ledgerNetBalance,
+                expenses_sum: finance.expensesSum,
+                bazar_sum: finance.bazarSum,
+              }
+            : {}),
         },
         charts: {
           ...(finance ? {monthly_income_expense} : {}),

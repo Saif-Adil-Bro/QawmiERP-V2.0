@@ -28,6 +28,8 @@ export interface SMSGatewayConfig {
   customBodyTemplate?: string;
   
   // Metadata & Diagnostics
+  hasApiKey?: boolean;
+  apiKeyMasked?: string;
   lastTestedAt?: string;
   lastTestStatus?: "success" | "failed";
   lastTestResponse?: string;
@@ -201,6 +203,295 @@ export function hasSmsReceipt(body: string): boolean {
   return !/error|invalid|fail|reject|denied|insufficient|unsuccessful/i.test(text) && (/^(ok\b|success\b|sms submitted\b|accepted\b|queued\b|1001$)/i.test(text) || /^\d{6,}$/.test(text));
 }
 
+export function maskSMSApiKey(apiKey?: string | null): string {
+  const clean = String(apiKey || "").trim();
+  if (!clean) return "";
+  if (clean.length <= 4) return "****";
+  return `****${clean.slice(-4)}`;
+}
+
+/**
+ * Strips plaintext secrets and custom headers before returning gateway config
+ * to any client component, RSC prop, or server-action response.
+ */
+export function sanitizeSMSGatewayConfigForClient(
+  config?: Partial<SMSGatewayConfig> | null
+): SMSGatewayConfig {
+  const merged: SMSGatewayConfig = {
+    ...DEFAULT_SMS_GATEWAY_CONFIG,
+    ...(config || {}),
+  };
+  const rawKey = String(merged.apiKey || "").trim();
+  const hasKey = Boolean(rawKey || merged.hasApiKey);
+  const { customHeaders: _droppedHeaders, ...safeRest } = merged;
+  return {
+    ...safeRest,
+    apiKey: "",
+    hasApiKey: hasKey,
+    apiKeyMasked: rawKey ? maskSMSApiKey(rawKey) : hasKey ? merged.apiKeyMasked || "****" : "",
+  };
+}
+
+export function isSMSGatewayConfigured(config?: Partial<SMSGatewayConfig> | null): boolean {
+  if (!config || !config.isEnabled) return false;
+  const endpoint = String(config.apiEndpoint || "").trim();
+  if (!endpoint) return false;
+  const hasKey = Boolean(String(config.apiKey || "").trim() || config.hasApiKey);
+  if (config.provider === "custom") return true;
+  return hasKey;
+}
+
+const PRESET_ALLOWED_HOSTS: Partial<Record<SMSProvider, string[]>> = {
+  mram: ["sms.mram.com.bd"],
+  greenweb: ["api.greenweb.com.bd"],
+  bulksmsbd: ["bulksmsbd.net"],
+  alphasms: ["api.sms4bd.net"],
+  elitbuzz: ["msg.elitbuzz-bd.com"],
+};
+
+function isPrivateOrReservedIpv4Text(host: string): boolean {
+  // Reject integer/hex/octal shorthand IPv4 notations (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  const rawParts = host.split(".");
+  if (rawParts.length === 4 && rawParts.every((p) => /^(0x[0-9a-f]+|\d+)$/i.test(p))) {
+    if (rawParts.some((p) => /^0\d+/.test(p) || /^0x/i.test(p))) return true;
+    const parts = rawParts.map((p) => Number(p));
+    if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+function isPrivateOrReservedIpv6Text(host: string): boolean {
+  const normalized = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!normalized.includes(":")) return false;
+  if (normalized === "::" || normalized === "::1") return true;
+  if (normalized.startsWith("::ffff:")) {
+    const v4Part = normalized.slice(7);
+    return isPrivateOrReservedIpv4Text(v4Part) || /^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(v4Part);
+  }
+  if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
+  if (/^fe[89ab][0-9a-f]?(:|$)/i.test(normalized)) return true;
+  return false;
+}
+
+/**
+ * Validates SMS gateway endpoint URLs against SSRF vectors (HTTPS-only, blocks
+ * loopback/private/link-local/metadata hosts & IPs, rejects URL credentials,
+ * and binds preset providers to their official hostnames).
+ */
+export function validateSMSGatewayUrl(
+  rawUrl: string,
+  options?: { provider?: SMSProvider }
+): { valid: true; url: URL } | { valid: false; error: string } {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) {
+    return { valid: false, error: "এপিআই এন্ডপয়েন্ট ইউআরএল দেওয়া হয়নি।" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: "অবৈধ SMS গেটওয়ে URL ফরম্যাট।" };
+  }
+
+  if (parsed.protocol.toLowerCase() !== "https:") {
+    return { valid: false, error: "নিরাপত্তার জন্য শুধুমাত্র HTTPS URL অনুমোদিত।" };
+  }
+  if (parsed.username || parsed.password) {
+    return { valid: false, error: "URL-এ ইউজারনেম বা পাসওয়ার্ড যুক্ত করা অনুমোদিত নয়।" };
+  }
+
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname === "metadata" ||
+    hostname === "metadata.google.internal" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    !hostname.includes(".")
+  ) {
+    return { valid: false, error: "লোকালহোস্ট বা অভ্যন্তরীণ ঠিকানা অনুমোদিত নয় (SSRF সুরক্ষা)।" };
+  }
+
+  if (isPrivateOrReservedIpv4Text(hostname) || isPrivateOrReservedIpv6Text(hostname)) {
+    return { valid: false, error: "প্রাইভেট বা লুপব্যাক IP ঠিকানা অনুমোদিত নয় (SSRF সুরক্ষা)।" };
+  }
+
+  const provider = options?.provider;
+  if (provider && provider !== "custom") {
+    const allowedHosts = PRESET_ALLOWED_HOSTS[provider];
+    if (allowedHosts && !allowedHosts.includes(hostname)) {
+      return {
+        valid: false,
+        error: `নির্বাচিত প্রোভাইডারের (${provider}) জন্য শুধুমাত্র অফিসিয়াল ডোমেইন (${allowedHosts.join(", ")}) অনুমোদিত।`,
+      };
+    }
+  }
+
+  return { valid: true, url: parsed };
+}
+
+function parseProviderResponse(
+  provider: SMSProvider,
+  resOk: boolean,
+  rawBody: string
+): { success: boolean; error?: string } {
+  const bodyText = String(rawBody || "").trim();
+  if (!resOk) {
+    return { success: false, error: bodyText || "গেটওয়ে HTTP ত্রুটি ফেরত দিয়েছে।" };
+  }
+  if (!bodyText) {
+    return { success: false, error: "গেটওয়ে খালি রেসপন্স দিয়েছে।" };
+  }
+
+  if (provider === "mram" || provider === "elitbuzz") {
+    const exactCode = MRAM_ERROR_CODES[bodyText];
+    const numericOnly = /^\d{4}$/.test(bodyText) ? bodyText : "";
+    if (exactCode) {
+      return { success: false, error: exactCode };
+    }
+    if (numericOnly && Number(numericOnly) >= 1002 && Number(numericOnly) <= 1099) {
+      return { success: false, error: `গেটওয়ে ত্রুটি কোড: ${numericOnly}` };
+    }
+    const lower = bodyText.toLowerCase();
+    if (
+      lower.includes("invalid") ||
+      lower.includes("error") ||
+      lower.includes("failed") ||
+      lower.includes("not allowed") ||
+      lower.includes("insufficient")
+    ) {
+      return { success: false, error: bodyText };
+    }
+    const positive =
+      lower.includes("sms submitted") ||
+      lower.includes("success") ||
+      bodyText === "1001" ||
+      /^\d{6,}$/.test(bodyText) ||
+      hasSmsReceipt(bodyText);
+    return positive
+      ? { success: true }
+      : { success: false, error: `অজানা গেটওয়ে রেসপন্স: ${bodyText.slice(0, 150)}` };
+  }
+
+  if (provider === "greenweb") {
+    const lower = bodyText.toLowerCase();
+    if (
+      lower.includes("error") ||
+      lower.includes("invalid") ||
+      lower.includes("insufficient") ||
+      lower.includes("failed") ||
+      lower.includes("not allowed")
+    ) {
+      return { success: false, error: bodyText };
+    }
+    const positive =
+      /^ok\s*:/i.test(bodyText) ||
+      lower.includes("sms sent successfully") ||
+      hasSmsReceipt(bodyText);
+    return positive
+      ? { success: true }
+      : { success: false, error: `Greenweb রেসপন্স অস্পষ্ট বা ব্যর্থ: ${bodyText.slice(0, 150)}` };
+  }
+
+  if (provider === "bulksmsbd") {
+    try {
+      const obj = JSON.parse(bodyText);
+      if (obj && typeof obj === "object") {
+        if (obj.response_code !== undefined && obj.response_code !== null) {
+          const codeStr = String(obj.response_code).trim();
+          if (codeStr === "202") {
+            return { success: true };
+          }
+          const msg = obj.error_message || obj.message || MRAM_ERROR_CODES[codeStr] || `BulkSMSBD ত্রুটি কোড: ${codeStr}`;
+          return { success: false, error: String(msg) };
+        }
+        if (obj.error || obj.success === false) {
+          return { success: false, error: String(obj.error_message || obj.message || obj.error || bodyText) };
+        }
+      }
+    } catch {
+      // Plain text fallback below
+    }
+    if (MRAM_ERROR_CODES[bodyText] || (/^10\d{2}$/.test(bodyText) && bodyText !== "1001")) {
+      return { success: false, error: MRAM_ERROR_CODES[bodyText] || `BulkSMSBD ত্রুটি কোড: ${bodyText}` };
+    }
+    return hasSmsReceipt(bodyText)
+      ? { success: true }
+      : { success: false, error: `BulkSMSBD রেসপন্স ব্যর্থ: ${bodyText.slice(0, 150)}` };
+  }
+
+  if (provider === "alphasms") {
+    try {
+      const obj = JSON.parse(bodyText);
+      if (obj && typeof obj === "object") {
+        // Alpha SMS / SMS4BD returns { error: 0, msg: "Request successfully submitted" } on success
+        if (obj.error !== undefined && obj.error !== null) {
+          const errNum = Number(obj.error);
+          if (errNum === 0 && !/fail|reject|invalid|denied/i.test(String(obj.status || ""))) {
+            return { success: true };
+          }
+          return {
+            success: false,
+            error: String(obj.msg || obj.message || `Alpha SMS ত্রুটি কোড: ${obj.error}`),
+          };
+        }
+        if (obj.success === false || /fail|reject|error|invalid|denied/i.test(String(obj.status || ""))) {
+          return { success: false, error: String(obj.msg || obj.message || bodyText) };
+        }
+        if (obj.success === true || /^(ok|success|accepted|queued|sent)$/i.test(String(obj.status || ""))) {
+          return { success: true };
+        }
+      }
+    } catch {
+      // Non-JSON response
+    }
+    return hasSmsReceipt(bodyText)
+      ? { success: true }
+      : { success: false, error: `Alpha SMS রেসপন্স ব্যর্থ: ${bodyText.slice(0, 150)}` };
+  }
+
+  // Custom provider: reject documented rejection codes & JSON/text error payloads on HTTP 200
+  if (MRAM_ERROR_CODES[bodyText] || (/^10\d{2}$/.test(bodyText) && bodyText !== "1001")) {
+    return { success: false, error: MRAM_ERROR_CODES[bodyText] || `গেটওয়ে ত্রুটি কোড: ${bodyText}` };
+  }
+  try {
+    const obj = JSON.parse(bodyText);
+    if (obj && typeof obj === "object") {
+      if (obj.success === false) {
+        return { success: false, error: String(obj.error || obj.message || obj.msg || bodyText) };
+      }
+      if (obj.error !== undefined && obj.error !== null && obj.error !== false && obj.error !== 0 && obj.error !== "0") {
+        return { success: false, error: String(obj.message || obj.msg || obj.error) };
+      }
+      if (obj.response_code !== undefined && obj.response_code !== null) {
+        const codeStr = String(obj.response_code).trim();
+        if (!["200", "201", "202", "0"].includes(codeStr)) {
+          return { success: false, error: String(obj.error_message || obj.message || `ত্রুটি কোড: ${codeStr}`) };
+        }
+      }
+      if (/fail|reject|error|invalid|denied/i.test(String(obj.status || ""))) {
+        return { success: false, error: String(obj.message || obj.msg || obj.status) };
+      }
+      return { success: true };
+    }
+  } catch {
+    // Plain text response
+  }
+  if (/error|invalid|fail|reject|denied|insufficient|unsuccessful/i.test(bodyText)) {
+    return { success: false, error: bodyText.slice(0, 150) };
+  }
+  return { success: true };
+}
+
 /**
  * Execute HTTP call to SMS Provider API
  */
@@ -213,27 +504,24 @@ export async function dispatchSMSGatewayRequest(
     const rawDigits = normalizePhoneNumber(recipientPhone, false); // 01XXXXXXXXX
     const bdFullNumber = normalizePhoneNumber(recipientPhone, true); // 8801XXXXXXXXX
 
-    if (!config.apiEndpoint) {
+    const defaultPreset = SMS_PROVIDER_PRESETS.find((p) => p.id === config.provider);
+    const rawEndpoint = String(
+      config.apiEndpoint || (config.provider !== "custom" ? defaultPreset?.defaultEndpoint : "") || ""
+    ).trim();
+
+    const urlCheck = validateSMSGatewayUrl(rawEndpoint, { provider: config.provider });
+    if (!urlCheck.valid) {
       return {
         success: false,
-        rawResponse: "API Endpoint is empty",
+        rawResponse: urlCheck.error,
         statusCode: 400,
-        error: "এপিআই এন্ডপয়েন্ট ইউআরএল দেওয়া হয়নি",
+        error: urlCheck.error,
       };
     }
 
     // Provider Specific Handling
     if (config.provider === "mram") {
-      // Mram SMS: https://sms.mram.com.bd/smsapi
-      // Parameters:
-      // api_key: Your API Key
-      // type: text/unicode
-      // contacts: 88017XXXXXXXX or multi 88017XXXXXXXX+88018XXXXXXXX
-      // senderid: Approved Sender ID
-      // msg: SMS body (URL encoded)
-      // label: transactional / promotional
-      const endpoint = config.apiEndpoint || "https://sms.mram.com.bd/smsapi";
-      const url = new URL(endpoint);
+      const url = new URL(urlCheck.url.toString());
       url.searchParams.set("api_key", config.apiKey.trim());
       url.searchParams.set("type", config.unicode !== false ? "unicode" : "text");
       url.searchParams.set("contacts", bdFullNumber);
@@ -245,68 +533,40 @@ export async function dispatchSMSGatewayRequest(
 
       const res = await fetch(url.toString(), {
         method: "GET",
+        redirect: "error",
         signal: AbortSignal.timeout(12000),
       });
 
       const bodyText = (await res.text()).trim();
-
-      // Parse Mram Error codes or shoot ID
-      const trimmedCode = bodyText.replace(/[^0-9]/g, "");
-      let errorMessage = "";
-
-      if (MRAM_ERROR_CODES[bodyText] || MRAM_ERROR_CODES[trimmedCode]) {
-        errorMessage = MRAM_ERROR_CODES[bodyText] || MRAM_ERROR_CODES[trimmedCode];
-      } else if (/^10\d{2}$/.test(trimmedCode) && Number(trimmedCode) >= 1002 && Number(trimmedCode) <= 1099) {
-        // Any 4-digit code starting with 10 (except 1001) is an error in Mram API
-        errorMessage = `এমরাম এপিআই ত্রুটি কোড: ${trimmedCode}`;
-      } else if (
-        bodyText.toLowerCase().includes("invalid") ||
-        bodyText.toLowerCase().includes("error") ||
-        bodyText.toLowerCase().includes("failed") ||
-        bodyText.toLowerCase().includes("not allowed")
-      ) {
-        errorMessage = bodyText;
-      }
-
-      const isSuccess = res.ok && !errorMessage && (
-        bodyText.toLowerCase().includes("sms submitted") ||
-        bodyText.toLowerCase().includes("success") ||
-        bodyText === "1001" ||
-        (/^\d+$/.test(bodyText) && bodyText.length >= 6) // Numeric Shoot ID (e.g. 54321987)
-      );
-
+      const parsed = parseProviderResponse("mram", res.ok, bodyText);
       return {
-        success: isSuccess,
+        success: parsed.success,
         rawResponse: bodyText,
         statusCode: res.status,
-        error: errorMessage || (!isSuccess ? (MRAM_ERROR_CODES[bodyText] || MRAM_ERROR_CODES[trimmedCode] || bodyText) : undefined),
+        error: parsed.error,
       };
     } else if (config.provider === "greenweb") {
-      // Greenweb: https://api.greenweb.com.bd/api.php
-      // Params: token, to, message
-      const endpoint = config.apiEndpoint || "https://api.greenweb.com.bd/api.php";
-      const url = new URL(endpoint);
+      const url = new URL(urlCheck.url.toString());
       url.searchParams.set("token", config.apiKey);
       url.searchParams.set("to", bdFullNumber);
       url.searchParams.set("message", messageText);
 
       const res = await fetch(url.toString(), {
         method: "GET",
+        redirect: "error",
         signal: AbortSignal.timeout(10000),
       });
-      const bodyText = await res.text();
-      const isSuccess = res.ok && (bodyText.includes("Ok:") || bodyText.toLowerCase().includes("success") || !bodyText.toLowerCase().includes("error"));
+      const bodyText = (await res.text()).trim();
+      const parsed = parseProviderResponse("greenweb", res.ok, bodyText);
 
       return {
-        success: isSuccess,
+        success: parsed.success,
         rawResponse: bodyText,
         statusCode: res.status,
+        error: parsed.error,
       };
     } else if (config.provider === "bulksmsbd") {
-      // BulkSMSBD: https://bulksmsbd.net/api/smsapi
-      // Params: api_key, type=unicode, number, senderid, message
-      const endpoint = config.apiEndpoint || "https://bulksmsbd.net/api/smsapi";
-      const url = new URL(endpoint);
+      const url = new URL(urlCheck.url.toString());
       url.searchParams.set("api_key", config.apiKey);
       url.searchParams.set("type", config.unicode !== false ? "unicode" : "text");
       url.searchParams.set("number", rawDigits);
@@ -317,19 +577,19 @@ export async function dispatchSMSGatewayRequest(
 
       const res = await fetch(url.toString(), {
         method: "GET",
+        redirect: "error",
         signal: AbortSignal.timeout(10000),
       });
-      const bodyText = await res.text();
-      const isSuccess = res.ok && (bodyText.includes('"response_code":202') || bodyText.includes('"success"') || !bodyText.toLowerCase().includes("error"));
+      const bodyText = (await res.text()).trim();
+      const parsed = parseProviderResponse("bulksmsbd", res.ok, bodyText);
 
       return {
-        success: isSuccess,
+        success: parsed.success,
         rawResponse: bodyText,
         statusCode: res.status,
+        error: parsed.error,
       };
     } else if (config.provider === "alphasms") {
-      // Alpha SMS: https://api.sms4bd.net/api/v1/send
-      const endpoint = config.apiEndpoint || "https://api.sms4bd.net/api/v1/send";
       const payload = {
         api_key: config.apiKey,
         sender_id: config.senderId,
@@ -337,8 +597,9 @@ export async function dispatchSMSGatewayRequest(
         message: messageText,
       };
 
-      const res = await fetch(endpoint, {
+      const res = await fetch(urlCheck.url.toString(), {
         method: "POST",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
@@ -346,18 +607,17 @@ export async function dispatchSMSGatewayRequest(
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(10000),
       });
-      const bodyText = await res.text();
-      const isSuccess = res.ok && !bodyText.toLowerCase().includes("error");
+      const bodyText = (await res.text()).trim();
+      const parsed = parseProviderResponse("alphasms", res.ok, bodyText);
 
       return {
-        success: isSuccess,
+        success: parsed.success,
         rawResponse: bodyText,
         statusCode: res.status,
+        error: parsed.error,
       };
     } else if (config.provider === "elitbuzz") {
-      // ElitBuzz: https://msg.elitbuzz-bd.com/smsapi
-      const endpoint = config.apiEndpoint || "https://msg.elitbuzz-bd.com/smsapi";
-      const url = new URL(endpoint);
+      const url = new URL(urlCheck.url.toString());
       url.searchParams.set("api_key", config.apiKey);
       url.searchParams.set("type", config.unicode !== false ? "unicode" : "text");
       url.searchParams.set("contacts", bdFullNumber);
@@ -368,18 +628,20 @@ export async function dispatchSMSGatewayRequest(
 
       const res = await fetch(url.toString(), {
         method: "GET",
+        redirect: "error",
         signal: AbortSignal.timeout(10000),
       });
-      const bodyText = await res.text();
-      const isSuccess = res.ok && !bodyText.toLowerCase().includes("error");
+      const bodyText = (await res.text()).trim();
+      const parsed = parseProviderResponse("elitbuzz", res.ok, bodyText);
 
       return {
-        success: isSuccess,
+        success: parsed.success,
         rawResponse: bodyText,
         statusCode: res.status,
+        error: parsed.error,
       };
     } else {
-      // Custom Generic API
+      // Custom Generic API (validated HTTPS public URL, fixed safe headers only — no arbitrary headers)
       const apiKeyParam = config.apiKeyParamName || "api_key";
       const phoneParam = config.phoneParamName || "contacts";
       const msgParam = config.messageParamName || "msg";
@@ -398,23 +660,23 @@ export async function dispatchSMSGatewayRequest(
           bodyData = { ...bodyData, ...config.extraParams };
         }
 
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          ...(config.customHeaders || {}),
-        };
-
-        const res = await fetch(config.apiEndpoint, {
+        const res = await fetch(urlCheck.url.toString(), {
           method: "POST",
-          headers,
+          redirect: "error",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
           body: JSON.stringify(bodyData),
           signal: AbortSignal.timeout(10000),
         });
-        const bodyText = await res.text();
+        const bodyText = (await res.text()).trim();
+        const parsed = parseProviderResponse("custom", res.ok, bodyText);
         return {
-          success: res.ok,
+          success: parsed.success,
           rawResponse: bodyText,
           statusCode: res.status,
+          error: parsed.error,
         };
       } else if (config.httpMethod === "POST_FORM") {
         const formData = new URLSearchParams();
@@ -430,24 +692,26 @@ export async function dispatchSMSGatewayRequest(
           }
         }
 
-        const res = await fetch(config.apiEndpoint, {
+        const res = await fetch(urlCheck.url.toString(), {
           method: "POST",
+          redirect: "error",
           headers: {
             "Content-Type": "application/x-www-form-urlencoded",
-            ...(config.customHeaders || {}),
           },
           body: formData.toString(),
           signal: AbortSignal.timeout(10000),
         });
-        const bodyText = await res.text();
+        const bodyText = (await res.text()).trim();
+        const parsed = parseProviderResponse("custom", res.ok, bodyText);
         return {
-          success: res.ok,
+          success: parsed.success,
           rawResponse: bodyText,
           statusCode: res.status,
+          error: parsed.error,
         };
       } else {
         // GET Request
-        const url = new URL(config.apiEndpoint);
+        const url = new URL(urlCheck.url.toString());
         url.searchParams.set(apiKeyParam, config.apiKey);
         url.searchParams.set(phoneParam, bdFullNumber);
         url.searchParams.set(msgParam, messageText);
@@ -462,14 +726,16 @@ export async function dispatchSMSGatewayRequest(
 
         const res = await fetch(url.toString(), {
           method: "GET",
-          headers: config.customHeaders || {},
+          redirect: "error",
           signal: AbortSignal.timeout(10000),
         });
-        const bodyText = await res.text();
+        const bodyText = (await res.text()).trim();
+        const parsed = parseProviderResponse("custom", res.ok, bodyText);
         return {
-          success: res.ok,
+          success: parsed.success,
           rawResponse: bodyText,
           statusCode: res.status,
+          error: parsed.error,
         };
       }
     }

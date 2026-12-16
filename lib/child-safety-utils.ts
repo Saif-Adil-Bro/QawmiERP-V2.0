@@ -470,3 +470,76 @@ export function resolveGatePassForCheckout(
 
   return { status: "not_found", error: "কোনো বৈধ গেট পাস পাওয়া যায়নি।" };
 }
+
+function normalizePickupPhoneDigits(phone?: string | null): string {
+  const digits = String(phone || "")
+    .replace(/[০-৯]/g, (d) => BANGLA_DIGITS_MAP[d] ?? d)
+    .replace(/\D/g, "");
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+/**
+ * Checks whether a requested pickup person matches an entry in the student's
+ * stored `authorized_pickups` list (by normalized phone or exact name + relation).
+ */
+export function isAuthorizedPickupPerson(
+  authorizedList: AuthorizedPickupPerson[],
+  candidate: { name?: string; relation?: string; phone?: string },
+): boolean {
+  if (!Array.isArray(authorizedList) || authorizedList.length === 0) return false;
+  const candPhone = normalizePickupPhoneDigits(candidate.phone);
+  const candName = String(candidate.name || "").trim().toLowerCase();
+  const candRelation = String(candidate.relation || "").trim().toLowerCase();
+
+  return authorizedList.some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const entryPhone = normalizePickupPhoneDigits(entry.phone);
+    if (candPhone.length >= 7 && entryPhone.length >= 7 && candPhone === entryPhone) {
+      return true;
+    }
+    const entryName = String(entry.name || "").trim().toLowerCase();
+    const entryRelation = String(entry.relation || "").trim().toLowerCase();
+    return Boolean(candName && entryName === candName && (!candRelation || !entryRelation || entryRelation === candRelation));
+  });
+}
+
+/**
+ * Allocates a `GP-XXXX` gate pass code guaranteed to be unique among all
+ * gate passes issued on `today` (retrying on collision, then deterministic scan).
+ * Returns null only if all 9,000 4-digit codes are already exhausted today.
+ */
+export function allocateUniqueDailyGatePassCode(
+  existingPasses: StudentGatePassRecord[],
+  today: string,
+  rng: () => number = Math.random,
+): string | null {
+  const targetDate = String(today || "").trim();
+  const usedToday = new Set<string>();
+  for (const pass of Array.isArray(existingPasses) ? existingPasses : []) {
+    if (String(pass?.date || "").trim() === targetDate) {
+      const normalized = normalizeGatePassCodeInput(pass?.passCode || "");
+      if (normalized) usedToday.add(normalized);
+    }
+  }
+
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const raw = Math.floor(1000 + Math.min(0.999999, Math.max(0, rng())) * 9000);
+    const code = `GP-${raw}`;
+    if (!usedToday.has(code)) {
+      return code;
+    }
+  }
+
+  // Deterministic scan fallback if random attempts collided
+  const startOffset = Math.floor(Math.min(0.999999, Math.max(0, rng())) * 9000);
+  for (let i = 0; i < 9000; i++) {
+    const num = 1000 + ((startOffset + i) % 9000);
+    const code = `GP-${num}`;
+    if (!usedToday.has(code)) {
+      return code;
+    }
+  }
+
+  return null;
+}
+

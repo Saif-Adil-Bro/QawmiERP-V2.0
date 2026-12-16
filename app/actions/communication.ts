@@ -1,16 +1,21 @@
 "use server";
 
 import { writeGuard } from "@/lib/action-authorization";
+import { isMissingTableError } from "@/lib/audit-log";
 import { revalidatePath } from "next/cache";
-import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
+import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
-import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { getMadrasaMetadata, patchMadrasaMetadata } from "@/lib/sessions";
 import { DEFAULT_SMS_TEMPLATES, SMSTemplate } from "@/lib/sms-template-helper";
 import {
   DEFAULT_SMS_GATEWAY_CONFIG,
   SMSGatewayConfig,
   MRAM_ERROR_CODES,
   dispatchSMSGatewayRequest,
+  isSMSGatewayConfigured,
+  maskSMSApiKey,
+  sanitizeSMSGatewayConfigForClient,
+  validateSMSGatewayUrl,
 } from "@/lib/sms-gateway";
 
 export async function addNotice(formData: FormData) {
@@ -76,8 +81,15 @@ export async function deleteNotice(id: string) {
 }
 
 export async function getServerOutboundIP(): Promise<string> {
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return "";
+
   try {
-    const res = await fetch("https://api.ipify.org?format=json", { cache: "no-store" });
+    const res = await fetch("https://api.ipify.org?format=json", {
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
     if (!res.ok) return "অজানা";
     const data = await res.json();
     return data.ip || "অজানা";
@@ -93,47 +105,59 @@ export async function deleteNoticeAction(formData: FormData) {
   }
 }
 
+async function readInternalSMSGatewayConfig(madrasaId: string): Promise<SMSGatewayConfig> {
+  const meta = await getMadrasaMetadata(madrasaId);
+  if (meta?.sms_gateway && typeof meta.sms_gateway === "object") {
+    return {
+      ...DEFAULT_SMS_GATEWAY_CONFIG,
+      ...meta.sms_gateway,
+    };
+  }
+  return { ...DEFAULT_SMS_GATEWAY_CONFIG };
+}
+
 export async function getSMSTemplates(): Promise<SMSTemplate[]> {
   try {
+    const __authz = await writeGuard("communication");
+    if (!__authz.allowed || !__authz.madrasaId) return DEFAULT_SMS_TEMPLATES;
+    const finalMadrasaId = __authz.madrasaId;
+
     const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    if (!user) return DEFAULT_SMS_TEMPLATES;
-
-    const finalMadrasaId = await getAuthMadrasaId(supabase, user);
-    if (!finalMadrasaId) return DEFAULT_SMS_TEMPLATES;
-
     const { data: customTemplates, error } = await supabase
       .from("sms_templates")
       .select("*")
       .eq("madrasa_id", finalMadrasaId)
       .order("created_at", { ascending: false });
 
-    if (error || !customTemplates || customTemplates.length === 0) {
-      return DEFAULT_SMS_TEMPLATES;
+    if (!error && Array.isArray(customTemplates)) {
+      return customTemplates.length > 0
+        ? [...customTemplates, ...DEFAULT_SMS_TEMPLATES]
+        : DEFAULT_SMS_TEMPLATES;
     }
 
-    return [...customTemplates, ...DEFAULT_SMS_TEMPLATES];
+    if (error && isMissingTableError(error)) {
+      const meta = await getMadrasaMetadata(finalMadrasaId);
+      const metaTemplates: SMSTemplate[] = Array.isArray(meta?.sms_templates)
+        ? meta.sms_templates
+        : [];
+      return metaTemplates.length > 0
+        ? [...metaTemplates, ...DEFAULT_SMS_TEMPLATES]
+        : DEFAULT_SMS_TEMPLATES;
+    }
+
+    return DEFAULT_SMS_TEMPLATES;
   } catch {
     return DEFAULT_SMS_TEMPLATES;
   }
 }
 
 export async function saveSMSTemplate(formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
+  const finalMadrasaId = __authz.madrasaId;
+  if (!finalMadrasaId) return { error: "মাদ্রাসা আইডি পাওয়া যায়নি।" };
 
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { error: "লগইন করা আবশ্যক" };
-
-  const finalMadrasaId = await getAuthMadrasaId(supabase, user);
-  if (!finalMadrasaId) return { error: "মাদরাসা পাওয়া যায়নি" };
-
-  const id = formData.get("id") as string;
+  const id = (formData.get("id") as string)?.trim() || "";
   const title = (formData.get("title") as string)?.trim();
   const category = (formData.get("category") as string) || "Custom";
   const category_bangla = (formData.get("category_bangla") as string) || "সাধারণ";
@@ -144,8 +168,10 @@ export async function saveSMSTemplate(formData: FormData) {
   }
 
   try {
+    const supabase = await createClient();
+    let tableMissing = false;
+
     if (id && !id.startsWith("tpl-")) {
-      // Update existing custom template
       const { error } = await supabase
         .from("sms_templates")
         .update({
@@ -159,10 +185,13 @@ export async function saveSMSTemplate(formData: FormData) {
         .eq("madrasa_id", finalMadrasaId);
 
       if (error) {
-        console.warn("Update template error:", error.message);
+        if (isMissingTableError(error)) {
+          tableMissing = true;
+        } else {
+          return { error: `টেমপ্লেট আপডেট করা যায়নি: ${error.message}` };
+        }
       }
     } else {
-      // Insert new custom template
       const { error } = await supabase
         .from("sms_templates")
         .insert({
@@ -175,7 +204,104 @@ export async function saveSMSTemplate(formData: FormData) {
         });
 
       if (error) {
-        console.warn("Insert template error:", error.message);
+        if (isMissingTableError(error)) {
+          tableMissing = true;
+        } else {
+          return { error: `টেমপ্লেট সংরক্ষণ করা যায়নি: ${error.message}` };
+        }
+      }
+    }
+
+    if (tableMissing) {
+      const meta = await getMadrasaMetadata(finalMadrasaId, true);
+      const list: SMSTemplate[] = Array.isArray(meta?.sms_templates)
+        ? [...meta.sms_templates]
+        : [];
+      const nowIso = new Date().toISOString();
+      let savedItem: SMSTemplate;
+      if (id && !id.startsWith("tpl-")) {
+        const idx = list.findIndex((t) => t.id === id);
+        if (idx >= 0) {
+          savedItem = {
+            ...list[idx],
+            title,
+            category: category as SMSTemplate["category"],
+            category_bangla,
+            message_template,
+          };
+          list[idx] = savedItem;
+        } else {
+          return { error: "আপডেট করার জন্য টেমপ্লেট পাওয়া যায়নি।" };
+        }
+      } else {
+        savedItem = {
+          id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          category: category as SMSTemplate["category"],
+          category_bangla,
+          message_template,
+          is_default: false,
+          created_at: nowIso,
+        };
+        list.unshift(savedItem);
+      }
+
+      const saved = await patchMadrasaMetadata(finalMadrasaId, {
+        sms_templates: list,
+      });
+      if (!saved) {
+        return { error: "টেমপ্লেট সংরক্ষণ করা সম্ভব হয়নি। আবার চেষ্টা করুন।" };
+      }
+
+      revalidatePath("/dashboard/communication/sms");
+      revalidatePath("/dashboard/communication/templates");
+      return { success: true, template: savedItem };
+    }
+
+    revalidatePath("/dashboard/communication/sms");
+    revalidatePath("/dashboard/communication/templates");
+    return { success: true };
+  } catch (err: any) {
+    return { error: err?.message || "টেমপ্লেট সংরক্ষণ ব্যর্থ হয়েছে।" };
+  }
+}
+
+export async function deleteSMSTemplate(id: string) {
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
+  const finalMadrasaId = __authz.madrasaId;
+  if (!finalMadrasaId) return { error: "মাদ্রাসা আইডি পাওয়া যায়নি।" };
+
+  if (!id || id.startsWith("tpl-")) {
+    return { error: "ডিফল্ট সিস্টেম টেমপ্লেট মুছে ফেলা যাবে না" };
+  }
+
+  try {
+    const supabase = await createClient();
+    const { error } = await supabase
+      .from("sms_templates")
+      .delete()
+      .eq("id", id)
+      .eq("madrasa_id", finalMadrasaId);
+
+    if (error) {
+      if (isMissingTableError(error)) {
+        const meta = await getMadrasaMetadata(finalMadrasaId, true);
+        const list: SMSTemplate[] = Array.isArray(meta?.sms_templates)
+          ? [...meta.sms_templates]
+          : [];
+        const nextList = list.filter((t) => t.id !== id);
+        if (nextList.length === list.length) {
+          return { error: "মুছে ফেলার জন্য টেমপ্লেট পাওয়া যায়নি।" };
+        }
+        const saved = await patchMadrasaMetadata(finalMadrasaId, {
+          sms_templates: nextList,
+        });
+        if (!saved) {
+          return { error: "টেমপ্লেট মুছে ফেলা সম্ভব হয়নি। আবার চেষ্টা করুন।" };
+        }
+      } else {
+        return { error: `টেমপ্লেট মুছে ফেলা যায়নি: ${error.message}` };
       }
     }
 
@@ -183,41 +309,7 @@ export async function saveSMSTemplate(formData: FormData) {
     revalidatePath("/dashboard/communication/templates");
     return { success: true };
   } catch (err: any) {
-    return { success: true }; // Allow UI optimistic flow
-  }
-}
-
-export async function deleteSMSTemplate(id: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
-
-  if (id.startsWith("tpl-")) {
-    return { error: "ডিফল্ট সিস্টেম টেমপ্লেট মুছে ফেলা যাবে না" };
-  }
-
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { error: "Unauthorized" };
-
-  const finalMadrasaId = await getAuthMadrasaId(supabase, user);
-  if (!finalMadrasaId) return { error: "Madrasa not found" };
-
-  try {
-    await supabase
-      .from("sms_templates")
-      .delete()
-      .eq("id", id)
-      .eq("madrasa_id", finalMadrasaId);
-
-    revalidatePath("/dashboard/communication/sms");
-    revalidatePath("/dashboard/communication/templates");
-    return { success: true };
-  } catch (err: any) {
-    return { success: true };
+    return { error: err?.message || "টেমপ্লেট মুছে ফেলা ব্যর্থ হয়েছে।" };
   }
 }
 
@@ -225,83 +317,94 @@ export async function deleteSMSTemplate(id: string) {
 // SMS GATEWAY & CUSTOM API CONFIGURATION
 // -------------------------------------------------------------
 
-export async function getSMSGatewayConfig(): Promise<SMSGatewayConfig> {
+export async function getSMSGatewayConfig(): Promise<SMSGatewayConfig & { error?: string }> {
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed || !__authz.madrasaId) {
+    return {
+      ...sanitizeSMSGatewayConfigForClient(DEFAULT_SMS_GATEWAY_CONFIG),
+      error: !__authz.allowed
+        ? __authz.error || "এসএমএস গেটওয়ে তথ্য দেখার অনুমতি নেই।"
+        : "মাদ্রাসা আইডি পাওয়া যায়নি।",
+    };
+  }
+
   try {
-    // P2-Fix: first-madrasa fallback সরানো — user-এর মাদরাসা না থাকলে fail-closed
-    // (SMS gateway config/API credential অন্য মাদরাসা বা anonymous caller-এ যাবে না)
-    let madrasaId: string | null = null;
-
-    try {
-      const supabase = await createClient();
-      const user = await getAuthUser(supabase);
-      if (user) {
-        madrasaId = await getAuthMadrasaId(supabase, user);
-      }
-    } catch {
-      // ignore
-    }
-
-    if (!madrasaId) return DEFAULT_SMS_GATEWAY_CONFIG;
-
-    const meta = await getMadrasaMetadata(madrasaId);
-    if (meta?.sms_gateway) {
-      return {
-        ...DEFAULT_SMS_GATEWAY_CONFIG,
-        ...meta.sms_gateway,
-      };
-    }
-
-    return DEFAULT_SMS_GATEWAY_CONFIG;
+    const raw = await readInternalSMSGatewayConfig(__authz.madrasaId);
+    return sanitizeSMSGatewayConfigForClient(raw);
   } catch (e) {
     console.error("Error fetching SMS Gateway config:", e);
-    return DEFAULT_SMS_GATEWAY_CONFIG;
+    return sanitizeSMSGatewayConfigForClient(DEFAULT_SMS_GATEWAY_CONFIG);
   }
 }
 
-export async function saveSMSGatewayConfig(config: Partial<SMSGatewayConfig>) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function saveSMSGatewayConfig(
+  config: Partial<SMSGatewayConfig> & { clearApiKey?: boolean }
+) {
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
+  const madrasaId = __authz.madrasaId;
+  if (!madrasaId) return { error: "মাদ্রাসা আইডি পাওয়া যায়নি।" };
 
   try {
-    // P2-Fix: first-madrasa fallback সরানো — user-এর মাদরাসা না থাকলে fail-closed
-    // (SMS gateway config/API credential অন্য মাদরাসা বা anonymous caller-এ যাবে না)
-    let madrasaId: string | null = null;
+    const currentGateway = await readInternalSMSGatewayConfig(madrasaId);
+    const {
+      customHeaders: _droppedHeaders,
+      hasApiKey: _droppedHasKey,
+      apiKeyMasked: _droppedMasked,
+      clearApiKey,
+      ...cleanIncoming
+    } = config || {};
 
-    try {
-      const supabase = await createClient();
-      const user = await getAuthUser(supabase);
-      if (user) {
-        madrasaId = await getAuthMadrasaId(supabase, user);
+    const nextProvider = cleanIncoming.provider || currentGateway.provider || DEFAULT_SMS_GATEWAY_CONFIG.provider;
+    const nextEndpoint = (
+      cleanIncoming.apiEndpoint !== undefined
+        ? cleanIncoming.apiEndpoint
+        : currentGateway.apiEndpoint || DEFAULT_SMS_GATEWAY_CONFIG.apiEndpoint
+    ).trim();
+
+    if (nextEndpoint) {
+      const urlCheck = validateSMSGatewayUrl(nextEndpoint, { provider: nextProvider });
+      if (!urlCheck.valid) {
+        return { error: urlCheck.error };
       }
-    } catch {
-      // ignore
     }
 
-    if (!madrasaId) {
-      return { error: "মাদরাসা পাওয়া যায়নি" };
-    }
+    const incomingKeyRaw =
+      cleanIncoming.apiKey !== undefined ? String(cleanIncoming.apiKey).trim() : undefined;
+    const isMaskedPlaceholder = Boolean(incomingKeyRaw && /^\*{4}/.test(incomingKeyRaw));
+    const nextApiKey = clearApiKey
+      ? ""
+      : incomingKeyRaw && !isMaskedPlaceholder
+        ? incomingKeyRaw
+        : (currentGateway.apiKey || "").trim();
 
-    const meta = await getMadrasaMetadata(madrasaId);
-    const currentGateway = meta.sms_gateway || DEFAULT_SMS_GATEWAY_CONFIG;
+    const { customHeaders: _prevDropped, ...cleanCurrent } = currentGateway;
     const mergedGateway: SMSGatewayConfig = {
       ...DEFAULT_SMS_GATEWAY_CONFIG,
-      ...currentGateway,
-      ...config,
-      // sanitize endpoints
-      apiEndpoint: (config.apiEndpoint || currentGateway.apiEndpoint || DEFAULT_SMS_GATEWAY_CONFIG.apiEndpoint).trim(),
-      apiKey: (config.apiKey !== undefined ? config.apiKey : currentGateway.apiKey || "").trim(),
-      senderId: (config.senderId !== undefined ? config.senderId : currentGateway.senderId || "").trim(),
+      ...cleanCurrent,
+      ...cleanIncoming,
+      provider: nextProvider,
+      apiEndpoint: nextEndpoint,
+      apiKey: nextApiKey,
+      senderId: (
+        cleanIncoming.senderId !== undefined
+          ? cleanIncoming.senderId
+          : currentGateway.senderId || ""
+      ).trim(),
     };
 
-    meta.sms_gateway = mergedGateway;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await patchMadrasaMetadata(madrasaId, {
+      sms_gateway: mergedGateway,
+    });
+    if (!saved) {
+      return { error: "গেটওয়ে কনফিগারেশন সংরক্ষণ করা যায়নি।" };
+    }
 
     revalidatePath("/dashboard/communication/sms");
-    return { success: true, config: mergedGateway };
+    return {
+      success: true,
+      config: sanitizeSMSGatewayConfigForClient(mergedGateway),
+    };
   } catch (err: any) {
     return { error: err.message || "গেটওয়ে সংরক্ষণে সমস্যা হয়েছে" };
   }
@@ -315,11 +418,48 @@ export async function testSMSGateway(
   testPhone = "01812345678",
   testMessage = "টেস্ট এসএমএস: কওমি ম্যানেজার এসএমএস গেটওয়ে সফলভাবে কানেক্ট হয়েছে।"
 ) {
-  const current = await getSMSGatewayConfig();
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed || !__authz.madrasaId) {
+    return {
+      success: false,
+      error: !__authz.allowed
+        ? __authz.error || "এসএমএস গেটওয়ে টেস্ট করার অনুমতি নেই।"
+        : "মাদ্রাসা আইডি পাওয়া যায়নি।",
+      rawResponse: "",
+      statusCode: 403,
+    };
+  }
+  const madrasaId = __authz.madrasaId;
+
+  const current = await readInternalSMSGatewayConfig(madrasaId);
+  const {
+    customHeaders: _droppedHeaders,
+    hasApiKey: _droppedHasKey,
+    apiKeyMasked: _droppedMasked,
+    ...cleanCustom
+  } = customConfig || {};
+
+  const incomingKey =
+    cleanCustom.apiKey !== undefined ? String(cleanCustom.apiKey).trim() : "";
+  const effectiveKey =
+    incomingKey && !/^\*{4}/.test(incomingKey) ? incomingKey : (current.apiKey || "").trim();
+
+  const { customHeaders: _prevDropped, ...cleanCurrent } = current;
   const config: SMSGatewayConfig = {
-    ...current,
-    ...(customConfig || {}),
+    ...cleanCurrent,
+    ...cleanCustom,
+    apiKey: effectiveKey,
   };
+
+  const urlCheck = validateSMSGatewayUrl(config.apiEndpoint, { provider: config.provider });
+  if (!urlCheck.valid) {
+    return {
+      success: false,
+      error: urlCheck.error,
+      rawResponse: "",
+      statusCode: 400,
+    };
+  }
 
   if (!config.apiKey && config.provider !== "custom") {
     return {
@@ -334,11 +474,14 @@ export async function testSMSGateway(
   const result = await dispatchSMSGatewayRequest(config, testPhone, testMessage);
   const latencyMs = Date.now() - startTime;
 
-  // Persist test result into metadata for status display
-  await saveSMSGatewayConfig({
-    lastTestedAt: new Date().toISOString(),
-    lastTestStatus: result.success ? "success" : "failed",
-    lastTestResponse: result.rawResponse.substring(0, 300),
+  // Persist test result into metadata for status display without losing stored apiKey
+  await patchMadrasaMetadata(madrasaId, {
+    sms_gateway: {
+      ...cleanCurrent,
+      lastTestedAt: new Date().toISOString(),
+      lastTestStatus: result.success ? "success" : "failed",
+      lastTestResponse: String(result.rawResponse || "").substring(0, 300),
+    },
   });
 
   return {
@@ -351,26 +494,37 @@ export async function testSMSGateway(
  * Check SMS Balance from supported Provider APIs
  */
 export async function checkSMSBalance(customConfig?: Partial<SMSGatewayConfig>) {
-  try {
-    const current = await getSMSGatewayConfig();
-    const config = { ...current, ...(customConfig || {}) };
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed || !__authz.madrasaId) {
+    return {
+      error: !__authz.allowed
+        ? __authz.error || "ব্যালেন্স চেক করার অনুমতি নেই।"
+        : "মাদ্রাসা আইডি পাওয়া যায়নি।",
+    };
+  }
+  const madrasaId = __authz.madrasaId;
 
-    if (!config.apiKey) {
+  try {
+    const current = await readInternalSMSGatewayConfig(madrasaId);
+    const incomingKey =
+      customConfig?.apiKey !== undefined ? String(customConfig.apiKey).trim() : "";
+    const effectiveKey =
+      incomingKey && !/^\*{4}/.test(incomingKey) ? incomingKey : (current.apiKey || "").trim();
+    const provider = customConfig?.provider || current.provider;
+
+    if (!effectiveKey) {
       return { error: "এপিআই কী দেওয়া হয়নি" };
     }
 
-    if (config.provider === "mram") {
-      // Mram SMS Balance API: https://sms.mram.com.bd/miscapi/(API Key)/getBalance
-      const url = `https://sms.mram.com.bd/miscapi/${encodeURIComponent(config.apiKey.trim())}/getBalance`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (provider === "mram") {
+      const url = `https://sms.mram.com.bd/miscapi/${encodeURIComponent(effectiveKey)}/getBalance`;
+      const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(8000) });
       const text = (await res.text()).trim();
 
-      // Check if response contains error code like 1003
       if (MRAM_ERROR_CODES[text]) {
         return { error: `Mram ব্যালেন্স ত্রুটি: ${MRAM_ERROR_CODES[text]} (${text})` };
       }
 
-      // Try to parse JSON or raw balance
       let balanceStr = text;
       try {
         const json = JSON.parse(text);
@@ -381,15 +535,24 @@ export async function checkSMSBalance(customConfig?: Partial<SMSGatewayConfig>) 
       }
 
       return { success: true, balance: balanceStr, provider: "Mram SMS" };
-    } else if (config.provider === "greenweb") {
-      const url = `https://api.greenweb.com.bd/greb/api/balance.php?token=${encodeURIComponent(config.apiKey.trim())}`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    } else if (provider === "greenweb") {
+      const url = `https://api.greenweb.com.bd/greb/api/balance.php?token=${encodeURIComponent(effectiveKey)}`;
+      const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(8000) });
       const text = (await res.text()).trim();
+      if (!res.ok || /error|invalid/i.test(text)) {
+        return { error: text || "Greenweb ব্যালেন্স চেক ব্যর্থ হয়েছে" };
+      }
       return { success: true, balance: text, provider: "Greenweb SMS" };
-    } else if (config.provider === "bulksmsbd") {
-      const url = `https://bulksmsbd.net/api/getBalanceApi?api_key=${encodeURIComponent(config.apiKey.trim())}`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    } else if (provider === "bulksmsbd") {
+      const url = `https://bulksmsbd.net/api/getBalanceApi?api_key=${encodeURIComponent(effectiveKey)}`;
+      const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(8000) });
       const text = (await res.text()).trim();
+      try {
+        const json = JSON.parse(text);
+        if (json?.response_code && String(json.response_code) !== "202") {
+          return { error: json.error_message || json.message || `BulkSMSBD ত্রুটি: ${json.response_code}` };
+        }
+      } catch {}
       return { success: true, balance: text, provider: "BulkSMS BD" };
     }
 
@@ -400,10 +563,20 @@ export async function checkSMSBalance(customConfig?: Partial<SMSGatewayConfig>) 
 }
 
 /**
- * Retrieve Mram SMS API Key using Account Username and Password
- * Endpoint: https://sms.mram.com.bd/getkey/(username)/(password)
+ * Retrieve Mram SMS API Key using Account Username and Password.
+ * Saves the key directly on the server and returns only masked status (never raw apiKey).
  */
 export async function retrieveMramApiKey(username: string, pass: string) {
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed || !__authz.madrasaId) {
+    return {
+      error: !__authz.allowed
+        ? __authz.error || "API Key সংগ্রহের অনুমতি নেই।"
+        : "মাদ্রাসা আইডি পাওয়া যায়নি।",
+    };
+  }
+  const madrasaId = __authz.madrasaId;
+
   try {
     if (!username || !pass) {
       return { error: "ব্যবহারকারী ইউজারনেম ও পাসওয়ার্ড আবশ্যক" };
@@ -413,19 +586,43 @@ export async function retrieveMramApiKey(username: string, pass: string) {
     const cleanPass = pass.trim();
     const url = `https://sms.mram.com.bd/getkey/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanPass)}`;
 
-    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
     const responseText = (await res.text()).trim();
 
-    if (!res.ok || responseText.toLowerCase().includes("invalid") || responseText.toLowerCase().includes("error") || responseText.length < 5) {
+    if (
+      !res.ok ||
+      responseText.toLowerCase().includes("invalid") ||
+      responseText.toLowerCase().includes("error") ||
+      responseText.length < 5
+    ) {
       return {
         error: `API Key রিট্রিভ ব্যর্থ হয়েছে: ${responseText || "ভুল ইউজারনেম বা পাসওয়ার্ড"}`,
       };
     }
 
-    // Success response contains the API Key
+    // Store the retrieved key directly on the server — never return plaintext apiKey to client
+    const currentGateway = await readInternalSMSGatewayConfig(madrasaId);
+    const { customHeaders: _prevDropped, ...cleanCurrent } = currentGateway;
+    const updatedGateway: SMSGatewayConfig = {
+      ...DEFAULT_SMS_GATEWAY_CONFIG,
+      ...cleanCurrent,
+      provider: "mram",
+      apiEndpoint: "https://sms.mram.com.bd/smsapi",
+      apiKey: responseText,
+    };
+    const saved = await patchMadrasaMetadata(madrasaId, {
+      sms_gateway: updatedGateway,
+    });
+    if (!saved) {
+      return { error: "সংগৃহীত API Key সংরক্ষণ করা যায়নি।" };
+    }
+
+    revalidatePath("/dashboard/communication/sms");
     return {
       success: true,
-      apiKey: responseText,
+      hasApiKey: true,
+      apiKeyMasked: maskSMSApiKey(responseText),
+      config: sanitizeSMSGatewayConfigForClient(updatedGateway),
     };
   } catch (err: any) {
     return { error: err.message || "Mram সার্ভার সংযোগে সমস্যা হয়েছে" };
@@ -437,13 +634,24 @@ export async function retrieveMramApiKey(username: string, pass: string) {
  * Endpoint: https://sms.mram.com.bd/miscapi/(API Key)/getDLR/(SMS SHOOT ID or getAll)
  */
 export async function getMramDeliveryReport(apiKey?: string, shootId = "getAll") {
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed || !__authz.madrasaId) {
+    return {
+      error: !__authz.allowed
+        ? __authz.error || "ডেলিভারি রিপোর্ট দেখার অনুমতি নেই।"
+        : "মাদ্রাসা আইডি পাওয়া যায়নি।",
+    };
+  }
+  const madrasaId = __authz.madrasaId;
+
   try {
-    const config = await getSMSGatewayConfig();
-    const key = apiKey || config.apiKey;
+    const config = await readInternalSMSGatewayConfig(madrasaId);
+    const incomingKey = apiKey ? apiKey.trim() : "";
+    const key = incomingKey && !/^\*{4}/.test(incomingKey) ? incomingKey : config.apiKey;
     if (!key) return { error: "API Key প্রয়োজন" };
 
     const url = `https://sms.mram.com.bd/miscapi/${encodeURIComponent(key.trim())}/getDLR/${encodeURIComponent(shootId.trim())}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
     const text = (await res.text()).trim();
 
     if (MRAM_ERROR_CODES[text]) {
@@ -469,19 +677,12 @@ export async function getMramDeliveryReport(apiKey?: string, shootId = "getAll")
 // -------------------------------------------------------------
 
 export async function sendSMS(formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
+  const finalMadrasaId = __authz.madrasaId;
+  if (!finalMadrasaId) return { success: false, error: "মাদ্রাসা আইডি পাওয়া যায়নি।" };
 
   const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) throw new Error("Unauthorized");
-  
-  const finalMadrasaId = await getAuthMadrasaId(supabase, user);
-  if (!finalMadrasaId) throw new Error("Madrasa ID not found");
 
   const recipient_name = formData.get("recipient_name") as string;
   const recipient_phone = formData.get("recipient_phone") as string;
@@ -492,36 +693,39 @@ export async function sendSMS(formData: FormData) {
     throw new Error("মোবাইল নম্বর ও মেসেজ আবশ্যক");
   }
 
-  // Check SMS Gateway config
-  const gatewayConfig = await getSMSGatewayConfig();
-  let deliveryStatus: "Sent" | "Failed" | "Simulated" = "Sent";
+  // Check SMS Gateway config (internal unmasked key on server only)
+  const gatewayConfig = await readInternalSMSGatewayConfig(finalMadrasaId);
+  let deliveryStatus: "Sent" | "Failed" | "Simulated" = "Simulated";
   let gatewayResponseText = "";
 
-  if (gatewayConfig.isEnabled && gatewayConfig.apiKey) {
-    // Live dispatch through Gateway
+  if (isSMSGatewayConfigured(gatewayConfig)) {
     const dispatchRes = await dispatchSMSGatewayRequest(gatewayConfig, recipient_phone, message);
     if (dispatchRes.success) {
       deliveryStatus = "Sent";
       gatewayResponseText = `Gateway (${gatewayConfig.provider}): ${dispatchRes.rawResponse.substring(0, 100)}`;
     } else {
       deliveryStatus = "Failed";
-      const errReason = dispatchRes.error || (MRAM_ERROR_CODES[dispatchRes.rawResponse] ? MRAM_ERROR_CODES[dispatchRes.rawResponse] : `গেইটওয়ে ত্রুটি: ${dispatchRes.rawResponse.substring(0, 150)}`);
+      const errReason =
+        dispatchRes.error ||
+        (MRAM_ERROR_CODES[dispatchRes.rawResponse]
+          ? MRAM_ERROR_CODES[dispatchRes.rawResponse]
+          : `গেইটওয়ে ত্রুটি: ${dispatchRes.rawResponse.substring(0, 150)}`);
       gatewayResponseText = errReason;
     }
   } else {
-    // Simulated / Test Mode
     deliveryStatus = "Simulated";
-    gatewayResponseText = "সিমুলেশন মোড (গেটওয়ে নিষ্ক্রিয় বা API কী নেই)";
+    gatewayResponseText =
+      "এসএমএস গেটওয়ে কনফিগার করা হয়নি বা নিষ্ক্রিয় আছে (সিমুলেটেড — কোনো লাইভ এসএমএস পাঠানো হয়নি)।";
   }
 
-  // Log to database
+  // Log honest status (`Simulated` stays `Simulated`, never fabricated as `Sent`)
   const { error } = await supabase.from("sms_logs").insert({
     madrasa_id: finalMadrasaId,
     recipient_name: recipient_name || "অজ্ঞাত",
     recipient_phone,
     message,
     message_type,
-    status: deliveryStatus === "Simulated" ? "Sent" : deliveryStatus,
+    status: deliveryStatus,
   });
 
   if (error) {
@@ -531,49 +735,45 @@ export async function sendSMS(formData: FormData) {
   revalidatePath("/dashboard/communication/sms");
   revalidatePath("/dashboard/communication/logs");
   return {
-    success: deliveryStatus !== "Failed",
+    success: deliveryStatus === "Sent",
+    simulated: deliveryStatus === "Simulated",
     status: deliveryStatus,
     gatewayResponse: gatewayResponseText,
-    error: deliveryStatus === "Failed" ? gatewayResponseText : undefined,
+    error: deliveryStatus !== "Sent" ? gatewayResponseText : undefined,
   };
 }
 
-export async function sendBulkSMS(messages: Array<{
-  recipient_name: string;
-  recipient_phone: string;
-  message: string;
-  message_type?: string;
-}>) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function sendBulkSMS(
+  messages: Array<{
+    recipient_name: string;
+    recipient_phone: string;
+    message: string;
+    message_type?: string;
+  }>
+) {
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
+  const finalMadrasaId = __authz.madrasaId;
+  if (!finalMadrasaId) return { success: false, error: "মাদ্রাসা আইডি পাওয়া যায়নি।" };
 
   const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { error: "Unauthorized" };
-  
-  const finalMadrasaId = await getAuthMadrasaId(supabase, user);
-  if (!finalMadrasaId) return { error: "Madrasa ID not found" };
 
   if (!messages || messages.length === 0) {
     return { error: "প্রাপকের তালিকা পাওয়া যায়নি" };
   }
 
-  const gatewayConfig = await getSMSGatewayConfig();
-  const isGatewayActive = gatewayConfig.isEnabled && !!gatewayConfig.apiKey;
+  const gatewayConfig = await readInternalSMSGatewayConfig(finalMadrasaId);
+  const isGatewayActive = isSMSGatewayConfigured(gatewayConfig);
 
   let successCount = 0;
   let failCount = 0;
+  let simulatedCount = 0;
   let lastError = "";
 
-  // Process dispatching
   const logsToInsert = [];
 
   for (const m of messages) {
-    let itemStatus: "Sent" | "Failed" = "Sent";
+    let itemStatus: "Sent" | "Failed" | "Simulated" = "Simulated";
 
     if (isGatewayActive) {
       try {
@@ -592,8 +792,8 @@ export async function sendBulkSMS(messages: Array<{
         lastError = e.message || "সংযোগ বিচ্ছিন্ন";
       }
     } else {
-      successCount++;
-      itemStatus = "Sent";
+      simulatedCount++;
+      itemStatus = "Simulated";
     }
 
     logsToInsert.push({
@@ -616,11 +816,16 @@ export async function sendBulkSMS(messages: Array<{
   revalidatePath("/dashboard/communication/logs");
 
   return {
-    success: successCount > 0 || !isGatewayActive,
+    success: isGatewayActive && successCount > 0,
+    simulated: !isGatewayActive,
     count: messages.length,
     successCount,
     failCount,
+    simulatedCount,
     lastError: lastError || undefined,
+    error: !isGatewayActive
+      ? "এসএমএস গেটওয়ে কনফিগার করা হয়নি বা নিষ্ক্রিয় আছে। কোনো লাইভ এসএমএস পাঠানো হয়নি।"
+      : undefined,
     mode: isGatewayActive ? "Live Gateway" : "Simulated",
   };
 }

@@ -117,6 +117,15 @@ vi.mock("@/lib/sessions", () => ({
   }),
 }));
 
+vi.mock("@/lib/action-authorization", () => ({
+  writeGuard: vi.fn(async () => ({
+    allowed: true,
+    userId: USER_ID,
+    actorEmail: "gatekeeper@test.com",
+    madrasaId: holder.madrasaId,
+  })),
+}));
+
 vi.mock("@/lib/audit-log", () => ({
   logAuditEvent: vi.fn(async (evt: Record<string, any>) => {
     holder.audits.push(evt);
@@ -425,6 +434,12 @@ describe("FOLLOWUP42 — Visitor Register (ভিজিটর রেজিস্
       getTodayGatePasses,
     } = await import("@/app/actions/child-safety");
 
+    holder.metaByMadrasa[MADRASA_A].authorized_pickups = {
+      "stu-abdullah": [
+        { id: "ap-1", name: "মোঃ করিম", relation: "পিতা", phone: "01711223344", isPrimary: true },
+      ],
+    };
+
     const req = {
       studentId: "stu-abdullah",
       studentName: "আবদুল্লাহ আল আমিন",
@@ -585,6 +600,11 @@ describe("FOLLOWUP42 — Visitor Register (ভিজিটর রেজিস্
     } = await import("@/app/actions/child-safety");
 
     holder.parentPhoneByStudent["stu-480004"] = "01755667788";
+    holder.metaByMadrasa[MADRASA_A].authorized_pickups = {
+      "stu-480004": [
+        { id: "ap-chacha", name: "চাচা রফিক", relation: "চাচা", phone: "01900000000", isPrimary: false },
+      ],
+    };
 
     const passRes = await generateDailyGatePass({
       studentId: "stu-480004",

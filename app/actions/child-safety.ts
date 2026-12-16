@@ -1,21 +1,22 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getAuthMadrasaId } from "./students";
+import { writeGuard } from "@/lib/action-authorization";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { logAuditEvent } from "@/lib/audit-log";
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
 import { webTeacher } from "@/lib/portal/identity";
 import {
+  allocateUniqueDailyGatePassCode,
   appendVisitorWithRetention,
   AuthorizedPickupPerson,
   buildGatePassPickedUpNotificationPayload,
   filterVisitorEntries,
   findActiveGatePass,
   GATEPASS_PICKED_UP_EVENT,
+  isAuthorizedPickupPerson,
   KidsHealthProfile,
   markVisitorCheckedOut,
   pruneExpiredGatePasses,
@@ -25,14 +26,35 @@ import {
   type VisitorEntry,
 } from "@/lib/child-safety-utils";
 
+async function verifyStudentInTenant(
+  madrasaId: string,
+  studentId: string
+): Promise<{ exists: boolean; parentPhone: string | null }> {
+  const cleanStudentId = String(studentId || "").trim();
+  if (!madrasaId || !cleanStudentId) {
+    return { exists: false, parentPhone: null };
+  }
+  const admin = await createAdminClient();
+  const { data: studentRow, error } = await admin
+    .from("students")
+    .select("id, parent_phone")
+    .eq("id", cleanStudentId)
+    .eq("madrasa_id", madrasaId)
+    .maybeSingle();
+
+  if (error || !studentRow) {
+    return { exists: false, parentPhone: null };
+  }
+  return {
+    exists: true,
+    parentPhone: studentRow.parent_phone ? String(studentRow.parent_phone).trim() : null,
+  };
+}
+
 export async function getStudentSafetyAndHealth(studentId: string): Promise<{
   authorizedPickups: AuthorizedPickupPerson[];
   healthProfile: KidsHealthProfile;
 }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
-
   const defaultHealth: KidsHealthProfile = {
     foodAllergies: [],
     chronicConditions: [],
@@ -41,11 +63,18 @@ export async function getStudentSafetyAndHealth(studentId: string): Promise<{
     dietaryRestrictions: "",
   };
 
-  if (!madrasaId) {
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed || !auth.madrasaId) {
     return { authorizedPickups: [], healthProfile: defaultHealth };
   }
+  const madrasaId = auth.madrasaId;
 
   try {
+    const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
+    if (!studentCheck.exists) {
+      return { authorizedPickups: [], healthProfile: defaultHealth };
+    }
+
     const meta = await getMadrasaMetadata(madrasaId);
     const pickups: AuthorizedPickupPerson[] =
       (meta as any)?.authorized_pickups?.[studentId] || [];
@@ -66,14 +95,19 @@ export async function saveStudentHealthProfile(
   studentId: string,
   health: KidsHealthProfile
 ): Promise<{ success: boolean; data?: KidsHealthProfile; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed) {
+    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+  }
+  const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   try {
+    const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
+    if (!studentCheck.exists) {
+      return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+
     const meta = await getMadrasaMetadata(madrasaId);
     if (!(meta as any).kids_health_profiles) {
       (meta as any).kids_health_profiles = {};
@@ -94,7 +128,11 @@ export async function saveStudentHealthProfile(
       }
     }
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { success: false, error: "স্বাস্থ্য তথ্য সংরক্ষণ করা যায়নি।" };
+    }
+
     revalidatePath(`/dashboard/students/${studentId}`);
     return { success: true, data: payload };
   } catch (err: any) {
@@ -107,21 +145,30 @@ export async function saveAuthorizedPickups(
   studentId: string,
   pickups: AuthorizedPickupPerson[]
 ): Promise<{ success: boolean; data?: AuthorizedPickupPerson[]; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed) {
+    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+  }
+  const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   try {
+    const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
+    if (!studentCheck.exists) {
+      return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+
     const meta = await getMadrasaMetadata(madrasaId);
     if (!(meta as any).authorized_pickups) {
       (meta as any).authorized_pickups = {};
     }
 
     (meta as any).authorized_pickups[studentId] = pickups;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { success: false, error: "অনুমোদিত পিক-আপ তালিকা সংরক্ষণ করা যায়নি।" };
+    }
+
     revalidatePath(`/dashboard/students/${studentId}`);
     return { success: true, data: pickups };
   } catch (err: any) {
@@ -142,18 +189,45 @@ export async function generateDailyGatePass(data: {
     photoUrl?: string;
   };
   notes?: string;
+  override?: {
+    allowUnauthorized: boolean;
+    reason: string;
+  };
 }): Promise<{ success: boolean; data?: StudentGatePassRecord; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed) {
+    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+  }
+  const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   try {
+    const studentCheck = await verifyStudentInTenant(madrasaId, data.studentId);
+    if (!studentCheck.exists) {
+      return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+
     const meta = await getMadrasaMetadata(madrasaId);
     if (!(meta as any).gate_passes) {
       (meta as any).gate_passes = [];
+    }
+
+    const authorizedList: AuthorizedPickupPerson[] = Array.isArray(
+      (meta as any)?.authorized_pickups?.[data.studentId]
+    )
+      ? (meta as any).authorized_pickups[data.studentId]
+      : [];
+
+    const isAuthorized = isAuthorizedPickupPerson(authorizedList, data.pickupPerson);
+    const overrideReason = String(data.override?.reason || "").trim();
+    const isExplicitOverride = Boolean(data.override?.allowUnauthorized && overrideReason);
+
+    if (!isAuthorized && !isExplicitOverride) {
+      return {
+        success: false,
+        error:
+          "এই গ্রহণকারী শিক্ষার্থীর অনুমোদিত পিক-আপ তালিকায় নেই। অনুমোদিত তালিকায় যুক্ত করুন অথবা কারণসহ ওভাররাইড দিন।",
+      };
     }
 
     const today = toDhakaDateString();
@@ -169,8 +243,17 @@ export async function generateDailyGatePass(data: {
       return { success: true, data: existingWaiting };
     }
 
-    const randomCode = Math.floor(1000 + Math.random() * 9000);
-    const passCode = `GP-${randomCode}`;
+    const passCode = allocateUniqueDailyGatePassCode(existingPasses, today);
+    if (!passCode) {
+      return {
+        success: false,
+        error: "আজকের জন্য নতুন ইউনিক গেট পাস কোড তৈরি করা যায়নি।",
+      };
+    }
+
+    const combinedNotes = isExplicitOverride
+      ? [data.notes?.trim(), `[ওভাররাইড: ${overrideReason}]`].filter(Boolean).join(" ")
+      : data.notes;
 
     const newPass: StudentGatePassRecord = {
       id: `pass-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -185,11 +268,37 @@ export async function generateDailyGatePass(data: {
       pickupPersonPhone: data.pickupPerson.phone,
       pickupPersonPhoto: data.pickupPerson.photoUrl,
       status: "WAITING",
-      notes: data.notes,
+      notes: combinedNotes,
     };
 
     (meta as any).gate_passes = pruneExpiredGatePasses([newPass, ...existingPasses], today);
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { success: false, error: "গেট পাস সংরক্ষণ করা যায়নি।" };
+    }
+
+    if (isExplicitOverride) {
+      await logAuditEvent({
+        madrasaId,
+        actorId: auth.userId || null,
+        actorEmail: auth.actorEmail || null,
+        module: "attendance",
+        action: "GATE_PASS_PICKUP_OVERRIDE",
+        entityType: "gate_pass",
+        entityId: newPass.id,
+        entityLabel: `${data.studentName} (${passCode})`,
+        summary: `অনুমোদিত তালিকার বাইরের গ্রহণকারী "${data.pickupPerson.name}"-এর জন্য ওভাররাইড গেট পাস তৈরি (কারণ: ${overrideReason})`,
+        newValue: {
+          studentId: data.studentId,
+          passCode,
+          pickupPersonName: data.pickupPerson.name,
+          pickupPersonRelation: data.pickupPerson.relation,
+          pickupPersonPhone: data.pickupPerson.phone,
+          overrideReason,
+        },
+        severity: "WARNING",
+      });
+    }
 
     revalidatePath(`/dashboard/students/${data.studentId}`);
     revalidatePath("/dashboard/students");
@@ -235,7 +344,11 @@ async function executeGatePassCheckout(params: {
     passes[resolution.index] = pass;
     (meta as any).gate_passes = pruneExpiredGatePasses(passes, today);
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { success: false, error: "গেট পাস চেক-আউট সংরক্ষণ করা যায়নি।" };
+    }
+
     revalidatePath("/dashboard/attendance/gate");
     revalidatePath("/teacher-portal/gate");
     revalidatePath("/portal");
@@ -285,18 +398,18 @@ export async function verifyAndCheckoutGatePass(
   passCode: string,
   teacherName: string = "গেটে কর্তব্যরত উস্তাদ"
 ): Promise<{ success: boolean; pass?: StudentGatePassRecord; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed) {
+    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+  }
+  const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   return executeGatePassCheckout({
     madrasaId,
     passCode,
     teacherName,
-    actorId: user.id,
+    actorId: auth.userId || null,
   });
 }
 
@@ -340,10 +453,9 @@ export async function getTeacherTodayGatePasses(): Promise<StudentGatePassRecord
 }
 
 export async function getTodayGatePasses(): Promise<StudentGatePassRecord[]> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
-  if (!madrasaId) return [];
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed || !auth.madrasaId) return [];
+  const madrasaId = auth.madrasaId;
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
@@ -364,11 +476,11 @@ export async function registerVisitorCheckIn(input: {
   studentId?: string;
   notes?: string;
 }): Promise<{ success: boolean; data?: VisitorEntry; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed) {
+    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+  }
+  const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   const name = String(input?.name || "").trim();
@@ -393,7 +505,7 @@ export async function registerVisitorCheckIn(input: {
 
     const nowIso = new Date().toISOString();
     const todayDhaka = toDhakaDateString();
-    const recordedBy = String(user.id);
+    const recordedBy = String(auth.userId || "");
 
     const entry: VisitorEntry = {
       id: `vis-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -423,8 +535,8 @@ export async function registerVisitorCheckIn(input: {
 
     await logAuditEvent({
       madrasaId,
-      actorId: recordedBy,
-      actorEmail: user.email || null,
+      actorId: recordedBy || null,
+      actorEmail: auth.actorEmail || null,
       module: "attendance",
       action: "VISITOR_CHECKED_IN",
       entityType: "visitor_entry",
@@ -453,11 +565,11 @@ export async function registerVisitorCheckIn(input: {
 export async function checkoutVisitor(input: {
   entryId: string;
 }): Promise<{ success: boolean; data?: VisitorEntry; alreadyOut?: boolean; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed) {
+    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+  }
+  const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
   const entryId = String(input?.entryId || "").trim();
@@ -486,11 +598,11 @@ export async function checkoutVisitor(input: {
       return { success: false, error: "ভিজিটর প্রস্থান সংরক্ষণ করা যায়নি।" };
     }
 
-    const actorId = String(user.id);
+    const actorId = String(auth.userId || "");
     await logAuditEvent({
       madrasaId,
-      actorId,
-      actorEmail: user.email || null,
+      actorId: actorId || null,
+      actorEmail: auth.actorEmail || null,
       module: "attendance",
       action: "VISITOR_CHECKED_OUT",
       entityType: "visitor_entry",
@@ -513,10 +625,9 @@ export async function getVisitors(filters?: {
   date?: string;
   query?: string;
 }): Promise<VisitorEntry[]> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
-  if (!madrasaId) return [];
+  const auth = await writeGuard("attendance");
+  if (!auth.allowed || !auth.madrasaId) return [];
+  const madrasaId = auth.madrasaId;
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);

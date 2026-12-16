@@ -9,6 +9,7 @@ import { loadServerPermissions } from "@/lib/permissions-server";
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
+import { getMadrasaMetadata, patchMadrasaMetadata } from "@/lib/sessions";
 import { sendSMS, sendBulkSMS, getSMSGatewayConfig } from "./communication";
 import { normalizePhoneNumber } from "@/lib/sms-gateway";
 import { toBanglaNumber } from "@/lib/numberToBangla";
@@ -431,14 +432,31 @@ export async function deleteParentFeedback(id: string) {
 // 2. ABSENCE & FAJR TALIM ALERTS (AUTOMATED & 1-CLICK)
 // -------------------------------------------------------------
 
+async function requireAlertModuleAccess(secondaryModule: "attendance" | "finance") {
+  const commAuth = await writeGuard("communication");
+  if (commAuth.allowed) return commAuth;
+  return writeGuard(secondaryModule);
+}
+
 export async function getAbsenceAlertData(targetDate?: string, classFilter?: string) {
   try {
-    const adminClient = await createAdminClient();
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    let madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+    const auth = await requireAlertModuleAccess("attendance");
+    if (!auth.allowed) {
+      return {
+        absentStudents: [],
+        totalStudents: 0,
+        presentCount: 0,
+        absentCount: 0,
+        lateCount: 0,
+        leaveCount: 0,
+        unmarkedCount: 0,
+        madrasaName: "মাদরাসা",
+        error: auth.error,
+      };
+    }
 
-    // P2-Fix: first-madrasa fallback সরানো — fail-closed
+    const adminClient = await createAdminClient();
+    const madrasaId = auth.madrasaId;
 
     if (!madrasaId) {
       return {
@@ -699,29 +717,16 @@ export async function sendAbsenceAlertSMS(
 
 export async function getAbsenceAlertSettings(): Promise<AbsenceAlertSettings> {
   try {
-    const adminClient = await createAdminClient();
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    let madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+    const auth = await requireAlertModuleAccess("attendance");
+    if (!auth.allowed || !auth.madrasaId) return DEFAULT_ABSENCE_SETTINGS;
 
-    // P2-Fix: first-madrasa fallback সরানো — fail-closed
-
-    if (!madrasaId) return DEFAULT_ABSENCE_SETTINGS;
-
-    const { data: row } = await adminClient
-      .from("madrasas")
-      .select("registration_no")
-      .eq("id", madrasaId)
-      .single();
-
-    if (row?.registration_no && row.registration_no.startsWith("{")) {
-      const parsed = JSON.parse(row.registration_no);
-      if (parsed.absence_alerts) {
-        return {
-          ...DEFAULT_ABSENCE_SETTINGS,
-          ...parsed.absence_alerts,
-        };
-      }
+    const meta = await getMadrasaMetadata(auth.madrasaId);
+    const stored = meta?.absence_alerts || meta?.absence_alert_settings;
+    if (stored && typeof stored === "object") {
+      return {
+        ...DEFAULT_ABSENCE_SETTINGS,
+        ...stored,
+      };
     }
     return DEFAULT_ABSENCE_SETTINGS;
   } catch {
@@ -732,62 +737,36 @@ export async function getAbsenceAlertSettings(): Promise<AbsenceAlertSettings> {
 export async function saveAbsenceAlertSettings(settings: Partial<AbsenceAlertSettings>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const adminClient = await createAdminClient();
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    let madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
-
-    // P2-Fix: first-madrasa fallback সরানো — fail-closed
-
+    const madrasaId = __authz.madrasaId;
     if (!madrasaId) return { error: "মাদরাসা পাওয়া যায়নি" };
 
-    let currentMeta: Record<string, any> = {};
-    const { data: row } = await adminClient
-      .from("madrasas")
-      .select("registration_no")
-      .eq("id", madrasaId)
-      .single();
-
-    if (row?.registration_no && row.registration_no.startsWith("{")) {
-      try {
-        currentMeta = JSON.parse(row.registration_no);
-      } catch {
-        currentMeta = {};
-      }
-    }
-
-    const updatedMeta = {
-      ...currentMeta,
-      absence_alerts: {
-        ...DEFAULT_ABSENCE_SETTINGS,
-        ...(currentMeta.absence_alerts || {}),
-        ...settings,
-      },
+    const currentMeta = await getMadrasaMetadata(madrasaId);
+    const existing = currentMeta?.absence_alerts || currentMeta?.absence_alert_settings || {};
+    const nextSettings: AbsenceAlertSettings = {
+      ...DEFAULT_ABSENCE_SETTINGS,
+      ...(typeof existing === "object" && existing ? existing : {}),
+      ...settings,
     };
 
-    const { error } = await adminClient
-      .from("madrasas")
-      .update({ registration_no: JSON.stringify(updatedMeta) })
-      .eq("id", madrasaId);
-
-    if (error) return { error: error.message };
+    const saved = await patchMadrasaMetadata(madrasaId, {
+      absence_alerts: nextSettings,
+    });
+    if (!saved) return { error: "সেটিংস সংরক্ষণ ব্যর্থ হয়েছে" };
 
     await logAuditEvent({
       madrasaId,
-      actorId: user?.id || null,
-      actorEmail: user?.email || null,
+      actorId: __authz.userId || null,
+      actorEmail: __authz.actorEmail || null,
       module: "settings",
       action: "ABSENCE_ALERT_SETTINGS_UPDATED",
       entityType: "madrasa_settings",
       entityId: madrasaId,
       summary: "অনুপস্থিতি ও হোয়াটসঅ্যাপ অ্যালার্ট সেটিংস হালনাগাদ করা হয়েছে",
-      newValue: updatedMeta.absence_alerts,
+      newValue: nextSettings,
     });
 
     revalidatePath("/dashboard/communication/absence-alerts");
@@ -845,12 +824,19 @@ export async function resolveCurrentAppBaseUrl(customBaseUrl?: string): Promise<
 
 export async function getFeeAlertStudentsData(classFilter?: string, customBaseUrl?: string) {
   try {
-    const adminClient = await createAdminClient();
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    let madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+    const auth = await requireAlertModuleAccess("finance");
+    if (!auth.allowed) {
+      return {
+        feeStudents: [],
+        totalDueOverall: 0,
+        madrasaName: "মাদরাসা",
+        detectedBaseUrl: "",
+        error: auth.error,
+      };
+    }
 
-    // P2-Fix: first-madrasa fallback সরানো — fail-closed
+    const adminClient = await createAdminClient();
+    const madrasaId = auth.madrasaId;
 
     if (!madrasaId) {
       return { feeStudents: [], totalDueOverall: 0, madrasaName: "মাদরাসা", detectedBaseUrl: "" };

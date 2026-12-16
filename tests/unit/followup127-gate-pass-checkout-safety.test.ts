@@ -61,6 +61,15 @@ vi.mock("@/lib/notifications/orchestrator", () => ({
   }),
 }));
 
+vi.mock("@/lib/action-authorization", () => ({
+  writeGuard: vi.fn(async () => ({
+    allowed: true,
+    userId: "user-admin-1",
+    actorEmail: "admin@test.local",
+    madrasaId: MADRASA_ID,
+  })),
+}));
+
 vi.mock("@/lib/audit-log", () => ({
   logAuditEvent: vi.fn(async () => {}),
 }));
@@ -238,6 +247,11 @@ describe("FOLLOWUP127: Gate pass checkout safety & 30-day pruning", () => {
 
     // End-to-end: generateDailyGatePass also prunes >30-day passes when saving back
     holder.meta = {
+      authorized_pickups: {
+        "stu-new": [
+          { id: "ap-new", name: "পিতা", relation: "পিতা", phone: "01722222222", isPrimary: true },
+        ],
+      },
       gate_passes: [
         makePass({ id: "p-old-60d", date: day60, passCode: "GP-2222" }),
         makePass({ id: "p-recent-5d", date: shiftIsoDate(today, -5), passCode: "GP-2223" }),
