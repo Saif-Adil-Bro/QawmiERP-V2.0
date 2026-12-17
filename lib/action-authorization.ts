@@ -46,10 +46,17 @@ export type ModuleKey =
   | "attendance"
   | "exams"
   | "examsAdmin"
+  | "hifzRead"
   | "hifz"
+  | "routineRead"
   | "routine"
+  | "routineDelete"
+  | "classesRead"
   | "classes"
+  | "classesAdmin"
+  | "subjectsRead"
   | "subjects"
+  | "subjectsAdmin"
   | "library"
   | "inventory"
   | "transportRead"
@@ -58,17 +65,24 @@ export type ModuleKey =
   | "boarding"
   | "staffRead"
   | "staff"
+  | "sessionsRead"
   | "sessions"
   | "admissions"
   | "id_cardsRead"
   | "id_cards"
   | "certificates"
   | "backup"
+  | "kitabRead"
   | "kitab"
+  | "kitabDelete"
   | "leaves"
   | "holidays"
+  | "syllabusRead"
   | "syllabus"
+  | "syllabusAdmin"
+  | "questionsRead"
   | "questions"
+  | "questionsAdmin"
   | "biometric"
   | "approvalsRead"
   | "approvals"
@@ -93,11 +107,15 @@ type ModulePolicy = {
 /** পোর্টাল ব্যবহারকারীরা ড্যাশবোর্ডের write action সরাসরি চালাতে পারবেন না। */
 export const PORTAL_ROLES = ["student", "parent", "guardian", "guardian_student"];
 
-const ACADEMIC_ROLES = [
+const ACADEMIC_ADMIN_ROLES = [
   "super_admin",
   "admin",
   "muhtamim",
   "naib_muhtamim",
+];
+
+const ACADEMIC_ROLES = [
+  ...ACADEMIC_ADMIN_ROLES,
   "teacher",
   "hifz_teacher",
   "ustad",
@@ -216,35 +234,107 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     errorMessage:
       "পরীক্ষা পরিচালনা, বিষয়, গ্রেডিং, রুটিন বা বোর্ড সেটিংস পরিবর্তনের অনুমতি কেবল পরীক্ষা নিয়ন্ত্রক বা প্রশাসনের আছে।",
   },
+  hifzRead: {
+    permissions: ["hifz.view", "hifz.create", "hifz.edit", "hifz.approve", "hifz.report"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "hifz_teacher", "hifz_supervisor", "teacher", "ustad", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "হিফজ ও নূরানী তথ্য দেখার অনুমতি আপনার নেই।",
+  },
   hifz: {
     permissions: ["hifz.create", "hifz.edit", "hifz.approve"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "hifz_teacher", "hifz_supervisor", "teacher", "ustad"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "হিফজ ও নূরানী তথ্য পরিবর্তনের অনুমতি আপনার নেই।",
+  },
+  routineRead: {
+    permissions: ["routine.view", "routine.create", "routine.edit", "routine.delete", "routine.publish"],
+    roles: [...ACADEMIC_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "রুটিন দেখার অনুমতি আপনার নেই।",
   },
   routine: {
-    permissions: ["routine.create", "routine.edit", "routine.delete", "routine.publish"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    permissions: ["routine.create", "routine.edit", "routine.publish"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "teacher", "ustad", "exam_manager", "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "রুটিন তৈরি বা সম্পাদনার অনুমতি আপনার নেই।",
+  },
+  routineDelete: {
+    permissions: ["routine.delete"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "রুটিন মুছে ফেলা বা ক্লিয়ার করার অনুমতি কেবল প্রশাসনের (বা routine.delete অনুমতির) আছে।",
+  },
+  classesRead: {
+    permissions: ["academic.view", "academic.manage"],
+    roles: [...ACADEMIC_ROLES, "accountant", "hr_manager"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "জামাত তালিকা দেখার অনুমতি আপনার নেই।",
   },
   classes: {
     permissions: ["academic.manage"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "জামাত তৈরি বা সম্পাদনার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  classesAdmin: {
+    permissions: ["academic.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "জামাত বা শাখা মুছে ফেলার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  subjectsRead: {
+    permissions: ["academic.view", "academic.manage"],
+    roles: [...ACADEMIC_ROLES, "accountant", "hr_manager"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "বিষয় তালিকা দেখার অনুমতি আপনার নেই।",
   },
   subjects: {
     permissions: ["academic.manage"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "বিষয় তৈরি বা সম্পাদনার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  subjectsAdmin: {
+    permissions: ["academic.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "বিষয় মুছে ফেলার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  syllabusRead: {
+    permissions: ["academic.view", "academic.manage"],
+    roles: [...ACADEMIC_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "সিলেবাস ও অ্যাসাইনমেন্ট দেখার অনুমতি আপনার নেই।",
   },
   syllabus: {
     permissions: ["academic.manage"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "teacher", "ustad", "hifz_teacher", "hifz_supervisor", "exam_manager", "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "সিলেবাস বা দৈনিক ক্লাস সংরক্ষণের অনুমতি আপনার নেই।",
+  },
+  syllabusAdmin: {
+    permissions: ["academic.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "সিলেবাস রিসেট, মুছে ফেলা বা টেমপ্লেট লোড করার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  questionsRead: {
+    permissions: ["exam.view", "exam.create", "exam.edit", "academic.view", "academic.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "exam_manager", "teacher", "ustad", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "প্রশ্নব্যাংক ও প্রশ্নপত্র দেখার অনুমতি আপনার নেই।",
   },
   questions: {
     permissions: ["exam.create", "exam.edit", "academic.manage"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "exam_manager", "teacher", "ustad"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "প্রশ্নব্যাংক বা প্রশ্নপত্র সংরক্ষণের অনুমতি আপনার নেই।",
+  },
+  questionsAdmin: {
+    permissions: ["exam.delete", "academic.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "প্রশ্ন মুছে ফেলা বা নমুনা প্রশ্ন সিড করার অনুমতি কেবল প্রশাসনের আছে।",
   },
   library: {
     permissions: ["library.manage", "library.issue", "library.return"],
@@ -268,12 +358,23 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     denyRoles: PORTAL_ROLES,
     errorMessage: "পরিবহন ব্যবস্থাপনা পরিবর্তন করার অনুমতি আপনার নেই।",
   },
-  kitab: {
-    permissions: ["kitab.create", "kitab.edit", "kitab.delete"],
-    // শিক্ষক/ওস্তাদরা শিক্ষার্থীর কিতাব পাঠের দরস-ডায়েরি এন্ট্রি করেন (হিফজের মতোই) —
-    // তাই ACADEMIC_ROLES এখানে যুক্ত। পোর্টাল রোল এখনো সম্পূর্ণ নিষিদ্ধ।
-    roles: [...ACADEMIC_ROLES, "librarian", "office_staff"],
+  kitabRead: {
+    permissions: ["kitab.view", "kitab.create", "kitab.edit", "kitab.delete", "academic.view"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "teacher", "ustad", "hifz_teacher", "hifz_supervisor", "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "কিতাব লগ দেখার অনুমতি আপনার নেই।",
+  },
+  kitab: {
+    permissions: ["kitab.create", "kitab.edit"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "teacher", "ustad", "hifz_teacher", "hifz_supervisor"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "কিতাব লগ তৈরি বা সম্পাদনার অনুমতি আপনার নেই।",
+  },
+  kitabDelete: {
+    permissions: ["kitab.delete", "academic.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "কিতাব লগ মুছে ফেলার অনুমতি কেবল প্রশাসনের (বা kitab.delete অনুমতির) আছে।",
   },
   boarding: {
     permissions: ["boarding.create", "boarding.edit", "boarding.delete", "finance.create"],
@@ -294,10 +395,17 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: [...ACADEMIC_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
   },
+  sessionsRead: {
+    permissions: ["academic.view", "academic.manage", "session.manage"],
+    roles: [...ACADEMIC_ROLES, "accountant", "hr_manager"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "শিক্ষাবর্ষ দেখার অনুমতি আপনার নেই।",
+  },
   sessions: {
     permissions: ["academic.manage", "session.manage"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "শিক্ষাবর্ষ পরিচালনা ও পদোন্নতির অনুমতি কেবল প্রশাসনের আছে।",
   },
   admissions: {
     permissions: ["admission.create", "admission.edit", "admission.approve", "student.create"],

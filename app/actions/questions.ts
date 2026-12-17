@@ -3,114 +3,76 @@
 import { writeGuard } from "@/lib/action-authorization";
 import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
-import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
-import postgres from "postgres";
 
-let isTableChecked = false;
-let isQuestionBankChecked = false;
+const QUESTION_SELECT_COLS =
+  "id, madrasa_id, class_id, subject_id, question_type, question_text, options, marks, chapter, difficulty, created_at";
+const QUESTION_SELECT_FALLBACK_COLS =
+  "id, madrasa_id, class_id, subject_id, question_type, question_text, options, marks, created_at";
+const EXAM_PAPER_SELECT_COLS =
+  "id, madrasa_id, exam_id, class_id, subject_id, title, total_marks, exam_time, exam_name, questions, academic_year, is_archived, created_at, updated_at";
 
-async function ensureQuestionBankColumns() {
-  if (isQuestionBankChecked) return;
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) return;
-  try {
-    const sql = postgres(dbUrl);
-    await sql`
-      ALTER TABLE public.question_bank 
-      ADD COLUMN IF NOT EXISTS chapter TEXT DEFAULT '',
-      ADD COLUMN IF NOT EXISTS difficulty TEXT DEFAULT 'medium';
-    `;
-    try {
-      await sql.unsafe("NOTIFY pgrst, 'reload schema';");
-    } catch (_) {}
-    await sql.end();
-    isQuestionBankChecked = true;
-    console.log("Successfully verified and configured question_bank columns (chapter, difficulty) in DB.");
-  } catch (err) {
-    console.error("Error ensuring question_bank columns exist:", err);
+async function verifyTenantRefs(
+  supabase: any,
+  madrasaId: string,
+  refs: { class_id?: string; subject_id?: string; exam_id?: string }
+): Promise<string | null> {
+  if (refs.class_id) {
+    const { data } = await supabase
+      .from("classes")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", refs.class_id)
+      .maybeSingle();
+    if (!data) return "নির্বাচিত জামাতটি আপনার মাদরাসায় পাওয়া যায়নি।";
   }
-}
-
-async function ensureExamPapersTable() {
-  if (isTableChecked) return;
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) {
-    console.log("No DATABASE_URL found in process.env");
-    return;
+  if (refs.subject_id) {
+    const { data } = await supabase
+      .from("subjects")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", refs.subject_id)
+      .maybeSingle();
+    if (!data) return "নির্বাচিত বিষয়টি আপনার মাদরাসায় পাওয়া যায়নি।";
   }
-  try {
-    const sql = postgres(dbUrl);
-    // Create the exam_papers table if it doesn't exist
-    await sql`
-      CREATE TABLE IF NOT EXISTS public.exam_papers (
-        id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
-        madrasa_id UUID,
-        exam_id UUID,
-        class_id UUID,
-        subject_id UUID,
-        title TEXT NOT NULL,
-        total_marks INTEGER NOT NULL DEFAULT 100,
-        exam_time TEXT DEFAULT '',
-        exam_name TEXT DEFAULT '',
-        questions JSONB,
-        academic_year TEXT DEFAULT '',
-        is_archived BOOLEAN DEFAULT false,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
-        updated_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
-        UNIQUE(exam_id, class_id, subject_id)
-      );
-    `;
-
-    // Ensure columns exam_time, exam_name, academic_year, is_archived, updated_at exist
-    await sql`
-      ALTER TABLE public.exam_papers 
-      ADD COLUMN IF NOT EXISTS exam_time TEXT DEFAULT '',
-      ADD COLUMN IF NOT EXISTS exam_name TEXT DEFAULT '',
-      ADD COLUMN IF NOT EXISTS academic_year TEXT DEFAULT '',
-      ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT false,
-      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc'::text, NOW());
-    `;
-
-    // Enable Row Level Security
-    await sql`ALTER TABLE public.exam_papers ENABLE ROW LEVEL SECURITY;`;
-
-    // Create policy for multi-tenant isolation
-    await sql`
-      DROP POLICY IF EXISTS "Users can manage exam papers in same madrasa" ON public.exam_papers;
-    `;
-    await sql`
-      CREATE POLICY "Users can manage exam papers in same madrasa" ON public.exam_papers
-        FOR ALL USING (madrasa_id = public.get_auth_madrasa_id());
-    `;
-
-    try {
-      await sql.unsafe("NOTIFY pgrst, 'reload schema';");
-    } catch (_) {}
-
-    await sql.end();
-    isTableChecked = true;
-    console.log("Successfully verified and configured exam_papers table in DB.");
-  } catch (err) {
-    console.error("Error ensuring exam_papers table exists:", err);
+  if (refs.exam_id) {
+    const { data } = await supabase
+      .from("exams")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", refs.exam_id)
+      .maybeSingle();
+    if (!data) return "নির্বাচিত পরীক্ষাটি আপনার মাদরাসায় পাওয়া যায়নি।";
   }
+  return null;
 }
 
 export async function getQuestions(
-  classId?: string, 
+  classId?: string,
   subjectId?: string,
   chapter?: string,
   difficulty?: string
 ) {
+  const authz = await writeGuard("questionsRead");
+  if (!authz.allowed || !authz.madrasaId) return [];
+
   const supabase = await createClient();
-  let query = supabase
-    .from("question_bank")
-    .select(`*, class:classes(name), subject:subjects(name)`);
+  const buildQuery = (cols: string) => {
+    let q = supabase
+      .from("question_bank")
+      .select(`${cols}, class:classes(name), subject:subjects(name)`)
+      .eq("madrasa_id", authz.madrasaId);
+    if (classId) q = q.eq("class_id", classId);
+    if (subjectId) q = q.eq("subject_id", subjectId);
+    return q.order("created_at", { ascending: false });
+  };
 
-  if (classId) query = query.eq("class_id", classId);
-  if (subjectId) query = query.eq("subject_id", subjectId);
-
-  const { data, error } = await query.order("created_at", { ascending: false });
+  let { data, error } = await buildQuery(QUESTION_SELECT_COLS);
+  if (error) {
+    const retry = await buildQuery(QUESTION_SELECT_FALLBACK_COLS);
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) {
     console.error("Error fetching questions:", error);
     return [];
@@ -123,8 +85,8 @@ export async function getQuestions(
   }));
 
   if (chapter && chapter.trim() !== "") {
-    result = result.filter((q: any) => 
-      q.chapter && q.chapter.toLowerCase().includes(chapter.trim().toLowerCase())
+    result = result.filter(
+      (q: any) => q.chapter && q.chapter.toLowerCase().includes(chapter.trim().toLowerCase())
     );
   }
 
@@ -145,35 +107,45 @@ export async function saveQuestion(data: {
   chapter?: string;
   difficulty?: "easy" | "medium" | "hard" | string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
+  const __authz = await writeGuard("questions");
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const madrasaId = __authz.madrasaId;
+  const classId = String(data.class_id || "").trim();
+  const subjectId = String(data.subject_id || "").trim();
+  const questionText = String(data.question_text || "").trim();
+  const marks = Number(data.marks);
+
+  if (!classId || !subjectId || !questionText) {
+    return { error: "জামাত, বিষয় ও প্রশ্নের বিবরণ আবশ্যক।" };
+  }
+  if (!Number.isFinite(marks) || marks <= 0 || marks > 500) {
+    return { error: "প্রশ্নের নম্বর সঠিক নয়।" };
   }
 
-  await ensureQuestionBankColumns();
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: "Unauthorized" };
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const refErr = await verifyTenantRefs(supabase, madrasaId, {
+    class_id: classId,
+    subject_id: subjectId,
+  });
+  if (refErr) return { error: refErr };
 
-  const chapterVal = data.chapter || data.options?.chapter || "";
-  const difficultyVal = data.difficulty || data.options?.difficulty || "medium";
+  const chapterVal = String(data.chapter || data.options?.chapter || "").trim();
+  const difficultyVal = String(data.difficulty || data.options?.difficulty || "medium").trim();
 
   const optionsPayload = {
-    ...(data.options || {}),
+    ...(data.options && typeof data.options === "object" ? data.options : {}),
     chapter: chapterVal,
     difficulty: difficultyVal,
   };
 
-  // Attempt insert with direct columns first
   const { error } = await supabase.from("question_bank").insert({
-    class_id: data.class_id,
-    subject_id: data.subject_id,
-    question_type: data.question_type,
-    question_text: data.question_text,
-    marks: data.marks,
+    class_id: classId,
+    subject_id: subjectId,
+    question_type: String(data.question_type || "Broad").trim(),
+    question_text: questionText,
+    marks,
     chapter: chapterVal,
     difficulty: difficultyVal,
     options: optionsPayload,
@@ -181,13 +153,12 @@ export async function saveQuestion(data: {
   });
 
   if (error) {
-    console.warn("Retrying saveQuestion without direct columns:", error.message);
     const retry = await supabase.from("question_bank").insert({
-      class_id: data.class_id,
-      subject_id: data.subject_id,
-      question_type: data.question_type,
-      question_text: data.question_text,
-      marks: data.marks,
+      class_id: classId,
+      subject_id: subjectId,
+      question_type: String(data.question_type || "Broad").trim(),
+      question_text: questionText,
+      marks,
       options: optionsPayload,
       madrasa_id: madrasaId,
     });
@@ -214,103 +185,148 @@ export async function updateQuestion(
     difficulty?: "easy" | "medium" | "hard" | string;
   }
 ) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
+  const __authz = await writeGuard("questions");
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const madrasaId = __authz.madrasaId;
+  const questionId = String(id || "").trim();
+  const classId = String(data.class_id || "").trim();
+  const subjectId = String(data.subject_id || "").trim();
+  const questionText = String(data.question_text || "").trim();
+  const marks = Number(data.marks);
+
+  if (!questionId || !classId || !subjectId || !questionText) {
+    return { error: "প্রশ্ন আইডি, জামাত, বিষয় ও প্রশ্নের বিবরণ আবশ্যক।" };
+  }
+  if (!Number.isFinite(marks) || marks <= 0 || marks > 500) {
+    return { error: "প্রশ্নের নম্বর সঠিক নয়।" };
   }
 
-  await ensureQuestionBankColumns();
   const supabase = await createClient();
-  const chapterVal = data.chapter || data.options?.chapter || "";
-  const difficultyVal = data.difficulty || data.options?.difficulty || "medium";
+  const refErr = await verifyTenantRefs(supabase, madrasaId, {
+    class_id: classId,
+    subject_id: subjectId,
+  });
+  if (refErr) return { error: refErr };
+
+  const chapterVal = String(data.chapter || data.options?.chapter || "").trim();
+  const difficultyVal = String(data.difficulty || data.options?.difficulty || "medium").trim();
 
   const optionsPayload = {
-    ...(data.options || {}),
+    ...(data.options && typeof data.options === "object" ? data.options : {}),
     chapter: chapterVal,
     difficulty: difficultyVal,
   };
 
-  const { error } = await supabase
+  let { data: updated, error } = await supabase
     .from("question_bank")
     .update({
-      class_id: data.class_id,
-      subject_id: data.subject_id,
-      question_type: data.question_type,
-      question_text: data.question_text,
-      marks: data.marks,
+      class_id: classId,
+      subject_id: subjectId,
+      question_type: String(data.question_type || "Broad").trim(),
+      question_text: questionText,
+      marks,
       chapter: chapterVal,
       difficulty: difficultyVal,
       options: optionsPayload,
     })
-    .eq("id", id);
+    .eq("id", questionId)
+    .eq("madrasa_id", madrasaId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
-    console.warn("Retrying updateQuestion without direct columns:", error.message);
     const retry = await supabase
       .from("question_bank")
       .update({
-        class_id: data.class_id,
-        subject_id: data.subject_id,
-        question_type: data.question_type,
-        question_text: data.question_text,
-        marks: data.marks,
+        class_id: classId,
+        subject_id: subjectId,
+        question_type: String(data.question_type || "Broad").trim(),
+        question_text: questionText,
+        marks,
         options: optionsPayload,
       })
-      .eq("id", id);
+      .eq("id", questionId)
+      .eq("madrasa_id", madrasaId)
+      .select("id")
+      .maybeSingle();
 
     if (retry.error) {
       console.error("Error updating question:", retry.error);
       return { error: retry.error.message };
     }
+    updated = retry.data;
+  }
+
+  if (!updated) {
+    return { error: "প্রশ্নটি পাওয়া যায়নি বা আপডেট করা যায়নি।" };
   }
 
   revalidatePath(`/dashboard/exams/question-bank`);
   return { success: true };
 }
 
-export async function bulkSaveQuestions(questionsList: Array<{
-  class_id: string;
-  subject_id: string;
-  question_type: string;
-  question_text: string;
-  marks: number;
-  chapter?: string;
-  difficulty?: "easy" | "medium" | "hard" | string;
-  options?: any;
-}>) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function bulkSaveQuestions(
+  questionsList: Array<{
+    class_id: string;
+    subject_id: string;
+    question_type: string;
+    question_text: string;
+    marks: number;
+    chapter?: string;
+    difficulty?: "easy" | "medium" | "hard" | string;
+    options?: any;
+  }>
+) {
+  const __authz = await writeGuard("questions");
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
 
-  await ensureQuestionBankColumns();
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: "অননুমোদিত অ্যাক্সেস (Unauthorized)" };
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-
-  if (!questionsList || questionsList.length === 0) {
+  const madrasaId = __authz.madrasaId;
+  if (!Array.isArray(questionsList) || questionsList.length === 0) {
     return { error: "কোনো প্রশ্ন প্রদান করা হয়নি।" };
   }
+  if (questionsList.length > 200) {
+    return { error: "একবারে সর্বোচ্চ ২০০টি প্রশ্ন সংরক্ষণ করা যাবে।" };
+  }
 
-  const rows = questionsList.map(q => {
-    const chapterVal = q.chapter || q.options?.chapter || "";
-    const difficultyVal = q.difficulty || q.options?.difficulty || "medium";
+  const supabase = await createClient();
+  const uniqueClassIds = Array.from(new Set(questionsList.map((q) => String(q.class_id || "").trim()).filter(Boolean)));
+  const uniqueSubjectIds = Array.from(new Set(questionsList.map((q) => String(q.subject_id || "").trim()).filter(Boolean)));
+
+  const [{ data: validClasses }, { data: validSubjects }] = await Promise.all([
+    supabase.from("classes").select("id").eq("madrasa_id", madrasaId).in("id", uniqueClassIds),
+    supabase.from("subjects").select("id").eq("madrasa_id", madrasaId).in("id", uniqueSubjectIds),
+  ]);
+  const classSet = new Set((validClasses || []).map((c: any) => String(c.id)));
+  const subjectSet = new Set((validSubjects || []).map((s: any) => String(s.id)));
+
+  for (const q of questionsList) {
+    const cid = String(q.class_id || "").trim();
+    const sid = String(q.subject_id || "").trim();
+    if (!cid || !classSet.has(cid) || !sid || !subjectSet.has(sid)) {
+      return { error: "তালিকায় আপনার মাদরাসার বাইরের জামাত বা বিষয় রয়েছে।" };
+    }
+    if (!String(q.question_text || "").trim()) {
+      return { error: "প্রতিটি প্রশ্নের বিবরণ আবশ্যক।" };
+    }
+  }
+
+  const rows = questionsList.map((q) => {
+    const chapterVal = String(q.chapter || q.options?.chapter || "").trim();
+    const difficultyVal = String(q.difficulty || q.options?.difficulty || "medium").trim();
     const opts = {
-      ...(q.options || {}),
+      ...(q.options && typeof q.options === "object" ? q.options : {}),
       chapter: chapterVal,
       difficulty: difficultyVal,
     };
     return {
-      class_id: q.class_id,
-      subject_id: q.subject_id,
-      question_type: q.question_type || "Broad",
-      question_text: q.question_text,
-      marks: Number(q.marks) || 10,
+      class_id: String(q.class_id).trim(),
+      subject_id: String(q.subject_id).trim(),
+      question_type: String(q.question_type || "Broad").trim(),
+      question_text: String(q.question_text).trim(),
+      marks: Math.max(1, Number(q.marks) || 10),
       chapter: chapterVal,
       difficulty: difficultyVal,
       options: opts,
@@ -318,15 +334,13 @@ export async function bulkSaveQuestions(questionsList: Array<{
     };
   });
 
-  // Attempt bulk insert
   const { data: inserted, error } = await supabase
     .from("question_bank")
     .insert(rows)
-    .select();
+    .select(QUESTION_SELECT_COLS);
 
   if (error) {
-    console.warn("Retrying bulk insert with fallback options:", error.message);
-    const fallbackRows = rows.map(r => ({
+    const fallbackRows = rows.map((r) => ({
       class_id: r.class_id,
       subject_id: r.subject_id,
       question_type: r.question_type,
@@ -335,7 +349,10 @@ export async function bulkSaveQuestions(questionsList: Array<{
       options: r.options,
       madrasa_id: r.madrasa_id,
     }));
-    const retry = await supabase.from("question_bank").insert(fallbackRows).select();
+    const retry = await supabase
+      .from("question_bank")
+      .insert(fallbackRows)
+      .select(QUESTION_SELECT_FALLBACK_COLS);
     if (retry.error) {
       console.error("Bulk save error:", retry.error);
       return { error: retry.error.message };
@@ -348,38 +365,55 @@ export async function bulkSaveQuestions(questionsList: Array<{
   return { success: true, count: inserted?.length || rows.length, questions: inserted };
 }
 
-export async function deleteQuestion(id: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function deleteQuestion(id: string, stepUpToken?: string) {
+  const __authz = await writeGuard("questionsAdmin", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "question.delete",
+    stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const questionId = String(id || "").trim();
+  if (!questionId) return { error: "প্রশ্ন আইডি পাওয়া যায়নি।" };
 
   const supabase = await createClient();
-  const { error } = await supabase.from("question_bank").delete().eq("id", id);
+  const { data: deleted, error } = await supabase
+    .from("question_bank")
+    .delete()
+    .eq("id", questionId)
+    .eq("madrasa_id", __authz.madrasaId)
+    .select("id")
+    .maybeSingle();
+
   if (error) {
     console.error("Error deleting question:", error);
     return { error: error.message };
   }
+  if (!deleted) {
+    return { error: "প্রশ্নটি পাওয়া যায়নি বা মুছে ফেলা যায়নি।" };
+  }
+
   revalidatePath(`/dashboard/exams/question-bank`);
   return { success: true };
 }
 
 export async function getExamPaper(examId: string, classId: string, subjectId: string) {
-  await ensureExamPapersTable();
+  const authz = await writeGuard("questionsRead");
+  if (!authz.allowed || !authz.madrasaId) return null;
+
+  const madrasaId = authz.madrasaId;
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
 
   try {
     const { data, error } = await supabase
       .from("exam_papers")
-      .select("*")
+      .select(EXAM_PAPER_SELECT_COLS)
+      .eq("madrasa_id", madrasaId)
       .eq("exam_id", examId)
       .eq("class_id", classId)
       .eq("subject_id", subjectId)
-      .single();
+      .maybeSingle();
 
     if (!error && data) {
       return data;
@@ -388,18 +422,15 @@ export async function getExamPaper(examId: string, classId: string, subjectId: s
     console.warn("DB query for exam paper failed, checking metadata fallback:", dbErr);
   }
 
-  // Fallback to madrasa metadata
-  if (madrasaId) {
-    try {
-      const meta = await getMadrasaMetadata(madrasaId);
-      const papersDict = meta.exam_papers_data || {};
-      const key = `${examId}_${classId}_${subjectId}`;
-      if (papersDict[key]) {
-        return papersDict[key];
-      }
-    } catch (metaErr) {
-      console.error("Error retrieving exam paper from metadata:", metaErr);
+  try {
+    const meta = await getMadrasaMetadata(madrasaId);
+    const papersDict = meta.exam_papers_data || {};
+    const key = `${examId}_${classId}_${subjectId}`;
+    if (papersDict[key]) {
+      return papersDict[key];
     }
+  } catch (metaErr) {
+    console.error("Error retrieving exam paper from metadata:", metaErr);
   }
 
   return null;
@@ -415,97 +446,116 @@ export async function saveExamPaper(data: {
   exam_name?: string;
   questions: any;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
+  const __authz = await writeGuard("questions");
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const madrasaId = __authz.madrasaId;
+  const examId = String(data.exam_id || "").trim();
+  const classId = String(data.class_id || "").trim();
+  const subjectId = String(data.subject_id || "").trim();
+  const title = String(data.title || "").trim();
+  const totalMarks = Number(data.total_marks);
+
+  if (!examId || !classId || !subjectId || !title) {
+    return { error: "পরীক্ষা, জামাত, বিষয় ও প্রশ্নপত্রের শিরোনাম আবশ্যক।" };
+  }
+  if (!Number.isFinite(totalMarks) || totalMarks <= 0 || totalMarks > 1000) {
+    return { error: "পূর্ণমান সঠিক নয়।" };
   }
 
-  await ensureExamPapersTable();
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: "Unauthorized" };
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const refErr = await verifyTenantRefs(supabase, madrasaId, {
+    exam_id: examId,
+    class_id: classId,
+    subject_id: subjectId,
+  });
+  if (refErr) return { error: refErr };
 
-  let savedSuccessfully = false;
+  let savedDb = false;
   let dbError: string | null = null;
 
-  const paperKey = `${data.exam_id}_${data.class_id}_${data.subject_id}`;
+  const paperKey = `${examId}_${classId}_${subjectId}`;
+  const nowIso = new Date().toISOString();
   const paperObj = {
-    id: `paper-${data.exam_id}-${data.class_id}-${data.subject_id}`,
-    exam_id: data.exam_id,
-    class_id: data.class_id,
-    subject_id: data.subject_id,
-    title: data.title,
-    total_marks: data.total_marks,
+    id: `paper-${examId}-${classId}-${subjectId}`,
+    exam_id: examId,
+    class_id: classId,
+    subject_id: subjectId,
+    title,
+    total_marks: totalMarks,
     exam_time: data.exam_time || "",
     exam_name: data.exam_name || "",
     questions: data.questions,
     madrasa_id: madrasaId,
-    updated_at: new Date().toISOString(),
-    created_at: new Date().toISOString(),
+    updated_at: nowIso,
+    created_at: nowIso,
   };
 
   try {
-    const existing = await getExamPaper(data.exam_id, data.class_id, data.subject_id);
-    
-    if (existing && existing.id && !existing.id.startsWith("paper-")) {
-      const { error } = await supabase.from("exam_papers")
+    const existing = await getExamPaper(examId, classId, subjectId);
+
+    if (existing && existing.id && !String(existing.id).startsWith("paper-")) {
+      const { data: updatedRow, error } = await supabase
+        .from("exam_papers")
         .update({
-          title: data.title,
-          total_marks: data.total_marks,
+          title,
+          total_marks: totalMarks,
           exam_time: data.exam_time || "",
           exam_name: data.exam_name || "",
           questions: data.questions,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
         })
-        .eq("id", existing.id);
-      if (!error) {
-        savedSuccessfully = true;
+        .eq("id", existing.id)
+        .eq("madrasa_id", madrasaId)
+        .select("id")
+        .maybeSingle();
+      if (!error && updatedRow) {
+        savedDb = true;
       } else {
-        dbError = error.message;
+        dbError = error?.message || "প্রশ্নপত্র আপডেট করা যায়নি।";
       }
     } else {
-      const { error } = await supabase.from("exam_papers").insert({
-        exam_id: data.exam_id,
-        class_id: data.class_id,
-        subject_id: data.subject_id,
-        title: data.title,
-        total_marks: data.total_marks,
-        exam_time: data.exam_time || "",
-        exam_name: data.exam_name || "",
-        questions: data.questions,
-        madrasa_id: madrasaId,
-      });
-      if (!error) {
-        savedSuccessfully = true;
+      const { data: insertedRow, error } = await supabase
+        .from("exam_papers")
+        .insert({
+          exam_id: examId,
+          class_id: classId,
+          subject_id: subjectId,
+          title,
+          total_marks: totalMarks,
+          exam_time: data.exam_time || "",
+          exam_name: data.exam_name || "",
+          questions: data.questions,
+          madrasa_id: madrasaId,
+        })
+        .select("id")
+        .maybeSingle();
+      if (!error && insertedRow) {
+        savedDb = true;
       } else {
-        dbError = error.message;
+        dbError = error?.message || "প্রশ্নপত্র সংরক্ষণ করা যায়নি।";
       }
     }
   } catch (err: any) {
-    dbError = err.message;
+    dbError = err?.message || "প্রশ্নপত্র সংরক্ষণে ত্রুটি ঘটেছে।";
   }
 
-  // ALWAYS save to madrasa metadata to guarantee 100% persistence
-  if (madrasaId) {
-    try {
-      const meta = await getMadrasaMetadata(madrasaId);
-      meta.exam_papers_data = meta.exam_papers_data || {};
-      meta.exam_papers_data[paperKey] = paperObj;
-      await saveMadrasaMetadata(madrasaId, meta);
-      savedSuccessfully = true;
-    } catch (metaErr) {
-      console.error("Error persisting exam paper in madrasa metadata:", metaErr);
-    }
+  let savedMeta = false;
+  try {
+    const meta = await getMadrasaMetadata(madrasaId);
+    meta.exam_papers_data = meta.exam_papers_data || {};
+    meta.exam_papers_data[paperKey] = paperObj;
+    savedMeta = Boolean(await saveMadrasaMetadata(madrasaId, meta));
+  } catch (metaErr) {
+    console.error("Error persisting exam paper in madrasa metadata:", metaErr);
   }
 
-  if (!savedSuccessfully && dbError) {
-    return { error: dbError };
+  if (!savedDb && !savedMeta) {
+    return { error: dbError || "প্রশ্নপত্র সংরক্ষণ করা যায়নি।" };
   }
 
-  revalidatePath(`/dashboard/exams/${data.exam_id}/paper`);
+  revalidatePath(`/dashboard/exams/${examId}/paper`);
   revalidatePath(`/dashboard/exams/archives`);
   return { success: true };
 }
@@ -517,19 +567,18 @@ export async function getArchivedExamPapers(filters?: {
   subjectId?: string;
   search?: string;
 }) {
-  await ensureExamPapersTable();
+  const authz = await writeGuard("questionsRead");
+  if (!authz.allowed || !authz.madrasaId) return [];
+
+  const madrasaId = authz.madrasaId;
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) return [];
 
   let dbPapers: any[] = [];
   try {
     let query = supabase
       .from("exam_papers")
       .select(`
-        *,
+        ${EXAM_PAPER_SELECT_COLS},
         exam:exams(id, title, year, start_date, status),
         class:classes(id, name),
         subject:subjects(id, name, code)
@@ -549,23 +598,27 @@ export async function getArchivedExamPapers(filters?: {
     console.warn("DB fetch for archived exam papers failed, merging with metadata:", err);
   }
 
-  // Merge with metadata papers
   let metaPapers: any[] = [];
   try {
     const meta = await getMadrasaMetadata(madrasaId);
     const papersDict = meta.exam_papers_data || {};
-    metaPapers = Object.values(papersDict);
+    metaPapers = Object.values(papersDict).filter((p: any) => {
+      if (!p || typeof p !== "object") return false;
+      if (filters?.examId && p.exam_id !== filters.examId) return false;
+      if (filters?.classId && p.class_id !== filters.classId) return false;
+      if (filters?.subjectId && p.subject_id !== filters.subjectId) return false;
+      return true;
+    });
   } catch (metaErr) {
     console.error("Error reading archived papers from metadata:", metaErr);
   }
 
-  // Combine and deduplicate
   const papersMap = new Map<string, any>();
-  metaPapers.forEach(p => {
+  metaPapers.forEach((p) => {
     const key = `${p.exam_id}_${p.class_id}_${p.subject_id}`;
     papersMap.set(key, p);
   });
-  dbPapers.forEach(p => {
+  dbPapers.forEach((p) => {
     const key = `${p.exam_id}_${p.class_id}_${p.subject_id}`;
     papersMap.set(key, p);
   });
@@ -603,7 +656,10 @@ export async function getArchivedExamPapers(filters?: {
       });
     }
 
-    const academicYear = paper.academic_year || paper.exam?.year || (paper.created_at ? new Date(paper.created_at).getFullYear().toString() : "");
+    const academicYear =
+      paper.academic_year ||
+      paper.exam?.year ||
+      (paper.created_at ? new Date(paper.created_at).getFullYear().toString() : "");
 
     return {
       ...paper,
@@ -616,12 +672,14 @@ export async function getArchivedExamPapers(filters?: {
   });
 
   if (filters?.year && filters.year.trim() !== "") {
-    result = result.filter(p => p.academic_year === filters.year || p.exam?.year === filters.year);
+    result = result.filter(
+      (p) => p.academic_year === filters.year || p.exam?.year === filters.year
+    );
   }
 
   if (filters?.search && filters.search.trim() !== "") {
     const searchLower = filters.search.toLowerCase().trim();
-    result = result.filter(p => {
+    result = result.filter((p) => {
       return (
         (p.title && p.title.toLowerCase().includes(searchLower)) ||
         (p.exam_name && p.exam_name.toLowerCase().includes(searchLower)) ||
@@ -648,46 +706,51 @@ export async function cloneExamPaper(params: {
   syncToQuestionBank?: boolean;
   selectedQuestionIds?: string[];
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("questions");
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
 
-  await ensureExamPapersTable();
+  const madrasaId = __authz.madrasaId;
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: "অননুমোদিত অ্যাক্সেস (Unauthorized)" };
-  const madrasaId = await getAuthMadrasaId(supabase, user);
 
-  // 1. Fetch source paper
+  // 1. Fetch source paper strictly within tenant
   const { data: sourcePaper, error: fetchErr } = await supabase
     .from("exam_papers")
-    .select(`*, exam:exams(title, year)`)
+    .select(`${EXAM_PAPER_SELECT_COLS}, exam:exams(title, year)`)
     .eq("id", params.sourcePaperId)
-    .single();
+    .eq("madrasa_id", madrasaId)
+    .maybeSingle();
 
   if (fetchErr || !sourcePaper) {
     return { error: "সোর্স প্রশ্নপত্রটি খুঁজে পাওয়া যায়নি।" };
   }
 
-  // 2. Fetch target exam details
+  // 2. Fetch target exam strictly within tenant
   const { data: targetExam } = await supabase
     .from("exams")
     .select("id, title, year")
     .eq("id", params.targetExamId)
-    .single();
+    .eq("madrasa_id", madrasaId)
+    .maybeSingle();
+  if (!targetExam) {
+    return { error: "নির্বাচিত টার্গেট পরীক্ষাটি পাওয়া যায়নি।" };
+  }
 
   const finalClassId = params.targetClassId || sourcePaper.class_id;
   const finalSubjectId = params.targetSubjectId || sourcePaper.subject_id;
-  const finalTitle = params.newTitle || `${targetExam?.title || "পরীক্ষা"} - ${targetExam?.year || ""}`;
-  const finalExamName = params.newExamName || targetExam?.title || sourcePaper.exam_name || "";
+  const refErr = await verifyTenantRefs(supabase, madrasaId, {
+    class_id: finalClassId,
+    subject_id: finalSubjectId,
+  });
+  if (refErr) return { error: refErr };
+
+  const finalTitle =
+    params.newTitle || `${targetExam.title || "পরীক্ষা"} - ${targetExam.year || ""}`;
+  const finalExamName = params.newExamName || targetExam.title || sourcePaper.exam_name || "";
   const finalExamTime = params.newExamTime || sourcePaper.exam_time || "২ ঘণ্টা ৩০ মিনিট";
   const finalTotalMarks = params.totalMarks || sourcePaper.total_marks || 100;
 
-  // Process & clone questions JSON structure with freshly generated local IDs
-  let rawQuestions = sourcePaper.questions;
+  const rawQuestions = sourcePaper.questions;
   let clonedQuestions: any = rawQuestions;
 
   if (rawQuestions && typeof rawQuestions === "object") {
@@ -709,9 +772,9 @@ export async function cloneExamPaper(params: {
               id: `cloned-q-${Date.now()}-${sIdx}-${qIdx}`,
               class_id: finalClassId,
               subject_id: finalSubjectId,
-            }))
+            })),
           };
-        })
+        }),
       };
     } else if (Array.isArray(rawQuestions)) {
       let qList = rawQuestions;
@@ -727,11 +790,10 @@ export async function cloneExamPaper(params: {
     }
   }
 
-  // 3. Save or update into exam_papers for targetExamId + class + subject
   const existingTarget = await getExamPaper(params.targetExamId, finalClassId, finalSubjectId);
 
   let targetPaperId: string;
-  if (existingTarget) {
+  if (existingTarget && existingTarget.id && !String(existingTarget.id).startsWith("paper-")) {
     const { data: updated, error: updateErr } = await supabase
       .from("exam_papers")
       .update({
@@ -740,14 +802,17 @@ export async function cloneExamPaper(params: {
         exam_time: finalExamTime,
         exam_name: finalExamName,
         questions: clonedQuestions,
-        academic_year: targetExam?.year || "",
+        academic_year: targetExam.year || "",
         updated_at: new Date().toISOString(),
       })
       .eq("id", existingTarget.id)
-      .select()
-      .single();
+      .eq("madrasa_id", madrasaId)
+      .select("id")
+      .maybeSingle();
 
-    if (updateErr) return { error: updateErr.message };
+    if (updateErr || !updated) {
+      return { error: updateErr?.message || "প্রশ্নপত্র আপডেট করা যায়নি।" };
+    }
     targetPaperId = existingTarget.id;
   } else {
     const { data: inserted, error: insertErr } = await supabase
@@ -761,17 +826,18 @@ export async function cloneExamPaper(params: {
         exam_time: finalExamTime,
         exam_name: finalExamName,
         questions: clonedQuestions,
-        academic_year: targetExam?.year || "",
+        academic_year: targetExam.year || "",
         madrasa_id: madrasaId,
       })
-      .select()
-      .single();
+      .select("id")
+      .maybeSingle();
 
-    if (insertErr) return { error: insertErr.message };
+    if (insertErr || !inserted) {
+      return { error: insertErr?.message || "প্রশ্নপত্র ক্লোন করা যায়নি।" };
+    }
     targetPaperId = inserted.id;
   }
 
-  // 4. Optionally sync cloned questions to question bank if requested
   if (params.syncToQuestionBank) {
     const questionsToSync: any[] = [];
     if (clonedQuestions?.is_sectioned && Array.isArray(clonedQuestions?.sections)) {
@@ -811,105 +877,152 @@ export async function cloneExamPaper(params: {
   };
 }
 
-export async function deleteExamPaper(paperId: string): Promise<{ success?: boolean; error?: string }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function deleteExamPaper(
+  paperId: string,
+  stepUpToken?: string
+): Promise<{ success?: boolean; error?: string }> {
+  const __authz = await writeGuard("questionsAdmin", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "exam_paper.delete",
+    stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const madrasaId = __authz.madrasaId;
+  const cleanPaperId = String(paperId || "").trim();
+  if (!cleanPaperId) return { error: "প্রশ্নপত্র আইডি পাওয়া যায়নি।" };
 
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+  let deletedFromDb = false;
+  let dbErrMsg: string | null = null;
 
   try {
-    const { error } = await supabase.from("exam_papers").delete().eq("id", paperId);
+    const { data: deleted, error } = await supabase
+      .from("exam_papers")
+      .delete()
+      .eq("id", cleanPaperId)
+      .eq("madrasa_id", madrasaId)
+      .select("id")
+      .maybeSingle();
     if (error) {
-      console.warn("DB delete exam paper error:", error);
+      dbErrMsg = error.message;
+    } else if (deleted) {
+      deletedFromDb = true;
     }
-  } catch (err) {
-    console.warn("DB delete exam paper failed:", err);
+  } catch (err: any) {
+    dbErrMsg = err?.message || "প্রশ্নপত্র মুছে ফেলা ব্যর্থ হয়েছে।";
   }
 
-  if (madrasaId) {
-    try {
-      const meta = await getMadrasaMetadata(madrasaId);
-      if (meta.exam_papers_data) {
-        for (const [key, p] of Object.entries(meta.exam_papers_data as Record<string, any>)) {
-          if (p.id === paperId || key.includes(paperId)) {
-            delete meta.exam_papers_data[key];
-          }
+  let deletedFromMeta = false;
+  try {
+    const meta = await getMadrasaMetadata(madrasaId);
+    if (meta.exam_papers_data) {
+      const matchedKeys = Object.entries(meta.exam_papers_data as Record<string, any>)
+        .filter(([key, p]) => p?.id === cleanPaperId || key === cleanPaperId)
+        .map(([key]) => key);
+      if (matchedKeys.length > 0) {
+        for (const k of matchedKeys) {
+          delete meta.exam_papers_data[k];
         }
-        await saveMadrasaMetadata(madrasaId, meta);
+        const saved = await saveMadrasaMetadata(madrasaId, meta);
+        if (!saved) {
+          return { error: "প্রশ্নপত্র মোছা সংরক্ষণ করা যায়নি।" };
+        }
+        deletedFromMeta = true;
       }
-    } catch (metaErr) {
-      console.error("Error deleting paper from metadata:", metaErr);
     }
+  } catch (metaErr) {
+    console.error("Error deleting paper from metadata:", metaErr);
+  }
+
+  if (!deletedFromDb && !deletedFromMeta) {
+    return { error: dbErrMsg || "প্রশ্নপত্রটি পাওয়া যায়নি।" };
   }
 
   revalidatePath(`/dashboard/exams/archives`);
   return { success: true };
 }
 
-export async function toggleArchivePaper(paperId: string, isArchived: boolean): Promise<{ success?: boolean; error?: string }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function toggleArchivePaper(
+  paperId: string,
+  isArchived: boolean
+): Promise<{ success?: boolean; error?: string }> {
+  const __authz = await writeGuard("questions");
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const madrasaId = __authz.madrasaId;
+  const cleanPaperId = String(paperId || "").trim();
+  if (!cleanPaperId) return { error: "প্রশ্নপত্র আইডি পাওয়া যায়নি।" };
 
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+  let updatedDb = false;
 
   try {
-    await supabase
+    const { data: updated, error } = await supabase
       .from("exam_papers")
-      .update({ is_archived: isArchived })
-      .eq("id", paperId);
+      .update({ is_archived: Boolean(isArchived) })
+      .eq("id", cleanPaperId)
+      .eq("madrasa_id", madrasaId)
+      .select("id")
+      .maybeSingle();
+    if (!error && updated) {
+      updatedDb = true;
+    }
   } catch (err) {
     console.warn("DB toggle archive paper failed:", err);
   }
 
-  if (madrasaId) {
-    try {
-      const meta = await getMadrasaMetadata(madrasaId);
-      if (meta.exam_papers_data) {
-        for (const [key, p] of Object.entries(meta.exam_papers_data as Record<string, any>)) {
-          if (p.id === paperId) {
-            meta.exam_papers_data[key].is_archived = isArchived;
-          }
+  let updatedMeta = false;
+  try {
+    const meta = await getMadrasaMetadata(madrasaId);
+    if (meta.exam_papers_data) {
+      let touched = false;
+      for (const [key, p] of Object.entries(meta.exam_papers_data as Record<string, any>)) {
+        if (p?.id === cleanPaperId) {
+          meta.exam_papers_data[key].is_archived = Boolean(isArchived);
+          touched = true;
         }
-        await saveMadrasaMetadata(madrasaId, meta);
       }
-    } catch (metaErr) {
-      console.error("Error updating archive in metadata:", metaErr);
+      if (touched) {
+        const saved = await saveMadrasaMetadata(madrasaId, meta);
+        if (!saved) {
+          return { error: "আর্কাইভ স্ট্যাটাস সংরক্ষণ করা যায়নি।" };
+        }
+        updatedMeta = true;
+      }
     }
+  } catch (metaErr) {
+    console.error("Error updating archive in metadata:", metaErr);
+  }
+
+  if (!updatedDb && !updatedMeta) {
+    return { error: "প্রশ্নপত্রটি পাওয়া যায়নি।" };
   }
 
   revalidatePath(`/dashboard/exams/archives`);
   return { success: true };
 }
 
-export async function getPastPapersForSubject(classId: string, subjectId: string, excludeExamId?: string) {
-  await ensureExamPapersTable();
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) return [];
+export async function getPastPapersForSubject(
+  classId: string,
+  subjectId: string,
+  excludeExamId?: string
+) {
+  const authz = await writeGuard("questionsRead");
+  if (!authz.allowed || !authz.madrasaId) return [];
 
+  const supabase = await createClient();
   let query = supabase
     .from("exam_papers")
     .select(`
-      *,
+      ${EXAM_PAPER_SELECT_COLS},
       exam:exams(id, title, year, start_date, status),
       class:classes(id, name),
       subject:subjects(id, name, code)
     `)
-    .eq("madrasa_id", madrasaId)
+    .eq("madrasa_id", authz.madrasaId)
     .eq("class_id", classId)
     .eq("subject_id", subjectId)
     .order("created_at", { ascending: false });
@@ -927,64 +1040,81 @@ export async function getPastPapersForSubject(classId: string, subjectId: string
   return data || [];
 }
 
-export async function seedSampleQuestionsForSubject(classId: string, subjectId: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("questions");
-    if (!__authz.allowed) return __authz.fallback;
+export async function seedSampleQuestionsForSubject(
+  classId: string,
+  subjectId: string,
+  options?: { stepUpToken?: string }
+) {
+  const __authz = await writeGuard("questionsAdmin", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "question.seed",
+    stepUpToken: options?.stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const madrasaId = __authz.madrasaId;
+  const cleanClassId = String(classId || "").trim();
+  const cleanSubjectId = String(subjectId || "").trim();
+  if (!cleanClassId || !cleanSubjectId) {
+    return { error: "জামাত এবং বিষয় নির্বাচন আবশ্যক।" };
   }
 
-  await ensureQuestionBankColumns();
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { error: "Unauthorized" };
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const refErr = await verifyTenantRefs(supabase, madrasaId, {
+    class_id: cleanClassId,
+    subject_id: cleanSubjectId,
+  });
+  if (refErr) return { error: refErr };
 
   const sampleQuestions = [
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Broad",
-      question_text: "ইলমে হাদীসের পরিভাষায় ‘মুতাওয়াতির’ ও ‘খবরে ওয়াহিদ’ বলতে কী বোঝায়? উভয়ের প্রকারভেদ, হুকুম ও গ্রহণযোগ্যতার শর্তাবলী বিস্তারিত আলোচনা কর।",
+      question_text:
+        "ইলমে হাদীসের পরিভাষায় ‘মুতাওয়াতির’ ও ‘খবরে ওয়াহিদ’ বলতে কী বোঝায়? উভয়ের প্রকারভেদ, হুকুম ও গ্রহণযোগ্যতার শর্তাবলী বিস্তারিত আলোচনা কর।",
       marks: 10,
       chapter: "مقدمة علم الحديث (উসূলে হাদীস)",
       difficulty: "hard",
       options: { chapter: "مقدمة علم الحديث (উসূলে হাদীস)", difficulty: "hard" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Broad",
-      question_text: "কিতাবুল বুয়ূ এর আলোকে ‘বায়য়ে সহীহ’, ‘বায়য়ে ফাসিদ’ ও ‘বায়য়ে বাতেল’-এর মধ্যকার পার্থক্য ও প্রতিটি প্রকারের শারঈ বিধান বিশদভাবে বর্ণনা কর।",
+      question_text:
+        "কিতাবুল বুয়ূ এর আলোকে ‘বায়য়ে সহীহ’, ‘বায়য়ে ফাসিদ’ ও ‘বায়য়ে বাতেল’-এর মধ্যকার পার্থক্য ও প্রতিটি প্রকারের শারঈ বিধান বিশদভাবে বর্ণনা কর।",
       marks: 10,
       chapter: "كتاب البيوع (মুআমালাত ও ব্যবসা)",
       difficulty: "medium",
       options: { chapter: "كتاب البيوع (মুআমালাত ও ব্যবসা)", difficulty: "medium" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Broad",
-      question_text: "নাহুর পরিভাষায় ‘তারকীব’ ও ‘মামূল’-এর প্রকারভেদ কয়টি ও কী কী? উদাহরণসহ বিস্তারিত আলোচনা কর।",
+      question_text:
+        "নাহুর পরিভাষায় ‘তারকীব’ ও ‘মামূল’-এর প্রকারভেদ কয়টি ও কী কী? উদাহরণসহ বিস্তারিত আলোচনা কর।",
       marks: 10,
       chapter: "باب العوامل والمفاعيل (নাহু)",
       difficulty: "medium",
       options: { chapter: "باب العوامل والمفاعيل (নাহু)", difficulty: "medium" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Broad",
-      question_text: "তাফসিরে বির-রায় এবং তাফসিরে বিল-মাছুর-এর পরিচয় দিয়ে তাফসির শাস্ত্রের গ্রহণযোগ্য মূলনীতিসমূহ ব্যাখ্যা কর।",
+      question_text:
+        "তাফসিরে বির-রায় এবং তাফসিরে বিল-মাছুর-এর পরিচয় দিয়ে তাফসির শাস্ত্রের গ্রহণযোগ্য মূলনীতিসমূহ ব্যাখ্যা কর।",
       marks: 10,
       chapter: "أصول التفسير (উসূলে তাফসীর)",
       difficulty: "hard",
       options: { chapter: "أصول التفسير (উসূলে তাফসীর)", difficulty: "hard" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Short",
       question_text: "‘মুদাল্লাস’ হাদীস কাকে বলে? তাদুলীসের প্রধান দুটি কারণ উল্লেখ কর।",
       marks: 5,
@@ -993,8 +1123,8 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: { chapter: "مقدمة علم الحديث (উসূলে হাদীস)", difficulty: "medium" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Short",
       question_text: "সাহু সিজদার ওয়াজিব হওয়ার তিনটি কারণ সংক্ষেপে লেখ।",
       marks: 5,
@@ -1003,8 +1133,8 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: { chapter: "كتاب الصلاة (নামাজ)", difficulty: "easy" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Short",
       question_text: "আমিল ও মামূলের পারিভাষিক সংজ্ঞা দাও।",
       marks: 5,
@@ -1013,8 +1143,8 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: { chapter: "باب العوامل والمفاعيل (নাহু)", difficulty: "easy" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Short",
       question_text: "মুফরাদ ও মুরাক্কাব কাকে বলে? উদাহরণ দাও।",
       marks: 5,
@@ -1023,8 +1153,8 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: { chapter: "مبادئ العربية (নাহু ও বালাগাত)", difficulty: "easy" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Short",
       question_text: "যাকাত ওয়াজিব হওয়ার প্রধান শর্তাবলী সংক্ষেপে লেখ।",
       marks: 5,
@@ -1033,23 +1163,25 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: { chapter: "كتاب الزكاة (যাকাত)", difficulty: "easy" },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Irab",
-      question_text: "أعرب الكلمات التي تحتها خط في العبارة الآتية مع الضبط بالشكل وبيان موقعها الإعرابي:",
+      question_text:
+        "أعرب الكلمات التي تحتها خط في العبارة الآتية مع الضبط بالشكل وبيان موقعها الإعرابي:",
       marks: 10,
       chapter: "إعراب القرآن والحديث (এরাব)",
       difficulty: "hard",
       options: {
         chapter: "إعراب القرآن والحديث (এরাব)",
         difficulty: "hard",
-        irab_text: "إِنَّمَا يَخْشَى اللَّهَ مِنْ عِبَادِهِ الْعُلَمَاءُ، وَإِنَّ الدِّينَ عِنْدَ اللَّهِ الْإِسْلَامُ، وَمَنْ يَبْتَغِ غَيْرَ الْإِسْلَامِ دِينًا فَلَنْ يُقْبَلَ مِنْهُ",
-        target_words: "اللهَ، الْعُلَمَاءُ، دِينًا"
+        irab_text:
+          "إِنَّمَا يَخْشَى اللَّهَ مِنْ عِبَادِهِ الْعُلَمَاءُ، وَإِنَّ الدِّينَ عِنْدَ اللَّهِ الْإِسْلَامُ، وَمَنْ يَبْتَغِ غَيْرَ الْإِسْلَامِ دِينًا فَلَنْ يُقْبَلَ مِنْهُ",
+        target_words: "اللهَ، الْعُلَمَاءُ، دِينًا",
       },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Tahqeeq",
       question_text: "حقق الكلمات الآتية ببيان الصيغة والبحث والباب والمصدر والمادة:",
       marks: 5,
@@ -1058,12 +1190,12 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: {
         chapter: "علم الصرف والإعلال (ছরফ)",
         difficulty: "medium",
-        tahqeeq_words: ["يَنْصُرُونَ", "اِسْتَغْفَرَ", "تُسَبِّحُونَ", "مُسْتَقِيمٌ", "لَا تَقْنَطُوا"]
+        tahqeeq_words: ["يَنْصُرُونَ", "اِسْتَغْفَرَ", "تُسَبِّحُونَ", "مُسْتَقِيمٌ", "لَا تَقْنَطُوا"],
       },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Broad",
       question_text: "নিম্নোক্ত নসের প্রাঞ্জল বঙ্গানুবাদ ও ব্যাখ্যা লেখ:",
       marks: 10,
@@ -1072,12 +1204,13 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: {
         chapter: "كتاب العلم والفضل (হাদীস)",
         difficulty: "medium",
-        irab_text: "طَلَبُ الْعِلْمِ فَرِيضَةٌ عَلَى كُلِّ مُسْلِمٍ، وَإِنَّ الْمَلَائِكَةَ لَتَضَعُ أَجْنِحَتَهَا لِطَالِبِ الْعِلْمِ رِضًا بِمَا يَصْنَعُ"
+        irab_text:
+          "طَلَبُ الْعِلْمِ فَرِيضَةٌ عَلَى كُلِّ مُسْلِمٍ، وَإِنَّ الْمَلَائِكَةَ لَتَضَعُ أَجْنِحَتَهَا لِطَالِبِ الْعِلْمِ رِضًا بِمَا يَصْنَعُ",
       },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Broad",
       question_text: "নিম্নোক্ত হাদিসটির তরজমা ও মূল শিক্ষা বিস্তারিত বর্ণনা কর:",
       marks: 10,
@@ -1086,12 +1219,13 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: {
         chapter: "كتاب الإيمان والنية (হাদীস)",
         difficulty: "easy",
-        irab_text: "إِنَّمَا الأَعْمَالُ بِالنِّيَّاتِ، وَإِنَّمَا لِكُلِّ امْرِئٍ مَا نَوَى، فَمَنْ كَانَتْ هِجْرَتُهُ إِلَى دُنْيَا يُصِيبُهَا أَوْ إِلَى امْرَأَةٍ يَنْكِحُهَا فَهِجْرَتُهُ إِلَى مَا هَاجَرَ إِلَيْهِ"
+        irab_text:
+          "إِنَّمَا الأَعْمَالُ بِالنِّيَّاتِ، وَإِنَّمَا لِكُلِّ امْرِئٍ مَا نَوَى، فَمَنْ كَانَتْ هِجْرَتُهُ إِلَى دُنْيَا يُصِيبُهَا أَوْ إِلَى امْرَأَةٍ يَنْكِحُهَا فَهِجْرَتُهُ إِلَى مَا هَاجَرَ إِلَيْهِ",
       },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Masala",
       question_text: "নিম্নোক্ত সুরতহালের ফিকহি সমাধান ও দলীল বিশদভাবে লেখ:",
       marks: 10,
@@ -1100,18 +1234,20 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: {
         chapter: "كتاب الصلاة (নামাজ ও সাহু সিজদা)",
         difficulty: "hard",
-        scenario: "এক ব্যক্তি জোহরের চার রাকাত ফরজ নামাজ পড়ার সময় প্রথম বৈঠকে তাশাহহুদ না পড়ে ভুলবশত ৩য় রাকাতে দাঁড়িয়ে গেল এবং সুরা ফাতিহা পড়ে রুকুতে চলে গেল।",
+        scenario:
+          "এক ব্যক্তি জোহরের চার রাকাত ফরজ নামাজ পড়ার সময় প্রথম বৈঠকে তাশাহহুদ না পড়ে ভুলবশত ৩য় রাকাতে দাঁড়িয়ে গেল এবং সুরা ফাতিহা পড়ে রুকুতে চলে গেল।",
         sub_questions: [
           "১) এমতাবস্থায় সে কি পুনরায় প্রথম বৈঠকে ফিরে আসবে নাকি নামাজ চালিয়ে যাবে?",
-          "২) এই অবস্থায় সাহু সিজদা কখন এবং কীভাবে আদায় করতে হবে? দলীলসহ ব্যাখ্যা কর।"
-        ]
+          "২) এই অবস্থায় সাহু সিজদা কখন এবং কীভাবে আদায় করতে হবে? দলীলসহ ব্যাখ্যা কর।",
+        ],
       },
     },
     {
-      class_id: classId,
-      subject_id: subjectId,
+      class_id: cleanClassId,
+      subject_id: cleanSubjectId,
       question_type: "Sher",
-      question_text: "اشرح الأبيات الآتية شرحاً وافياً مع ترجمة المفردات وبيان المعنى الإجمالي:",
+      question_text:
+        "اشرح الأبيات الآتية شرحاً وافياً مع ترجمة المفردات وبيان المعنى الإجمالي:",
       marks: 10,
       chapter: "ديوان الحماسة والمتنبي (আদব)",
       difficulty: "hard",
@@ -1121,26 +1257,41 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
         poet_name: "أبو الطيب المتنبي",
         verses: [
           { first: "إذا غامَرْتَ في شَرَفٍ مَرُومِ", second: "فَلا تَقْنَعْ بما دونَ النّجومِ" },
-          { first: "فَطَعْمُ المَوْتِ في أمْرٍ حَقِيرٍ", second: "كطَعْمِ المَوْتِ في أمْرٍ عَظِيمِ" }
-        ]
+          { first: "فَطَعْمُ المَوْتِ في أمْرٍ حَقِيرٍ", second: "كطَعْمِ المَوْتِ في أمْرٍ عَظِيمِ" },
+        ],
       },
     },
   ];
 
-  const formattedRows = sampleQuestions.map(q => ({
-    ...q,
-    madrasa_id: madrasaId,
-  }));
+  // Idempotent seed: skip sample questions that already exist for this (madrasa, class, subject)
+  const { data: existingRows } = await supabase
+    .from("question_bank")
+    .select("question_text")
+    .eq("madrasa_id", madrasaId)
+    .eq("class_id", cleanClassId)
+    .eq("subject_id", cleanSubjectId);
+  const existingTexts = new Set(
+    (existingRows || []).map((r: any) => String(r.question_text || "").trim())
+  );
 
-  // Attempt insert with direct columns
+  const formattedRows = sampleQuestions
+    .filter((q) => !existingTexts.has(q.question_text.trim()))
+    .map((q) => ({
+      ...q,
+      madrasa_id: madrasaId,
+    }));
+
+  if (formattedRows.length === 0) {
+    return { success: true, count: 0, questions: [] };
+  }
+
   let { data: inserted, error } = await supabase
     .from("question_bank")
     .insert(formattedRows)
-    .select();
+    .select(QUESTION_SELECT_COLS);
 
   if (error) {
-    console.warn("Retrying sample questions insert without direct columns:", error.message);
-    const fallbackRows = formattedRows.map(r => ({
+    const fallbackRows = formattedRows.map((r) => ({
       class_id: r.class_id,
       subject_id: r.subject_id,
       question_type: r.question_type,
@@ -1149,12 +1300,15 @@ export async function seedSampleQuestionsForSubject(classId: string, subjectId: 
       options: r.options,
       madrasa_id: r.madrasa_id,
     }));
-    const retry = await supabase.from("question_bank").insert(fallbackRows).select();
+    const retry = await supabase
+      .from("question_bank")
+      .insert(fallbackRows)
+      .select(QUESTION_SELECT_FALLBACK_COLS);
     if (retry.error) {
       console.error("Error seeding sample questions:", retry.error);
       return { error: retry.error.message };
     }
-    inserted = retry.data;
+    inserted = retry.data as any;
   }
 
   revalidatePath(`/dashboard/exams/question-bank`);

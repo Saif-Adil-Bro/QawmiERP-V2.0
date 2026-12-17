@@ -1,7 +1,10 @@
 "use server";
 
-import { writeGuard } from "@/lib/action-authorization";
-import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
+import { MODULE_POLICIES, PORTAL_ROLES, writeGuard } from "@/lib/action-authorization";
+import { webTeacher } from "@/lib/portal/identity";
+import { toDhakaDateString } from "@/lib/date-utils";
+import { createClient, createAdminClient, getAuthUser, getWebAppSession } from "@/lib/supabase/server";
+import { requirePermission } from "@/lib/permissions-server";
 import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId, getStudents } from "./students";
 import {
@@ -18,6 +21,27 @@ import {
   filterKitabStudents,
   getKitabIncludeHifz,
 } from "@/lib/module-scope";
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoDate(val: string): boolean {
+  if (!ISO_DATE_RE.test(val)) return false;
+  const d = new Date(`${val}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(val);
+}
+
+function validateKitabPageRange(pageFrom: string | null, pageTo: string | null): string | null {
+  const f = String(pageFrom || "").trim();
+  const t = String(pageTo || "").trim();
+  if (!f || !t) return null;
+  if (/^-?\d+$/.test(f) && /^-?\d+$/.test(t)) {
+    const fn = Number(f);
+    const tn = Number(t);
+    if (fn < 0 || tn < 0) return "পৃষ্ঠা নম্বর ঋণাত্মক হতে পারবে না।";
+    if (fn > tn) return "শুরুর পৃষ্ঠা শেষের পৃষ্ঠার চেয়ে বড় হতে পারবে না।";
+  }
+  return null;
+}
 
 async function resolveStudentClassInfo(
   admin: any,
@@ -137,27 +161,28 @@ async function syncDashboardKitabSession(params: {
 
 export async function getKitabStudents(explicitMadrasaId?: string) {
   try {
+    const verified = await getWebAppSession();
+    if (!verified || !verified.session?.madrasa_id) return [];
+
+    const madrasaId = String(verified.session.madrasa_id);
+    if (explicitMadrasaId && explicitMadrasaId !== madrasaId) return [];
+
+    const policy = MODULE_POLICIES.kitabRead;
+    const perm = await requirePermission({
+      userId: verified.user.id,
+      madrasaId,
+      permissions: policy.permissions,
+      roles: policy.roles,
+      denyRoles: PORTAL_ROLES,
+    });
+    if (!perm?.allowed) return [];
+
     const allStudents = await getStudents();
     if (!allStudents || allStudents.length === 0) {
       return [];
     }
 
-    let resolvedMadrasaId = explicitMadrasaId || null;
-    if (!resolvedMadrasaId) {
-      try {
-        const supabase = await createClient();
-        const user = await getAuthUser(supabase);
-        if (user) {
-          resolvedMadrasaId = await getAuthMadrasaId(supabase, user);
-        }
-      } catch {
-        resolvedMadrasaId = null;
-      }
-    }
-
-    const includeHifz = resolvedMadrasaId
-      ? await getKitabIncludeHifz(resolvedMadrasaId).catch(() => false)
-      : false;
+    const includeHifz = await getKitabIncludeHifz(madrasaId).catch(() => false);
 
     return filterKitabStudents(allStudents, includeHifz);
   } catch (err) {
@@ -167,42 +192,42 @@ export async function getKitabStudents(explicitMadrasaId?: string) {
 }
 
 export async function getKitabLogs(studentId: string, limit = 10) {
+  const authz = await writeGuard("kitabRead");
+  if (!authz.allowed || !authz.madrasaId) return [];
+
+  const sid = String(studentId || "").trim();
+  if (!sid) return [];
+
+  const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 10)), 200);
   const supabase = await createClient();
+
+  const studentInfo = await resolveStudentClassInfo(supabase, authz.madrasaId, sid);
+  if (!studentInfo) return [];
+
+  const teacher = await webTeacher();
+  if (teacher && !teacher.scope.classes.some((c: any) => String(c.id) === studentInfo.class_id)) {
+    return [];
+  }
+
   const { data, error } = await supabase
     .from("kitab_logs")
     .select(`
-      *,
+      id, madrasa_id, student_id, teacher_id, log_date, kitab_name, page_from, page_to, performance_rating, notes, created_at,
       teachers (first_name, last_name)
     `)
-    .eq("student_id", studentId)
+    .eq("madrasa_id", authz.madrasaId)
+    .eq("student_id", sid)
     .order("log_date", { ascending: false })
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .limit(safeLimit);
 
   if (error) {
-    try {
-      const admin = await createAdminClient();
-      const { data: aData } = await admin
-        .from("kitab_logs")
-        .select(`
-          *,
-          teachers (first_name, last_name)
-        `)
-        .eq("student_id", studentId)
-        .order("log_date", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(limit);
-      return aData || [];
-    } catch {
-      return [];
-    }
+    return [];
   }
   return data || [];
 }
 
 export async function createKitabLog(prevState: any, formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   const __authz = await writeGuard("kitab");
   if (!__authz.allowed) return __authz.fallback;
 
@@ -210,22 +235,56 @@ export async function createKitabLog(prevState: any, formData: FormData) {
   const user = await getAuthUser(supabase);
   if (!user) return { error: "Unauthorized" };
 
-  const finalMadrasaId = (await getAuthMadrasaId(supabase, user)) || __authz.madrasaId;
+  const finalMadrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
   if (!finalMadrasaId) return { error: "Madrasa not found" };
 
-  const studentId = formData.get("student_id") as string;
-  const logDate = formData.get("log_date") as string;
-  const kitabName = (formData.get("kitab_name") as string)?.trim();
-  const pageFrom = formData.get("page_from") as string;
-  const pageTo = formData.get("page_to") as string;
-  const performance = formData.get("performance_rating") as string;
-  const notes = formData.get("notes") as string;
+  const studentId = String(formData.get("student_id") || "").trim();
+  const logDate = String(formData.get("log_date") || "").trim();
+  const kitabName = String(formData.get("kitab_name") || "").trim();
+  const pageFrom = String(formData.get("page_from") || "").trim();
+  const pageTo = String(formData.get("page_to") || "").trim();
+  const performance = String(formData.get("performance_rating") || "").trim();
+  const notes = String(formData.get("notes") || "").trim();
 
   if (!studentId || !logDate || !kitabName) {
     return { error: "শিক্ষার্থী, তারিখ এবং কিতাবের নাম আবশ্যক।" };
   }
+  if (!isValidIsoDate(logDate)) {
+    return { error: "তারিখের ফরম্যাট সঠিক নয় (YYYY-MM-DD)।" };
+  }
+  if (logDate > toDhakaDateString()) {
+    return { error: "ভবিষ্যতের তারিখে কিতাব লগ এন্ট্রি করা যাবে না।" };
+  }
+  const pageErr = validateKitabPageRange(pageFrom, pageTo);
+  if (pageErr) return { error: pageErr };
 
-  const insertRow = {
+  const admin = await createAdminClient();
+  const studentInfo = await resolveStudentClassInfo(admin, finalMadrasaId, studentId);
+  if (!studentInfo) {
+    return { error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+  }
+
+  const teacher = await webTeacher();
+  if (teacher && !teacher.scope.classes.some((c: any) => String(c.id) === studentInfo.class_id)) {
+    return { error: "এই জামাতের কিতাব লগ এন্ট্রি করার অনুমতি আপনার নেই।" };
+  }
+
+  // Prevent duplicate entry for same (student_id, log_date, normalized kitab_name)
+  const { data: sameDayLogs } = await admin
+    .from("kitab_logs")
+    .select("id, kitab_name")
+    .eq("madrasa_id", finalMadrasaId)
+    .eq("student_id", studentId)
+    .eq("log_date", logDate);
+  const normBook = normalizeKitabBookTitle(kitabName);
+  if (
+    Array.isArray(sameDayLogs) &&
+    sameDayLogs.some((r: any) => normalizeKitabBookTitle(r?.kitab_name) === normBook)
+  ) {
+    return { error: "একই শিক্ষার্থী, তারিখ ও কিতাবের লগ ইতিমধ্যে সংরক্ষিত আছে।" };
+  }
+
+  const insertRow: Record<string, any> = {
     madrasa_id: finalMadrasaId,
     student_id: studentId,
     log_date: logDate,
@@ -235,9 +294,12 @@ export async function createKitabLog(prevState: any, formData: FormData) {
     performance_rating: performance || null,
     notes: notes || null,
   };
+  if (teacher?.scope.teacher?.id) {
+    insertRow.teacher_id = teacher.scope.teacher.id;
+  }
 
   let insertedId: string | undefined;
-  let { data: insertedData, error } = await supabase
+  const { data: insertedData, error } = await supabase
     .from("kitab_logs")
     .insert(insertRow)
     .select("id")
@@ -246,7 +308,6 @@ export async function createKitabLog(prevState: any, formData: FormData) {
 
   if (error) {
     try {
-      const admin = await createAdminClient();
       const { data: adminData, error: adminErr } = await admin
         .from("kitab_logs")
         .insert(insertRow)
@@ -257,7 +318,7 @@ export async function createKitabLog(prevState: any, formData: FormData) {
         return { error: adminErr.message };
       }
       insertedId = adminData?.id;
-    } catch (fallbackErr: any) {
+    } catch {
       console.error("Error creating kitab log:", error);
       return { error: error.message };
     }
@@ -290,43 +351,50 @@ export async function createKitabLog(prevState: any, formData: FormData) {
 }
 
 export async function getAllRecentKitabLogs(limit = 100) {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return [];
+  const authz = await writeGuard("kitabRead");
+  if (!authz.allowed || !authz.madrasaId) return [];
 
-  const { data, error } = await supabase
+  const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 100)), 200);
+  const supabase = await createClient();
+
+  const teacher = await webTeacher();
+  let allowedStudentIds: string[] | null = null;
+  if (teacher) {
+    const classIds = teacher.scope.classes.map((c: any) => c.id).filter(Boolean);
+    if (classIds.length === 0) return [];
+    const { data: classStudents } = await supabase
+      .from("students")
+      .select("id")
+      .eq("madrasa_id", authz.madrasaId)
+      .in("class_id", classIds);
+    allowedStudentIds = (classStudents || []).map((s: any) => s.id).filter(Boolean);
+    if (allowedStudentIds.length === 0) return [];
+  }
+
+  let query = supabase
     .from("kitab_logs")
     .select(`
-      *,
+      id, madrasa_id, student_id, teacher_id, log_date, kitab_name, page_from, page_to, performance_rating, notes, created_at,
       students (id, first_name, last_name, roll_number, class_id, class_name)
     `)
+    .eq("madrasa_id", authz.madrasaId);
+
+  if (allowedStudentIds) {
+    query = query.in("student_id", allowedStudentIds);
+  }
+
+  const { data, error } = await query
     .order("log_date", { ascending: false })
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .limit(safeLimit);
 
   if (error || !data) {
-    try {
-      const admin = await createAdminClient();
-      const { data: aData } = await admin
-        .from("kitab_logs")
-        .select(`
-          *,
-          students (id, first_name, last_name, roll_number, class_id, class_name)
-        `)
-        .order("log_date", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(limit);
-      return aData || [];
-    } catch {
-      return [];
-    }
+    return [];
   }
-  return data || [];
+  return data;
 }
 
 export async function updateKitabLog(prevState: any, formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   const __authz = await writeGuard("kitab");
   if (!__authz.allowed) return __authz.fallback;
 
@@ -334,37 +402,66 @@ export async function updateKitabLog(prevState: any, formData: FormData) {
   const user = await getAuthUser(supabase);
   if (!user) return { error: "Unauthorized" };
 
-  const finalMadrasaId = (await getAuthMadrasaId(supabase, user)) || __authz.madrasaId;
-  const logId = formData.get("log_id") as string;
-  const logDate = formData.get("log_date") as string;
-  const kitabName = (formData.get("kitab_name") as string)?.trim();
-  const pageFrom = formData.get("page_from") as string;
-  const pageTo = formData.get("page_to") as string;
-  const performance = formData.get("performance_rating") as string;
-  const notes = formData.get("notes") as string;
+  const finalMadrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+  if (!finalMadrasaId) return { error: "Madrasa not found" };
+
+  const logId = String(formData.get("log_id") || "").trim();
+  const logDate = String(formData.get("log_date") || "").trim();
+  const kitabName = String(formData.get("kitab_name") || "").trim();
+  const pageFrom = String(formData.get("page_from") || "").trim();
+  const pageTo = String(formData.get("page_to") || "").trim();
+  const performance = String(formData.get("performance_rating") || "").trim();
+  const notes = String(formData.get("notes") || "").trim();
 
   if (!logId || !logDate || !kitabName) {
     return { error: "তারিখ এবং কিতাবের নাম আবশ্যক।" };
   }
+  if (!isValidIsoDate(logDate)) {
+    return { error: "তারিখের ফরম্যাট সঠিক নয় (YYYY-MM-DD)।" };
+  }
+  if (logDate > toDhakaDateString()) {
+    return { error: "ভবিষ্যতের তারিখে কিতাব লগ এন্ট্রি করা যাবে না।" };
+  }
+  const pageErr = validateKitabPageRange(pageFrom, pageTo);
+  if (pageErr) return { error: pageErr };
 
-  // Capture existing log before updating so we can sync & reconcile old session if key changed
-  let existingLog: {
-    id: string;
-    madrasa_id?: string;
-    student_id?: string;
-    log_date?: string;
-    kitab_name?: string;
-  } | null = null;
-  try {
-    const admin = await createAdminClient();
-    const q = admin
+  const admin = await createAdminClient();
+  const { data: existingLog, error: existingErr } = await admin
+    .from("kitab_logs")
+    .select("id, madrasa_id, student_id, log_date, kitab_name")
+    .eq("id", logId)
+    .eq("madrasa_id", finalMadrasaId)
+    .maybeSingle();
+
+  if (existingErr) return { error: existingErr.message };
+  if (!existingLog) return { error: "কিতাব লগটি পাওয়া যায়নি।" };
+
+  const targetStudentId = String(existingLog.student_id || "");
+  if (targetStudentId) {
+    const teacher = await webTeacher();
+    if (teacher) {
+      const studentInfo = await resolveStudentClassInfo(admin, finalMadrasaId, targetStudentId);
+      if (!studentInfo || !teacher.scope.classes.some((c: any) => String(c.id) === studentInfo.class_id)) {
+        return { error: "এই জামাতের কিতাব লগ পরিবর্তনের অনুমতি আপনার নেই।" };
+      }
+    }
+
+    // Duplicate check (excluding current logId)
+    const { data: sameDayLogs } = await admin
       .from("kitab_logs")
-      .select("id, madrasa_id, student_id, log_date, kitab_name")
-      .eq("id", logId);
-    const { data } = await (finalMadrasaId ? q.eq("madrasa_id", finalMadrasaId) : q).maybeSingle();
-    existingLog = data || null;
-  } catch {
-    // Non-fatal
+      .select("id, kitab_name")
+      .eq("madrasa_id", finalMadrasaId)
+      .eq("student_id", targetStudentId)
+      .eq("log_date", logDate);
+    const normBook = normalizeKitabBookTitle(kitabName);
+    if (
+      Array.isArray(sameDayLogs) &&
+      sameDayLogs.some(
+        (r: any) => String(r.id) !== logId && normalizeKitabBookTitle(r?.kitab_name) === normBook
+      )
+    ) {
+      return { error: "একই শিক্ষার্থী, তারিখ ও কিতাবের লগ ইতিমধ্যে সংরক্ষিত আছে।" };
+    }
   }
 
   const updatePayload = {
@@ -376,16 +473,19 @@ export async function updateKitabLog(prevState: any, formData: FormData) {
     notes: notes || null,
   };
 
-  let updateQuery = supabase.from("kitab_logs").update(updatePayload).eq("id", logId);
-  if (finalMadrasaId) updateQuery = updateQuery.eq("madrasa_id", finalMadrasaId);
-  let { error } = await updateQuery;
+  const { error } = await supabase
+    .from("kitab_logs")
+    .update(updatePayload)
+    .eq("id", logId)
+    .eq("madrasa_id", finalMadrasaId);
 
   if (error) {
     try {
-      const admin = await createAdminClient();
-      let adminQuery = admin.from("kitab_logs").update(updatePayload).eq("id", logId);
-      if (finalMadrasaId) adminQuery = adminQuery.eq("madrasa_id", finalMadrasaId);
-      const { error: adminErr } = await adminQuery;
+      const { error: adminErr } = await admin
+        .from("kitab_logs")
+        .update(updatePayload)
+        .eq("id", logId)
+        .eq("madrasa_id", finalMadrasaId);
       if (adminErr) {
         return { error: adminErr.message };
       }
@@ -395,12 +495,9 @@ export async function updateKitabLog(prevState: any, formData: FormData) {
   }
 
   let syllabusSync: KitabSyllabusSyncResult | null = null;
-  const targetMadrasaId = finalMadrasaId || existingLog?.madrasa_id;
-  const targetStudentId = existingLog?.student_id || (formData.get("student_id") as string) || "";
-
-  if (targetMadrasaId && targetStudentId) {
+  if (targetStudentId) {
     syllabusSync = await syncDashboardKitabSession({
-      madrasaId: targetMadrasaId,
+      madrasaId: finalMadrasaId,
       studentId: targetStudentId,
       logDate,
       kitabName,
@@ -415,18 +512,17 @@ export async function updateKitabLog(prevState: any, formData: FormData) {
 
     // If the session key (date or kitab name) changed, reconcile the old session
     if (
-      existingLog?.log_date &&
-      existingLog?.kitab_name &&
+      existingLog.log_date &&
+      existingLog.kitab_name &&
       (existingLog.log_date !== logDate ||
         normalizeKitabBookTitle(existingLog.kitab_name) !== normalizeKitabBookTitle(kitabName))
     ) {
       try {
-        const admin = await createAdminClient();
-        const classInfo = await resolveStudentClassInfo(admin, targetMadrasaId, targetStudentId);
+        const classInfo = await resolveStudentClassInfo(admin, finalMadrasaId, targetStudentId);
         if (classInfo) {
           const remainingOld = await fetchClassKitabSessionLogs(
             admin,
-            targetMadrasaId,
+            finalMadrasaId,
             classInfo.class_id,
             existingLog.log_date,
             existingLog.kitab_name
@@ -458,44 +554,52 @@ export async function updateKitabLog(prevState: any, formData: FormData) {
 }
 
 export async function deleteKitabLog(logId: string, studentId?: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("kitab");
+  const __authz = await writeGuard("kitabDelete");
   if (!__authz.allowed) return __authz.fallback;
 
-  const supabase = await createClient();
   const finalMadrasaId = __authz.madrasaId;
+  if (!finalMadrasaId) return { error: "Madrasa not found" };
 
-  // Snapshot row before deleting so linked Syllabus DailyClassRecord can be updated/deleted
-  let deletedRow: {
-    id: string;
-    madrasa_id?: string;
-    student_id?: string;
-    log_date?: string;
-    kitab_name?: string;
-  } | null = null;
-  try {
-    const admin = await createAdminClient();
-    const q = admin
-      .from("kitab_logs")
-      .select("id, madrasa_id, student_id, log_date, kitab_name")
-      .eq("id", logId);
-    const { data } = await (finalMadrasaId ? q.eq("madrasa_id", finalMadrasaId) : q).maybeSingle();
-    deletedRow = data || null;
-  } catch {
-    // Non-fatal
+  const cleanLogId = String(logId || "").trim();
+  if (!cleanLogId) return { error: "কিতাব লগ আইডি পাওয়া যায়নি।" };
+
+  const supabase = await createClient();
+  const admin = await createAdminClient();
+
+  const { data: deletedRow, error: fetchErr } = await admin
+    .from("kitab_logs")
+    .select("id, madrasa_id, student_id, log_date, kitab_name")
+    .eq("id", cleanLogId)
+    .eq("madrasa_id", finalMadrasaId)
+    .maybeSingle();
+
+  if (fetchErr) return { error: fetchErr.message };
+  if (!deletedRow) return { error: "কিতাব লগটি পাওয়া যায়নি।" };
+
+  const targetStudentId = String(deletedRow.student_id || studentId || "");
+  if (targetStudentId) {
+    const teacher = await webTeacher();
+    if (teacher) {
+      const studentInfo = await resolveStudentClassInfo(admin, finalMadrasaId, targetStudentId);
+      if (!studentInfo || !teacher.scope.classes.some((c: any) => String(c.id) === studentInfo.class_id)) {
+        return { error: "এই জামাতের কিতাব লগ মুছে ফেলার অনুমতি আপনার নেই।" };
+      }
+    }
   }
 
-  let deleteQuery = supabase.from("kitab_logs").delete().eq("id", logId);
-  if (finalMadrasaId) deleteQuery = deleteQuery.eq("madrasa_id", finalMadrasaId);
-  let { error } = await deleteQuery;
+  const { error } = await supabase
+    .from("kitab_logs")
+    .delete()
+    .eq("id", cleanLogId)
+    .eq("madrasa_id", finalMadrasaId);
 
   if (error) {
     try {
-      const admin = await createAdminClient();
-      let adminDel = admin.from("kitab_logs").delete().eq("id", logId);
-      if (finalMadrasaId) adminDel = adminDel.eq("madrasa_id", finalMadrasaId);
-      const { error: adminErr } = await adminDel;
+      const { error: adminErr } = await admin
+        .from("kitab_logs")
+        .delete()
+        .eq("id", cleanLogId)
+        .eq("madrasa_id", finalMadrasaId);
       if (adminErr) {
         return { error: adminErr.message };
       }
@@ -505,17 +609,13 @@ export async function deleteKitabLog(logId: string, studentId?: string) {
   }
 
   let syllabusSync: KitabSyllabusSyncResult | null = null;
-  const targetMadrasaId = finalMadrasaId || deletedRow?.madrasa_id;
-  const targetStudentId = deletedRow?.student_id || studentId || "";
-
-  if (targetMadrasaId && targetStudentId && deletedRow?.log_date && deletedRow?.kitab_name) {
+  if (targetStudentId && deletedRow.log_date && deletedRow.kitab_name) {
     try {
-      const admin = await createAdminClient();
-      const classInfo = await resolveStudentClassInfo(admin, targetMadrasaId, targetStudentId);
+      const classInfo = await resolveStudentClassInfo(admin, finalMadrasaId, targetStudentId);
       if (classInfo) {
         const remainingLogs = await fetchClassKitabSessionLogs(
           admin,
-          targetMadrasaId,
+          finalMadrasaId,
           classInfo.class_id,
           deletedRow.log_date,
           deletedRow.kitab_name

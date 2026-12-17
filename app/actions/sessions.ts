@@ -120,19 +120,20 @@ export async function getSessionById(sessionId: string, targetMadrasaId?: string
  * Create a new academic session
  */
 export async function createAcademicSession(prevState: any, formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const stepUpToken = (formData.get("step_up_token") as string | null) || undefined;
+  const __authz = await writeGuard("sessions", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "session.create",
+    stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে লগইন করুন।" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
     const name = (formData.get("name") as string)?.trim();
@@ -148,24 +149,35 @@ export async function createAcademicSession(prevState: any, formData: FormData) 
     if (!startDate) return { error: "শুরুর তারিখ আবশ্যক।" };
     if (!endDate) return { error: "শেষের তারিখ আবশ্যক।" };
 
-    if (new Date(endDate) < new Date(startDate)) {
+    const startMs = Date.parse(startDate);
+    const endMs = Date.parse(endDate);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
       return { error: "শেষের তারিখ শুরুর তারিখের আগের হতে পারে না।" };
     }
 
     const meta = await getMadrasaMetadata(madrasaId, true);
     let sessions = meta.sessions || [];
 
-    // Prevent duplicate session name
-    const existing = sessions.find((s) => s.name.toLowerCase() === name.toLowerCase());
-    if (existing) {
+    // Prevent duplicate session name or academic_year
+    const normName = name.toLowerCase();
+    const normYear = academicYear.toLowerCase();
+    const existingName = sessions.find((s) => String(s.name || "").trim().toLowerCase() === normName);
+    if (existingName) {
       return { error: `"${name}" নামে একটি শিক্ষাবর্ষ ইতিমধ্যেই বিদ্যমান রয়েছে।` };
+    }
+    const existingYear = sessions.find(
+      (s) => String(s.academic_year || "").trim().toLowerCase() === normYear
+    );
+    if (existingYear) {
+      return { error: `"${academicYear}" ইংরেজি শিক্ষাবর্ষটি ইতিমধ্যেই বিদ্যমান রয়েছে।` };
     }
 
     const newId = `session_${madrasaId.substring(0, 8)}_${Date.now()}`;
     const now = new Date().toISOString();
+    const makeCurrent = isCurrent || sessions.length === 0;
 
-    // If marked as current, unmark all others
-    if (isCurrent) {
+    // Enforce single is_current invariant
+    if (makeCurrent) {
       sessions = sessions.map((s) => ({ ...s, is_current: false }));
     }
 
@@ -178,7 +190,7 @@ export async function createAcademicSession(prevState: any, formData: FormData) 
       start_date: startDate,
       end_date: endDate,
       status: "ACTIVE",
-      is_current: isCurrent || sessions.length === 0,
+      is_current: makeCurrent,
       description,
       created_at: now,
       updated_at: now,
@@ -211,28 +223,24 @@ export async function createAcademicSession(prevState: any, formData: FormData) 
  * Update an existing academic session
  */
 export async function updateAcademicSession(prevState: any, formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("sessions");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
-    const sessionId = formData.get("id") as string;
+    const sessionId = (formData.get("id") as string)?.trim();
     const name = (formData.get("name") as string)?.trim();
     const academicYear = (formData.get("academic_year") as string)?.trim();
     const hijriYear = (formData.get("hijri_year") as string)?.trim();
     const startDate = (formData.get("start_date") as string)?.trim();
     const endDate = (formData.get("end_date") as string)?.trim();
-    const status = (formData.get("status") as "ACTIVE" | "ARCHIVED") || "ACTIVE";
+    const rawStatus = ((formData.get("status") as string) || "ACTIVE").trim().toUpperCase();
     const isCurrent = formData.get("is_current") === "true" || formData.get("is_current") === "on";
     const description = (formData.get("description") as string)?.trim() || "";
 
@@ -240,21 +248,47 @@ export async function updateAcademicSession(prevState: any, formData: FormData) 
     if (!name) return { error: "শিক্ষাবর্ষের নাম আবশ্যক।" };
     if (!academicYear) return { error: "ইংরেজি শিক্ষাবর্ষ আবশ্যক।" };
     if (!startDate || !endDate) return { error: "শুরু এবং শেষের তারিখ আবশ্যক।" };
+    if (rawStatus !== "ACTIVE" && rawStatus !== "ARCHIVED") {
+      return { error: "শিক্ষাবর্ষের স্ট্যাটাস কেবল ACTIVE বা ARCHIVED হতে পারে।" };
+    }
+    const status = rawStatus as "ACTIVE" | "ARCHIVED";
 
-    if (new Date(endDate) < new Date(startDate)) {
+    const startMs = Date.parse(startDate);
+    const endMs = Date.parse(endDate);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
       return { error: "শেষের তারিখ শুরুর তারিখের আগের হতে পারে না।" };
     }
 
-    const meta = await getMadrasaMetadata(madrasaId,true);
-    const before=structuredClone(meta);
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    const before = structuredClone(meta);
     let sessions = meta.sessions || [];
 
     const index = sessions.findIndex((s) => s.id === sessionId);
     if (index === -1) return { error: "শিক্ষাবর্ষটি খুঁজে পাওয়া যায়নি।" };
 
-    // Check duplicate name on other sessions
-    const dup = sessions.find((s) => s.id !== sessionId && s.name.toLowerCase() === name.toLowerCase());
-    if (dup) return { error: `"${name}" নামের অন্য একটি শিক্ষাবর্ষ রয়েছে।` };
+    // Check duplicate name and academic_year on other sessions
+    const dupName = sessions.find(
+      (s) => s.id !== sessionId && String(s.name || "").trim().toLowerCase() === name.toLowerCase()
+    );
+    if (dupName) return { error: `"${name}" নামের অন্য একটি শিক্ষাবর্ষ রয়েছে।` };
+
+    const dupYear = sessions.find(
+      (s) =>
+        s.id !== sessionId &&
+        String(s.academic_year || "").trim().toLowerCase() === academicYear.toLowerCase()
+    );
+    if (dupYear) return { error: `"${academicYear}" ইংরেজি শিক্ষাবর্ষের অন্য একটি সেশন রয়েছে।` };
+
+    // Do not allow unsetting current or archiving the sole current session without another current session
+    const wasCurrent = Boolean(sessions[index].is_current);
+    if (wasCurrent && (!isCurrent || status === "ARCHIVED")) {
+      const otherCurrent = sessions.find((s) => s.id !== sessionId && s.is_current);
+      if (!otherCurrent) {
+        return {
+          error: "বর্তমান সক্রিয় শিক্ষাবর্ষটি বন্ধ বা আর্কাইভ করার আগে অন্য একটি শিক্ষাবর্ষকে বর্তমান হিসেবে নির্ধারণ করুন।",
+        };
+      }
+    }
 
     const now = new Date().toISOString();
 
@@ -276,7 +310,7 @@ export async function updateAcademicSession(prevState: any, formData: FormData) 
     };
 
     meta.sessions = sessions;
-    const saved = await persistSessionActivation(madrasaId,before,meta,isCurrent ? sessionId : null);
+    const saved = await persistSessionActivation(madrasaId, before, meta, isCurrent ? sessionId : null);
     if (!saved) return { error: "ডাটাবেসে আপডেট ব্যর্থ হয়েছে।" };
 
     if (isCurrent) {
@@ -298,24 +332,24 @@ export async function updateAcademicSession(prevState: any, formData: FormData) 
 /**
  * Set a specific session as the Current Active Session
  */
-export async function setCurrentAcademicSession(sessionId: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function setCurrentAcademicSession(sessionId: string, stepUpToken?: string) {
+  const __authz = await writeGuard("sessions", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "session.set_current",
+    stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId,true);
-    const before=structuredClone(meta);
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    const before = structuredClone(meta);
     let sessions = meta.sessions || [];
 
     const target = sessions.find((s) => s.id === sessionId);
@@ -329,7 +363,7 @@ export async function setCurrentAcademicSession(sessionId: string) {
     });
 
     meta.sessions = sessions;
-    const saved = await persistSessionActivation(madrasaId,before,meta,sessionId);
+    const saved = await persistSessionActivation(madrasaId, before, meta, sessionId);
     if (!saved) return { error: "ডাটাবেসে সংরক্ষণ ব্যর্থ হয়েছে।" };
 
     await setSelectedSessionCookie(sessionId);
@@ -350,20 +384,20 @@ export async function setCurrentAcademicSession(sessionId: string) {
 /**
  * Archive a session (safely sets status to ARCHIVED, removes is_current if set)
  */
-export async function archiveAcademicSession(sessionId: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function archiveAcademicSession(sessionId: string, stepUpToken?: string) {
+  const __authz = await writeGuard("sessions", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "session.archive",
+    stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
     const meta = await getMadrasaMetadata(madrasaId, true);
@@ -372,18 +406,22 @@ export async function archiveAcademicSession(sessionId: string) {
     const target = sessions.find((s) => s.id === sessionId);
     if (!target) return { error: "শিক্ষাবর্ষটি খুঁজে পাওয়া যায়নি।" };
 
+    let nextCurrentId: string | null = null;
     if (target.is_current) {
-      // Find another active session to make current
       const another = sessions.find((s) => s.id !== sessionId && s.status === "ACTIVE");
       if (!another) {
         return { error: "একমাত্র সক্রিয় শিক্ষাবর্ষটি আর্কাইভ করা যাবে না। প্রথমে অন্য একটি শিক্ষাবর্ষ তৈরি বা সক্রিয় করুন।" };
       }
-      another.is_current = true;
+      nextCurrentId = another.id;
     }
 
+    const now = new Date().toISOString();
     sessions = sessions.map((s) => {
       if (s.id === sessionId) {
-        return { ...s, status: "ARCHIVED", is_current: false, updated_at: new Date().toISOString() };
+        return { ...s, status: "ARCHIVED", is_current: false, updated_at: now };
+      }
+      if (nextCurrentId) {
+        return { ...s, is_current: s.id === nextCurrentId };
       }
       return s;
     });
@@ -408,19 +446,15 @@ export async function archiveAcademicSession(sessionId: string) {
  * Unarchive a session (re-activates it)
  */
 export async function unarchiveAcademicSession(sessionId: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("sessions");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
     const meta = await getMadrasaMetadata(madrasaId, true);
@@ -450,22 +484,22 @@ export async function unarchiveAcademicSession(sessionId: string) {
 }
 
 /**
- * Delete a session (Strict validation: never allow deleting current session or session with historical enrollments)
+ * Delete a session (Strict validation: never allow deleting current session or session with linked records)
  */
-export async function deleteAcademicSession(sessionId: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+export async function deleteAcademicSession(sessionId: string, stepUpToken?: string) {
+  const __authz = await writeGuard("sessions", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "session.delete",
+    stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
     const meta = await getMadrasaMetadata(madrasaId, true);
@@ -482,11 +516,21 @@ export async function deleteAcademicSession(sessionId: string) {
       return { error: "সিস্টেমে অন্তত একটি শিক্ষাবর্ষ থাকতে হবে।" };
     }
 
-    // Check if enrollments exist
+    // Check linked enrollments, pending promotions, and syllabuses
     const enrollments = meta.enrollments || [];
     const hasEnrollments = enrollments.some((e) => e.session_id === sessionId);
-    if (hasEnrollments || Object.keys(meta.pending_portal_promotions?.[sessionId] || {}).length) {
-      return { error: "এই শিক্ষাবর্ষে শিক্ষার্থীদের এনরোলমেন্ট ডাটা রয়েছে। ডাটা হারানোর ঝুঁকি এড়াতে এটি ডিলিট না করে 'Archive' করুন।" };
+    const hasPendingPromotions = Object.keys(meta.pending_portal_promotions?.[sessionId] || {}).length > 0;
+    const syllabuses = Array.isArray((meta as any).syllabuses) ? (meta as any).syllabuses : [];
+    const hasSyllabuses = syllabuses.some(
+      (s: any) =>
+        s?.session_id === sessionId ||
+        (target.academic_year && s?.academic_year === target.academic_year)
+    );
+
+    if (hasEnrollments || hasPendingPromotions || hasSyllabuses) {
+      return {
+        error: "এই শিক্ষাবর্ষে শিক্ষার্থীদের এনরোলমেন্ট বা সিলেবাস ডাটা রয়েছে। ডাটা হারানোর ঝুঁকি এড়াতে এটি ডিলিট না করে 'Archive' করুন।",
+      };
     }
 
     sessions = sessions.filter((s) => s.id !== sessionId);
@@ -518,21 +562,23 @@ export async function getStudentEnrollments(
   classId?: string,
   targetMadrasaId?: string
 ): Promise<StudentEnrollment[]> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("sessionsRead");
+  if (!__authz.allowed) return [];
 
   try {
     const supabase = await createClient();
-    const madrasaId=await getAuthMadrasaId();
-    if (!madrasaId || (targetMadrasaId && targetMadrasaId!==madrasaId)) return [];
-    // Fetch all students and classes from Supabase
-    const [students,classes, meta] = await Promise.all([
-      rows(()=>supabase.from("students").select("*, classes(*)").eq("madrasa_id", madrasaId).order("created_at", { ascending: false })),
-      rows(()=>supabase.from("classes").select("*").eq("madrasa_id", madrasaId).order("name")),
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId());
+    if (!madrasaId || (targetMadrasaId && targetMadrasaId !== madrasaId)) return [];
+    // Fetch scoped students (minimal projection — no parent_phone PII) and classes from Supabase
+    const [students, classes, meta] = await Promise.all([
+      rows(() =>
+        supabase
+          .from("students")
+          .select("id, first_name, last_name, roll_number, father_name, photo_url, student_id, class_id, class_name, created_at, classes(id, name)")
+          .eq("madrasa_id", madrasaId)
+          .order("created_at", { ascending: false })
+      ),
+      rows(() => supabase.from("classes").select("id, name").eq("madrasa_id", madrasaId).order("name")),
       getMadrasaMetadata(madrasaId),
     ]);
 
@@ -571,7 +617,7 @@ export async function getStudentEnrollments(
       filtered = filtered.filter((e) => e.class_id === classId);
     }
 
-    // Hydrate with full student details, class details, and session details
+    // Hydrate with minimal student details (no parent_phone PII), class details, and session details
     const studentMap = new Map((students || []).map((s) => [s.id, s]));
     const classMap = new Map((classes || []).map((c) => [c.id, c]));
     const sessionMap = new Map(sessions.map((s) => [s.id, s]));
@@ -591,7 +637,6 @@ export async function getStudentEnrollments(
             first_name: student.first_name,
             last_name: student.last_name,
             roll_number: enr.roll_number || student.roll_number,
-            parent_phone: student.parent_phone,
             father_name: student.father_name,
             photo_url: student.photo_url,
             student_id: student.student_id || student.id,
@@ -634,13 +679,25 @@ export async function getStudentAcademicHistory(
   history: StudentEnrollment[];
 }> {
   try {
-    const i=await webIdentity(); const empty={student:null,currentEnrollment:null,history:[]};
-    if (!i || (targetMadrasaId && targetMadrasaId!==i.tenant)) return empty;
-    const t=await webTeacher();
-    const linked=hasRole(i,studentRoles) ? await linkedStudents(i,studentId) : null;
+    const i = await webIdentity();
+    const empty = { student: null, currentEnrollment: null, history: [] };
+    if (!i || (targetMadrasaId && targetMadrasaId !== i.tenant)) return empty;
+    const t = await webTeacher();
+    const linked = hasRole(i, studentRoles) ? await linkedStudents(i, studentId) : null;
     if (linked && !linked.child) return empty;
-    const meta=linked?.meta || t?.scope.meta || await getMadrasaMetadata(i.tenant,true);
-    const student=linked ? linked.child : t ? (await teacherStudents(i,t.scope)).find(s=>s.id===studentId) : hydrateStudentWithMetadata((await i.db.from('students').select('*, classes(*)').eq('madrasa_id',i.tenant).eq('id',studentId).maybeSingle()).data,meta);
+    if (!linked && !t) {
+      const readAuthz = await writeGuard("studentsRead");
+      if (!readAuthz.allowed) return empty;
+    }
+    const meta = linked?.meta || t?.scope.meta || (await getMadrasaMetadata(i.tenant, true));
+    const student = linked
+      ? linked.child
+      : t
+        ? (await teacherStudents(i, t.scope)).find((s) => s.id === studentId)
+        : hydrateStudentWithMetadata(
+            (await i.db.from("students").select("*, classes(*)").eq("madrasa_id", i.tenant).eq("id", studentId).maybeSingle()).data,
+            meta
+          );
     if (!student) return empty;
     const sessions=meta.sessions || []; const currentSession=sessions.find(s=>s.is_current);
     const sessionMap=new Map(sessions.map(s=>[s.id,s]));
@@ -708,10 +765,12 @@ export interface PromotionRequest {
  * 2. Creates brand new enrollment records for the new session
  * 3. Updates student's latest active class & roll in main student profile if targeting active session
  */
-export async function executeStudentPromotion(request: PromotionRequest) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("sessions");
+export async function executeStudentPromotion(request: PromotionRequest, stepUpToken?: string) {
+  const __authz = await writeGuard("sessions", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "session.promotion",
+    stepUpToken,
+  });
   if (!__authz.allowed) return __authz.fallback;
 
   try {
@@ -732,17 +791,26 @@ export async function executeStudentPromotion(request: PromotionRequest) {
       return { error: "উৎস ও গন্তব্য একই শিক্ষাবর্ষ হতে পারে না।" };
     }
 
-    if (!Array.isArray(items) || !items.length || new Set(items.map(item=>item.studentId)).size!==items.length) {
+    if (!Array.isArray(items) || !items.length || new Set(items.map((item) => item.studentId)).size !== items.length) {
       return { error: "প্রমোশনের জন্য কোনো শিক্ষার্থী নির্বাচন করা হয়নি।" };
     }
 
-    const meta = await getMadrasaMetadata(madrasaId,true);
-    const before=structuredClone(meta);
+    const MAX_PROMOTION_BATCH = 500;
+    if (items.length > MAX_PROMOTION_BATCH) {
+      return { error: `একবারে সর্বোচ্চ ${MAX_PROMOTION_BATCH} জন শিক্ষার্থীর প্রমোশন করা যাবে।` };
+    }
+
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    const before = structuredClone(meta);
     const sessions = meta.sessions || [];
     const toSession = sessions.find((s) => s.id === toSessionId);
     const fromSession = sessions.find((s) => s.id === fromSessionId);
 
     if (!toSession) return { error: "টার্গেট শিক্ষাবর্ষ পাওয়া যায়নি।" };
+    if (!fromSession) return { error: "উৎস শিক্ষাবর্ষ পাওয়া যায়নি।" };
+    if (String(fromSession.status || "").toUpperCase() === "ARCHIVED") {
+      return { error: "আর্কাইভকৃত (ARCHIVED) উৎস শিক্ষাবর্ষ থেকে শিক্ষার্থী প্রমোশন করা যাবে না।" };
+    }
     if (String(toSession.status || "").toUpperCase() === "ARCHIVED") {
       return { error: "আর্কাইভকৃত (ARCHIVED) শিক্ষাবর্ষে শিক্ষার্থী প্রমোশন করা যাবে না।" };
     }
@@ -754,11 +822,56 @@ export async function executeStudentPromotion(request: PromotionRequest) {
     const { data: classes } = await adminClient.from("classes").select("*").eq("madrasa_id", madrasaId);
     const classMap = new Map((classes || []).map((c) => [c.id, c]));
 
-    if (items.some(x=>!['PROMOTE','REPEAT','GRADUATE','TRANSFER','WITHDRAW'].includes(x.actionStatus)) || !fromSession || !classMap.has(fromClassId) || items.some(x=>x.actionStatus==='PROMOTE' && !classMap.has(x.targetClassId))) return {error:'উৎস বা গন্তব্য জামাত/শিক্ষাবর্ষ সঠিক নয়।'};
-    const owned:any[]=[];
-    for (let j=0;j<items.length;j+=80) owned.push(...await rows(()=>adminClient.from('students').select('*').eq('madrasa_id',madrasaId).in('id',items.slice(j,j+80).map(x=>x.studentId))));
-    const oldRows = new Map(owned.map(s=>[s.id,s]));
-    if (items.some(x=>!oldRows.has(x.studentId) || (enrollments.find(e=>e.student_id===x.studentId && e.session_id===fromSessionId)?.class_id ?? oldRows.get(x.studentId)?.class_id)!==fromClassId)) return {error:'শিক্ষার্থী উৎস জামাতের নয়।'};
+    if (
+      items.some((x) => !["PROMOTE", "REPEAT", "GRADUATE", "TRANSFER", "WITHDRAW"].includes(x.actionStatus)) ||
+      !classMap.has(fromClassId) ||
+      items.some((x) => x.actionStatus === "PROMOTE" && !classMap.has(x.targetClassId))
+    ) {
+      return { error: "উৎস বা গন্তব্য জামাত/শিক্ষাবর্ষ সঠিক নয়।" };
+    }
+    const owned: any[] = [];
+    for (let j = 0; j < items.length; j += 80) {
+      owned.push(
+        ...(await rows(() =>
+          adminClient
+            .from("students")
+            .select("*")
+            .eq("madrasa_id", madrasaId)
+            .in("id", items.slice(j, j + 80).map((x) => x.studentId))
+        ))
+      );
+    }
+    const oldRows = new Map(owned.map((s) => [s.id, s]));
+    if (
+      items.some(
+        (x) =>
+          !oldRows.has(x.studentId) ||
+          (enrollments.find((e) => e.student_id === x.studentId && e.session_id === fromSessionId)?.class_id ??
+            oldRows.get(x.studentId)?.class_id) !== fromClassId
+      )
+    ) {
+      return { error: "শিক্ষার্থী উৎস জামাতের নয়।" };
+    }
+
+    // Block promoting/repeating students who are already GRADUATED or WITHDRAWN/DROPOUT/TC
+    const terminalStudentStatuses = new Set(["GRADUATED", "WITHDRAWN", "DROPOUT", "TC", "ALUMNI"]);
+    for (const item of items) {
+      if (item.actionStatus === "PROMOTE" || item.actionStatus === "REPEAT") {
+        const profileStatus = String(
+          meta.student_profiles?.[item.studentId]?.student_status ||
+            oldRows.get(item.studentId)?.student_status ||
+            ""
+        ).toUpperCase();
+        const priorEnrollmentStatus = String(
+          enrollments.find((e) => e.student_id === item.studentId && e.session_id === fromSessionId)?.status || ""
+        ).toUpperCase();
+        if (terminalStudentStatuses.has(profileStatus) || terminalStudentStatuses.has(priorEnrollmentStatus)) {
+          return {
+            error: "ইতিমধ্যে উত্তীর্ণ/প্রাক্তন (GRADUATED) বা বাতিলকৃত (WITHDRAWN) শিক্ষার্থীকে প্রমোশন করা যাবে না।",
+          };
+        }
+      }
+    }
 
     // FOLLOWUP147: Validate targetRoll required, unique within batch, and non-conflicting with destination roster
     const batchStudentIds = new Set(items.map((x) => x.studentId));
@@ -890,6 +1003,7 @@ export async function executeStudentPromotion(request: PromotionRequest) {
           (e) => e.student_id === studentId && e.session_id === toSessionId
         );
 
+        const trimmedRoll = String(targetRoll || "").trim();
         const newEnrollmentRecord: StudentEnrollment = {
           id: `enr_${studentId}_${toSessionId}`,
           madrasa_id: madrasaId,
@@ -897,7 +1011,7 @@ export async function executeStudentPromotion(request: PromotionRequest) {
           session_id: toSessionId,
           class_id: destinationClassId || undefined,
           class_name: clsObj?.name || undefined,
-          roll_number: targetRoll || undefined,
+          roll_number: trimmedRoll || undefined,
           status: "ACTIVE",
           enrollment_date: toSession.start_date || toDhakaDateStringFrom(now),
           remarks: remarks || (actionStatus === "PROMOTE" ? "উত্তীর্ণ হয়ে প্রমোশন প্রাপ্ত" : "একই জামাতে পুনরাবৃত্তি"),
@@ -910,7 +1024,15 @@ export async function executeStudentPromotion(request: PromotionRequest) {
           enrollments.push(newEnrollmentRecord);
         }
 
-        schedulePlacement(meta,toSessionId,{id:studentId,previous_class:oldRows.get(studentId).class_id,previous_roll:oldRows.get(studentId).roll_number,class_id:destinationClassId || null,roll_number:targetRoll || null,class_name:clsObj?.name || null,student_status:'ACTIVE'});
+        schedulePlacement(meta, toSessionId, {
+          id: studentId,
+          previous_class: oldRows.get(studentId).class_id,
+          previous_roll: oldRows.get(studentId).roll_number,
+          class_id: destinationClassId || null,
+          roll_number: trimmedRoll || null,
+          class_name: clsObj?.name || null,
+          student_status: "ACTIVE",
+        });
         if (actionStatus === "PROMOTE") promotedCount++;
         else repeatedCount++;
       } else {
@@ -997,6 +1119,9 @@ export async function syncExistingStudentsWithCurrentSession() {
     const meta = await getMadrasaMetadata(madrasaId, true);
     const sessions = meta.sessions || [];
     const currentSession = sessions.find((s) => s.is_current) || sessions[0];
+    if (!currentSession) {
+      return { error: "কোনো সক্রিয় শিক্ষাবর্ষ পাওয়া যায়নি।" };
+    }
 
     const { data: students } = await supabase
       .from("students")

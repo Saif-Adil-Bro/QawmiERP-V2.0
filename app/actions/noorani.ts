@@ -1,10 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
-import { getAuthMadrasaId, getClasses, getStudents } from "./students";
+import { createAdminClient } from "@/lib/supabase/server";
+import { getClasses, getStudents } from "./students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
-import { webIdentity } from "@/lib/portal/identity";
+import { hasRole, webIdentity, webTeacher } from "@/lib/portal/identity";
 import { requirePermission } from "@/lib/permissions-server";
 import {
   getModuleClassScope,
@@ -18,6 +18,21 @@ import {
 } from "@/lib/noorani-utils";
 
 const NOORANI_SCOPE_PORTAL_ROLES = ["parent", "student", "guardian"];
+const NOORANI_STAFF_ROLES = [
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "teacher",
+  "ustad",
+  "hifz_teacher",
+];
+const VALID_EVALUATION_STATUSES = new Set([
+  "BEGINNER",
+  "IN_PROGRESS",
+  "READY_FOR_NAZERA",
+  "COMPLETED",
+]);
 
 export interface NooraniPageData {
   classes: any[];
@@ -36,11 +51,56 @@ export async function getNooraniCurriculum() {
   };
 }
 
-export async function getStudentNooraniProgress(studentId: string): Promise<StudentNooraniProgress> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+async function resolveNooraniStaffIdentity(writeMode: boolean) {
+  const identity = await webIdentity();
+  if (!identity || hasRole(identity, NOORANI_SCOPE_PORTAL_ROLES)) {
+    return null;
+  }
 
+  const permCheck = await requirePermission({
+    userId: identity.user.id,
+    madrasaId: identity.tenant,
+    permissions: writeMode
+      ? ["hifz.log", "hifz.edit", "academic.manage"]
+      : ["hifz.view", "hifz.log", "academic.manage"],
+    roles: NOORANI_STAFF_ROLES,
+    denyRoles: NOORANI_SCOPE_PORTAL_ROLES,
+  });
+  if (!permCheck?.allowed) {
+    return null;
+  }
+
+  return identity;
+}
+
+async function resolveTenantStudentClass(
+  madrasaId: string,
+  studentId: string,
+  meta?: any
+): Promise<{ exists: boolean; classId: string | null }> {
+  try {
+    const adminClient = await createAdminClient();
+    const { data: stRow } = await adminClient
+      .from("students")
+      .select("id, class_id")
+      .eq("id", studentId)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
+    if (stRow?.id) {
+      return { exists: true, classId: stRow.class_id ? String(stRow.class_id) : null };
+    }
+  } catch {
+    // Fallback to metadata profile if SQL lookup fails
+  }
+
+  const profile = meta?.student_profiles?.[studentId];
+  if (profile) {
+    return { exists: true, classId: profile.class_id ? String(profile.class_id) : null };
+  }
+  return { exists: false, classId: null };
+}
+
+export async function getStudentNooraniProgress(studentId: string): Promise<StudentNooraniProgress> {
   const defaultProgress: StudentNooraniProgress = {
     studentId,
     currentTakhtiId: 1,
@@ -51,10 +111,23 @@ export async function getStudentNooraniProgress(studentId: string): Promise<Stud
     updatedAt: new Date().toISOString(),
   };
 
-  if (!madrasaId) return defaultProgress;
+  const identity = await resolveNooraniStaffIdentity(false);
+  if (!identity) return defaultProgress;
 
   try {
-    const meta = await getMadrasaMetadata(madrasaId);
+    const meta = await getMadrasaMetadata(identity.tenant);
+    const studentRef = await resolveTenantStudentClass(identity.tenant, studentId, meta);
+    if (!studentRef.exists) return defaultProgress;
+
+    const teacher = await webTeacher();
+    if (
+      teacher &&
+      (!studentRef.classId ||
+        !teacher.scope.classes.some((c: any) => String(c.id) === studentRef.classId))
+    ) {
+      return defaultProgress;
+    }
+
     const existing = (meta as any)?.noorani_progress?.[studentId];
     if (existing) {
       return {
@@ -73,70 +146,117 @@ export async function saveStudentNooraniProgress(
   studentId: string,
   updates: Partial<StudentNooraniProgress>
 ): Promise<{ success: boolean; data?: StudentNooraniProgress; error?: string }> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { success: false, error: "অননুমোদিত অ্যাক্সেস" };
+  const identity = await resolveNooraniStaffIdentity(true);
+  if (!identity) {
+    return { success: false, error: "নূরানী প্রগ্রেস সংরক্ষণের অনুমতি নেই।" };
+  }
 
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
+  const cleanStudentId = String(studentId || "").trim();
+  if (!cleanStudentId) {
+    return { success: false, error: "শিক্ষার্থী আইডি সঠিক নয়।" };
+  }
+
+  const madrasaId = identity.tenant;
 
   try {
-    const [meta, nooraniScope] = await Promise.all([
+    const [meta, nooraniScope, teacher] = await Promise.all([
       getMadrasaMetadata(madrasaId),
       getModuleClassScope(madrasaId, "noorani"),
+      webTeacher(),
     ]);
 
-    if (nooraniScope !== null) {
-      let studentClassId: string | null = null;
-      try {
-        const adminClient = await createAdminClient();
-        const { data: stRow } = await adminClient
-          .from("students")
-          .select("class_id")
-          .eq("id", studentId)
-          .eq("madrasa_id", madrasaId)
-          .maybeSingle();
-        studentClassId = stRow?.class_id ? String(stRow.class_id) : null;
-      } catch {
-        // Fallback to metadata profile if SQL query fails
-      }
-      if (!studentClassId) {
-        const profileClassId = (meta as any)?.student_profiles?.[studentId]?.class_id;
-        studentClassId = profileClassId ? String(profileClassId) : null;
-      }
-      if (!isClassInModuleScope(studentClassId, nooraniScope)) {
-        return { success: false, error: NOORANI_OUT_OF_SCOPE_ERROR_BN };
-      }
+    const studentRef = await resolveTenantStudentClass(madrasaId, cleanStudentId, meta);
+    if (!studentRef.exists) {
+      return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
     }
 
-    const allProgress = (meta as any)?.noorani_progress || {};
+    if (
+      teacher &&
+      (!studentRef.classId ||
+        !teacher.scope.classes.some((c: any) => String(c.id) === studentRef.classId))
+    ) {
+      return { success: false, error: "এই জামাতের শিক্ষার্থীর নূরানী প্রগ্রেস পরিবর্তনের অনুমতি আপনার নেই।" };
+    }
 
-    const current = allProgress[studentId] || {
-      studentId,
+    if (nooraniScope !== null && !isClassInModuleScope(studentRef.classId, nooraniScope)) {
+      return { success: false, error: NOORANI_OUT_OF_SCOPE_ERROR_BN };
+    }
+
+    const allProgress = { ...((meta as any)?.noorani_progress || {}) };
+
+    const current: StudentNooraniProgress = allProgress[cleanStudentId] || {
+      studentId: cleanStudentId,
       currentTakhtiId: 1,
       completedTakhtis: [],
       makhrajWeaknesses: [],
       evaluationStatus: "BEGINNER",
       teacherNotes: "",
-    };
-
-    const updated: StudentNooraniProgress = {
-      ...current,
-      ...updates,
-      studentId,
       updatedAt: new Date().toISOString(),
     };
 
-    allProgress[studentId] = updated;
+    // Strict allowlist of mutable progress fields (no mass assignment)
+    const sanitizedUpdates: Partial<StudentNooraniProgress> = {};
+    if (updates.currentTakhtiId !== undefined) {
+      const tid = Number(updates.currentTakhtiId);
+      if (!Number.isInteger(tid) || tid < 1 || tid > NOORANI_TAKHTIS.length) {
+        return { success: false, error: "তখতি নম্বর সঠিক নয়।" };
+      }
+      sanitizedUpdates.currentTakhtiId = tid;
+    }
+    if (updates.completedTakhtis !== undefined) {
+      if (!Array.isArray(updates.completedTakhtis)) {
+        return { success: false, error: "সম্পন্ন তখতির তালিকা সঠিক নয়।" };
+      }
+      sanitizedUpdates.completedTakhtis = Array.from(
+        new Set(
+          updates.completedTakhtis
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n <= NOORANI_TAKHTIS.length)
+        )
+      );
+    }
+    if (updates.makhrajWeaknesses !== undefined) {
+      if (!Array.isArray(updates.makhrajWeaknesses)) {
+        return { success: false, error: "মাখরাজ দুর্বলতার তালিকা সঠিক নয়।" };
+      }
+      sanitizedUpdates.makhrajWeaknesses = Array.from(
+        new Set(
+          updates.makhrajWeaknesses
+            .map((m) => Number(m))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n <= MAKHRAJ_LIST.length)
+        )
+      );
+    }
+    if (updates.evaluationStatus !== undefined) {
+      if (!VALID_EVALUATION_STATUSES.has(String(updates.evaluationStatus))) {
+        return { success: false, error: "মূল্যায়ন স্ট্যাটাস সঠিক নয়।" };
+      }
+      sanitizedUpdates.evaluationStatus = updates.evaluationStatus;
+    }
+    if (updates.teacherNotes !== undefined) {
+      sanitizedUpdates.teacherNotes = String(updates.teacherNotes || "").slice(0, 2000);
+    }
 
-    await saveMadrasaMetadata(madrasaId, {
+    const updated: StudentNooraniProgress = {
+      ...current,
+      ...sanitizedUpdates,
+      studentId: cleanStudentId,
+      updatedAt: new Date().toISOString(),
+    };
+
+    allProgress[cleanStudentId] = updated;
+
+    const saved = await saveMadrasaMetadata(madrasaId, {
       ...meta,
       noorani_progress: allProgress,
     });
+    if (!saved) {
+      return { success: false, error: "নূরানী প্রগ্রেস সংরক্ষণ করা যায়নি।" };
+    }
 
-    revalidatePath(`/dashboard/noorani/${studentId}`);
+    revalidatePath(`/dashboard/noorani/${cleanStudentId}`);
     revalidatePath("/dashboard/noorani");
-    revalidatePath(`/dashboard/hifz/${studentId}`);
+    revalidatePath(`/dashboard/hifz/${cleanStudentId}`);
     revalidatePath("/dashboard/hifz");
     revalidatePath("/teacher-portal/hifz");
     return { success: true, data: updated };
@@ -147,14 +267,31 @@ export async function saveStudentNooraniProgress(
 }
 
 export async function getAllNooraniProgressMap(): Promise<Record<string, StudentNooraniProgress>> {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
-  if (!madrasaId) return {};
+  const identity = await resolveNooraniStaffIdentity(false);
+  if (!identity) return {};
 
   try {
-    const meta = await getMadrasaMetadata(madrasaId);
-    return (meta as any)?.noorani_progress || {};
+    const [meta, teacher] = await Promise.all([
+      getMadrasaMetadata(identity.tenant),
+      webTeacher(),
+    ]);
+    const rawMap = ((meta as any)?.noorani_progress || {}) as Record<string, StudentNooraniProgress>;
+    if (!teacher) return rawMap;
+
+    const allowedClassIds = teacher.scope.classes.map((c: any) => c.id).filter(Boolean);
+    if (allowedClassIds.length === 0) return {};
+    const admin = await createAdminClient();
+    const { data: stRows } = await admin
+      .from("students")
+      .select("id")
+      .eq("madrasa_id", identity.tenant)
+      .in("class_id", allowedClassIds);
+    const allowedIds = new Set((stRows || []).map((s: any) => String(s.id)));
+    const scoped: Record<string, StudentNooraniProgress> = {};
+    for (const [sid, val] of Object.entries(rawMap)) {
+      if (allowedIds.has(sid)) scoped[sid] = val;
+    }
+    return scoped;
   } catch (err) {
     console.error("Error fetching all noorani progress:", err);
     return {};
@@ -176,7 +313,16 @@ export async function getNooraniPageData(): Promise<NooraniPageData> {
 
   try {
     const identity = await webIdentity();
-    if (!identity) return empty;
+    if (!identity || hasRole(identity, NOORANI_SCOPE_PORTAL_ROLES)) return empty;
+
+    const readPerm = await requirePermission({
+      userId: identity.user.id,
+      madrasaId: identity.tenant,
+      permissions: ["hifz.view", "hifz.log", "academic.manage"],
+      roles: NOORANI_STAFF_ROLES,
+      denyRoles: NOORANI_SCOPE_PORTAL_ROLES,
+    });
+    if (!readPerm?.allowed) return empty;
 
     const [classes, scopeClassIds, editPerm, meta] = await Promise.all([
       getClasses(),
@@ -198,13 +344,23 @@ export async function getNooraniPageData(): Promise<NooraniPageData> {
           ? await getStudents({ classIds: scopeClassIds, lite: true })
           : await getStudents({ lite: true });
 
+    const safeStudents = Array.isArray(students) ? students : [];
+    const allowedStudentIds = new Set(safeStudents.map((s: any) => String(s.id)));
+    const fullMap = ((meta as any)?.noorani_progress || {}) as Record<
+      string,
+      StudentNooraniProgress
+    >;
+    const scopedMap: Record<string, StudentNooraniProgress> = {};
+    for (const [sid, val] of Object.entries(fullMap)) {
+      if (allowedStudentIds.has(sid)) {
+        scopedMap[sid] = val;
+      }
+    }
+
     return {
       classes: Array.isArray(classes) ? classes : [],
-      students: Array.isArray(students) ? students : [],
-      nooraniMap: ((meta as any)?.noorani_progress || {}) as Record<
-        string,
-        StudentNooraniProgress
-      >,
+      students: safeStudents,
+      nooraniMap: scopedMap,
       scope: {
         classIds: scopeClassIds ?? null,
         canEdit: Boolean(editPerm?.allowed),

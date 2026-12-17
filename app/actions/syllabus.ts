@@ -103,22 +103,22 @@ export async function getSyllabusDashboardData(overrideTeacherId?: string) {
     // 1. Fetch metadata and auxiliary tables concurrently
     const [meta, classes, subjects, teachers, routines, { data: madrasa }] = await Promise.all([
       t?.scope.meta || getMadrasaMetadata(madrasaId),
-      t?.scope.classes || rows(() => admin.from("classes").select("*").eq("madrasa_id", madrasaId).order("name")),
+      t?.scope.classes || rows(() => admin.from("classes").select("id,name,description").eq("madrasa_id", madrasaId).order("name")),
       t
         ? t.scope.assignments.map((a) => a.subjects).filter(Boolean)
         : rows(() => admin.from("subjects").select("id,name,code").eq("madrasa_id", madrasaId).order("name")),
       t
-        ? [t.scope.teacher].filter(Boolean)
-        : rows(() => admin.from("teachers").select("id,first_name,last_name,phone").eq("madrasa_id", madrasaId)),
+        ? [t.scope.teacher ? { id: t.scope.teacher.id, first_name: t.scope.teacher.first_name, last_name: t.scope.teacher.last_name } : null].filter(Boolean)
+        : rows(() => admin.from("teachers").select("id,first_name,last_name").eq("madrasa_id", madrasaId)),
       t
         ? teacherSchedule(t.i, t.scope).then((s) => s.routines)
         : rows(() =>
             admin
               .from("routines")
-              .select("*, classes(name), subjects(name), teachers(first_name,last_name)")
+              .select("id,class_id,subject_id,teacher_id,day_of_week,start_time,end_time,room_number,routine_type, classes(name), subjects(name), teachers(first_name,last_name)")
               .eq("madrasa_id", madrasaId)
           ),
-      admin.from("madrasas").select("*").eq("id", madrasaId).maybeSingle(),
+      admin.from("madrasas").select("id,name,address").eq("id", madrasaId).maybeSingle(),
     ]);
     const madrasaName = madrasa?.name || "",
       madrasaAddress = madrasa?.address || "";
@@ -212,7 +212,7 @@ export async function getSyllabusDashboardData(overrideTeacherId?: string) {
         teachers: teachers || [],
         routines: routines || [],
         holidays: activeHolidays,
-        currentUser: user,
+        currentUser: { id: user.id },
         madrasaName: madrasaName,
         madrasaAddress: madrasaAddress,
         madrasa: { id: madrasaId, name: madrasaName, address: madrasaAddress },
@@ -244,9 +244,42 @@ export async function getSyllabusesForClassAction(classId?: string) {
 export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
   try {
     const { madrasaId } = await resolveContext();
+    const admin = await createAdminClient();
     const syllabuses = await getMadrasaSyllabuses(madrasaId);
 
     const now = new Date().toISOString();
+
+    const targetClassId = String(syllabusData.class_id || "").trim();
+    const targetSubjectId = String(syllabusData.subject_id || "").trim();
+    const targetTeacherId = syllabusData.teacher_id ? String(syllabusData.teacher_id).trim() : "";
+
+    if (targetClassId) {
+      const { data: clsRow } = await admin
+        .from("classes")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .eq("id", targetClassId)
+        .maybeSingle();
+      if (!clsRow) return { success: false, error: "নির্বাচিত জামাতটি আপনার মাদরাসায় পাওয়া যায়নি।" };
+    }
+    if (targetSubjectId) {
+      const { data: subRow } = await admin
+        .from("subjects")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .eq("id", targetSubjectId)
+        .maybeSingle();
+      if (!subRow) return { success: false, error: "নির্বাচিত বিষয়টি আপনার মাদরাসায় পাওয়া যায়নি।" };
+    }
+    if (targetTeacherId) {
+      const { data: teacherRow } = await admin
+        .from("teachers")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .eq("id", targetTeacherId)
+        .maybeSingle();
+      if (!teacherRow) return { success: false, error: "নির্বাচিত শিক্ষক আপনার মাদরাসায় পাওয়া যায়নি।" };
+    }
 
     if (syllabusData.id) {
       // Update existing
@@ -255,14 +288,37 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
         return { success: false, error: "সিলেবাস খুঁজে পাওয়া যায়নি।" };
       }
 
-      syllabuses[index] = {
+      const merged = {
         ...syllabuses[index],
         ...syllabusData,
+        madrasa_id: madrasaId,
         updated_at: now,
       } as Syllabus;
+
+      if (merged.status === "ACTIVE" && merged.class_id && merged.subject_id) {
+        const dupActive = syllabuses.some(
+          (s, idx) =>
+            idx !== index &&
+            s.status === "ACTIVE" &&
+            s.class_id === merged.class_id &&
+            s.subject_id === merged.subject_id &&
+            String(s.session_id || s.academic_year || "") ===
+              String(merged.session_id || merged.academic_year || "")
+        );
+        if (dupActive) {
+          return {
+            success: false,
+            error: "এই জামাত, বিষয় ও শিক্ষাবর্ষে ইতিমধ্যে একটি সক্রিয় সিলেবাস রয়েছে।",
+          };
+        }
+      }
+
+      syllabuses[index] = merged;
     } else {
       // Create new
-      const admin = await createAdminClient();
+      if (!targetClassId) {
+        return { success: false, error: "জামাত নির্বাচন আবশ্যক।" };
+      }
       const meta = await getMadrasaMetadata(madrasaId);
       const sessionDefaults = await resolveActiveSessionDefaults(admin, madrasaId, meta);
       const resolvedStartDate = syllabusData.start_date || sessionDefaults.startDate;
@@ -270,12 +326,35 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
       if (!resolvedStartDate || !resolvedEndDate) {
         return { success: false, error: "সিলেবাস শুরু ও সমাপ্তির তারিখ আবশ্যক।" };
       }
+      if (resolvedEndDate < resolvedStartDate) {
+        return { success: false, error: "সিলেবাসের সমাপ্তির তারিখ শুরুর তারিখের আগে হতে পারবে না।" };
+      }
+
+      const resolvedSessionId = syllabusData.session_id || sessionDefaults.sessionId || undefined;
+      const resolvedYear = syllabusData.academic_year || sessionDefaults.academicYear || "";
+      if (targetSubjectId) {
+        const dupActive = syllabuses.some(
+          (s) =>
+            s.status === "ACTIVE" &&
+            s.class_id === targetClassId &&
+            s.subject_id === targetSubjectId &&
+            String(s.session_id || s.academic_year || "") ===
+              String(resolvedSessionId || resolvedYear || "")
+        );
+        if (dupActive) {
+          return {
+            success: false,
+            error: "এই জামাত, বিষয় ও শিক্ষাবর্ষে ইতিমধ্যে একটি সক্রিয় সিলেবাস রয়েছে।",
+          };
+        }
+      }
+
       const newSyllabus: Syllabus = {
         id: `syl_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         madrasa_id: madrasaId,
-        class_id: syllabusData.class_id || "",
+        class_id: targetClassId,
         class_name: syllabusData.class_name || "",
-        subject_id: syllabusData.subject_id || "",
+        subject_id: targetSubjectId,
         subject_name: syllabusData.subject_name || "",
         book_name: syllabusData.book_name || syllabusData.subject_name || "",
         total_pages: Number(syllabusData.total_pages) || 0,
@@ -284,10 +363,10 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
         current_page: Number(syllabusData.current_page) || Number(syllabusData.start_page) || 1,
         planned_daily_pages: Number(syllabusData.planned_daily_pages) || 0,
         planned_daily_topics: Number(syllabusData.planned_daily_topics) || 0,
-        teacher_id: syllabusData.teacher_id,
+        teacher_id: targetTeacherId || undefined,
         teacher_name: syllabusData.teacher_name,
-        session_id: syllabusData.session_id || sessionDefaults.sessionId || undefined,
-        academic_year: syllabusData.academic_year || sessionDefaults.academicYear || "",
+        session_id: resolvedSessionId,
+        academic_year: resolvedYear,
         start_date: resolvedStartDate,
         end_date: resolvedEndDate,
         chapters: syllabusData.chapters || [],
@@ -299,7 +378,9 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
       syllabuses.unshift(newSyllabus);
     }
 
-    if (!await saveMadrasaSyllabuses(madrasaId, syllabuses)) throw new Error('সিলেবাস সংরক্ষিত হয়নি।');
+    if (!(await saveMadrasaSyllabuses(madrasaId, syllabuses))) {
+      throw new Error("সিলেবাস সংরক্ষিত হয়নি।");
+    }
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
@@ -314,13 +395,43 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
 /**
  * Deletes a syllabus by ID
  */
-export async function deleteSyllabusAction(syllabusId: string) {
+export async function deleteSyllabusAction(syllabusId: string, stepUpToken?: string) {
   try {
-    const { madrasaId } = await resolveContext();
-    const syllabuses = await getMadrasaSyllabuses(madrasaId);
+    const authz = await writeGuard("syllabusAdmin", undefined, {
+      riskLevel: "CRITICAL",
+      actionScope: "syllabus.delete",
+      stepUpToken,
+    });
+    if (!authz.allowed) {
+      return { success: false, error: authz.error || "সিলেবাস মুছে ফেলার অনুমতি নেই।" };
+    }
+    if (!authz.madrasaId) {
+      return { success: false, error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+    }
+    const madrasaId = authz.madrasaId;
+    const [syllabuses, dailyClasses] = await Promise.all([
+      getMadrasaSyllabuses(madrasaId),
+      getMadrasaDailyClasses(madrasaId),
+    ]);
+
+    const exists = syllabuses.find((s) => s.id === syllabusId);
+    if (!exists) {
+      return { success: false, error: "সিলেবাস খুঁজে পাওয়া যায়নি।" };
+    }
+
+    const linkedRecords = dailyClasses.filter((d) => d.syllabus_id === syllabusId).length;
+    if (linkedRecords > 0) {
+      return {
+        success: false,
+        error: `এই সিলেবাসের সাথে ${linkedRecords}টি দৈনিক ক্লাস রেকর্ড যুক্ত রয়েছে। আগে সংশ্লিষ্ট রেকর্ডগুলো সরিয়ে নিন।`,
+      };
+    }
 
     const filtered = syllabuses.filter((s) => s.id !== syllabusId);
-    await saveMadrasaSyllabuses(madrasaId, filtered);
+    const saved = await saveMadrasaSyllabuses(madrasaId, filtered);
+    if (!saved) {
+      return { success: false, error: "সিলেবাস মুছে ফেলা সংরক্ষণ করা যায়নি।" };
+    }
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
@@ -427,6 +538,17 @@ async function executeRecordDailyClass(
   const dailyClasses = await getMadrasaDailyClasses(madrasaId);
 
   if (!validDate(payload.date)) throw new Error("তারিখ সঠিক নয়।");
+  if (payload.date > toDhakaDateString()) {
+    throw new Error("ভবিষ্যতের তারিখে দৈনিক ক্লাস রেকর্ড করা যাবে না।");
+  }
+  if (payload.new_topic_progress && typeof payload.new_topic_progress === "object") {
+    for (const val of Object.values(payload.new_topic_progress)) {
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < 0 || n > 100) {
+        throw new Error("টপিক অগ্রগতির মান ০ থেকে ১০০-এর মধ্যে হতে হবে।");
+      }
+    }
+  }
   const available = syllabuses.filter(
     (s) =>
       s.class_id === payload.class_id &&
@@ -445,6 +567,19 @@ async function executeRecordDailyClass(
   const existingRecord = payload.record_id
     ? dailyClasses.find((d) => d.id === payload.record_id)
     : undefined;
+  if (!payload.record_id && payload.source !== "kitab" && targetSyllabus) {
+    const duplicate = dailyClasses.some(
+      (d) =>
+        d.date === payload.date &&
+        d.class_id === payload.class_id &&
+        d.syllabus_id === targetSyllabus.id &&
+        d.class_type === payload.class_type &&
+        d.source !== "kitab"
+    );
+    if (duplicate) {
+      throw new Error("একই তারিখ, সিলেবাস ও ক্লাসের ধরনে দৈনিক রেকর্ড ইতিমধ্যে সংরক্ষিত আছে।");
+    }
+  }
   if (t) {
     if (
       !t.scope.classes.some((c) => c.id === payload.class_id) ||
@@ -1025,9 +1160,40 @@ export async function reconcileDeletedKitabSessionAction(params: {
       return { synced: false, status: "noop" };
     }
 
-    if (params.remaining_logs && params.remaining_logs.length > 0) {
-      const commonRange = deriveCommonSessionPageRange(params.remaining_logs);
-      const commonNote = deriveCommonSessionNote(params.remaining_logs);
+    // Re-query kitab_logs from DB (never blindly trust caller-supplied remaining_logs)
+    let authoritativeRemainingLogs: Array<{
+      id?: string;
+      page_from?: string | null;
+      page_to?: string | null;
+      notes?: string | null;
+    }> = [];
+    try {
+      const admin = await createAdminClient();
+      const { data: classStudents } = await admin
+        .from("students")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .eq("class_id", params.class_id);
+      const studentIds = (classStudents || []).map((s: any) => s.id).filter(Boolean);
+      if (studentIds.length > 0) {
+        const { data: dbLogs } = await admin
+          .from("kitab_logs")
+          .select("id, kitab_name, page_from, page_to, notes")
+          .eq("madrasa_id", madrasaId)
+          .eq("log_date", params.date)
+          .in("student_id", studentIds);
+        const normTarget = normalizeKitabBookTitle(params.kitab_name);
+        authoritativeRemainingLogs = (dbLogs || []).filter(
+          (l: any) => normalizeKitabBookTitle(l?.kitab_name) === normTarget
+        );
+      }
+    } catch {
+      authoritativeRemainingLogs = [];
+    }
+
+    if (authoritativeRemainingLogs.length > 0) {
+      const commonRange = deriveCommonSessionPageRange(authoritativeRemainingLogs);
+      const commonNote = deriveCommonSessionNote(authoritativeRemainingLogs);
       return await syncKitabSessionToSyllabusAction({
         class_id: params.class_id,
         class_name: params.class_name,
@@ -1038,7 +1204,7 @@ export async function reconcileDeletedKitabSessionAction(params: {
         notes: commonNote,
         teacher_id: params.teacher_id,
         teacher_name: params.teacher_name,
-        kitab_log_ids: params.remaining_logs.map((l) => l.id || "").filter(Boolean),
+        kitab_log_ids: authoritativeRemainingLogs.map((l) => l.id || "").filter(Boolean),
       });
     }
 
@@ -1059,7 +1225,9 @@ export async function reconcileDeletedKitabSessionAction(params: {
         { recomputeCurrentPage: true }
       );
       targetSyllabus.updated_at = new Date().toISOString();
-      await saveMadrasaSyllabuses(madrasaId, syllabuses);
+      if (!(await saveMadrasaSyllabuses(madrasaId, syllabuses))) {
+        return { synced: false, status: "error", error: "সিলেবাস অগ্রগতি হালনাগাদ করা যায়নি।" };
+      }
     }
 
     revalidatePath("/dashboard/academic/syllabus");
@@ -1165,8 +1333,15 @@ export async function deleteDailyClassRecordAction(recordId: string) {
     const { madrasaId } = await resolveContext();
     const dailyClasses = await getMadrasaDailyClasses(madrasaId);
 
+    if (!dailyClasses.some((d) => d.id === recordId)) {
+      return { success: false, error: "ক্লাস রেকর্ড পাওয়া যায়নি।" };
+    }
+
     const filtered = dailyClasses.filter((d) => d.id !== recordId);
-    await saveMadrasaDailyClasses(madrasaId, filtered);
+    const saved = await saveMadrasaDailyClasses(madrasaId, filtered);
+    if (!saved) {
+      return { success: false, error: "ক্লাস রেকর্ড মুছে ফেলা সংরক্ষণ করা যায়নি।" };
+    }
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
@@ -1179,21 +1354,31 @@ export async function deleteDailyClassRecordAction(recordId: string) {
 
 /**
  * Initializes standard Qawmi syllabus templates on explicit user request with 0% progress
+ * Merges only missing templates rather than overwriting existing syllabuses.
  */
-export async function initializeQawmiTemplatesAction() {
+export async function initializeQawmiTemplatesAction(options?: { stepUpToken?: string }) {
   try {
-    const { madrasaId } = await resolveContext();
+    const authz = await writeGuard("syllabusAdmin", undefined, {
+      riskLevel: "CRITICAL",
+      actionScope: "syllabus.initialize",
+      stepUpToken: options?.stepUpToken,
+    });
+    if (!authz.allowed) {
+      return { success: false, error: authz.error || "সিলেবাস টেমপ্লেট লোড করার অনুমতি নেই।" };
+    }
+    if (!authz.madrasaId) {
+      return { success: false, error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+    }
+    const madrasaId = authz.madrasaId;
     const admin = await createAdminClient();
 
-    const [
-      { data: classes },
-      { data: subjects },
-      { data: teachers },
-    ] = await Promise.all([
-      admin.from("classes").select("id, name").eq("madrasa_id", madrasaId).order("name"),
-      admin.from("subjects").select("id, name, code").eq("madrasa_id", madrasaId).order("name"),
-      admin.from("teachers").select("id, first_name, last_name, phone").eq("madrasa_id", madrasaId),
-    ]);
+    const [existingSyllabuses, { data: classes }, { data: subjects }, { data: teachers }] =
+      await Promise.all([
+        getMadrasaSyllabuses(madrasaId),
+        admin.from("classes").select("id, name").eq("madrasa_id", madrasaId).order("name"),
+        admin.from("subjects").select("id, name, code").eq("madrasa_id", madrasaId).order("name"),
+        admin.from("teachers").select("id, first_name, last_name").eq("madrasa_id", madrasaId),
+      ]);
 
     const templates = getDefaultSyllabuses(
       madrasaId,
@@ -1202,12 +1387,34 @@ export async function initializeQawmiTemplatesAction() {
       teachers || []
     );
 
-    await saveMadrasaSyllabuses(madrasaId, templates);
+    const existingKeys = new Set(
+      existingSyllabuses.map(
+        (s) =>
+          `${s.class_id}::${s.subject_id || normalizeKitabBookTitle(s.book_name || s.subject_name || "")}`
+      )
+    );
+    const missingTemplates = templates.filter((tpl) => {
+      const key = `${tpl.class_id}::${tpl.subject_id || normalizeKitabBookTitle(tpl.book_name || tpl.subject_name || "")}`;
+      return !existingKeys.has(key);
+    });
+
+    if (missingTemplates.length === 0) {
+      return { success: true, message: "সকল স্ট্যান্ডার্ড টেমপ্লেট ইতিমধ্যেই যুক্ত রয়েছে।" };
+    }
+
+    const merged = [...existingSyllabuses, ...missingTemplates];
+    const saved = await saveMadrasaSyllabuses(madrasaId, merged);
+    if (!saved) {
+      return { success: false, error: "সিলেবাস টেমপ্লেট সংরক্ষণ করা যায়নি।" };
+    }
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
 
-    return { success: true, message: "কওমি স্ট্যান্ডার্ড সিলেবাস টেমপ্লেট সফলভাবে যুক্ত করা হয়েছে।" };
+    return {
+      success: true,
+      message: `${missingTemplates.length}টি কওমি স্ট্যান্ডার্ড সিলেবাস টেমপ্লেট যুক্ত করা হয়েছে।`,
+    };
   } catch (err: any) {
     console.error("Error in initializeQawmiTemplatesAction:", err);
     return { success: false, error: err.message || "টেমপ্লেট লোড ব্যর্থ হয়েছে।" };
@@ -1215,12 +1422,25 @@ export async function initializeQawmiTemplatesAction() {
 }
 
 /**
- * Clears all syllabuses for the current madrasa
+ * Clears all syllabuses for the current madrasa (Admin + Step-Up CRITICAL only)
  */
-export async function clearAllSyllabusesAction() {
+export async function clearAllSyllabusesAction(stepUpToken?: string) {
   try {
-    const { madrasaId } = await resolveContext();
-    await saveMadrasaSyllabuses(madrasaId, []);
+    const authz = await writeGuard("syllabusAdmin", undefined, {
+      riskLevel: "CRITICAL",
+      actionScope: "syllabus.clear",
+      stepUpToken,
+    });
+    if (!authz.allowed) {
+      return { success: false, error: authz.error || "সিলেবাস রিসেট করার অনুমতি নেই।" };
+    }
+    if (!authz.madrasaId) {
+      return { success: false, error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+    }
+    const saved = await saveMadrasaSyllabuses(authz.madrasaId, []);
+    if (!saved) {
+      return { success: false, error: "সিলেবাস রিসেট সংরক্ষণ করা যায়নি।" };
+    }
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");

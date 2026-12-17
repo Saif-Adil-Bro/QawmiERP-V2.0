@@ -355,7 +355,7 @@ export const guardMobileExamRoutine: MobileWriteCheck = async ({ db, tenant, id,
   if (id) {
     const { data, error } = await db
       .from("exam_routines")
-      .select("id, exam_id, class_id, subject_id, exam_date, start_time, end_time")
+      .select("id, exam_id, class_id, subject_id, exam_date, start_time, end_time, room_number")
       .eq("madrasa_id", tenant)
       .eq("id", id)
       .maybeSingle();
@@ -434,6 +434,40 @@ export const guardMobileExamRoutine: MobileWriteCheck = async ({ db, tenant, id,
   if (dupErr) return mobileError("রুটিন ডুপ্লিকেট যাচাই করা যায়নি।", 503, "DUPLICATE_CHECK_FAILED");
   if ((dupRows || []).some((r: any) => r.id !== id)) {
     return mobileError("একই পরীক্ষা, জামাত, বিষয় ও তারিখে রুটিন ইতিমধ্যে রয়েছে।", 409, "DUPLICATE_EXAM_ROUTINE");
+  }
+
+  // Same-date time-overlap check for same class_id or same physical room_number
+  const { data: sameDateRows, error: overlapErr } = await db
+    .from("exam_routines")
+    .select("id, class_id, start_time, end_time, room_number")
+    .eq("madrasa_id", tenant)
+    .eq("exam_date", examDate);
+  if (overlapErr) {
+    return mobileError("পরীক্ষার রুটিন সময় কনফ্লিক্ট যাচাই করা যায়নি।", 503, "CONFLICT_CHECK_FAILED");
+  }
+  const newRoom = String(payload.room_number ?? existing?.room_number ?? "").trim().toLowerCase();
+  for (const r of sameDateRows || []) {
+    if (id && String(r.id) === String(id)) continue;
+    const rStart = normalizeComparableTime(r.start_time);
+    const rEnd = normalizeComparableTime(r.end_time);
+    if (!rStart || !rEnd) continue;
+    if (!(normStart < rEnd && rStart < normEnd)) continue;
+
+    if (String(r.class_id) === classId) {
+      return mobileError(
+        "এই জামাতে একই তারিখ ও সময়ে অন্য পরীক্ষার রুটিন নির্ধারিত আছে।",
+        409,
+        "EXAM_ROUTINE_CLASS_CONFLICT"
+      );
+    }
+    const existingRoom = String(r.room_number || "").trim().toLowerCase();
+    if (newRoom && existingRoom && newRoom === existingRoom) {
+      return mobileError(
+        "একই তারিখ ও সময়ে এই কক্ষে অন্য পরীক্ষার রুটিন নির্ধারিত আছে।",
+        409,
+        "EXAM_ROUTINE_ROOM_CONFLICT"
+      );
+    }
   }
 
   return undefined;

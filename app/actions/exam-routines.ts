@@ -208,6 +208,29 @@ export async function saveExamRoutine(data: {
     return { error: "একই পরীক্ষা, জামাত, বিষয় ও তারিখে রুটিন ইতিমধ্যে সংরক্ষিত আছে।" };
   }
 
+  // Overlap check: prevent double-booking same class or same physical room on the same exam_date
+  const { data: sameDateRows, error: sameDateErr } = await supabase
+    .from("exam_routines")
+    .select("id, class_id, start_time, end_time, room_number")
+    .eq("madrasa_id", madrasaId)
+    .eq("exam_date", examDate);
+  if (sameDateErr) return { error: sameDateErr.message };
+
+  const normRoom = roomNumber.toLowerCase();
+  for (const row of sameDateRows || []) {
+    const otherStart = normalizeComparableTime(String(row.start_time || ""));
+    const otherEnd = normalizeComparableTime(String(row.end_time || ""));
+    if (!otherStart || !otherEnd) continue;
+    if (!(normStart < otherEnd && otherStart < normEnd)) continue;
+
+    if (String(row.class_id) === classId) {
+      return { error: "একই তারিখে ও সময়ে এই জামাতের অন্য একটি পরীক্ষা ইতিমধ্যে নির্ধারিত আছে।" };
+    }
+    if (normRoom && String(row.room_number || "").trim().toLowerCase() === normRoom) {
+      return { error: "একই তারিখে ও সময়ে এই কক্ষে অন্য একটি পরীক্ষা ইতিমধ্যে নির্ধারিত আছে।" };
+    }
+  }
+
   const { data: inserted, error } = await supabase
     .from("exam_routines")
     .insert({
@@ -373,7 +396,24 @@ export async function publishExamRoutineNotice(
 
   scheduleText += `ধন্যবাদ,\nমাদরাসা কর্তৃপক্ষ`;
 
-  const targetAudience = options?.target_audience || "All";
+  const ALLOWED_AUDIENCES = new Set(["All", "Students", "Teachers", "Parents", "Staff"]);
+  const rawAudience = String(options?.target_audience || "All").trim();
+  const targetAudience = ALLOWED_AUDIENCES.has(rawAudience) ? rawAudience : "All";
+
+  // Duplicate notice guard: prevent publishing an identical routine notice repeatedly
+  const { data: existingNotices } = await supabase
+    .from("notices")
+    .select("id, content")
+    .eq("madrasa_id", madrasaId)
+    .eq("title", title)
+    .eq("target_audience", targetAudience)
+    .limit(5);
+  if (
+    Array.isArray(existingNotices) &&
+    existingNotices.some((n: any) => String(n.content || "").trim() === scheduleText.trim())
+  ) {
+    return { error: "এই পরীক্ষার রুটিন নোটিশটি ইতিমধ্যেই প্রকাশ করা হয়েছে।" };
+  }
 
   const { error: insertError } = await supabase.from("notices").insert({
     madrasa_id: madrasaId,

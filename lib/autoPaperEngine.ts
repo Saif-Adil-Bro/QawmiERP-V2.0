@@ -508,20 +508,13 @@ export function generatePaperFromBlueprint(
       }
     }
 
-    // Fallback 2: If pool still has fewer questions than requested, generate high-quality synthetic Qawmi questions
+    // Do not inject synthetic/fabricated questions when the question bank is short; report honestly instead.
     if (picked.length < count) {
       const needed = count - picked.length;
-      const templates = getSyntheticQawmiQuestions(category, needed, marksPerQuestion);
-      for (let i = 0; i < needed; i++) {
-        const synQ = templates[i % templates.length];
-        picked.push({
-          ...synQ,
-          id: `bp-syn-q-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          marks: marksPerQuestion || 10,
-        });
-      }
       const catName = CATEGORY_LABELS[category]?.name || category;
-      warnings.push(`"${catName}"-এর পর্যাপ্ত প্রশ্ন না থাকায় ${needed}টি প্রমিত নমুনা প্রশ্ন স্বয়ংক্রিয়ভাবে সংকলন করা হয়েছে।`);
+      warnings.push(
+        `"${catName}"-এর জন্য প্রশ্নব্যাংকে পর্যাপ্ত প্রশ্ন নেই (${needed}টি প্রশ্ন কম রয়েছে)। অনুগ্রহ করে প্রশ্নব্যাংকে আরও প্রশ্ন যুক্ত করুন।`
+      );
     }
 
     return picked;

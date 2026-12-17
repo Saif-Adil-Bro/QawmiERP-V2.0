@@ -65,12 +65,13 @@ export async function assignSubjectToClass(classId: string, subjectId: string) {
       return {success:true,item:existing};
     }
 
-    const subject=await adminClient.from("subjects").select("id,madrasa_id").eq("id",subjectId).maybeSingle();
-    if(!subject.data)return {error:"বিষয় পাওয়া যায়নি।"};
-    if(subject.data.madrasa_id && subject.data.madrasa_id!==madrasaId){
-      const {getSubjects}=await import("./subjects");
-      if(!(await getSubjects()).some(s=>s.id===subjectId))return {error:"বিষয়টি এই প্রতিষ্ঠানের ক্যাটালগে নেই।"};
-    }
+    const subject = await adminClient
+      .from("subjects")
+      .select("id,madrasa_id")
+      .eq("id", subjectId)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
+    if (!subject.data) return { error: "বিষয়টি এই প্রতিষ্ঠানে পাওয়া যায়নি।" };
     // 3. Try insert with madrasa_id
     const insertPayload: any = {
       class_id: classId,
@@ -151,31 +152,37 @@ export async function removeSubjectFromClass(classSubjectId: string, classId: st
     const isUuid = Boolean(classSubjectId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(classSubjectId);
     
     let error: any = null;
+    let deletedCount = 0;
 
     if (isUuid) {
       const res = await adminClient
         .from("class_subjects")
         .delete()
         .eq("id", classSubjectId)
-        .eq("class_id", classId); // P2-Fix: verified class-এর scope-এই ডিলিট
+        .eq("class_id", classId)
+        .select("id");
       error = res.error;
+      deletedCount = Array.isArray(res.data) ? res.data.length : 0;
     }
 
-    // Fallback: if not UUID or delete by ID had an error, delete by class_id + subject_id
-    if (!isUuid || (error && subjectId)) {
-      if (subjectId) {
-        const fallbackRes = await adminClient
-          .from("class_subjects")
-          .delete()
-          .eq("class_id", classId)
-          .eq("subject_id", subjectId);
-        error = fallbackRes.error;
-      }
+    // Fallback: if not UUID or no row deleted by ID, delete by class_id + subject_id
+    if ((!isUuid || deletedCount === 0 || error) && subjectId) {
+      const fallbackRes = await adminClient
+        .from("class_subjects")
+        .delete()
+        .eq("class_id", classId)
+        .eq("subject_id", subjectId)
+        .select("id");
+      error = fallbackRes.error;
+      deletedCount = Array.isArray(fallbackRes.data) ? fallbackRes.data.length : 0;
     }
 
     if (error) {
       console.error("Error removing class subject:", error);
       return { error: error.message || "বিষয় ডিলিট করতে সমস্যা হয়েছে।" };
+    }
+    if (deletedCount === 0) {
+      return { error: "জামাতে নির্ধারিত বিষয়টি খুঁজে পাওয়া যায়নি।" };
     }
 
     if (__authz.madrasaId) {

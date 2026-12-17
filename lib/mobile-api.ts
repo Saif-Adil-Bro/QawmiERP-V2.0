@@ -415,7 +415,16 @@ export async function authenticateMobileRequest(
           const allExplicitlyDenied =
             checkedPerms.length > 0 && checkedPerms.every((p) => deniedPermSet.has(p));
 
-          if (allExplicitlyDenied || (!hasRole && !hasWritePerm && !hasReadPerm)) {
+          const hasExplicitOpPerms = Boolean(
+            options.requiredPermissions && options.requiredPermissions.length > 0
+          );
+          const authorized = hasExplicitOpPerms
+            ? options.requireWrite
+              ? hasWritePerm
+              : hasWritePerm || hasReadPerm
+            : hasRole || hasWritePerm || hasReadPerm;
+
+          if (allExplicitlyDenied || !authorized) {
             return {
               ok: false,
               response: mobileError(
@@ -509,6 +518,7 @@ export interface TableCrudConfig {
   table: string;
   module: ModuleKey;
   writeModule?: ModuleKey;
+  deleteModule?: ModuleKey;
   createPermissions?: string[];
   updatePermissions?: string[];
   deletePermissions?: string[];
@@ -762,7 +772,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     context: { params: Promise<{ id: string }> }
   ) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.writeModule ?? config.module,
+      module: config.deleteModule ?? config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.deletePermissions,
     });
@@ -806,6 +816,7 @@ export interface MetadataListConfig {
   storeKind?: "meta" | "security";
   module: ModuleKey;
   writeModule?: ModuleKey;
+  deleteModule?: ModuleKey;
   createPermissions?: string[];
   updatePermissions?: string[];
   deletePermissions?: string[];
@@ -815,12 +826,14 @@ export interface MetadataListConfig {
   allowPortalRead?: boolean;
   presentRow?: (row: any, ctx: MobileAuthContext) => any;
   beforeCreate?: (input: {
+    db?: Awaited<ReturnType<typeof createAdminClient>>;
     body: Record<string, any>;
     ctx: MobileAuthContext;
     items: any[];
     store: Record<string, any>;
   }) => Promise<{ error?: NextResponse; item?: Record<string, any> } | void>;
   beforeUpdate?: (input: {
+    db?: Awaited<ReturnType<typeof createAdminClient>>;
     id: string;
     body: Record<string, any>;
     existing: any;
@@ -829,6 +842,7 @@ export interface MetadataListConfig {
     store: Record<string, any>;
   }) => Promise<{ error?: NextResponse; patch?: Record<string, any> } | void>;
   beforeDelete?: (input: {
+    db?: Awaited<ReturnType<typeof createAdminClient>>;
     id: string;
     existing: any;
     ctx: MobileAuthContext;
@@ -924,6 +938,7 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
       let sanitizedBody = body;
       if (config.beforeCreate) {
         const check = await config.beforeCreate({
+          db: auth.adminClient,
           body,
           ctx: auth.ctx,
           items,
@@ -1037,6 +1052,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       let safePatch = body;
       if (config.beforeUpdate) {
         const check = await config.beforeUpdate({
+          db: auth.adminClient,
           id,
           body,
           existing: items[idx],
@@ -1080,7 +1096,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
     context: { params: Promise<{ id: string }> }
   ) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.writeModule ?? config.module,
+      module: config.deleteModule ?? config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.deletePermissions,
     });
@@ -1101,6 +1117,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
 
       if (config.beforeDelete) {
         const blocked = await config.beforeDelete({
+          db: auth.adminClient,
           id,
           existing: items[idx],
           ctx: auth.ctx,

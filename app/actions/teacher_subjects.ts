@@ -183,15 +183,32 @@ export async function assignSubjectToTeacher(teacherId: string, classId: string,
 }
 
 export async function setClassSubjectTeacher(classId: string, subjectId: string, teacherId: string | null) {
-  const guard=await writeGuard("classes");
-  if(!guard.allowed)return guard.fallback;
-  const finalMadrasaId=guard.madrasaId;
-  if(!finalMadrasaId || !guard.userId)return {error:"প্রতিষ্ঠান ও ব্যবহারকারী যাচাই করা যায়নি।"};
+  const guard = await writeGuard("staff");
+  if (!guard.allowed) return guard.fallback;
+  const finalMadrasaId = guard.madrasaId;
+  if (!finalMadrasaId || !guard.userId) return { error: "প্রতিষ্ঠান ও ব্যবহারকারী যাচাই করা যায়নি।" };
   const adminClient = await createAdminClient();
 
-  const clear=!teacherId || teacherId==="NONE";
-  const resolvedTeacherId=clear?null:await resolveTeacherUuid(teacherId, finalMadrasaId);
-  if(!clear && !resolvedTeacherId) return {error:"শিক্ষকের আইডি সঠিক নয়।"};
+  const [classCheck, subjectCheck] = await Promise.all([
+    adminClient
+      .from("classes")
+      .select("id")
+      .eq("id", classId)
+      .eq("madrasa_id", finalMadrasaId)
+      .maybeSingle(),
+    adminClient
+      .from("subjects")
+      .select("id")
+      .eq("id", subjectId)
+      .eq("madrasa_id", finalMadrasaId)
+      .maybeSingle(),
+  ]);
+  if (!classCheck.data) return { error: "জামাতটি এই প্রতিষ্ঠানে পাওয়া যায়নি।" };
+  if (!subjectCheck.data) return { error: "বিষয়টি এই প্রতিষ্ঠানে পাওয়া যায়নি।" };
+
+  const clear = !teacherId || teacherId === "NONE";
+  const resolvedTeacherId = clear ? null : await resolveTeacherUuid(teacherId, finalMadrasaId);
+  if (!clear && !resolvedTeacherId) return { error: "শিক্ষকের আইডি সঠিক নয়।" };
   const { data: prevClassRows } = await adminClient
     .from("teacher_subjects")
     .select("id, teacher_id")

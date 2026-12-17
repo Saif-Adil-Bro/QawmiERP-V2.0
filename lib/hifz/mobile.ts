@@ -16,9 +16,10 @@ import { toDhakaDateString } from "../date-utils";
 /** Generic staff mobile CRUD, not the personal portal endpoints. Preserve the
  * daily list/item envelope; optional kind uses the same validators as teachers. */
 export async function mobileHifz(req: NextRequest, id?: string) {
+  const isRead = req.method === "GET";
   const auth = await authenticateMobileRequest(req, {
-    module: "hifz",
-    requireWrite: true,
+    module: isRead ? "hifzRead" : "hifz",
+    requireWrite: !isRead,
   });
   if (!auth.ok) return auth.response;
   try {

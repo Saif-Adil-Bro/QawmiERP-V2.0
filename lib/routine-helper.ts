@@ -90,6 +90,32 @@ export function encodeRoutineMeta(
   return room;
 }
 
+export function decodeRoutineMeta(rawRoom?: string | null): {
+  itemType: RoutineItemType;
+  title: string;
+  room: string;
+} {
+  const raw = String(rawRoom || "").trim();
+  if (raw.startsWith("BREAK:")) {
+    const payload = raw.substring(6);
+    const idx = payload.indexOf("|");
+    return idx >= 0
+      ? { itemType: "BREAK", title: payload.slice(0, idx), room: payload.slice(idx + 1) }
+      : { itemType: "BREAK", title: payload, room: "" };
+  }
+  if (raw.startsWith("CUSTOM:")) {
+    const payload = raw.substring(7);
+    const idx = payload.indexOf("|");
+    return idx >= 0
+      ? { itemType: "CUSTOM", title: payload.slice(0, idx), room: payload.slice(idx + 1) }
+      : { itemType: "CUSTOM", title: payload, room: "" };
+  }
+  if (raw.startsWith("OFFDAY:")) {
+    return { itemType: "OFFDAY", title: raw.substring(7), room: "" };
+  }
+  return { itemType: "SUBJECT", title: "", room: raw };
+}
+
 export function parseRoutineItem(r: any): ParsedRoutineItem {
   const rawRoom = String(r.room_number || "").trim();
   const rawType = String(r.routine_type || "Class");
