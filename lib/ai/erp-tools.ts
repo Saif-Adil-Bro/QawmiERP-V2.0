@@ -18,6 +18,7 @@ import {
   normalizeAttendanceStatus,
 } from "@/lib/attendance-truth";
 import { autoMarkHolidayAttendanceForDate } from "@/lib/automation/attendance-cron-service";
+import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
 
 const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
 
@@ -114,7 +115,18 @@ export function buildTodayAttendanceSummary(
   };
 }
 
-const PORTAL_ROLES = new Set(["student", "parent", "guardian"]);
+const PORTAL_ROLES = new Set(["student", "parent", "guardian", "guardian_student"]);
+const AI_UNRESTRICTED_ROLES = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "office_staff",
+  "education_secretary",
+  "exam_manager",
+  "attendance_manager",
+  "hr_manager",
+]);
 const FINANCE_ROLES = new Set([
   "super_admin",
   "admin",
@@ -147,20 +159,135 @@ const STAFF_ACADEMIC_ROLES = new Set([
   "hr_manager",
 ]);
 
+export function sanitizePostgrestOrInput(raw: string): string {
+  return String(raw || "")
+    .replace(/[,()*%_\\"'`;\r\n\t]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+}
+
+function getAllCtxRoles(ctx: ServerPermissionContext): string[] {
+  const list = [
+    ctx?.role,
+    ctx?.profile?.primaryRole,
+    ...(Array.isArray(ctx?.roles) ? ctx.roles : []),
+    ...(Array.isArray(ctx?.profile?.roles) ? ctx.profile.roles : []),
+  ];
+  return list
+    .map((r) => String(r || "").toLowerCase().trim())
+    .filter(Boolean);
+}
+
 function hasPerm(
   ctx: ServerPermissionContext,
   perm: string,
   allowedRoles: Set<string>
 ): boolean {
   if (!ctx || ctx.status !== "ACTIVE") return false;
-  if (allowedRoles===FINANCE_ROLES && perm==='finance.view') return canReadSchoolFinance([ctx.role,...(ctx.roles||[])],ctx.summary?.effectivePermissions||[]);
-  if (Array.isArray(ctx.roles) && ctx.roles.some((r) => PORTAL_ROLES.has(r))) {
+  const allRoles = getAllCtxRoles(ctx);
+  if (allRoles.some((r) => PORTAL_ROLES.has(r))) {
     return false;
   }
-  if (Array.isArray(ctx.roles) && ctx.roles.some((r) => allowedRoles.has(r))) {
+  const isSuperAdmin = allRoles.includes("super_admin");
+  const denied = Array.isArray(ctx.summary?.deniedPermissions)
+    ? ctx.summary.deniedPermissions
+    : [];
+  if (!isSuperAdmin && denied.includes(perm)) {
+    return false;
+  }
+  if (allowedRoles === FINANCE_ROLES && perm === "finance.view") {
+    return canReadSchoolFinance(allRoles, ctx.summary?.effectivePermissions || []);
+  }
+  if (allRoles.some((r) => allowedRoles.has(r))) {
     return true;
   }
   return Boolean(ctx.summary?.effectivePermissions?.includes(perm as any));
+}
+
+async function resolveScopedClassIdsForAi(
+  ctx: ServerPermissionContext,
+  adminClient: any
+): Promise<string[] | null> {
+  const allRoles = getAllCtxRoles(ctx);
+  const isUnrestricted = allRoles.some((r) => AI_UNRESTRICTED_ROLES.has(r));
+  const assignedFromProfile = Array.isArray(ctx.profile?.assignedClassIds)
+    ? ctx.profile.assignedClassIds.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
+  if (isUnrestricted && assignedFromProfile.length === 0) {
+    return null;
+  }
+
+  const classIdSet = new Set<string>(assignedFromProfile);
+
+  // Also resolve classes assigned via teachers / classes / teacher_subjects / routines
+  try {
+    const { data: userRow } = await adminClient
+      .from("users")
+      .select("id, teacher_id, email")
+      .eq("id", ctx.userId)
+      .eq("madrasa_id", ctx.madrasaId)
+      .maybeSingle();
+
+    const teacherKeys = new Set<string>();
+    if (userRow?.teacher_id) teacherKeys.add(String(userRow.teacher_id));
+
+    const { data: teacherRows } = await adminClient
+      .from("teachers")
+      .select("id, auth_user_id, email")
+      .eq("madrasa_id", ctx.madrasaId);
+
+    for (const t of teacherRows || []) {
+      if (
+        t.id === userRow?.teacher_id ||
+        (t.auth_user_id && t.auth_user_id === ctx.userId) ||
+        (userRow?.email &&
+          t.email &&
+          String(t.email).toLowerCase() === String(userRow.email).toLowerCase())
+      ) {
+        teacherKeys.add(String(t.id));
+      }
+    }
+
+    const keys = Array.from(teacherKeys);
+    if (keys.length > 0) {
+      const [{ data: clsRows }, { data: tsRows }, { data: rtRows }] = await Promise.all([
+        adminClient
+          .from("classes")
+          .select("id, class_teacher_id, in_charge_teacher_id")
+          .eq("madrasa_id", ctx.madrasaId),
+        adminClient
+          .from("teacher_subjects")
+          .select("class_id")
+          .eq("madrasa_id", ctx.madrasaId)
+          .in("teacher_id", keys),
+        adminClient
+          .from("routines")
+          .select("class_id")
+          .eq("madrasa_id", ctx.madrasaId)
+          .in("teacher_id", keys),
+      ]);
+
+      for (const c of clsRows || []) {
+        if (
+          (c.class_teacher_id && teacherKeys.has(String(c.class_teacher_id))) ||
+          (c.in_charge_teacher_id && teacherKeys.has(String(c.in_charge_teacher_id)))
+        ) {
+          classIdSet.add(String(c.id));
+        }
+      }
+      for (const ts of tsRows || []) {
+        if (ts.class_id) classIdSet.add(String(ts.class_id));
+      }
+      for (const rt of rtRows || []) {
+        if (rt.class_id) classIdSet.add(String(rt.class_id));
+      }
+    }
+  } catch {
+    // Fail-closed to profile.assignedClassIds only if lookup fails
+  }
+
+  return Array.from(classIdSet);
 }
 
 export function createErpTools(ctx: ServerPermissionContext) {
@@ -327,19 +454,35 @@ export function createErpTools(ctx: ServerPermissionContext) {
           return { error: "আপনার রোলে শিক্ষার্থী তালিকা দেখার অনুমতি নেই।" };
         }
         const adminClient = await createAdminClient();
-        const q = query.trim();
-        const { data, error } = await adminClient
+        const q = sanitizePostgrestOrInput(query);
+        if (!q) {
+          return { count: 0, students: [] };
+        }
+
+        const scopedClassIds = await resolveScopedClassIdsForAi(ctx, adminClient);
+        if (scopedClassIds !== null && scopedClassIds.length === 0) {
+          return { count: 0, students: [] };
+        }
+
+        let dbQuery = adminClient
           .from("students")
           .select(
-            "id, first_name, last_name, roll_number, parent_phone, father_name, classes(name)"
+            "id, first_name, last_name, roll_number, parent_phone, father_name, class_id, classes(name)"
           )
-          .eq("madrasa_id", madrasaId)
+          .eq("madrasa_id", madrasaId);
+
+        if (scopedClassIds !== null) {
+          dbQuery = dbQuery.in("class_id", scopedClassIds);
+        }
+
+        const { data, error } = await dbQuery
           .or(
             `first_name.ilike.%${q}%,last_name.ilike.%${q}%,roll_number.ilike.%${q}%,parent_phone.ilike.%${q}%`
           )
           .limit(limit ?? 8);
 
         if (error) return { error: error.message };
+        const allowUnmasked = canViewUnmaskedField(ctx.summary, "students", "phone");
         return {
           count: data?.length || 0,
           students: (data || []).map((s: any) => ({
@@ -348,7 +491,11 @@ export function createErpTools(ctx: ServerPermissionContext) {
             rollNumber: s.roll_number || "-",
             className: s.classes?.name || "অনির্ধারিত",
             fatherName: s.father_name || "-",
-            phone: s.parent_phone || "-",
+            phone: s.parent_phone
+              ? allowUnmasked
+                ? s.parent_phone
+                : maskPhoneNumber(s.parent_phone)
+              : "-",
             profileUrl: `/dashboard/students/${s.id}`,
           })),
         };
@@ -376,7 +523,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
           .eq("madrasa_id", madrasaId)
           .limit(10);
 
-        const q = (query || "").trim();
+        const q = sanitizePostgrestOrInput(query || "");
         if (q) {
           dbQuery = dbQuery.or(
             `first_name.ilike.%${q}%,last_name.ilike.%${q}%,designation.ilike.%${q}%,phone.ilike.%${q}%`
@@ -385,13 +532,18 @@ export function createErpTools(ctx: ServerPermissionContext) {
 
         const { data, error } = await dbQuery;
         if (error) return { error: error.message };
+        const allowUnmasked = canViewUnmaskedField(ctx.summary, "staff", "phone");
         return {
           count: data?.length || 0,
           teachers: (data || []).map((t: any) => ({
             id: t.id,
             name: `${t.first_name || ""} ${t.last_name || ""}`.trim(),
             designation: t.designation || "শিক্ষক",
-            phone: t.phone || "-",
+            phone: t.phone
+              ? allowUnmasked
+                ? t.phone
+                : maskPhoneNumber(t.phone)
+              : "-",
           })),
         };
       },
@@ -406,7 +558,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
       execute: async ({ includeFinance }) => {
         if (
           ctx.status !== "ACTIVE" ||
-          ctx.roles.some((r) => PORTAL_ROLES.has(r))
+          getAllCtxRoles(ctx).some((r) => PORTAL_ROLES.has(r))
         ) {
           return { error: "ড্যাশবোর্ড সারসংক্ষেপ দেখার অনুমতি নেই।" };
         }
@@ -803,11 +955,35 @@ export function createErpTools(ctx: ServerPermissionContext) {
           };
         }
         try {
-          const risks = await getStudentRiskScores(madrasaId, {
+          const adminClient = await createAdminClient();
+          const scopedClassIds = await resolveScopedClassIdsForAi(ctx, adminClient);
+          if (scopedClassIds !== null) {
+            if (scopedClassIds.length === 0) {
+              return { count: 0, risks: [] };
+            }
+            if (classId && !scopedClassIds.includes(classId)) {
+              return { count: 0, risks: [] };
+            }
+          }
+
+          const rawRisks = await getStudentRiskScores(madrasaId, {
             riskLevel,
             classId,
-            limit: limit ?? 15,
+            limit: scopedClassIds !== null ? 200 : limit ?? 15,
           });
+          const allowUnmasked = canViewUnmaskedField(ctx.summary, "students", "phone");
+          const filtered =
+            scopedClassIds !== null
+              ? rawRisks.filter((r) => r.class_id && scopedClassIds.includes(String(r.class_id)))
+              : rawRisks;
+          const risks = filtered.slice(0, limit ?? 15).map((r) => ({
+            ...r,
+            parent_phone: r.parent_phone
+              ? allowUnmasked
+                ? r.parent_phone
+                : maskPhoneNumber(r.parent_phone)
+              : null,
+          }));
           return {
             count: risks.length,
             risks,

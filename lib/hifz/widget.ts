@@ -7,22 +7,51 @@ import { toDhakaDateString } from "../date-utils";
 import { emptyProfile, khatamCycles, participantIds } from "../hifz-utils";
 import { schemaMissing, storedRows } from "./storage";
 import { isHifzStudent, summarizeHifz } from "./read";
+import {
+  filterStudentsByModuleScope,
+  getModuleClassScope,
+} from "../module-scope";
+import { getEffectiveBlockedModulesForUser } from "../module-access-server";
+import { isActionModuleKeyBlocked } from "../module-access";
+
 /** Dashboard already has a verified staff identity. Start independent reads at once;
  * don't fetch per-student reports, lesson notes or teacher joins for a KPI card. */
 export async function dashboardHifzSummary(i: Identity) {
-  const policy = MODULE_POLICIES.hifz;
+  const policy = MODULE_POLICIES.hifzRead;
+  const isSuperAdmin = hasRole(i, ["super_admin"]);
+  const denied = new Set(i.perms?.summary?.deniedPermissions || []);
+  const effectivePerms = i.perms?.summary?.effectivePermissions || [];
+
   if (
     hasRole(i, [...studentRoles, ...teacherRoles]) ||
+    (!isSuperAdmin && denied.has("hifz.view")) ||
     !(
+      isSuperAdmin ||
       hasRole(i, policy.roles || []) ||
-      policy.permissions?.some((p) =>
-        i.perms.summary.effectivePermissions.includes(p),
-      )
+      policy.permissions?.some((p) => effectivePerms.includes(p) && !denied.has(p))
     )
-  )
+  ) {
     return null;
+  }
+
   const { db, tenant } = i,
     today = toDhakaDateString();
+
+  // Respect module blocks and fail-closed on module-class-scope errors
+  let hifzScope: string[] | null;
+  try {
+    const [moduleAccess, scope] = await Promise.all([
+      getEffectiveBlockedModulesForUser(tenant, i.user.id),
+      getModuleClassScope(tenant, "hifz", true),
+    ]);
+    if (isActionModuleKeyBlocked("hifzRead", moduleAccess.effectiveBlocked)) {
+      return null;
+    }
+    hifzScope = scope;
+  } catch {
+    return null;
+  }
+
   async function facts() {
     const list: any[] = [];
     let legacy = false;
@@ -58,12 +87,13 @@ export async function dashboardHifzSummary(i: Identity) {
       if (data.length < 500) return { list, legacy };
     }
   }
-  const [students, profiles, weekly, special, meta, { list, legacy }] =
+
+  const [rawStudents, rawProfiles, rawWeekly, rawSpecial, meta, { list: rawList, legacy }] =
     await Promise.all([
       rows(() =>
         db
           .from("students")
-          .select("id,class_name,classes(name)")
+          .select("id,class_id,class_name,classes(id,name)")
           .eq("madrasa_id", tenant),
       ),
       storedRows(db, tenant, "profile"),
@@ -84,6 +114,17 @@ export async function dashboardHifzSummary(i: Identity) {
       getMadrasaMetadata(tenant, true),
       facts(),
     ]);
+
+  const students = filterStudentsByModuleScope(rawStudents, hifzScope);
+  const allowedIds = new Set(students.map((s: any) => s.id));
+  const list = rawList.filter((l: any) => allowedIds.has(l.student_id));
+  const profiles = rawProfiles.filter((p: any) => allowedIds.has(p.student_id));
+  const weekly = rawWeekly.filter((w: any) => allowedIds.has(w.student_id));
+  const special = rawSpecial.filter((e: any) => {
+    const members = participantIds(e.participants);
+    return members.length > 0 && members.every((id) => allowedIds.has(id));
+  });
+
   const enrolled = new Set([
     ...list.map((l) => l.student_id),
     ...weekly.map((w) => w.student_id),

@@ -62,15 +62,23 @@ export async function getEarlyWarningAlerts(
   };
 
   try {
-    const [supabase, adminClient, i] = await Promise.all([
-      createClient(),
+    const auth = await writeGuard("analytics");
+    if (!auth.allowed || !auth.madrasaId) {
+      return result;
+    }
+
+    const [adminClient, i] = await Promise.all([
       createAdminClient(),
       webIdentity(),
     ]);
-    const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = auth.madrasaId;
 
-    if (!i || !madrasaId || hasRole(i,studentRoles)) return result;
+    if (!i || hasRole(i, studentRoles)) return result;
+    const isSuperAdmin = hasRole(i, ["super_admin"]);
+    const denied = i.perms?.summary?.deniedPermissions || [];
+    if (!isSuperAdmin && denied.includes("analytics.early_warning")) {
+      return result;
+    }
 
     const [masking, teacher] = await Promise.all([
       getCurrentUserMaskingContext("students", "phone"),

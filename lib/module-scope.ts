@@ -186,7 +186,8 @@ export function filterKitabStudents<T extends KitabStudentLike>(
  * Reads the full per-tenant module class scope record from `madrasa_settings`.
  */
 export async function getModuleClassScopeSettings(
-  madrasaId: string
+  madrasaId: string,
+  strict = false
 ): Promise<ModuleClassScopeSettings> {
   if (!madrasaId) {
     return {
@@ -198,7 +199,8 @@ export async function getModuleClassScopeSettings(
   const stored = await getStructuredMadrasaSetting<ModuleClassScopeSettings>(
     madrasaId,
     MODULE_SCOPE_NAMESPACE,
-    MODULE_SCOPE_SETTING_KEY
+    MODULE_SCOPE_SETTING_KEY,
+    strict
   );
   if (!stored.found || !stored.value) {
     return {
@@ -214,12 +216,14 @@ export async function getModuleClassScopeSettings(
  * Reads the class-id scope for a single module (`"noorani"` or `"hifz"`).
  * Returns `null` when unset (= all classes), `[]` when deliberately empty,
  * or `string[]` when restricted to specific classes.
+ * Pass `strict = true` to propagate DB read errors (fail-closed).
  */
 export async function getModuleClassScope(
   madrasaId: string,
-  module: ScopedModuleKey
+  module: ScopedModuleKey,
+  strict = false
 ): Promise<string[] | null> {
-  const settings = await getModuleClassScopeSettings(madrasaId);
+  const settings = await getModuleClassScopeSettings(madrasaId, strict);
   return module === "noorani"
     ? settings.noorani_class_ids
     : settings.hifz_class_ids;

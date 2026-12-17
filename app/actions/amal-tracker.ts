@@ -2,11 +2,23 @@
 
 import { toDhakaDateString } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
-import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
+import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId, getStudents } from "@/app/actions/students";
 import { getClasses } from "@/app/actions/classes";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { getMadrasaInfo } from "@/lib/getMadrasaInfo";
+import {
+  getCurrentUserMaskingContext,
+  maskPhoneNumber,
+} from "@/lib/data-access-guards";
+import {
+  hasRole,
+  linkedStudents,
+  teacherScope,
+  teacherStudents,
+  webIdentity,
+} from "@/lib/portal/identity";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 import {
   AmalTrackerTemplate,
   AmalEvaluationLog,
@@ -15,37 +27,104 @@ import {
 } from "@/lib/amal-tracker";
 import { revalidatePath } from "next/cache";
 
+const AMAL_ADMIN_ROLES = ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"];
+
 /**
  * Fetch all necessary initial data for the Amal Tracker module
  */
 export async function getAmalTrackerData() {
   try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    let madrasaId = user ? await getAuthMadrasaId(supabase, user) : "";
+    const identity = await webIdentity();
+    if (!identity || !identity.tenant) {
+      return {
+        success: false,
+        madrasaInfo: null,
+        classes: [],
+        students: [],
+        templates: ALL_DEFAULT_TEMPLATES,
+        defaultTemplate: WEEKLY_GENERAL_TEMPLATE,
+        evaluationLogs: [],
+        error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে লগইন করুন।",
+      };
+    }
 
-    const [madrasaInfo, classesList, studentsList] = await Promise.all([
+    const madrasaId = identity.tenant;
+    const isPortal = hasRole(identity, studentRoles);
+    const isAdmin = !isPortal && hasRole(identity, AMAL_ADMIN_ROLES);
+    const isTeacher = !isPortal && !isAdmin && hasRole(identity, teacherRoles);
+
+    let classesList: any[] = [];
+    let studentsList: any[] = [];
+
+    const [madrasaInfo, meta, masking] = await Promise.all([
       getMadrasaInfo(),
-      getClasses(),
-      getStudents(),
+      getMadrasaMetadata(madrasaId),
+      getCurrentUserMaskingContext("students", "phone"),
     ]);
 
-    if (!madrasaId && madrasaInfo?.id) {
-      madrasaId = madrasaInfo.id;
+    if (isPortal) {
+      const linked = await linkedStudents(identity);
+      studentsList = linked.students || [];
+      const seenClasses = new Map<string, any>();
+      for (const s of studentsList) {
+        if (s.class_id && !seenClasses.has(s.class_id)) {
+          seenClasses.set(s.class_id, {
+            id: s.class_id,
+            name: s.class_name || s.classes?.name || "নির্ধারিত জামাত",
+          });
+        }
+      }
+      classesList = Array.from(seenClasses.values());
+    } else if (isTeacher) {
+      const scope = await teacherScope(identity);
+      classesList = scope.classes || [];
+      studentsList = await teacherStudents(identity, scope);
+    } else if (
+      isAdmin ||
+      identity.perms.summary.effectivePermissions.some((p) =>
+        ["student.view", "academic.view", "academic.manage", "hifz.view"].includes(p)
+      )
+    ) {
+      const [cls, sts] = await Promise.all([getClasses(), getStudents()]);
+      classesList = cls || [];
+      studentsList = sts || [];
+    } else {
+      return {
+        success: false,
+        madrasaInfo: null,
+        classes: [],
+        students: [],
+        templates: ALL_DEFAULT_TEMPLATES,
+        defaultTemplate: WEEKLY_GENERAL_TEMPLATE,
+        evaluationLogs: [],
+        error: "আমল ট্র্যাকার দেখার অনুমতি আপনার নেই।",
+      };
     }
-    if (!madrasaId && studentsList?.[0]?.madrasa_id) {
-      madrasaId = studentsList[0].madrasa_id;
-    }
-    // P2-Fix: first-madrasa fallback সরানো — madrasaId নেই → ডিফল্ট টেমপ্লেট only (fail-closed)
 
-    let customTemplates: AmalTrackerTemplate[] = [];
-    let evaluationLogs: AmalEvaluationLog[] = [];
+    const customTemplates: AmalTrackerTemplate[] = Array.isArray(meta?.amal_templates)
+      ? meta.amal_templates
+      : [];
+    const rawEvaluationLogs: AmalEvaluationLog[] = Array.isArray(meta?.amal_logs)
+      ? meta.amal_logs
+      : [];
 
-    if (madrasaId) {
-      const meta = await getMadrasaMetadata(madrasaId);
-      customTemplates = meta.amal_templates || [];
-      evaluationLogs = meta.amal_logs || [];
-    }
+    const allowedStudentIds = new Set(
+      (studentsList || []).map((s: any) => String(s.id || "")).filter(Boolean)
+    );
+    const allowUnmasked = masking.allowUnmasked === true;
+
+    const scopedLogs =
+      isPortal || isTeacher || !isAdmin
+        ? rawEvaluationLogs.filter((l) => l.studentId && allowedStudentIds.has(String(l.studentId)))
+        : rawEvaluationLogs;
+
+    const evaluationLogs: AmalEvaluationLog[] = scopedLogs.map((l) => ({
+      ...l,
+      parentPhone:
+        l.parentPhone && !allowUnmasked
+          ? maskPhoneNumber(l.parentPhone)
+          : l.parentPhone || "",
+    }));
 
     // Merge default templates and custom templates (custom ones take priority if matched by id)
     const templatesMap = new Map<string, AmalTrackerTemplate>();
@@ -156,7 +235,13 @@ export async function saveAmalTrackerTemplate(template: Partial<AmalTrackerTempl
     }
 
     meta.amal_templates = existingList;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return {
+        success: false,
+        message: "আমল ট্র্যাকার টেমপ্লেট ডাটাবেজে সংরক্ষণ করা যায়নি।",
+      };
+    }
 
     // Audit log
     try {
@@ -216,7 +301,13 @@ export async function deleteAmalTrackerTemplate(templateId: string) {
 
     const updated = existingList.filter((t) => t.id !== templateId);
     meta.amal_templates = updated;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return {
+        success: false,
+        message: "টেমপ্লেট মুছে ফেলা সংরক্ষণ করা যায়নি।",
+      };
+    }
 
     revalidatePath("/dashboard/academic/amal-tracker");
 
@@ -293,7 +384,13 @@ export async function saveAmalEvaluationLog(log: Partial<AmalEvaluationLog>) {
     }
 
     meta.amal_logs = logs;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return {
+        success: false,
+        message: "আমল মূল্যায়ন রেকর্ড ডাটাবেজে সংরক্ষণ করা যায়নি।",
+      };
+    }
 
     revalidatePath("/dashboard/academic/amal-tracker");
 
@@ -335,7 +432,13 @@ export async function deleteAmalEvaluationLog(logId: string) {
     const logs: AmalEvaluationLog[] = meta.amal_logs || [];
 
     meta.amal_logs = logs.filter((l) => l.id !== logId);
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return {
+        success: false,
+        message: "মূল্যায়ন রেকর্ড মুছে ফেলা সংরক্ষণ করা যায়নি।",
+      };
+    }
 
     revalidatePath("/dashboard/academic/amal-tracker");
 

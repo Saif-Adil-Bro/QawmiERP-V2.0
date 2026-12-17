@@ -734,15 +734,24 @@ describe("FOLLOWUP137 Part F — Demo seed shape & reconciliation", () => {
 
   it("ensureDemoMadrasaExists fails loudly when a table seed fails", async () => {
     vi.resetModules();
+    const prevFlag = process.env.ALLOW_DEMO_SEED;
+    process.env.ALLOW_DEMO_SEED = "true";
     const mockAdmin = {
       from: (table: string) => {
         if (table === "madrasas") {
+          const demoRow = {
+            id: "demo-m-1",
+            name: "মাদ্রাসাতুল মুসলিমিন",
+            contact_email: "demo@qawmierp.com",
+            registration_no: JSON.stringify({ is_demo: true, prefix: "MM" }),
+          };
+          const q: any = {
+            eq: () => q,
+            or: () => q,
+            maybeSingle: async () => ({ data: demoRow, error: null }),
+          };
           return {
-            select: () => ({
-              or: () => ({
-                maybeSingle: async () => ({ data: { id: "demo-m-1", name: "মাদ্রাসাতুল মুসলিমিন" }, error: null }),
-              }),
-            }),
+            select: () => q,
             update: () => ({ eq: async () => ({ error: null }) }),
           };
         }
@@ -780,15 +789,19 @@ describe("FOLLOWUP137 Part F — Demo seed shape & reconciliation", () => {
       revalidatePath: vi.fn(),
     }));
 
-    const { ensureDemoMadrasaExists } = await import("@/app/actions/demo-seed");
-    const res = await ensureDemoMadrasaExists();
-    expect(res.success).toBe(false);
-    expect(res.error).toContain("classes");
-    expect(res.error).toContain("insert also failed");
-
-    vi.doUnmock("@/lib/supabase/admin");
-    vi.doUnmock("@/lib/sessions");
-    vi.doUnmock("next/cache");
+    try {
+      const { ensureDemoMadrasaExists } = await import("@/app/actions/demo-seed");
+      const res = await ensureDemoMadrasaExists();
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("classes");
+      expect(res.error).toContain("insert also failed");
+    } finally {
+      if (prevFlag === undefined) delete process.env.ALLOW_DEMO_SEED;
+      else process.env.ALLOW_DEMO_SEED = prevFlag;
+      vi.doUnmock("@/lib/supabase/admin");
+      vi.doUnmock("@/lib/sessions");
+      vi.doUnmock("next/cache");
+    }
   });
 });
 

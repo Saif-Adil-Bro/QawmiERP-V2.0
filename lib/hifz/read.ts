@@ -4,6 +4,7 @@ import {
   emptyProfile,
   khatamCycles,
   latestThursday,
+  maskHifzPartnerName,
   participantIds,
   personalEvent,
   type HifzBundle,
@@ -23,9 +24,20 @@ export async function readHifz(
   legacy: Record<string, any> = {},
   family = false,
 ): Promise<HifzBundle> {
-  const hifzScope = family
-    ? null
-    : await getModuleClassScope(tenant, "hifz").catch(() => null);
+  let hifzScope: string[] | null = null;
+  if (!family) {
+    try {
+      hifzScope = await getModuleClassScope(tenant, "hifz", true);
+    } catch {
+      // Fail-closed on module-scope read error: never expose unrestricted tenant roster
+      return {
+        hifz_logs: [],
+        hifz_profiles: [],
+        hifz_weekly_sabina: [],
+        hifz_special_sabina: [],
+      };
+    }
+  }
   const scopedStudents =
     hifzScope === null
       ? students
@@ -60,7 +72,7 @@ export async function readHifz(
     hifz_logs: logs,
     hifz_profiles: ids.map((id, index) => {
       const p = profilesById.get(id);
-      return {
+      const merged = {
         ...emptyProfile(id, tenant),
         ...p,
         tracked: !!(
@@ -72,10 +84,21 @@ export async function readHifz(
         completed_hifz_paras: legacy[id]?.completed_hifz_paras || [],
         ...khatamCycles(byId.get(id) || []),
       };
+      return family ? { ...merged, default_sabina_partner_id: null } : merged;
     }),
-    hifz_weekly_sabina: weekly.sort((a, b) =>
-      b.sabina_date.localeCompare(a.sabina_date),
-    ),
+    hifz_weekly_sabina: weekly
+      .map((w) =>
+        family
+          ? {
+              ...w,
+              listener_student_id: null,
+              listener_name: w.listener_name
+                ? maskHifzPartnerName(w.listener_name, "শ্রোতা")
+                : "",
+            }
+          : w,
+      )
+      .sort((a, b) => b.sabina_date.localeCompare(a.sabina_date)),
     hifz_special_sabina: special
       .filter((e) => {
         const members = participantIds(e.participants);

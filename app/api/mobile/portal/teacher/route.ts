@@ -1,6 +1,10 @@
 import { teacherRoles, studentRoles } from "@/lib/portal/rules";
 import { hasRole } from "@/lib/portal/identity";
-import { staffScope } from "@/lib/hifz/access";
+import {
+  checkHifzRateLimit,
+  parseHifzJsonBody,
+  staffScope,
+} from "@/lib/hifz/access";
 import { writeHifz } from "@/lib/hifz/write";
 import { EntryError } from "@/lib/hifz/entries";
 import { NextRequest } from "next/server";
@@ -65,11 +69,21 @@ export async function POST(req: NextRequest) {
   };
   if (!hasRole(i, teacherRoles) || hasRole(i, studentRoles))
     return mobileError("শিক্ষকের অনুমতি প্রয়োজন।", 403);
+
+  const rate = checkHifzRateLimit(`mobile-portal-teacher:${ctx.madrasaId}:${ctx.user.id}`);
+  if (!rate.allowed) {
+    return mobileError(
+      "অতিরিক্ত অনুরোধ পাঠানো হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।",
+      429,
+      "RATE_LIMITED",
+    );
+  }
+
   try {
-    const body = await req.json();
+    const body = await parseHifzJsonBody(req);
     if (!body.current_class_id || body.current_class_id === "All")
       throw new EntryError("জামাত নির্বাচন করুন।");
-    const c = await staffScope(i, body.current_class_id);
+    const c = await staffScope(i, body.current_class_id, undefined, "write");
     if (!c.roster.length) throw new EntryError("এই জামাতের অনুমতি নেই।", 403);
     return mobileSuccess(await writeHifz(c, body), "সংরক্ষিত");
   } catch (e) {

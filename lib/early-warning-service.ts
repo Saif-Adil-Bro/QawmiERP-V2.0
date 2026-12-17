@@ -22,6 +22,7 @@ import type {
   StudentRiskScoreRecord,
 } from "@/lib/early-warning";
 import { toBanglaNumber } from "@/lib/numberToBangla";
+import { parseHifzLogNotes } from "@/lib/hifz-utils";
 
 const FALLBACK_NAMESPACE = "analytics";
 const FALLBACK_KEY = "student_risk_scores";
@@ -266,6 +267,9 @@ export async function recalculateStudentRiskScores(
 ): Promise<EarlyWarningSummary> {
   const nowIso = new Date().toISOString();
   const todayStr = toDhakaDateString();
+  const cutoffDate = new Date(`${todayStr}T00:00:00Z`);
+  cutoffDate.setUTCDate(cutoffDate.getUTCDate() - 30);
+  const hifzCutoff30d = cutoffDate.toISOString().slice(0, 10);
 
   const summary: EarlyWarningSummary = {
     attendance_alerts: [],
@@ -341,8 +345,9 @@ export async function recalculateStudentRiskScores(
       .eq("madrasa_id", madrasaId),
     admin
       .from("hifz_logs")
-      .select("student_id, log_date, sabak_para, performance_rating")
+      .select("student_id, log_date, sabak_para, performance_rating, notes")
       .eq("madrasa_id", madrasaId)
+      .gte("log_date", hifzCutoff30d)
       .order("log_date", { ascending: false }),
     admin
       .from("kitab_logs")
@@ -510,18 +515,32 @@ export async function recalculateStudentRiskScores(
     }
   }
 
-  // Group Hifz & Kitab logs by student
-  const hifzByStudent = new Map<string, { sabakPaused: boolean; poorCount: number }>();
+  // Group Hifz & Kitab logs by student (recent 30-day window; sabakPaused from explicit notes metadata)
+  const recentHifzByStudent = new Map<string, any[]>();
   for (const h of hifzRes.data || []) {
+    const logDate = String(h.log_date || "").slice(0, 10);
+    if (!logDate || logDate < hifzCutoff30d || diffDays(todayStr, logDate) > 30) {
+      continue;
+    }
     const sid = String(h.student_id);
-    const cur = hifzByStudent.get(sid) || { sabakPaused: false, poorCount: 0 };
-    if (h.sabak_para === null || h.sabak_para === undefined || Number(h.sabak_para) === 0) {
-      cur.sabakPaused = true;
+    if (!recentHifzByStudent.has(sid)) recentHifzByStudent.set(sid, []);
+    recentHifzByStudent.get(sid)!.push(h);
+  }
+
+  const hifzByStudent = new Map<string, { sabakPaused: boolean; poorCount: number }>();
+  for (const [sid, rows] of recentHifzByStudent.entries()) {
+    rows.sort((a, b) => String(b.log_date || "").localeCompare(String(a.log_date || "")));
+    const latestMeta = parseHifzLogNotes(rows[0]?.notes).meta;
+    let poorCount = 0;
+    for (const h of rows) {
+      if (isPoorRating(h.performance_rating)) {
+        poorCount += 1;
+      }
     }
-    if (isPoorRating(h.performance_rating)) {
-      cur.poorCount += 1;
-    }
-    hifzByStudent.set(sid, cur);
+    hifzByStudent.set(sid, {
+      sabakPaused: Boolean(latestMeta.is_sabak_paused),
+      poorCount,
+    });
   }
 
   const kitabByStudent = new Map<string, { poorCount: number }>();

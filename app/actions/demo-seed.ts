@@ -37,22 +37,50 @@ async function safeSeedTable(
   }
 }
 
+function isDemoSeedEnabled(): boolean {
+  return (
+    process.env.ALLOW_DEMO_SEED === "true" ||
+    process.env.ENABLE_DEMO_SEED === "true"
+  );
+}
+
+function isMarkedDemoTenant(rawRegistrationNo: unknown): boolean {
+  if (typeof rawRegistrationNo !== "string" || !rawRegistrationNo.trim()) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(rawRegistrationNo);
+    return Boolean(parsed && typeof parsed === "object" && parsed.is_demo === true);
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureDemoMadrasaExists(): Promise<{
   success: boolean;
   madrasaId: string;
   email: string;
-  password: string;
   message?: string;
   error?: string;
 }> {
+  if (!isDemoSeedEnabled()) {
+    return {
+      success: false,
+      madrasaId: "",
+      email: DEMO_ADMIN_EMAIL,
+      error: "ডেমো সিডিং এই পরিবেশে সক্রিয় নয়।",
+    };
+  }
+
   try {
     const admin = await createAdminClient();
 
-    // 1. Check if demo madrasa already exists
-    let { data: existingMadrasa, error: lookupErr } = await admin
+    // 1. Check if demo madrasa already exists — require BOTH name AND contact_email exact match
+    const { data: existingMadrasa, error: lookupErr } = await admin
       .from("madrasas")
-      .select("id, name, registration_no")
-      .or(`name.eq.${DEMO_MADRASA_NAME},contact_email.eq.${DEMO_ADMIN_EMAIL}`)
+      .select("id, name, contact_email, registration_no")
+      .eq("name", DEMO_MADRASA_NAME)
+      .eq("contact_email", DEMO_ADMIN_EMAIL)
       .maybeSingle();
     if (lookupErr) {
       throw new Error(`Demo madrasa lookup failed: ${lookupErr.message}`);
@@ -61,8 +89,12 @@ export async function ensureDemoMadrasaExists(): Promise<{
     let madrasaId = existingMadrasa?.id;
 
     if (!madrasaId) {
-      // Create new demo madrasa using registration_no for broad schema compatibility
-      const initialMeta = { prefix: DEMO_MADRASA_PREFIX, short_code: DEMO_MADRASA_PREFIX };
+      // Create new demo madrasa with explicit is_demo flag in registration_no metadata
+      const initialMeta = {
+        prefix: DEMO_MADRASA_PREFIX,
+        short_code: DEMO_MADRASA_PREFIX,
+        is_demo: true,
+      };
       const { data: created, error: mErr } = await admin
         .from("madrasas")
         .insert({
@@ -97,20 +129,18 @@ export async function ensureDemoMadrasaExists(): Promise<{
         madrasaId = created.id;
       }
     } else {
-      // Ensure name is updated to "মাদ্রাসাতুল মুসলিমিন"
-      const { error: upErr } = await admin
-        .from("madrasas")
-        .update({
-          name: DEMO_MADRASA_NAME,
-          contact_email: DEMO_ADMIN_EMAIL,
-        })
-        .eq("id", madrasaId);
-      if (upErr) {
-        throw new Error(`Demo madrasa update failed: ${upErr.message}`);
+      // Never reseed/overwrite a real tenant lacking the explicit demo flag
+      if (!existingMadrasa || !isMarkedDemoTenant(existingMadrasa.registration_no)) {
+        return {
+          success: false,
+          madrasaId: "",
+          email: DEMO_ADMIN_EMAIL,
+          error: "বিদ্যমান টেন্যান্টটি ডেমো হিসেবে চিহ্নিত নয়; আসল টেন্যান্ট রিসিড করা নিষেধ।",
+        };
       }
     }
 
-    // 2. Ensure Demo Auth user exists
+    // 2. Ensure Demo Auth user exists — never reset password on an existing account
     let authUserId: string | null = null;
     const { data: userList, error: listUsersErr } = await admin.auth.admin.listUsers({ perPage: 1000 });
     if (listUsersErr) {
@@ -122,9 +152,7 @@ export async function ensureDemoMadrasaExists(): Promise<{
 
     if (existingUser) {
       authUserId = existingUser.id;
-      // Guarantee password is always demo password for easy login
       const { error: updateUserErr } = await admin.auth.admin.updateUserById(authUserId, {
-        password: DEMO_ADMIN_PASSWORD,
         email_confirm: true,
         user_metadata: {
           full_name: DEMO_ADMIN_NAME,
@@ -169,6 +197,7 @@ export async function ensureDemoMadrasaExists(): Promise<{
 
     // 4. Generate & Seed complete demo tables and metadata
     const dataset = getFullDemoDataset(madrasaId, authUserId);
+    (dataset.metadata as Record<string, any>).is_demo = true;
 
     // Seed master tables first
     await safeSeedTable(admin, "classes", dataset.classes, madrasaId);
@@ -212,7 +241,6 @@ export async function ensureDemoMadrasaExists(): Promise<{
       success: true,
       madrasaId,
       email: DEMO_ADMIN_EMAIL,
-      password: DEMO_ADMIN_PASSWORD,
       message: "ডেমো মাদরাসা প্রোফাইল ও পূর্ণাঙ্গ ডাটা সফলভাবে সক্রিয় হয়েছে!",
     };
   } catch (err: any) {
@@ -221,7 +249,6 @@ export async function ensureDemoMadrasaExists(): Promise<{
       success: false,
       madrasaId: "",
       email: DEMO_ADMIN_EMAIL,
-      password: DEMO_ADMIN_PASSWORD,
       error: err?.message || "ডেমো ডাটাবেজ সক্রিয় করতে সমস্যা হয়েছে।",
     };
   }

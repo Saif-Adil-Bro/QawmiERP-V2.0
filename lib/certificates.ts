@@ -63,6 +63,7 @@ export interface StudentCertificate {
   reason_for_leaving?: string;
   last_attendance_date?: string;
   hifz_para_completed?: string;
+  hifz_para_unverified?: boolean;
   exam_result?: {
     exam_title?: string;
     gpa?: string;
@@ -440,4 +441,41 @@ export function interpolateCertificateBody(
   });
 
   return text;
+}
+
+/**
+ * Masks father name for public certificate verification projection.
+ */
+export function maskCertificateFatherName(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s || s === "—") return "—";
+  const chars = Array.from(s);
+  if (chars.length <= 2) return `${chars[0]}***`;
+  return `${chars.slice(0, 2).join("")}***`;
+}
+
+const CERT_VERIFY_WINDOW_MS = 60_000;
+const CERT_VERIFY_MAX_REQUESTS = 20;
+const certVerifyBuckets = new Map<string, number[]>();
+
+export function checkCertificateVerifyRateLimit(
+  bucketKey: string,
+  now = Date.now()
+): { allowed: boolean; retryAfterSec?: number } {
+  const key = bucketKey || "public";
+  const cutoff = now - CERT_VERIFY_WINDOW_MS;
+  const recent = (certVerifyBuckets.get(key) || []).filter((ts) => ts > cutoff);
+  if (recent.length >= CERT_VERIFY_MAX_REQUESTS) {
+    const oldest = recent[0] ?? now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + CERT_VERIFY_WINDOW_MS - now) / 1000));
+    certVerifyBuckets.set(key, recent);
+    return { allowed: false, retryAfterSec };
+  }
+  recent.push(now);
+  certVerifyBuckets.set(key, recent);
+  return { allowed: true };
+}
+
+export function resetCertificateVerifyRateLimitForTests(): void {
+  certVerifyBuckets.clear();
 }

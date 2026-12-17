@@ -1,10 +1,21 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { writeGuard } from "@/lib/action-authorization";
-import { webScope } from "@/lib/hifz/access";
+import {
+  canPerformHifzOperation,
+  staffScope,
+  webScope,
+} from "@/lib/hifz/access";
 import { monthlySabina, readHifz, summarizeHifz } from "@/lib/hifz/read";
 import { EntryError } from "@/lib/hifz/entries";
-import { findDaily, removeDaily, writeHifz } from "@/lib/hifz/write";
+import {
+  assertHifzDateAllowed,
+  findDaily,
+  removeDaily,
+  removeStoredHifz,
+  writeHifz,
+} from "@/lib/hifz/write";
+import { schemaMissing, type Kind } from "@/lib/hifz/storage";
 import { toDhakaDateString } from "@/lib/date-utils";
 import {
   buildStudentHifzReportFromLogs,
@@ -12,7 +23,11 @@ import {
   getHifzLogPagesCount,
   parseHifzLogNotes,
 } from "@/lib/hifz-utils";
+import { hasRole, linkedStudents, webIdentity } from "@/lib/portal/identity";
+import { studentRoles, validDate } from "@/lib/portal/rules";
+
 export type { HifzLogMeta } from "@/lib/hifz-utils";
+
 export async function parseHifzLogNotesAction(rawNotes?: string | null) {
   return parseHifzLogNotes(rawNotes);
 }
@@ -44,7 +59,7 @@ function isHifzRelevantStudent(
 }
 
 async function directory(classId?: string, child?: string) {
-  const c = await webScope(classId, child);
+  const c = await webScope(classId, child, "read");
   const rawBundle = await readHifz(c.db, c.tenant, c.roster, c.legacy, !!child);
   const explicitClassSelected = Boolean(classId && classId !== "All" && classId !== "all");
   if (child || explicitClassSelected) {
@@ -103,8 +118,9 @@ function report(s: any, p: any, logs: any[], month?: string, year?: string) {
   });
 }
 export async function getHifzLogs(id: string, limit = 20) {
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(Number(limit) || 20)));
   const child = await getHifzChild(id);
-  return (child?.bundle.hifz_logs || []).slice(0, limit).map((log) => {
+  return (child?.bundle.hifz_logs || []).slice(0, safeLimit).map((log) => {
     const { meta, cleanNotes, tilawatText } = parseHifzLogNotes(log.notes);
     return {
       ...log,
@@ -207,7 +223,7 @@ export async function createHifzLog(
   if (!guard.allowed) return guard.fallback;
   try {
     const input = Object.fromEntries(formData),
-      c = await webScope(undefined, String(input.student_id));
+      c = await webScope(undefined, String(input.student_id), "create");
     await writeHifz(
       c,
       { current_date: input.log_date, records: [input] },
@@ -227,7 +243,7 @@ export async function updateHifzLog(
   const guard = await writeGuard("hifz");
   if (!guard.allowed) return guard.fallback;
   try {
-    const c = await webScope(),
+    const c = await webScope(undefined, undefined, "edit"),
       old = await findDaily(c, id),
       input = Object.fromEntries(formData);
     await writeHifz(
@@ -254,10 +270,29 @@ export async function deleteHifzLog(
   id: string,
   studentId: string,
 ): Promise<FormResult> {
-  const guard = await writeGuard("hifz");
+  const guard = await writeGuard("hifzDelete");
   if (!guard.allowed) return guard.fallback;
   try {
-    await removeDaily(await webScope(undefined, studentId), id);
+    await removeDaily(await webScope(undefined, studentId, "delete"), id);
+    refresh();
+    return { success: true };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+export async function deleteStoredHifzAction(
+  kind: Kind,
+  id: string,
+): Promise<FormResult> {
+  const guard = await writeGuard("hifzDelete");
+  if (!guard.allowed) return guard.fallback;
+  try {
+    if (!["weekly", "special", "profile"].includes(kind) || !id) {
+      throw new EntryError("অজানা নথি।");
+    }
+    const c = await webScope(undefined, undefined, "delete");
+    await removeStoredHifz(c, kind, id);
     refresh();
     return { success: true };
   } catch (e) {
@@ -276,14 +311,17 @@ export async function saveStudentHifzEntry(
   try {
     if (body.kind !== "daily" && body.kind !== "profile")
       throw new EntryError("অজানা এন্ট্রি।");
-    const c = await webScope();
+    const c = await webScope(undefined, undefined, "write");
     if (!c.roster.some((s) => s.id === studentId)) {
       const { getModuleClassScope, HIFZ_OUT_OF_SCOPE_ERROR_BN } = await import(
         "@/lib/module-scope"
       );
-      const hifzScope = await getModuleClassScope(c.tenant, "hifz").catch(
-        () => null,
-      );
+      let hifzScope: string[] | null;
+      try {
+        hifzScope = await getModuleClassScope(c.tenant, "hifz", true);
+      } catch {
+        throw new EntryError("হিফজ জামাত স্কোপ যাচাই করা যায়নি।", 503);
+      }
       throw new EntryError(
         hifzScope !== null ? HIFZ_OUT_OF_SCOPE_ERROR_BN : "অনুমতি নেই।",
         403,
@@ -316,7 +354,7 @@ export async function saveAdminHifzWorkspaceAction(
       typeof body.current_class_id === "string" && body.current_class_id
         ? body.current_class_id
         : undefined;
-    const c = await webScope(classId);
+    const c = await webScope(classId, undefined, "write");
     await writeHifz(c, body);
     refresh();
     return { success: true };
@@ -326,16 +364,54 @@ export async function saveAdminHifzWorkspaceAction(
 }
 
 const PARA_REVISIONS_KEY = "hifz_para_revisions_v1";
+const ALLOWED_PARA_RATINGS = new Set(["perfect", "good", "needs_repeat"]);
+
+function paraRevisionStudentKey(studentId: string): string {
+  return `${PARA_REVISIONS_KEY}:${studentId}`;
+}
 
 export async function getStudentParaRevisions(
-  madrasaId: string,
+  _clientMadrasaId: string,
   studentId: string,
 ): Promise<Record<number, import("@/lib/hifz-mushaf").ParaRevisionRecord>> {
+  const cleanStudentId = String(studentId || "").trim();
+  if (!cleanStudentId) return {};
+
+  // Always derive tenant strictly from authenticated session, never trust client madrasaId
+  const identity = await webIdentity();
+  if (!identity || !identity.tenant) return {};
+  const tenant = identity.tenant;
+
+  if (hasRole(identity, studentRoles)) {
+    const linked = await linkedStudents(identity, cleanStudentId);
+    if (!linked.students.some((s: any) => s.id === cleanStudentId)) {
+      return {};
+    }
+  } else {
+    try {
+      const c = await staffScope(identity, undefined, cleanStudentId, "read");
+      if (!c.roster.some((s: any) => s.id === cleanStudentId)) {
+        return {};
+      }
+    } catch {
+      return {};
+    }
+  }
+
   const { getStructuredMadrasaSetting } = await import("@/lib/structured-config");
-  const stored = await getStructuredMadrasaSetting<
-    Record<string, Record<number, import("@/lib/hifz-mushaf").ParaRevisionRecord>>
-  >(madrasaId, "hifz", PARA_REVISIONS_KEY);
-  return stored?.value?.[studentId] || {};
+  const [perStudent, legacyAll] = await Promise.all([
+    getStructuredMadrasaSetting<
+      Record<number, import("@/lib/hifz-mushaf").ParaRevisionRecord>
+    >(tenant, "hifz", paraRevisionStudentKey(cleanStudentId)),
+    getStructuredMadrasaSetting<
+      Record<string, Record<number, import("@/lib/hifz-mushaf").ParaRevisionRecord>>
+    >(tenant, "hifz", PARA_REVISIONS_KEY),
+  ]);
+
+  return {
+    ...(legacyAll?.value?.[cleanStudentId] || {}),
+    ...(perStudent?.value || {}),
+  };
 }
 
 export async function saveParaRevisionAction(
@@ -353,19 +429,47 @@ export async function saveParaRevisionAction(
   if (!guard.allowed) return guard.fallback;
 
   try {
-    const para = Math.floor(Number(input.para));
+    const para = Number(input.para);
     if (!Number.isInteger(para) || para < 1 || para > 30) {
       throw new EntryError("সঠিক পারা নম্বর (১–৩০) নির্বাচন করুন।");
     }
 
-    const c = await webScope(undefined, studentId);
+    const rawRating = input.rating === undefined ? "good" : input.rating;
+    if (typeof rawRating !== "string" || !ALLOWED_PARA_RATINGS.has(rawRating)) {
+      throw new EntryError("সঠিক রিভিশন রেটিং নির্বাচন করুন।");
+    }
+
+    const rawMistakes = input.mistakes === undefined ? 0 : Number(input.mistakes);
+    if (
+      !Number.isFinite(rawMistakes) ||
+      !Number.isInteger(rawMistakes) ||
+      rawMistakes < 0 ||
+      rawMistakes > 9999
+    ) {
+      throw new EntryError("ভুলের সংখ্যা ০ থেকে ৯৯৯৯-এর মধ্যে পূর্ণসংখ্যা হতে হবে।");
+    }
+
+    const revisionDate =
+      input.revision_date !== undefined && input.revision_date !== ""
+        ? String(input.revision_date).trim()
+        : toDhakaDateString();
+    if (!validDate(revisionDate)) {
+      throw new EntryError("রিভিশনের তারিখ সঠিক নয়।");
+    }
+
+    const c = await webScope(undefined, studentId, "write");
+    assertHifzDateAllowed(c, revisionDate, "রিভিশনের তারিখ");
+
     if (!c.roster.some((s) => s.id === studentId)) {
       const { getModuleClassScope, HIFZ_OUT_OF_SCOPE_ERROR_BN } = await import(
         "@/lib/module-scope"
       );
-      const hifzScope = await getModuleClassScope(c.tenant, "hifz").catch(
-        () => null,
-      );
+      let hifzScope: string[] | null;
+      try {
+        hifzScope = await getModuleClassScope(c.tenant, "hifz", true);
+      } catch {
+        throw new EntryError("হিফজ জামাত স্কোপ যাচাই করা যায়নি।", 503);
+      }
       throw new EntryError(
         hifzScope !== null
           ? HIFZ_OUT_OF_SCOPE_ERROR_BN
@@ -377,51 +481,120 @@ export async function saveParaRevisionAction(
     const { getStructuredMadrasaSetting, saveStructuredMadrasaSetting } = await import(
       "@/lib/structured-config"
     );
-    const { toDhakaDateString } = await import("@/lib/date-utils");
     const { logAuditEvent } = await import("@/lib/audit-log");
 
+    const perStudentKey = paraRevisionStudentKey(studentId);
+    const [existingRowRes, legacyAll] = await Promise.all([
+      c.db
+        .from("madrasa_settings")
+        .select("setting_value, updated_at")
+        .eq("madrasa_id", c.tenant)
+        .eq("namespace", "hifz")
+        .eq("setting_key", perStudentKey)
+        .maybeSingle(),
+      getStructuredMadrasaSetting<
+        Record<string, Record<number, import("@/lib/hifz-mushaf").ParaRevisionRecord>>
+      >(c.tenant, "hifz", PARA_REVISIONS_KEY),
+    ]);
+
+    if (existingRowRes?.error && !schemaMissing(existingRowRes.error)) {
+      throw new EntryError("পারা রিভিশন পড়া যায়নি।", 503);
+    }
+
+    const existingPerStudent: Record<
+      number,
+      import("@/lib/hifz-mushaf").ParaRevisionRecord
+    > =
+      existingRowRes?.data?.setting_value &&
+      typeof existingRowRes.data.setting_value === "object"
+        ? existingRowRes.data.setting_value
+        : {};
+    const existingMerged = {
+      ...(legacyAll?.value?.[studentId] || {}),
+      ...existingPerStudent,
+    };
+
+    const isUpdate = Boolean(existingMerged[para]);
+    if (isUpdate) {
+      if (!canPerformHifzOperation(c, "edit")) {
+        throw new EntryError("বিদ্যমান পারা রিভিশন সম্পাদনার অনুমতি নেই।", 403);
+      }
+    } else {
+      if (!canPerformHifzOperation(c, "create")) {
+        throw new EntryError("নতুন পারা রিভিশন তৈরির অনুমতি নেই।", 403);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
     const revision: import("@/lib/hifz-mushaf").ParaRevisionRecord = {
       para,
       revised: Boolean(input.revised),
-      revision_date: input.revision_date || toDhakaDateString(),
-      mistakes: Math.max(0, Math.floor(Number(input.mistakes) || 0)),
-      rating: input.rating || "good",
-      notes: (input.notes || "").trim().slice(0, 500),
-      updated_at: new Date().toISOString(),
+      revision_date: revisionDate,
+      mistakes: rawMistakes,
+      rating: rawRating as "perfect" | "good" | "needs_repeat",
+      notes: String(input.notes || "").trim().slice(0, 500),
+      updated_at: nowIso,
     };
 
-    const existingAll =
-      (
-        await getStructuredMadrasaSetting<
-          Record<string, Record<number, import("@/lib/hifz-mushaf").ParaRevisionRecord>>
-        >(c.tenant, "hifz", PARA_REVISIONS_KEY)
-      )?.value || {};
-
     const studentMap = {
-      ...(existingAll[studentId] || {}),
+      ...existingMerged,
       [para]: revision,
     };
 
-    await saveStructuredMadrasaSetting(
-      c.tenant,
-      "hifz",
-      PARA_REVISIONS_KEY,
-      { ...existingAll, [studentId]: studentMap },
-      c.actor,
-    );
-
-    // Best-effort sync to SQL column if migrated
-    try {
-      await c.db
-        .from("hifz_student_profiles")
-        .update({ para_revisions: studentMap, updated_at: new Date().toISOString() })
-        .eq("student_id", studentId)
-        .eq("madrasa_id", c.tenant);
-    } catch {
-      // Structured setting already persisted safely
+    if (existingRowRes?.data && existingRowRes.data.updated_at) {
+      // Optimistic CAS update on per-student key
+      const casRes = await c.db
+        .from("madrasa_settings")
+        .update({
+          setting_value: studentMap,
+          updated_by: c.actor,
+          updated_at: nowIso,
+        })
+        .eq("madrasa_id", c.tenant)
+        .eq("namespace", "hifz")
+        .eq("setting_key", perStudentKey)
+        .eq("updated_at", existingRowRes.data.updated_at)
+        .select("setting_key")
+        .maybeSingle();
+      if (casRes.error) {
+        throw new EntryError("পারা রিভিশন সংরক্ষণ করা যায়নি।", 503);
+      }
+      if (!casRes.data) {
+        throw new EntryError(
+          "পারা রিভিশন ইতিমধ্যে পরিবর্তিত হয়েছে। আবার চেষ্টা করুন।",
+          409,
+        );
+      }
+    } else {
+      const saved = await saveStructuredMadrasaSetting(
+        c.tenant,
+        "hifz",
+        perStudentKey,
+        studentMap,
+        c.actor,
+        true,
+      );
+      if (!saved.ok) {
+        throw new EntryError(
+          saved.conflict
+            ? "পারা রিভিশন ইতিমধ্যে পরিবর্তিত হয়েছে। আবার চেষ্টা করুন।"
+            : "পারা রিভিশন সংরক্ষণ করা যায়নি।",
+          saved.conflict ? 409 : 503,
+        );
+      }
     }
 
-    await logAuditEvent({
+    // Sync to SQL column if migrated; ignore ONLY missing table/column schema errors
+    const sqlSync = await c.db
+      .from("hifz_student_profiles")
+      .update({ para_revisions: studentMap, updated_at: nowIso })
+      .eq("student_id", studentId)
+      .eq("madrasa_id", c.tenant);
+    if (sqlSync?.error && !schemaMissing(sqlSync.error)) {
+      throw new EntryError("হিফজ প্রোফাইল সিঙ্ক করতে সমস্যা হয়েছে।", 500);
+    }
+
+    const auditRes = await logAuditEvent({
       madrasaId: c.tenant,
       actorId: c.actor,
       module: "hifz",
@@ -429,9 +602,13 @@ export async function saveParaRevisionAction(
       entityType: "hifz_student_profile",
       entityId: studentId,
       summary: `পারা ${para}-এর রিভিশন আপডেট করা হয়েছে (${revision.revised ? "সম্পন্ন" : "বাকি"}, ভুল: ${revision.mistakes})।`,
+      oldValue: existingMerged[para] || undefined,
       newValue: revision,
       severity: "INFO",
     });
+    if (auditRes && auditRes.success === false) {
+      throw new EntryError("অডিট লগ সংরক্ষণ করা যায়নি।", 503);
+    }
 
     refresh();
     return { success: true, revision };
@@ -439,5 +616,3 @@ export async function saveParaRevisionAction(
     return failure(e);
   }
 }
-
-

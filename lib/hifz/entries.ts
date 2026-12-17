@@ -33,6 +33,16 @@ const range = z
     counts: z.record(z.string(), count),
   })
   .refine((v) => v.para_from <= v.para_to, "পারা সীমা সঠিক নয়");
+export function deriveWeeklyPeriod(sabinaDate: string): {
+  month_key: string;
+  week_number: number;
+} {
+  const month_key = sabinaDate.slice(0, 7);
+  const day = Number(sabinaDate.slice(8, 10));
+  const week_number = Math.min(5, Math.max(1, Math.ceil(day / 7)));
+  return { month_key, week_number };
+}
+
 export const weeklyInput = z
   .object({
     student_id: id,
@@ -46,6 +56,7 @@ export const weeklyInput = z
     listener_student_id: id.nullable(),
     status: z.enum(["completed", "assigned"]).default("completed"),
     remarks: text.default(""),
+    expected_revision: z.string().max(120).optional(),
   })
   .and(range)
   .refine(
@@ -53,7 +64,24 @@ export const weeklyInput = z
       v.week_number !== undefined ||
       new Date(v.sabina_date + "T00:00:00Z").getUTCDay() === 4,
     { message: "বৃহস্পতিবার নির্বাচন করুন", path: ["sabina_date"] },
-  );
+  )
+  .superRefine((v, ctx) => {
+    const derived = deriveWeeklyPeriod(v.sabina_date);
+    if (v.month_key && v.month_key !== derived.month_key) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "মাস ও সবিনার তারিখ মেলেনি",
+        path: ["month_key"],
+      });
+    }
+    if (v.week_number !== undefined && v.week_number !== derived.week_number) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "সপ্তাহ ও সবিনার তারিখ মেলেনি",
+        path: ["week_number"],
+      });
+    }
+  });
 export const specialInput = z
   .object({
     id,
@@ -100,20 +128,69 @@ export class EntryError extends Error {
     super(message);
   }
 }
-export function dailyRecord(input: any, old: any = {}) {
+
+const MAX_RAW_NOTES_LENGTH = 4000;
+const ALLOWED_STAGES = new Set(["HIFZ", "DAWR", "QAIDA", "NAZERA"]);
+
+function sanitizeClientParsedMeta(rawMeta: HifzLogMeta): HifzLogMeta {
+  const safe: HifzLogMeta = {};
+  if (!rawMeta || typeof rawMeta !== "object") return safe;
+
+  if (rawMeta.hifz_version === 1) safe.hifz_version = 1;
+  if (typeof rawMeta.stage === "string" && ALLOWED_STAGES.has(rawMeta.stage)) {
+    safe.stage = rawMeta.stage as HifzLogMeta["stage"];
+  }
+  if (rawMeta.sabak_page_from != null && rawMeta.sabak_page_from !== ("" as any)) {
+    safe.sabak_page_from = parseInput(integer(1, 610), rawMeta.sabak_page_from);
+  }
+  if (rawMeta.sabak_page_to != null && rawMeta.sabak_page_to !== ("" as any)) {
+    safe.sabak_page_to = parseInput(integer(1, 610), rawMeta.sabak_page_to);
+  }
+  if (typeof rawMeta.sabak_lines === "string") {
+    safe.sabak_lines = parseInput(text, rawMeta.sabak_lines);
+  }
+  if (typeof rawMeta.saboki_pages === "string") {
+    safe.saboki_pages = parseInput(text, rawMeta.saboki_pages);
+  }
+  if (typeof rawMeta.amukhta_amount === "string") {
+    safe.amukhta_amount = parseInput(text, rawMeta.amukhta_amount);
+  }
+  if (typeof rawMeta.is_sabak_paused === "boolean") {
+    safe.is_sabak_paused = rawMeta.is_sabak_paused;
+  }
+  if (rawMeta.mistake_count != null) {
+    safe.mistake_count = parseInput(count, rawMeta.mistake_count);
+  }
+  for (const k of Object.keys(dailyDefaults) as Array<keyof typeof dailyDefaults>) {
+    if (rawMeta[k] !== undefined) {
+      (safe as any)[k] = rawMeta[k];
+    }
+  }
+  return safe;
+}
+
+export function dailyRecord(
+  input: any,
+  old: any = {},
+  editor?: { userId?: string | null; teacherId?: string | null },
+) {
+  if (typeof input?.notes === "string" && input.notes.length > MAX_RAW_NOTES_LENGTH) {
+    throw new EntryError("মন্তব্য খুব বড় (সর্বোচ্চ ৪০০০ অক্ষর)।");
+  }
   const prev = parseHifzLogNotes(old?.notes),
     parsed = parseHifzLogNotes(input.notes),
-    meta: HifzLogMeta = { ...prev.meta, ...parsed.meta };
+    safeClientMeta = sanitizeClientParsedMeta(parsed.meta),
+    meta: HifzLogMeta = { ...prev.meta, ...safeClientMeta };
   if (input.change_id !== undefined)
     meta.entry_revision = parseInput(id, input.change_id);
-  const base = { ...dailyFields(old), ...parsed.meta, ...input };
+  const base = { ...dailyFields(old), ...safeClientMeta, ...input };
   if (
     !old?.id &&
-    parsed.meta.mistake_count != null &&
-    !parsed.meta.hifz_version &&
+    safeClientMeta.mistake_count != null &&
+    !safeClientMeta.hifz_version &&
     input.sabak_mistakes == null
   )
-    base.sabak_mistakes = parsed.meta.mistake_count;
+    base.sabak_mistakes = safeClientMeta.mistake_count;
   const n = (v: unknown) =>
     v == null || v === "" ? null : parseInput(para, v);
   const fields = {
@@ -156,6 +233,13 @@ export function dailyRecord(input: any, old: any = {}) {
   }
   for (const k of ["sabak_page_from", "sabak_page_to"] as const)
     if (input[k] !== undefined) meta[k] = page(input[k]);
+  if (
+    meta.sabak_page_from != null &&
+    meta.sabak_page_to != null &&
+    meta.sabak_page_from > meta.sabak_page_to
+  ) {
+    throw new EntryError("ছবকের শুরুর পৃষ্ঠা শেষের পৃষ্ঠার চেয়ে বড় হতে পারবে না।");
+  }
   if (input.hifz_stage)
     meta.stage = parseInput(
       z.enum(["HIFZ", "DAWR", "QAIDA", "NAZERA"]),
@@ -203,6 +287,12 @@ export function dailyRecord(input: any, old: any = {}) {
     ].some(Boolean)
   )
     throw new EntryError("পাঠ বা মন্তব্য লিখে সংরক্ষণ করুন।");
+  if (old?.id && editor?.userId) {
+    meta.edited_by_user_id = editor.userId;
+    if (editor.teacherId !== undefined) {
+      meta.edited_by_teacher_id = editor.teacherId;
+    }
+  }
   const notes = buildHifzLogNotes({
     rawNotes: parseInput(
       text,

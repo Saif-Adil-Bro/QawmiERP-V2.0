@@ -112,8 +112,17 @@ export async function storedRows(
   const map = new Map<string, any>(),
     allowed = ids && new Set(ids);
   for (const a of archive) {
-    const r = unseal(t, k, a.setting_key, a.setting_value);
-    if (!allowed || allowed.has(r.student_id)) map.set(r[pk], r);
+    try {
+      const r = unseal(t, k, a.setting_key, a.setting_value);
+      if (!allowed || allowed.has(r.student_id)) map.set(r[pk], r);
+    } catch (err) {
+      console.error("Skipping corrupt sealed hifz setting row:", {
+        tenant: t,
+        kind: k,
+        settingKey: a?.setting_key,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   for (const r of canonical.flat()) {
     const old = map.get(r[pk]);
@@ -138,6 +147,10 @@ export type WriteScope = {
   teacherId?: string | null;
   roster: any[];
   legacy?: Record<string, any>;
+  roles?: string[];
+  permissions?: string[];
+  deniedPermissions?: string[];
+  isAdminTier?: boolean;
 };
 /** Only submit whitelisted fields. In particular never upsert another tenant's
  * arbitrary event id. SQL updates are tenant scoped; append is compare-and-swap. */
@@ -151,9 +164,9 @@ export async function putRow(
   const [table, pk] = stores[k],
     id = row[pk];
   if (row.madrasa_id !== c.tenant) throw new Error("Tenant mismatch");
-  let q = c.db.from(table);
-  const write =
-    mode === "insert"
+  const runWrite = (onConflictCols: string) => {
+    const q = c.db.from(table);
+    return mode === "insert"
       ? q.insert(row)
       : mode === "append"
         ? q
@@ -166,9 +179,19 @@ export async function putRow(
             .eq("id", id)
             .eq("revision", revision)
         : q.upsert(row, {
-            onConflict: k === "weekly" ? "student_id,sabina_date" : pk,
+            onConflict: onConflictCols,
           });
-  const { data, error } = await write.select(pk).maybeSingle();
+  };
+  const tenantConflict =
+    k === "weekly" ? "madrasa_id,student_id,sabina_date" : `madrasa_id,${pk}`;
+  const legacyConflict = k === "weekly" ? "student_id,sabina_date" : pk;
+
+  let { data, error } = await runWrite(tenantConflict).select(pk).maybeSingle();
+  if (mode === "upsert" && error?.code === "42P10") {
+    const retry = await runWrite(legacyConflict).select(pk).maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
   if (!error && data) return;
   if (error && !schemaMissing(error)) throw error;
   // An event created before migration stays in its original store, including
@@ -216,4 +239,27 @@ export async function putRow(
     ).ok
   )
     throw new EntryError("সংরক্ষণ হয়নি। মাদরাসার সেটিংস যাচাই করুন।", 503);
+}
+
+/** Deletes a stored hifz record (weekly/special/profile) from both SQL table and sealed archive. */
+export async function deleteRow(c: WriteScope, k: Kind, id: string) {
+  const [table, pk] = stores[k];
+  const { error: sqlErr } = await c.db
+    .from(table)
+    .delete()
+    .eq("madrasa_id", c.tenant)
+    .eq(pk, id);
+  if (sqlErr && !schemaMissing(sqlErr)) {
+    throw sqlErr;
+  }
+  const keyId = settingKey(c.tenant, k, id);
+  const { error: settingErr } = await c.db
+    .from("madrasa_settings")
+    .delete()
+    .eq("madrasa_id", c.tenant)
+    .eq("namespace", ns(k))
+    .eq("setting_key", keyId);
+  if (settingErr && !schemaMissing(settingErr)) {
+    throw settingErr;
+  }
 }

@@ -71,8 +71,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // If logging into demo account, automatically ensure all relational tables and profile exist
-    if (targetEmail.toLowerCase() === DEMO_ADMIN_EMAIL.toLowerCase()) {
+    // Only allow demo auto-seed when explicit demo/staging flag is enabled
+    if (
+      targetEmail.toLowerCase() === DEMO_ADMIN_EMAIL.toLowerCase() &&
+      (process.env.ALLOW_DEMO_SEED === "true" || process.env.ENABLE_DEMO_SEED === "true")
+    ) {
       try {
         await ensureDemoMadrasaExists();
       } catch (seedErr) {

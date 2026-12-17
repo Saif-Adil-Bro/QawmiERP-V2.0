@@ -77,7 +77,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (targetEmail.toLowerCase() === DEMO_ADMIN_EMAIL.toLowerCase()) {
+    if (
+      targetEmail.toLowerCase() === DEMO_ADMIN_EMAIL.toLowerCase() &&
+      (process.env.ALLOW_DEMO_SEED === "true" || process.env.ENABLE_DEMO_SEED === "true")
+    ) {
       try {
         await ensureDemoMadrasaExists();
       } catch {}

@@ -30,6 +30,8 @@ export interface HifzLogMeta extends Partial<DailyFields> {
   saboki_pages?: string;
   amukhta_amount?: string;
   mistake_count?: number;
+  edited_by_user_id?: string;
+  edited_by_teacher_id?: string | null;
 }
 
 /**
@@ -719,6 +721,20 @@ export const participantIds = (p: Participants) => [
   ...p.reciter_group_ids,
   ...p.listener_group_ids,
 ];
+export function maskHifzPartnerName(
+  rawName: string | null | undefined,
+  fallback: string,
+): string {
+  const clean = String(rawName || "").trim();
+  if (!clean) return fallback;
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return parts[0];
+  return `${parts[0]} ${parts
+    .slice(1)
+    .map((p) => `${p.slice(0, 1)}.`)
+    .join(" ")}`;
+}
+
 export function personalEvent(e: SpecialSabina, child: string): SpecialSabina {
   const recites =
     e.participants.reciter_group_ids.includes(child) ||
@@ -740,7 +756,7 @@ export function personalEvent(e: SpecialSabina, child: string): SpecialSabina {
         ? "সঙ্গী: " +
           participantIds(e.participants)
             .filter((id) => id !== child)
-            .map((id) => names[id] || "শ্রোতা")
+            .map((id) => maskHifzPartnerName(names[id], "শ্রোতা"))
             .join(", ")
         : recites
           ? "পাঠকারী দল"
@@ -751,7 +767,7 @@ export function personalEvent(e: SpecialSabina, child: string): SpecialSabina {
       .map((s) => ({
         session_label: s.session_label,
         timestamp: s.timestamp,
-        partner: names[s.reciter_id] || "পাঠকারী",
+        partner: maskHifzPartnerName(names[s.reciter_id], "পাঠকারী"),
       })),
     participants: {
       reciter_group_ids: recites ? [child] : [],
@@ -762,7 +778,9 @@ export function personalEvent(e: SpecialSabina, child: string): SpecialSabina {
       .filter((v) => v.reciter_id === child)
       .map((v) => ({
         ...v,
-        listener_names: v.listener_ids.map((id) => names[id] || "শ্রোতা"),
+        listener_names: v.listener_ids.map((id) =>
+          maskHifzPartnerName(names[id], "শ্রোতা"),
+        ),
         listener_ids: [],
       })),
   };

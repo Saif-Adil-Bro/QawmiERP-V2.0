@@ -2,8 +2,9 @@
 import {reconcilePayments} from "@/lib/portal/ledger";
 
 import { toDhakaDateStringFrom, toDhakaMonthString, getDhakaYear } from "@/lib/date-utils";
-import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
-import { getAuthMadrasaId, getStudents, getClasses } from "./students";
+import { writeGuard } from "@/lib/action-authorization";
+import { createAdminClient } from "@/lib/supabase/server";
+import { getStudents, getClasses } from "./students";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import { getFeeMetadata } from "./fee-management";
 import { getMadrasaInfo } from "@/lib/getMadrasaInfo";
@@ -131,21 +132,15 @@ export async function getMonthlyExecutiveSummary(
   const monthStartDate = `${currentMonth}-01`;
   const monthEndDate = `${currentMonth}-${String(lastDayOfMonth).padStart(2, "0")}`;
 
-  // P2-Fix: hardcoded UUID সরানো — শুধুই লগইন-করা user-এর নিজের মাদরাসা।
-  // resolve না হলে fail-closed: অন্য কোনো মাদরাসার ডেটা দেওয়া হবে না।
+  // Enforce admin/report BI authorization guard — blocks guardian, student, and teacher roles.
+  const auth = await writeGuard("bi");
+  if (!auth.allowed || !auth.madrasaId) {
+    throw new Error(
+      (!auth.allowed && auth.error) || "এক্সিকিউটিভ সারাংশ দেখার অনুমতি আপনার নেই।",
+    );
+  }
+  const madrasaId = auth.madrasaId;
   const adminClient = await createAdminClient();
-  let madrasaId: string | null = null;
-  try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    if (user?.id) madrasaId = (await getAuthMadrasaId(supabase, user)) || null;
-  } catch {
-    // outside cookie scope — নিচে fail-closed
-  }
-
-  if (!madrasaId) {
-    throw new Error("মাদরাসা আইডি পাওয়া যায়নি — লগইন সেশনটি যাচাই করে আবার চেষ্টা করুন।");
-  }
 
   // 1. Concurrently fetch all metadata and authoritative collections
   const [
@@ -196,7 +191,9 @@ export async function getMonthlyExecutiveSummary(
     adminClient
       .from("hifz_logs")
       .select("student_id, sabak_para, saboki_para, amukhta_para, log_date, madrasa_id")
-      .eq("madrasa_id", madrasaId),
+      .eq("madrasa_id", madrasaId)
+      .gte("log_date", monthStartDate)
+      .lte("log_date", monthEndDate),
     adminClient
       .from("teachers")
       .select("id, first_name, last_name, madrasa_id, designation")
@@ -422,8 +419,11 @@ export async function getMonthlyExecutiveSummary(
     attendanceRate: staffAttendanceRate,
   };
 
-  // 7. Hifz & Academic Progress
-  const hifzLogs = hifzLogsRes.data || [];
+  // 7. Hifz & Academic Progress (month-filtered logs, distinct completed paras, deduplicated khatam)
+  const hifzLogs = (hifzLogsRes.data || []).filter((l: any) => {
+    const d = String(l?.log_date || "").slice(0, 10);
+    return Boolean(d) && d >= monthStartDate && d <= monthEndDate;
+  });
   const hifzClassIds = new Set(
     classes
       .filter((c: any) => (c.name || "").includes("হিফজ") || (c.name || "").includes("তাহফিজ"))
@@ -439,7 +439,7 @@ export async function getMonthlyExecutiveSummary(
     students.forEach((s: any) => {
       const cName = (s.classes?.name || s.class_name || "").toLowerCase();
       if ((s.class_id && hifzClassIds.has(s.class_id)) || cName.includes("হিফজ") || cName.includes("তাহফিজ")) {
-        hifzStudentIds.add(s.id);
+        hifzStudentIds.add(String(s.id));
       }
     });
 
@@ -458,31 +458,77 @@ export async function getMonthlyExecutiveSummary(
 
     hifzStudentsCount = hifzStudentIds.size;
 
-    const studentMaxParaMap = new Map<string, number>();
-    (meta.hifz_records || []).forEach((h: any) => {
-      const sId = h.student_id || h.id;
-      if (sId && currentStudentIdSet.has(String(sId))) {
-        const p = Number(h.current_para || h.total_paras || h.memorized_paras || h.completed_paras || 0);
-        studentMaxParaMap.set(String(sId), Math.max(studentMaxParaMap.get(String(sId)) || 0, p));
-        if (h.is_hafez || h.status === "Khatam" || h.status === "হাফেজ" || p >= 30) {
-          hifzKhatamCount++;
+    const studentDistinctParas = new Map<string, Set<number>>();
+    const studentExplicitCount = new Map<string, number>();
+    const khatamStudentIds = new Set<string>();
+
+    const addPara = (sid: string, raw: unknown) => {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n >= 1 && n <= 30) {
+        let set = studentDistinctParas.get(sid);
+        if (!set) {
+          set = new Set<number>();
+          studentDistinctParas.set(sid, set);
         }
+        set.add(n);
+      }
+    };
+
+    (meta.hifz_records || []).forEach((h: any) => {
+      const rawId = h.student_id || h.id;
+      if (!rawId) return;
+      const sid = String(rawId);
+      if (!currentStudentIdSet.has(sid)) return;
+
+      let explicitCompleted = 0;
+      if (Array.isArray(h.completed_paras)) {
+        for (const p of h.completed_paras) addPara(sid, p);
+        explicitCompleted = studentDistinctParas.get(sid)?.size || 0;
+      } else {
+        const countCandidate = Number(
+          h.memorized_paras ?? h.total_paras ?? h.completed_paras ?? 0
+        );
+        if (Number.isFinite(countCandidate) && countCandidate > 0) {
+          explicitCompleted = Math.min(30, Math.floor(countCandidate));
+          studentExplicitCount.set(
+            sid,
+            Math.max(studentExplicitCount.get(sid) || 0, explicitCompleted)
+          );
+        }
+      }
+
+      if (
+        h.is_hafez === true ||
+        h.status === "Khatam" ||
+        h.status === "হাফেজ" ||
+        explicitCompleted >= 30
+      ) {
+        khatamStudentIds.add(sid);
       }
     });
 
     hifzLogs.forEach((l: any) => {
-      if (l.student_id && currentStudentIdSet.has(String(l.student_id))) {
-        const p = Number(l.sabak_para || l.saboki_para || l.amukhta_para || 0);
-        if (p > 0) {
-          studentMaxParaMap.set(String(l.student_id), Math.max(studentMaxParaMap.get(String(l.student_id)) || 0, p));
-        }
+      if (!l.student_id) return;
+      const sid = String(l.student_id);
+      if (!currentStudentIdSet.has(sid)) return;
+      addPara(sid, l.sabak_para);
+    });
+
+    const allTrackedStudentIds = new Set<string>([
+      ...studentDistinctParas.keys(),
+      ...studentExplicitCount.keys(),
+    ]);
+    allTrackedStudentIds.forEach((sid) => {
+      const distinctCount = studentDistinctParas.get(sid)?.size || 0;
+      const explicitCount = studentExplicitCount.get(sid) || 0;
+      const completed = Math.min(30, Math.max(distinctCount, explicitCount));
+      hifzParasCompletedTotal += completed;
+      if (completed >= 30) {
+        khatamStudentIds.add(sid);
       }
     });
 
-    studentMaxParaMap.forEach((maxP) => {
-      hifzParasCompletedTotal += maxP;
-      if (maxP >= 30 && hifzKhatamCount === 0) hifzKhatamCount++;
-    });
+    hifzKhatamCount = khatamStudentIds.size;
   }
 
   // Calculate real syllabus completion rate

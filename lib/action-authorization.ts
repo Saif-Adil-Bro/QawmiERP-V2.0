@@ -48,6 +48,7 @@ export type ModuleKey =
   | "examsAdmin"
   | "hifzRead"
   | "hifz"
+  | "hifzDelete"
   | "routineRead"
   | "routine"
   | "routineDelete"
@@ -235,7 +236,7 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
       "পরীক্ষা পরিচালনা, বিষয়, গ্রেডিং, রুটিন বা বোর্ড সেটিংস পরিবর্তনের অনুমতি কেবল পরীক্ষা নিয়ন্ত্রক বা প্রশাসনের আছে।",
   },
   hifzRead: {
-    permissions: ["hifz.view", "hifz.create", "hifz.edit", "hifz.approve", "hifz.report"],
+    permissions: ["hifz.view", "hifz.create", "hifz.edit", "hifz.delete", "hifz.approve", "hifz.report"],
     roles: [...ACADEMIC_ADMIN_ROLES, "hifz_teacher", "hifz_supervisor", "teacher", "ustad", "office_staff"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "হিফজ ও নূরানী তথ্য দেখার অনুমতি আপনার নেই।",
@@ -245,6 +246,12 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: [...ACADEMIC_ADMIN_ROLES, "hifz_teacher", "hifz_supervisor", "teacher", "ustad"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "হিফজ ও নূরানী তথ্য পরিবর্তনের অনুমতি আপনার নেই।",
+  },
+  hifzDelete: {
+    permissions: ["hifz.delete"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "হিফজ রেকর্ড মুছে ফেলার অনুমতি কেবল প্রশাসনের (বা hifz.delete অনুমতির) আছে।",
   },
   routineRead: {
     permissions: ["routine.view", "routine.create", "routine.edit", "routine.delete", "routine.publish"],

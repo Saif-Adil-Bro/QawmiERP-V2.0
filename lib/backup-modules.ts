@@ -90,6 +90,13 @@ export const ALL_BACKUP_MODULE_KEYS: BackupModuleKey[] = [
   "audit_logs",
 ];
 
+export const HIFZ_ARCHIVE_SETTING_NAMESPACES = [
+  "hifz_profile_v1",
+  "hifz_weekly_v1",
+  "hifz_special_v1",
+  "hifz",
+] as const;
+
 const BACKUP_MODULE_SPECS: Record<string, BackupModuleSpec> = {
   students: {
     tables: ["students", "student_enrollments"],
@@ -150,7 +157,13 @@ const BACKUP_MODULE_SPECS: Record<string, BackupModuleSpec> = {
     metadataKeys: ["routines", "exam_routines"],
   },
   hifz_kitab: {
-    tables: ["hifz_logs", "kitab_logs"],
+    tables: [
+      "hifz_logs",
+      "hifz_student_profiles",
+      "hifz_weekly_sabina",
+      "hifz_special_sabina",
+      "kitab_logs",
+    ],
     metadataKeys: ["hifz_logs", "kitab_logs", "hifz_records"],
   },
   attendance: {

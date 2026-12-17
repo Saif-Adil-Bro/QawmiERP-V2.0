@@ -104,6 +104,7 @@ export const WRITE_GUARD_MODULE_MAP: Readonly<Record<string, ActionModuleMapping
   sessions: { kind: "allOf", moduleIds: ["academic", "students"] },
   hifzRead: { kind: "single", moduleId: "hifz" },
   hifz: { kind: "single", moduleId: "hifz" },
+  hifzDelete: { kind: "single", moduleId: "hifz" },
   attendance: { kind: "single", moduleId: "attendance" },
   leaves: { kind: "single", moduleId: "attendance" },
   holidays: { kind: "single", moduleId: "attendance" },

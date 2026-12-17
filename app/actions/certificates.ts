@@ -20,7 +20,79 @@ import {
   generateCertificateToken,
   formatCertificateNumber,
   normalizeStudentIdCode,
+  maskCertificateFatherName,
+  checkCertificateVerifyRateLimit,
 } from "@/lib/certificates";
+
+function parseClaimedHifzParas(raw?: string | null): number {
+  if (!raw) return 0;
+  const bnToEn = String(raw).replace(/[০-৯]/g, (d) =>
+    String("০১২৩৪৫৬৭৮৯".indexOf(d))
+  );
+  const match = bnToEn.match(/\d+/);
+  if (!match) return 0;
+  const n = parseInt(match[0], 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(30, n) : 0;
+}
+
+async function countVerifiedHifzParasForStudent(
+  madrasaId: string,
+  studentId: string,
+  meta: any
+): Promise<number> {
+  const distinctParas = new Set<number>();
+  let explicitMax = 0;
+
+  const addPara = (v: unknown) => {
+    const n = Number(v);
+    if (Number.isInteger(n) && n >= 1 && n <= 30) distinctParas.add(n);
+  };
+
+  for (const hr of Array.isArray(meta?.hifz_records) ? meta.hifz_records : []) {
+    if (String(hr?.student_id || hr?.id || "") !== studentId) continue;
+    if (Array.isArray(hr?.completed_paras)) {
+      for (const p of hr.completed_paras) addPara(p);
+    } else {
+      const cnt = Number(hr?.memorized_paras ?? hr?.total_paras ?? hr?.completed_paras ?? 0);
+      if (Number.isFinite(cnt) && cnt > explicitMax) explicitMax = Math.min(30, Math.floor(cnt));
+    }
+  }
+
+  try {
+    const admin = await createAdminClient();
+    const [logsRes, profileRes] = await Promise.all([
+      admin
+        .from("hifz_logs")
+        .select("sabak_para")
+        .eq("madrasa_id", madrasaId)
+        .eq("student_id", studentId),
+      admin
+        .from("hifz_student_profiles")
+        .select("completed_paras, memorized_paras, total_paras")
+        .eq("madrasa_id", madrasaId)
+        .eq("student_id", studentId)
+        .maybeSingle(),
+    ]);
+
+    if (!logsRes?.error && Array.isArray(logsRes?.data)) {
+      for (const row of logsRes.data) addPara((row as any)?.sabak_para);
+    }
+
+    const prof = !profileRes?.error ? (profileRes?.data as any) : null;
+    if (prof) {
+      if (Array.isArray(prof.completed_paras)) {
+        for (const p of prof.completed_paras) addPara(p);
+      } else {
+        const cnt = Number(prof.memorized_paras ?? prof.total_paras ?? prof.completed_paras ?? 0);
+        if (Number.isFinite(cnt) && cnt > explicitMax) explicitMax = Math.min(30, Math.floor(cnt));
+      }
+    }
+  } catch {
+    // Fail-safe: keep whatever was verified from metadata/available tables
+  }
+
+  return Math.max(distinctParas.size, explicitMax);
+}
 
 /**
  * Get all certificates data, types, templates, audit logs, and stats
@@ -83,15 +155,27 @@ export async function getCertificatesData(options?: {
 
     if (isModified) {
       meta.certificates = certificates;
-      await saveMadrasaMetadata(madrasaId, meta);
+      const saved = await saveMadrasaMetadata(madrasaId, meta);
+      if (!saved) {
+        console.warn("Failed to persist normalized certificate numbers for madrasa:", madrasaId);
+      }
     }
 
-    // Security Filter: If user is restricted (parent or teacher without global view perm), filter certificates by allowed student IDs
+    // Security Filter: If user is restricted (parent or teacher without global view perm), filter certificates & audit logs by allowed student IDs
+    const allCerts: StudentCertificate[] = scope.isUnrestricted
+      ? (meta.certificates || [])
+      : (meta.certificates || []).filter((c: StudentCertificate) =>
+          scope.allowedStudentIds.includes(c.student_id)
+        );
+
     if (!scope.isUnrestricted) {
       if (scope.allowedStudentIds.length === 0) {
         certificates = [];
+        auditLogs = [];
       } else {
         certificates = certificates.filter((c) => scope.allowedStudentIds.includes(c.student_id));
+        const allowedCertIds = new Set(allCerts.map((c) => c.id));
+        auditLogs = auditLogs.filter((log) => allowedCertIds.has(log.certificate_id));
       }
     }
 
@@ -112,11 +196,6 @@ export async function getCertificatesData(options?: {
           c.snapshot.roll_number?.toLowerCase().includes(q)
       );
     }
-
-    // Compute stats
-    const allCerts: StudentCertificate[] = scope.isUnrestricted
-      ? (meta.certificates || [])
-      : (meta.certificates || []).filter((c: StudentCertificate) => scope.allowedStudentIds.includes(c.student_id));
 
     const stats = {
       total: allCerts.length,
@@ -224,10 +303,11 @@ export async function issueStudentCertificate(payload: {
     const supabase = await createClient();
     const madrasaInfo = await getMadrasaInfo(madrasaId);
 
-    // Fetch Student Record
+    // Fetch Student Record (strict tenant scope)
     const { data: student, error: stErr } = await supabase
       .from("students")
       .select("*, classes(name)")
+      .eq("madrasa_id", madrasaId)
       .eq("id", payload.student_id)
       .single();
 
@@ -281,8 +361,27 @@ export async function issueStudentCertificate(payload: {
       photo_url: student.photo_url || undefined,
     };
 
-    const initialStatus: CertificateStatus =
-      payload.status || (certType.requires_approval ? "PENDING_APPROVAL" : "ISSUED");
+    // Prevent bypassing requires_approval via client-supplied status: "ISSUED"
+    const initialStatus: CertificateStatus = certType.requires_approval
+      ? payload.status === "DRAFT"
+        ? "DRAFT"
+        : "PENDING_APPROVAL"
+      : payload.status === "DRAFT" || payload.status === "PENDING_APPROVAL"
+        ? payload.status
+        : "ISSUED";
+
+    let hifzParaUnverified: boolean | undefined;
+    const claimedParas =
+      parseClaimedHifzParas(payload.hifz_para_completed) ||
+      (certType.category === "HIFZ" ? 30 : 0);
+    if (claimedParas > 0) {
+      const verifiedParas = await countVerifiedHifzParasForStudent(
+        madrasaId,
+        String(student.id),
+        meta
+      );
+      hifzParaUnverified = verifiedParas < claimedParas;
+    }
 
     const now = new Date().toISOString();
     const issueDateStr = payload.issue_date || toDhakaDateString();
@@ -311,12 +410,15 @@ export async function issueStudentCertificate(payload: {
       reason_for_leaving: payload.reason_for_leaving || "",
       last_attendance_date: payload.last_attendance_date || "",
       hifz_para_completed: payload.hifz_para_completed || "",
+      ...(hifzParaUnverified !== undefined
+        ? { hifz_para_unverified: hifzParaUnverified }
+        : {}),
       exam_result: payload.exam_result,
 
-      mohtamim_signature: payload.mohtamim_signature ?? true,
-      principal_signature: payload.principal_signature ?? true,
-      teacher_signature: payload.teacher_signature ?? true,
-      show_seal: payload.show_seal ?? true,
+      mohtamim_signature: payload.mohtamim_signature ?? false,
+      principal_signature: payload.principal_signature ?? false,
+      teacher_signature: payload.teacher_signature ?? false,
+      show_seal: payload.show_seal ?? false,
 
       issued_by: operatorName,
       snapshot: snapshot,
@@ -363,12 +465,18 @@ export async function bulkGenerateCertificates(payload: {
   template_id?: string;
   issue_date?: string;
 }) {
+  const __authz = await writeGuard("certificates");
+  if (!__authz.allowed) return __authz.fallback;
+
   try {
-    const madrasaId = await getAuthMadrasaId();
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId());
     if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
 
     const supabase = await createClient();
-    let query = supabase.from("students").select("*, classes(name)");
+    let query = supabase
+      .from("students")
+      .select("*, classes(name)")
+      .eq("madrasa_id", madrasaId);
     if (payload.class_id && payload.class_id !== "ALL") {
       query = query.eq("class_id", payload.class_id);
     }
@@ -443,7 +551,10 @@ export async function approveCertificate(certificateId: string) {
 
     meta.certificates = certs;
     meta.certificate_audit_logs = auditLogs;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "সনদ অনুমোদন সংরক্ষণ করা সম্ভব হয়নি।" };
+    }
 
     return { success: true, certificate: target };
   } catch (err: any) {
@@ -497,7 +608,10 @@ export async function revokeCertificate(certificateId: string, reason: string) {
 
     meta.certificates = certs;
     meta.certificate_audit_logs = auditLogs;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "সনদ বাতিলের তথ্য সংরক্ষণ করা সম্ভব হয়নি।" };
+    }
 
     return { success: true };
   } catch (err: any) {
@@ -545,7 +659,10 @@ export async function deleteCertificate(certificateId: string) {
     });
 
     meta.certificate_audit_logs = auditLogs;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "সনদপত্র মুছে ফেলার তথ্য সংরক্ষণ করা সম্ভব হয়নি।" };
+    }
 
     return { success: true };
   } catch (err: any) {
@@ -617,7 +734,10 @@ export async function reissueCertificate(certificateId: string, reason: string) 
       oldCert.reissued_to_id = newCert.id;
       newCert.reissued_from_id = oldCert.id;
 
-      await saveMadrasaMetadata(madrasaId, updatedMeta);
+      const saved = await saveMadrasaMetadata(madrasaId, updatedMeta);
+      if (!saved) {
+        return { error: "রি-ইস্যু সংযোগ সংরক্ষণ করা সম্ভব হয়নি।" };
+      }
     }
 
     return { success: true, newCertificate: newCert };
@@ -656,8 +776,32 @@ export async function saveCertificateTemplates(templates: CertificateTemplateCon
 /**
  * Public Verification API for QR Code scanner
  */
-export async function verifyCertificateByToken(tokenOrNumber: string) {
+export async function verifyCertificateByToken(token: string) {
   try {
+    let clientKey = "public";
+    try {
+      const { headers } = await import("next/headers");
+      const h = await headers();
+      const fwd = h.get("x-forwarded-for") || h.get("x-real-ip") || "";
+      const ip = fwd.split(",")[0]?.trim();
+      if (ip) clientKey = ip;
+    } catch {
+      // outside Next.js request context (e.g., unit tests)
+    }
+
+    const limit = checkCertificateVerifyRateLimit(clientKey);
+    if (!limit.allowed) {
+      return {
+        isValid: false,
+        reason: "অতিরিক্ত যাচাই অনুরোধ করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+      };
+    }
+
+    const q = String(token || "").trim();
+    if (!q || q.length < 16) {
+      return { isValid: false, reason: "বৈধ যাচাইকরণ টোকেন প্রদান করা হয়নি।" };
+    }
+
     const supabase = await createAdminClient();
     const { data: madrasas } = await supabase.from("madrasas").select("id, name, registration_no");
 
@@ -665,14 +809,13 @@ export async function verifyCertificateByToken(tokenOrNumber: string) {
       return { isValid: false, reason: "মাদরাসা তথ্যভান্ডার পাওয়া যায়নি।" };
     }
 
-    const q = tokenOrNumber.trim();
-
     for (const m of madrasas) {
       if (!m.registration_no || !m.registration_no.startsWith("{")) continue;
       try {
         const meta: MadrasaCertificateMetadata = JSON.parse(m.registration_no);
         const certs: StudentCertificate[] = meta.certificates || [];
-        const found = certs.find((c) => c.verification_token === q || c.certificate_number === q);
+        // Strictly match verification_token only — never allow enumeration by certificate_number
+        const found = certs.find((c) => Boolean(c.verification_token) && c.verification_token === q);
 
         if (found) {
           // Track verification count & timestamp for security auditing
@@ -768,7 +911,7 @@ export async function verifyCertificateByToken(tokenOrNumber: string) {
             }
           }
 
-          // Valid return
+          // Minimal public projection (no student photo, masked father name)
           return {
             isValid: true,
             status: found.status,
@@ -776,16 +919,13 @@ export async function verifyCertificateByToken(tokenOrNumber: string) {
               certificateNumber: found.certificate_number,
               typeTitle: found.certificate_type_title,
               issueDate: found.issue_date,
-              purpose: found.purpose,
               studentName: found.snapshot.student_name,
               studentIdCode: found.snapshot.student_id_code,
-              fatherName: found.snapshot.father_name,
+              fatherName: maskCertificateFatherName(found.snapshot.father_name),
               className: found.snapshot.class_name,
               rollNumber: found.snapshot.roll_number,
               sessionName: found.snapshot.session_name,
               madrasaName: found.snapshot.madrasa_name,
-              madrasaAddress: found.snapshot.madrasa_address,
-              photoUrl: found.snapshot.photo_url,
             },
             verificationCount: found.verification_count,
             lastVerifiedAt: found.last_verified_at,
@@ -797,7 +937,7 @@ export async function verifyCertificateByToken(tokenOrNumber: string) {
       }
     }
 
-    return { isValid: false, reason: "প্রদত্ত টোকেন বা নম্বরের কোনো সনদপত্র পাওয়া যায়নি।" };
+    return { isValid: false, reason: "প্রদত্ত টোকেনের কোনো সনদপত্র পাওয়া যায়নি।" };
   } catch (err: any) {
     console.error("Error verifying certificate:", err);
     return { isValid: false, reason: "যাচাইকরণের সময় সার্ভার ত্রুটি ঘটেছে।" };

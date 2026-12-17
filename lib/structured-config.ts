@@ -262,7 +262,7 @@ export async function saveStructuredMadrasaSetting(
   settingValue: any,
   updatedBy?: string | null,
   insertOnly = false,
-): Promise<{ ok: boolean; storage: "sql" | "fallback" }> {
+): Promise<{ ok: boolean; storage: "sql" | "fallback"; conflict?: boolean }> {
   if (!madrasaId) return { ok: false, storage: "fallback" };
 
   try {
@@ -283,6 +283,9 @@ export async function saveStructuredMadrasaSetting(
         });
 
     if (!error) return { ok: true, storage: "sql" };
+    if (insertOnly && (error as any)?.code === "23505") {
+      return { ok: false, storage: "sql", conflict: true };
+    }
     if (!isMissingTableError(error)) {
       console.warn(
         `saveStructuredMadrasaSetting(${namespace}.${settingKey}) error:`,

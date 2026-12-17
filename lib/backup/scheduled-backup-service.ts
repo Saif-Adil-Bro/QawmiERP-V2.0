@@ -45,6 +45,9 @@ const SCHEDULED_BACKUP_TABLES = [
   "teacher_attendance",
   "biometric_punch_events",
   "hifz_logs",
+  "hifz_student_profiles",
+  "hifz_weekly_sabina",
+  "hifz_special_sabina",
   "kitab_logs",
   "exams",
   "exam_subjects",
@@ -89,6 +92,9 @@ const SCHEDULED_BACKUP_TABLES = [
 
 const OPTIONAL_BACKUP_TABLES = new Set([
   "biometric_punch_events",
+  "hifz_student_profiles",
+  "hifz_weekly_sabina",
+  "hifz_special_sabina",
   "kitab_logs",
   "exam_routines",
   "exam_papers",

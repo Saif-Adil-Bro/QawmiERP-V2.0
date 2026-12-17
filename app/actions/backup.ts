@@ -12,7 +12,9 @@ import { getMadrasaMetadata } from "@/lib/sessions";
 import { revalidatePath } from "next/cache";
 import type { BackupModuleKey } from "@/lib/backup-modules";
 import {
-  ALL_BACKUP_MODULE_KEYS,resolveBackupSelection,
+  ALL_BACKUP_MODULE_KEYS,
+  HIFZ_ARCHIVE_SETTING_NAMESPACES,
+  resolveBackupSelection,
   isMetadataKeySelected,
   isTableSelected,
 } from "@/lib/backup-modules";
@@ -59,6 +61,10 @@ export interface BackupPayload {
     student_profiles?: Record<string, any>;
     admissions?: any[];
     hifz_logs?: any[];
+    hifz_student_profiles?: any[];
+    hifz_weekly_sabina?: any[];
+    hifz_special_sabina?: any[];
+    madrasa_settings?: any[];
     kitab_logs?: any[];
     attendance?: any[];
     teacher_attendance?: any[];
@@ -187,6 +193,9 @@ const KNOWN_DB_TABLES = [
   "students",
   "student_enrollments",
   "hifz_logs",
+  "hifz_student_profiles",
+  "hifz_weekly_sabina",
+  "hifz_special_sabina",
   "kitab_logs",
   "attendance",
   "teacher_attendance",
@@ -352,6 +361,10 @@ export async function getBackupOverviewStats(): Promise<{
       donorsRes,
       fundsRes,
       zakatFundsRes,
+      hifzProfilesRes,
+      hifzWeeklyRes,
+      hifzSpecialRes,
+      hifzSettingsRes,
     ] = await Promise.all([
       admin.from("students").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin.from("classes").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
@@ -380,6 +393,14 @@ export async function getBackupOverviewStats(): Promise<{
       admin.from("donors").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin.from("funds").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin.from("zakat_funds").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
+      admin.from("hifz_student_profiles").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
+      admin.from("hifz_weekly_sabina").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
+      admin.from("hifz_special_sabina").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
+      admin
+        .from("madrasa_settings")
+        .select("id", { count: "exact", head: true })
+        .eq("madrasa_id", madrasaId)
+        .in("namespace", [...HIFZ_ARCHIVE_SETTING_NAMESPACES]),
     ]);
 
     // Student count: actual SQL student rows (do not double-count meta.student_profiles for existing students)
@@ -392,6 +413,10 @@ export async function getBackupOverviewStats(): Promise<{
       countCollectionItems(meta.exam_routines);
     const hifzKitabCount =
       (hifzRes.count || 0) +
+      (hifzProfilesRes?.error ? 0 : hifzProfilesRes?.count || 0) +
+      (hifzWeeklyRes?.error ? 0 : hifzWeeklyRes?.count || 0) +
+      (hifzSpecialRes?.error ? 0 : hifzSpecialRes?.count || 0) +
+      (hifzSettingsRes?.error ? 0 : hifzSettingsRes?.count || 0) +
       Math.max(kitabLogsRes.count || 0, countCollectionItems(meta.kitab_logs));
     const attCount =
       (attRes.count || 0) +
@@ -689,7 +714,7 @@ export async function generateBackupExport(options?: {
       }
       // Some installations keep these optional modules only in metadata. Only
       // a known absent *optional table* is empty, never a denied or partial read.
-      const optional=['biometric_punch_events','kitab_logs','exam_routines','exam_papers','question_bank','book_issues','funds','sms_templates','sms_logs','alumni','leaves','gateways'];
+      const optional=['biometric_punch_events','kitab_logs','hifz_student_profiles','hifz_weekly_sabina','hifz_special_sabina','exam_routines','exam_papers','question_bank','book_issues','funds','sms_templates','sms_logs','alumni','leaves','gateways'];
       return readRows(()=>admin.from(tableName).select('*').eq('madrasa_id',madrasaId),optional.includes(tableName));
     };
 
@@ -718,6 +743,24 @@ export async function generateBackupExport(options?: {
           stats[table] = rows.length;
           totalCount += rows.length;
         }
+      }
+    }
+
+    // Include madrasa_settings rows (all on full backup; hifz archive namespaces on hifz_kitab selective backup)
+    if (selection.isFull || selection.modules.includes("hifz_kitab")) {
+      const settingsRows = await readRows(
+        () => {
+          const base = admin.from("madrasa_settings").select("*").eq("madrasa_id", madrasaId);
+          return selection.isFull
+            ? base
+            : base.in("namespace", [...HIFZ_ARCHIVE_SETTING_NAMESPACES]);
+        },
+        true
+      );
+      if (settingsRows.length > 0) {
+        payloadData.madrasa_settings = settingsRows;
+        stats.madrasa_settings = settingsRows.length;
+        totalCount += settingsRows.length;
       }
     }
 
@@ -763,7 +806,7 @@ export async function generateBackupExport(options?: {
       (key) =>
         key !== "metadata" &&
         key !== "madrasa" &&
-        KNOWN_DB_TABLES.includes(key) &&
+        (KNOWN_DB_TABLES.includes(key) || key === "madrasa_settings") &&
         Array.isArray((payloadData as any)[key])
     );
 
@@ -922,7 +965,17 @@ export async function analyzeBackupFile(fileContent: string): Promise<{
       admissions: countCollectionItems(dataObj.admissions),
       academic: countCollectionItems(dataObj.classes) + countCollectionItems(dataObj.subjects) + countCollectionItems(dataObj.class_subjects) + countCollectionItems(dataObj.teacher_subjects) + countCollectionItems(dataObj.syllabus),
       routines: countCollectionItems(dataObj.routines) + countCollectionItems(dataObj.exam_routines),
-      hifz_kitab: countCollectionItems(dataObj.hifz_logs) + countCollectionItems(dataObj.kitab_logs),
+      hifz_kitab:
+        countCollectionItems(dataObj.hifz_logs) +
+        countCollectionItems(dataObj.hifz_student_profiles) +
+        countCollectionItems(dataObj.hifz_weekly_sabina) +
+        countCollectionItems(dataObj.hifz_special_sabina) +
+        (Array.isArray(dataObj.madrasa_settings)
+          ? dataObj.madrasa_settings.filter((row: any) =>
+              HIFZ_ARCHIVE_SETTING_NAMESPACES.includes(String(row?.namespace || "") as any)
+            ).length
+          : 0) +
+        countCollectionItems(dataObj.kitab_logs),
       attendance: countCollectionItems(dataObj.attendance) + countCollectionItems(dataObj.teacher_attendance),
       leaves: countCollectionItems(dataObj.student_leaves) + countCollectionItems(dataObj.teacher_leaves),
       exams: countCollectionItems(dataObj.exams) + countCollectionItems(dataObj.exam_subjects) + countCollectionItems(dataObj.exam_results) + countCollectionItems(dataObj.published_exams),
@@ -958,7 +1011,7 @@ export async function analyzeBackupFile(fileContent: string): Promise<{
       "qurbani_leathers", "donation_boxes", "box_collections", "online_donations",
       "online_settings", "id_cards", "id_card_templates", "certificates",
       "certificate_templates", "student_leaves", "teacher_leaves", "alumni", "inventory",
-      "hifz_logs", "kitab_logs", "meal_entries", "books", "book_issues", "notices",
+      "hifz_logs", "hifz_student_profiles", "hifz_weekly_sabina", "hifz_special_sabina", "madrasa_settings", "kitab_logs", "meal_entries", "books", "book_issues", "notices",
       "sms_templates", "sms_logs", "syllabus", "sessions", "academic_holidays",
       "madrasa", "metadata", "published_exams", "receipt_counter", "audit_logs", "backup_history",
       "fee_payments", "fee_payment_allocations", "fee_structure_items", "fee_discount_waivers", "fee_audit_logs",
