@@ -217,7 +217,7 @@ export interface StaffLeaveRequest {
   end_date: string;
   total_days: number;
   reason: string;
-  status: "PENDING" | "APPROVED" | "REJECTED";
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
   reviewed_by?: string;
   review_reason?: string;
   reviewed_at?: string;
@@ -477,15 +477,28 @@ export const EMPLOYMENT_TYPE_LABELS: Record<EmploymentType, string> = {
   TEMPORARY: "অস্থায়ী (Temporary)",
 };
 
+export const STAFF_ID_PREFIX_REGEX = /^[A-Z0-9]{2,8}$/;
+
+export function normalizeStaffIdPrefix(raw?: string | null): string | null {
+  const cleaned = String(raw || "").trim().toUpperCase();
+  return STAFF_ID_PREFIX_REGEX.test(cleaned) ? cleaned : null;
+}
+
 /**
- * Generates a unique secure verification token for staff ID cards
+ * Generates a cryptographically random, unguessable verification token for staff ID cards.
+ * Uses Web Crypto API (`globalThis.crypto.getRandomValues`) so it works identically in Node and browser.
  */
 export function generateStaffVerificationToken(madrasaId: string, staffId: string): string {
-  const ts = Date.now().toString(36);
-  const rnd = Math.random().toString(36).substring(2, 8);
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis !== "undefined" && globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error("Cryptographically secure random generator is unavailable.");
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const mid = madrasaId.replace(/[^a-zA-Z0-9]/g, "").substring(0, 6);
   const sid = staffId.replace(/[^a-zA-Z0-9]/g, "").substring(0, 6);
-  return `QM-STF-${mid}-${sid}-${ts}-${rnd}`.toUpperCase();
+  return `QM-STF-${mid}-${sid}-${hex}`.toUpperCase();
 }
 
 /**

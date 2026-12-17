@@ -18,7 +18,7 @@ export async function getFinancialAnomaliesAction(filters?: {
   anomalies: FinancialAnomalyRecord[];
   error?: string;
 }> {
-  const auth = await writeGuard("anomaly");
+  const auth = await writeGuard("anomalyRead");
   if (!auth.allowed) {
     return {
       ok: false,

@@ -876,6 +876,7 @@ export async function getUserMfaSettings(
 ): Promise<UserMfaSettingsRecord> {
   const defaults = buildDefaultMfaSettings(userId, madrasaId);
 
+  let missingTable = false;
   try {
     const admin = await createAdminClient();
     const { data, error } = await admin
@@ -890,22 +891,26 @@ export async function getUserMfaSettings(
       return defaults;
     }
 
-    if (!isMissingTableError(error)) {
-      console.error("getUserMfaSettings error:", error);
-      return defaults;
+    if (isMissingTableError(error)) {
+      missingTable = true;
+    } else {
+      console.error("getUserMfaSettings error (fail-closed):", error);
+      throw new Error(`MFA settings lookup failed: ${error.message || "DB error"}`);
     }
-  } catch {
-    // fallback below
+  } catch (err: any) {
+    if (isMissingTableError(err)) {
+      missingTable = true;
+    } else {
+      throw err instanceof Error ? err : new Error("MFA settings lookup failed");
+    }
   }
 
-  try {
+  if (missingTable) {
     const store = await readJsonStore(madrasaId, "security");
     const map = store?.[MFA_FALLBACK_KEY] || {};
     if (map[userId]) {
       return { ...defaults, ...map[userId] };
     }
-  } catch {
-    // ignore
   }
 
   return defaults;
@@ -935,6 +940,7 @@ async function upsertUserMfaSettings(
     updated_at: nowIso,
   };
 
+  let missingTable = false;
   try {
     const admin = await createAdminClient();
     const { data, error } = await admin
@@ -946,22 +952,36 @@ async function upsertUserMfaSettings(
     if (!error && data) {
       return data as UserMfaSettingsRecord;
     }
-    if (error && !isMissingTableError(error)) {
-      console.error("upsertUserMfaSettings error:", error);
+    if (error) {
+      if (isMissingTableError(error)) {
+        missingTable = true;
+      } else {
+        console.error("upsertUserMfaSettings error (fail-closed):", error);
+        throw new Error(`MFA settings update failed: ${error.message || "DB error"}`);
+      }
     }
-  } catch {
-    // fallback below
+  } catch (err: any) {
+    if (isMissingTableError(err)) {
+      missingTable = true;
+    } else {
+      throw err instanceof Error ? err : new Error("MFA settings update failed");
+    }
   }
 
-  await mergeJsonStore(record.madrasa_id, "security", (store) => {
-    const map = { ...(store?.[MFA_FALLBACK_KEY] || {}) };
-    map[record.user_id] = {
-      ...payload,
-      id: record.id || randomUUID(),
-      created_at: record.created_at || nowIso,
-    };
-    return { ...store, [MFA_FALLBACK_KEY]: map };
-  });
+  if (missingTable) {
+    const merged = await mergeJsonStore(record.madrasa_id, "security", (store) => {
+      const map = { ...(store?.[MFA_FALLBACK_KEY] || {}) };
+      map[record.user_id] = {
+        ...payload,
+        id: record.id || randomUUID(),
+        created_at: record.created_at || nowIso,
+      };
+      return { ...store, [MFA_FALLBACK_KEY]: map };
+    });
+    if (!merged) {
+      throw new Error("MFA fallback settings update failed");
+    }
+  }
 
   return payload;
 }
@@ -1128,24 +1148,37 @@ export async function updateMfaPreferences(params: {
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function saveVerificationRecord(record: StepUpVerificationRecord): Promise<void> {
+  let missingTable = false;
   try {
     const admin = await createAdminClient();
     const { error } = await admin.from("step_up_verifications").insert(record);
     if (!error) return;
-    if (!isMissingTableError(error)) {
-      console.error("saveVerificationRecord SQL error:", error);
+    if (isMissingTableError(error)) {
+      missingTable = true;
+    } else {
+      console.error("saveVerificationRecord SQL error (fail-closed):", error);
+      throw new Error(`Step-up record save failed: ${error.message || "DB error"}`);
     }
-  } catch {
-    // fallback below
+  } catch (err: any) {
+    if (isMissingTableError(err)) {
+      missingTable = true;
+    } else {
+      throw err instanceof Error ? err : new Error("Step-up record save failed");
+    }
   }
 
-  await mergeJsonStore(record.madrasa_id, "security", (store) => {
-    const existing: StepUpVerificationRecord[] = Array.isArray(store?.[VERIFICATIONS_FALLBACK_KEY])
-      ? store[VERIFICATIONS_FALLBACK_KEY]
-      : [];
-    const next = [record, ...existing].slice(0, 100);
-    return { ...store, [VERIFICATIONS_FALLBACK_KEY]: next };
-  });
+  if (missingTable) {
+    const saved = await mergeJsonStore(record.madrasa_id, "security", (store) => {
+      const existing: StepUpVerificationRecord[] = Array.isArray(store?.[VERIFICATIONS_FALLBACK_KEY])
+        ? store[VERIFICATIONS_FALLBACK_KEY]
+        : [];
+      const next = [record, ...existing].slice(0, 100);
+      return { ...store, [VERIFICATIONS_FALLBACK_KEY]: next };
+    });
+    if (!saved) {
+      throw new Error("Step-up fallback record save failed");
+    }
+  }
 }
 
 async function loadLatestPendingChallenge(params: {
@@ -1154,6 +1187,7 @@ async function loadLatestPendingChallenge(params: {
   challengeId?: string;
   channel?: StepUpChannel;
 }): Promise<{ record: StepUpVerificationRecord | null; storage: "sql" | "fallback" }> {
+  let missingTable = false;
   try {
     const admin = await createAdminClient();
     let query = admin
@@ -1178,14 +1212,21 @@ async function loadLatestPendingChallenge(params: {
     if (!error) {
       return { record: (data as StepUpVerificationRecord) || null, storage: "sql" };
     }
-    if (!isMissingTableError(error)) {
-      return { record: null, storage: "sql" };
+    if (isMissingTableError(error)) {
+      missingTable = true;
+    } else {
+      console.error("loadLatestPendingChallenge SQL error (fail-closed):", error);
+      throw new Error(`Step-up challenge lookup failed: ${error.message || "DB error"}`);
     }
-  } catch {
-    // fallback
+  } catch (err: any) {
+    if (isMissingTableError(err)) {
+      missingTable = true;
+    } else {
+      throw err instanceof Error ? err : new Error("Step-up challenge lookup failed");
+    }
   }
 
-  try {
+  if (missingTable) {
     const store = await readJsonStore(params.madrasaId, "security");
     const list: StepUpVerificationRecord[] = Array.isArray(store?.[VERIFICATIONS_FALLBACK_KEY])
       ? store[VERIFICATIONS_FALLBACK_KEY]
@@ -1197,9 +1238,9 @@ async function loadLatestPendingChallenge(params: {
         (params.challengeId ? r.id === params.challengeId : r.status === "PENDING")
     );
     return { record: found || null, storage: "fallback" };
-  } catch {
-    return { record: null, storage: "fallback" };
   }
+
+  return { record: null, storage: "sql" };
 }
 
 async function updateVerificationRecord(
@@ -1209,26 +1250,29 @@ async function updateVerificationRecord(
   patch: Partial<StepUpVerificationRecord>
 ): Promise<void> {
   if (storage === "sql") {
-    try {
-      const admin = await createAdminClient();
-      const { error } = await admin
-        .from("step_up_verifications")
-        .update(patch)
-        .eq("id", recordId)
-        .eq("madrasa_id", madrasaId);
-      if (!error) return;
-    } catch {
-      // fall through
+    const admin = await createAdminClient();
+    const { error } = await admin
+      .from("step_up_verifications")
+      .update(patch)
+      .eq("id", recordId)
+      .eq("madrasa_id", madrasaId);
+    if (!error) return;
+    if (!isMissingTableError(error)) {
+      console.error("updateVerificationRecord SQL error (fail-closed):", error);
+      throw new Error(`Step-up verification update failed: ${error.message || "DB error"}`);
     }
   }
 
-  await mergeJsonStore(madrasaId, "security", (store) => {
+  const saved = await mergeJsonStore(madrasaId, "security", (store) => {
     const list: StepUpVerificationRecord[] = Array.isArray(store?.[VERIFICATIONS_FALLBACK_KEY])
       ? store[VERIFICATIONS_FALLBACK_KEY]
       : [];
     const next = list.map((r) => (r.id === recordId ? { ...r, ...patch } : r));
     return { ...store, [VERIFICATIONS_FALLBACK_KEY]: next };
   });
+  if (!saved) {
+    throw new Error("Step-up fallback verification update failed");
+  }
 }
 
 async function deliverSmsOtp(

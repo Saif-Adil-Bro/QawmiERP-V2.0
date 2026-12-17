@@ -26,7 +26,7 @@ import {
 } from "@/lib/automation/schedule-evaluator";
 
 export async function getAutomationHeartbeatAction(){
-  const guard=await writeGuard('automation');
+  const guard=await writeGuard('automationRead');
   if(!guard.allowed || !guard.madrasaId)return {heartbeat:null,error:'হার্টবিট দেখার অনুমতি নেই।'};
   try {
     const {getPersistedSchedulerHeartbeat}=await import('@/lib/automation/in-app-scheduler');
@@ -38,7 +38,7 @@ const FALLBACK_RULES_KEY = "automation_rules";
 const FALLBACK_LOGS_KEY = "job_execution_logs";
 
 export async function getAutomationRulesAction() {
-  const authz = await writeGuard("automation");
+  const authz = await writeGuard("automationRead");
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", rules: [] };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি", rules: [] };
 
@@ -140,7 +140,7 @@ export async function saveAutomationRuleAction(input: {
 }
 
 export async function getJobExecutionLogsAction(limit = 50) {
-  const authz = await writeGuard("automation");
+  const authz = await writeGuard("automationRead");
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", logs: [] };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি", logs: [] };
 
@@ -222,7 +222,7 @@ export async function getSchedulerHealthAction(): Promise<{
   error?: string;
   health: SchedulerHealthPayload | null;
 }> {
-  const authz = await writeGuard("automation");
+  const authz = await writeGuard("automationRead");
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", health: null };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি", health: null };
 

@@ -61,7 +61,7 @@ const EMPTY_MADRASA_INFO: CommitteeMadrasaInfo = {
  * scoped strictly to the authenticated caller's madrasa metadata (`meta.committees`).
  */
 export async function getCommitteesWorkspaceData(): Promise<CommitteesWorkspaceData> {
-  const guard = await writeGuard("approvals");
+  const guard = await writeGuard("approvalsRead");
   const todayDate = toDhakaDateString();
   if (!guard.allowed || !guard.madrasaId) {
     return {

@@ -6,11 +6,48 @@ import { getAuthMadrasaId } from "./students";
 import { requirePermission } from "@/lib/permissions-server";
 import { linkCreatedTeacherAccount } from "@/lib/teacher-profile-write";
 import { logAuditEvent } from "@/lib/audit-log";
+import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+
+const PORTAL_ROLES = ["student", "parent", "guardian", "guardian_student"];
+const ADMIN_TRIO_ROLES = ["super_admin", "admin", "muhtamim"];
+
+const ALLOWED_USER_ROLES = [
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "teacher",
+  "hifz_teacher",
+  "hifz_supervisor",
+  "exam_manager",
+  "attendance_manager",
+  "office_staff",
+  "hr_manager",
+  "accountant",
+  "hostel_manager",
+  "library_manager",
+  "librarian",
+  "parent",
+  "student",
+  "staff",
+];
+
+const USER_LIST_PROJECTION =
+  "id, madrasa_id, role, full_name, phone, email, created_at, student_id, teacher_id, branch_id, multi_branch_access";
 
 export interface MadrasaUser {
   id: string;
   madrasa_id: string;
-  role: "super_admin" | "admin" | "muhtamim" | "teacher" | "accountant" | "hostel_manager" | "library_manager" | "parent" | "student";
+  role:
+    | "super_admin"
+    | "admin"
+    | "muhtamim"
+    | "teacher"
+    | "accountant"
+    | "hostel_manager"
+    | "library_manager"
+    | "parent"
+    | "student";
   full_name: string;
   phone?: string | null;
   email: string;
@@ -30,6 +67,74 @@ export interface MadrasaUser {
   } | null;
 }
 
+async function checkLastAdminOnUserMutation(params: {
+  adminClient: Awaited<ReturnType<typeof createAdminClient>>;
+  madrasaId: string;
+  targetUserId: string;
+  nextRole: string | null; // null means deleting user
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { adminClient, madrasaId, targetUserId, nextRole } = params;
+  const [{ data: tenantUsers, error }, securityStore] = await Promise.all([
+    adminClient.from("users").select("id, role").eq("madrasa_id", madrasaId),
+    readJsonStore(madrasaId, "security"),
+  ]);
+
+  if (error || !Array.isArray(tenantUsers)) {
+    return { ok: false, error: "প্রশাসনিক অ্যাকাউন্ট যাচাই করা যায়নি।" };
+  }
+
+  const profiles = (securityStore?.user_security_profiles || {}) as Record<string, any>;
+  const getEffective = (u: { id: string; role?: string | null }) => {
+    const ov = profiles[u.id];
+    const status = String(ov?.status || "ACTIVE").toUpperCase();
+    const roles = new Set<string>(
+      [
+        String(u.role || "").toLowerCase(),
+        String(ov?.primaryRole || "").toLowerCase(),
+        ...(Array.isArray(ov?.roles) ? ov.roles.map((r: any) => String(r || "").toLowerCase()) : []),
+      ].filter(Boolean)
+    );
+    return { active: status === "ACTIVE", roles };
+  };
+
+  const targetRow = tenantUsers.find((u: any) => u.id === targetUserId);
+  if (!targetRow) return { ok: true };
+  const targetState = getEffective(targetRow);
+  const nextLower = nextRole ? nextRole.toLowerCase() : null;
+
+  if (targetState.active && targetState.roles.has("super_admin") && nextLower !== "super_admin") {
+    const remainingSuperAdmins = tenantUsers.filter((u: any) => {
+      if (u.id === targetUserId) return false;
+      const st = getEffective(u);
+      return st.active && st.roles.has("super_admin");
+    });
+    if (remainingSuperAdmins.length === 0) {
+      return {
+        ok: false,
+        error: "মাদ্রাসার সর্বশেষ সক্রিয় সুপার অ্যাডমিনকে মুছে ফেলা বা অবনমন করা যাবে না।",
+      };
+    }
+  }
+
+  const targetIsAdmin = targetState.roles.has("super_admin") || targetState.roles.has("admin");
+  const nextIsAdmin = nextLower === "super_admin" || nextLower === "admin";
+  if (targetState.active && targetIsAdmin && !nextIsAdmin) {
+    const remainingAdmins = tenantUsers.filter((u: any) => {
+      if (u.id === targetUserId) return false;
+      const st = getEffective(u);
+      return st.active && (st.roles.has("super_admin") || st.roles.has("admin"));
+    });
+    if (remainingAdmins.length === 0) {
+      return {
+        ok: false,
+        error: "মাদ্রাসার সর্বশেষ সক্রিয় অ্যাডমিনকে মুছে ফেলা বা অবনমন করা যাবে না।",
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
 /**
  * Fetch all users for the authenticated madrasa
  */
@@ -42,14 +147,21 @@ export async function getMadrasaUsers() {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "কোন মাদরাসা পাওয়া যায়নি", users: [] };
 
+    const guard = await requirePermission({
+      userId: user.id,
+      madrasaId,
+      permissions: ["user.view"],
+      roles: ADMIN_TRIO_ROLES,
+      denyRoles: PORTAL_ROLES,
+    });
+    if (!guard.allowed) {
+      return { error: guard.error || "ইউজার তালিকা দেখার অনুমতি নেই।", users: [] };
+    }
+
     const adminClient = await createAdminClient();
-    // HI-8 ফিক্স: আগে `.or(\`madrasa_id.eq.${madrasaId},madrasa_id.is.null\`)` দিয়ে
-    // প্লাটফর্মের সব madrasa_id=NULL ইউজারও আনা হতো এবং নিচে সেগুলো নিজের মাদ্রাসায়
-    // "দখল" করে নেওয়া হতো (adminClient RLS বাইপাস করে) — ফলে এক অ্যাডমিন অন্য
-    // টেন্যান্টের অনাথ ইউজারদের মালিকানা নিয়ে নিতেন। এখন শুধু নিজের মাদ্রাসার ইউজার।
-    let { data: users, error } = await adminClient
+    const { data: users, error } = await adminClient
       .from("users")
-      .select("*")
+      .select(USER_LIST_PROJECTION)
       .eq("madrasa_id", madrasaId)
       .order("created_at", { ascending: false });
 
@@ -58,8 +170,6 @@ export async function getMadrasaUsers() {
       return { error: error.message, users: [] };
     }
 
-    // HI-8 (পূর্বে এখানে স্বয়ংক্রিয় "দখল" ছিল): মাদ্রাসাহীন ইউজার নিজে নিজে কোনো
-    // মাদ্রাসার সাথে যুক্ত হবে না। অ্যাডমিনকে শুধু জানানো হয় যাতে তিনি সচেতনভাবে নিয়োগ করেন।
     return { users: users || [], error: null, unassignedCount: 0 };
   } catch (err: any) {
     console.error("Catch in getMadrasaUsers:", err);
@@ -79,6 +189,17 @@ export async function getLinkableProfiles() {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { teachers: [], students: [] };
 
+    const guard = await requirePermission({
+      userId: user.id,
+      madrasaId,
+      permissions: ["user.view", "user.create"],
+      roles: ADMIN_TRIO_ROLES,
+      denyRoles: PORTAL_ROLES,
+    });
+    if (!guard.allowed) {
+      return { teachers: [], students: [], error: guard.error || "অনুমতি নেই।" };
+    }
+
     const { getMadrasaMetadata } = await import("@/lib/sessions");
     const [teachersRes, studentsRes, meta] = await Promise.all([
       supabase
@@ -88,7 +209,9 @@ export async function getLinkableProfiles() {
         .order("first_name"),
       supabase
         .from("students")
-        .select("id, first_name, last_name, roll_number, parent_phone, father_name, class_name, classes(name)")
+        .select(
+          "id, first_name, last_name, roll_number, parent_phone, father_name, class_name, classes(name)"
+        )
         .eq("madrasa_id", madrasaId)
         .order("created_at", { ascending: true }),
       getMadrasaMetadata(madrasaId, true),
@@ -114,7 +237,7 @@ export async function getLinkableProfiles() {
       if (!sm || sm.is_deleted) continue;
       const smId = sm.legacy_id || sm.id;
       const fullName = String(sm.personal?.full_name_bn || sm.personal?.full_name_en || "").trim();
-      const phone = String(sm.contact?.mobile_primary || "").trim();
+      const phone = String(sm.contact?.mobile_primary || sm.contact?.phone || "").trim();
       const cleanPhone = phone.replace(/[^0-9]/g, "");
       if (
         (smId && seenIds.has(smId)) ||
@@ -138,7 +261,11 @@ export async function getLinkableProfiles() {
         last_name: lastName,
         phone: phone || null,
         email: sm.contact?.email || null,
-        designation: sm.employment?.designation_bn || sm.employment?.role_category || "স্টাফ",
+        designation:
+          sm.employment?.designation ||
+          sm.employment?.designation_bn ||
+          sm.employment?.role_category ||
+          "স্টাফ",
       });
     }
 
@@ -167,14 +294,13 @@ export async function createUserAccount(prevState: any, formData: FormData) {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
 
-    // CR-2 ফিক্স: সার্ভার-সাইড পারমিশন যাচাই। আগে শুধু `if (!user)` ছিল — ফলে সবচেয়ে
-    // নিচু অনুমতির অ্যাকাউন্টও (এমনকি অভিভাবক/শিক্ষার্থী) সরাসরি server action কল করে
-    // ইউজার তৈরি, ভূমিকা পরিবর্তন, পাসওয়ার্ড রিসেট ও অ্যাকাউন্ট মুছে ফেলতে পারত।
+    // Operation split: user.create ONLY (never user.edit) + denyRoles PORTAL_ROLES + Step-Up
     const guard = await requirePermission({
       userId: user.id,
       madrasaId,
-      permissions: ["user.create", "user.edit"],
-      roles: ["super_admin", "admin", "muhtamim"],
+      permissions: ["user.create"],
+      roles: ADMIN_TRIO_ROLES,
+      denyRoles: PORTAL_ROLES,
       requireStepUp: true,
       actionScope: "user.create_account",
     });
@@ -203,12 +329,7 @@ export async function createUserAccount(prevState: any, formData: FormData) {
       return { error: "পাসওয়ার্ড বা পিন অন্তত ৬ অক্ষরের হতে হবে।" };
     }
 
-    // privilege escalation প্রতিরোধ: নিজের চেয়ে উঁচু ভূমিকা তৈরি/দান করা যাবে না।
-    const ALLOWED_ROLES = [
-      "super_admin", "admin", "muhtamim", "teacher", "accountant",
-      "hostel_manager", "library_manager", "parent", "student", "staff",
-    ];
-    if (!ALLOWED_ROLES.includes(role)) {
+    if (!ALLOWED_USER_ROLES.includes(role)) {
       return { error: "অবৈধ ভূমিকা নির্বাচন করা হয়েছে।" };
     }
     const actorIsSuperAdmin = guard.context?.roles.includes("super_admin") === true;
@@ -216,7 +337,6 @@ export async function createUserAccount(prevState: any, formData: FormData) {
       return { error: "সুপার অ্যাডমিন ভূমিকা কেবল সুপার অ্যাডমিন তৈরি করতে পারেন।" };
     }
 
-    // Auto-generate email if missing (e.g. phone-based or random username)
     if (!email) {
       const sanitizedPhone = phone.replace(/[^0-9]/g, "");
       if (sanitizedPhone.length >= 6) {
@@ -227,15 +347,16 @@ export async function createUserAccount(prevState: any, formData: FormData) {
       }
     }
 
-    // Ensure valid email format
     if (!email.includes("@")) {
       email = `${email.replace(/[^a-zA-Z0-9._-]/g, "")}@qawmi.app`;
     }
 
     const adminClient = await createAdminClient();
 
-    if (!await validLinks(adminClient,madrasaId,studentId,teacherId)) return {error:'সংযুক্তি এই প্রতিষ্ঠানের নয়।'};
-    // Check if user with this email already exists in Auth
+    if (!(await validLinks(adminClient, madrasaId, studentId, teacherId))) {
+      return { error: "সংযুক্তি এই প্রতিষ্ঠানের নয়।" };
+    }
+
     const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
       email,
       password,
@@ -257,7 +378,6 @@ export async function createUserAccount(prevState: any, formData: FormData) {
 
     const authUserId = authData.user.id;
 
-    // Insert into users table
     const { error: userError } = await adminClient.from("users").upsert({
       id: authUserId,
       madrasa_id: madrasaId,
@@ -271,9 +391,6 @@ export async function createUserAccount(prevState: any, formData: FormData) {
 
     if (userError) {
       console.error("Users table insertion error:", userError);
-      // MD-8 ফিক্স: আগে Auth ইউজার তৈরি হয়ে থাকলেও প্রোফাইল row ছাড়াই থেকে যেত —
-      // ফলে অ্যাকাউন্টটি কোথাও দেখা যেত না, আবার একই ইমেইলে আবার চেষ্টা করলে
-      // "already registered" error আসত। এখন ব্যর্থ হলে Auth ইউজারটি ফিরিয়ে মুছে দেওয়া হয়।
       try {
         await adminClient.auth.admin.deleteUser(authUserId);
       } catch (rollbackErr) {
@@ -283,8 +400,11 @@ export async function createUserAccount(prevState: any, formData: FormData) {
     }
 
     if (role === "teacher") {
-      try { await linkCreatedTeacherAccount(adminClient, madrasaId, authUserId, teacherId, email); }
-      catch { console.warn("Teacher account created; SQL profile link needs review."); }
+      try {
+        await linkCreatedTeacherAccount(adminClient, madrasaId, authUserId, teacherId, email);
+      } catch {
+        console.warn("Teacher account created; SQL profile link needs review.");
+      }
     }
 
     await logAuditEvent({
@@ -326,7 +446,7 @@ export async function createUserAccount(prevState: any, formData: FormData) {
 }
 
 /**
- * Update an existing user's profile
+ * Update an existing user's profile (role change requires role.assign/admin trio + Step-Up + override sync)
  */
 export async function updateUserAccount(prevState: any, formData: FormData) {
   try {
@@ -337,18 +457,17 @@ export async function updateUserAccount(prevState: any, formData: FormData) {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি" };
 
-    // CR-2 ফিক্স: সার্ভার-সাইড পারমিশন যাচাই। আগে শুধু `if (!user)` ছিল — ফলে সবচেয়ে
-    // নিচু অনুমতির অ্যাকাউন্টও (এমনকি অভিভাবক/শিক্ষার্থী) সরাসরি server action কল করে
-    // ইউজার তৈরি, ভূমিকা পরিবর্তন, পাসওয়ার্ড রিসেট ও অ্যাকাউন্ট মুছে ফেলতে পারত।
+    // Operation split: user.edit ONLY for profile editing
     const guard = await requirePermission({
       userId: user.id,
       madrasaId,
       permissions: ["user.edit"],
-      roles: ["super_admin", "admin", "muhtamim"],
+      roles: ADMIN_TRIO_ROLES,
+      denyRoles: PORTAL_ROLES,
     });
     if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
 
-    const userId = formData.get("user_id") as string;
+    const userId = String(formData.get("user_id") || "").trim();
     const fullName = (formData.get("full_name") as string)?.trim();
     const phone = (formData.get("phone") as string)?.trim() || null;
     const role = (formData.get("role") as string)?.trim();
@@ -360,7 +479,7 @@ export async function updateUserAccount(prevState: any, formData: FormData) {
     const adminClient = await createAdminClient();
     const { data: beforeTarget } = await adminClient
       .from("users")
-      .select("full_name, phone, role, email")
+      .select("id, full_name, phone, role, email")
       .eq("id", userId)
       .eq("madrasa_id", madrasaId)
       .maybeSingle();
@@ -369,38 +488,128 @@ export async function updateUserAccount(prevState: any, formData: FormData) {
       full_name: fullName,
       phone: phone,
     };
-    for (const link of ['student_id','teacher_id']) if (formData.has(link)) updatePayload[link]=String(formData.get(link) || '').trim() || null;
-    if (!beforeTarget || !await validLinks(adminClient,madrasaId,updatePayload.student_id,updatePayload.teacher_id)) return {error:'অ্যাকাউন্ট বা সংযুক্তি এই প্রতিষ্ঠানের নয়।'};
-    if (role) {
-      const ALLOWED_ROLES_UPDATE = [
-        "super_admin", "admin", "muhtamim", "teacher", "accountant",
-        "hostel_manager", "library_manager", "parent", "student", "staff",
-      ];
-      if (!ALLOWED_ROLES_UPDATE.includes(role)) {
+    for (const link of ["student_id", "teacher_id"]) {
+      if (formData.has(link)) {
+        updatePayload[link] = String(formData.get(link) || "").trim() || null;
+      }
+    }
+    if (
+      !beforeTarget ||
+      !(await validLinks(adminClient, madrasaId, updatePayload.student_id, updatePayload.teacher_id))
+    ) {
+      return { error: "অ্যাকাউন্ট বা সংযুক্তি এই প্রতিষ্ঠানের নয়।" };
+    }
+
+    const roleChanged = Boolean(role && beforeTarget.role && role !== beforeTarget.role);
+
+    if (roleChanged) {
+      // Role change requires role.assign OR admin trio + Step-Up CRITICAL
+      const roleGuard = await requirePermission({
+        userId: user.id,
+        madrasaId,
+        permissions: ["role.assign"],
+        roles: ADMIN_TRIO_ROLES,
+        denyRoles: PORTAL_ROLES,
+        requireStepUp: true,
+        riskLevel: "CRITICAL",
+        actionScope: "user.change_role",
+      });
+      if (!roleGuard.allowed) {
+        return {
+          error: roleGuard.error || "ইউজারের রোল পরিবর্তনের অনুমতি নেই।",
+          stepUpRequired: roleGuard.stepUpRequired,
+          actionScope: roleGuard.actionScope,
+          errorCode: roleGuard.errorCode,
+        };
+      }
+
+      if (userId === user.id) {
+        return { error: "নিজের রোল নিজে পরিবর্তন করা যাবে না।" };
+      }
+
+      if (!ALLOWED_USER_ROLES.includes(role)) {
         return { error: "অবৈধ ভূমিকা নির্বাচন করা হয়েছে।" };
       }
+
       const actorIsSuper = guard.context?.roles.includes("super_admin") === true;
       if (role === "super_admin" && !actorIsSuper) {
         return { error: "সুপার অ্যাডমিন ভূমিকা কেবল সুপার অ্যাডমিন দিতে পারেন।" };
       }
-      if (beforeTarget?.role === "super_admin" && !actorIsSuper) {
+      if (beforeTarget.role === "super_admin" && !actorIsSuper) {
         return { error: "সুপার অ্যাডমিনের ভূমিকা কেবল সুপার অ্যাডমিন পরিবর্তন করতে পারেন।" };
       }
+
+      const lastAdminCheck = await checkLastAdminOnUserMutation({
+        adminClient,
+        madrasaId,
+        targetUserId: userId,
+        nextRole: role,
+      });
+      if (!lastAdminCheck.ok) {
+        return { error: lastAdminCheck.error };
+      }
+
       updatePayload.role = role;
+    } else if (role) {
+      if (!ALLOWED_USER_ROLES.includes(role)) {
+        return { error: "অবৈধ ভূমিকা নির্বাচন করা হয়েছে।" };
+      }
     }
 
-    const { error } = await adminClient
+    const { data: updatedRow, error } = await adminClient
       .from("users")
       .update(updatePayload)
       .eq("id", userId)
-      .eq("madrasa_id", madrasaId);
+      .eq("madrasa_id", madrasaId)
+      .select("id")
+      .maybeSingle();
 
     if (error) {
       console.error("User update error:", error);
       return { error: error.message };
     }
+    if (!updatedRow) {
+      return { error: "ইউজার রেকর্ড আপডেট হয়নি বা খুঁজে পাওয়া যায়নি।" };
+    }
 
-    const roleChanged = Boolean(role && beforeTarget?.role && role !== beforeTarget.role);
+    // Sync/clear security profile override on role change so demotion takes effect immediately
+    if (roleChanged) {
+      const secStore = await readJsonStore(madrasaId, "security");
+      const profiles = { ...(secStore.user_security_profiles || {}) };
+      const prevOverride = profiles[userId];
+      if (prevOverride) {
+        profiles[userId] = {
+          ...prevOverride,
+          userId,
+          madrasaId,
+          fullName,
+          primaryRole: role,
+          roles: [role],
+          directPermissions: [],
+          temporaryPermissions: [],
+        };
+        const synced = await writeJsonStore(madrasaId, "security", {
+          ...secStore,
+          user_security_profiles: profiles,
+        });
+        if (!synced) {
+          // Roll back DB role so DB and security store never diverge
+          try {
+            await adminClient
+              .from("users")
+              .update({ role: beforeTarget.role })
+              .eq("id", userId)
+              .eq("madrasa_id", madrasaId);
+          } catch (rbErr) {
+            console.error("Rollback users.role after override sync failure failed:", rbErr);
+          }
+          return {
+            error: "রোল পরিবর্তনের সাথে নিরাপত্তা প্রোফাইল সিঙ্ক হয়নি — পরিবর্তন বাতিল করা হয়েছে।",
+          };
+        }
+      }
+    }
+
     await logAuditEvent({
       madrasaId,
       actorId: user.id,
@@ -441,17 +650,16 @@ export async function resetUserPassword(userId: string, newPassword: string) {
       return { error: "পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে।" };
     }
 
-    // ⛔ HI-10 ফিক্স: আগে এই ফাংশনে madrasa স্কোপ, নিজের-অ্যাকাউন্ট চেক বা কোনো
-    // পারমিশন যাচাই—কিছুই ছিল না। ফলে যেকোনো লগইন করা ইউজার শুধু একটি UUID জানলেই
-    // admin API দিয়ে super_admin সহ যেকোনো অ্যাকাউন্টের পাসওয়ার্ড বদলে দিতে পারত।
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি" };
 
+    // Operation split: user.reset ONLY (never user.edit) + denyRoles PORTAL_ROLES + Step-Up
     const guard = await requirePermission({
       userId: user.id,
       madrasaId,
-      permissions: ["user.reset", "user.edit"],
-      roles: ["super_admin", "admin", "muhtamim"],
+      permissions: ["user.reset"],
+      roles: ADMIN_TRIO_ROLES,
+      denyRoles: PORTAL_ROLES,
       requireStepUp: true,
       actionScope: "user.reset_password",
     });
@@ -473,7 +681,6 @@ export async function resetUserPassword(userId: string, newPassword: string) {
 
     const adminClient = await createAdminClient();
 
-    // টার্গেট ইউজার অবশ্যই একই মাদ্রাসার হতে হবে
     const { data: targetUser } = await adminClient
       .from("users")
       .select("id, role, full_name")
@@ -485,7 +692,6 @@ export async function resetUserPassword(userId: string, newPassword: string) {
       return { error: "ইউজার পাওয়া যায়নি বা অন্য মাদ্রাসার ইউজার।" };
     }
 
-    // super_admin-এর পাসওয়ার্ড শুধু অন্য super_admin বদলাতে পারবেন
     const actorIsSuperAdmin = guard.context?.roles.includes("super_admin");
     if (targetUser.role === "super_admin" && !actorIsSuperAdmin) {
       return { error: "সুপার অ্যাডমিনের পাসওয়ার্ড কেবল সুপার অ্যাডমিন রিসেট করতে পারেন।" };
@@ -534,14 +740,13 @@ export async function deleteUserAccount(userId: string) {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি" };
 
-    // CR-2 ফিক্স: সার্ভার-সাইড পারমিশন যাচাই। আগে শুধু `if (!user)` ছিল — ফলে সবচেয়ে
-    // নিচু অনুমতির অ্যাকাউন্টও (এমনকি অভিভাবক/শিক্ষার্থী) সরাসরি server action কল করে
-    // ইউজার তৈরি, ভূমিকা পরিবর্তন, পাসওয়ার্ড রিসেট ও অ্যাকাউন্ট মুছে ফেলতে পারত।
+    // Operation split: user.disable / user.delete ONLY + denyRoles PORTAL_ROLES + CRITICAL Step-Up
     const guard = await requirePermission({
       userId: user.id,
       madrasaId,
       permissions: ["user.disable", "user.delete"],
-      roles: ["super_admin", "admin", "muhtamim"],
+      roles: ADMIN_TRIO_ROLES,
+      denyRoles: PORTAL_ROLES,
       riskLevel: "CRITICAL",
       actionScope: "user.delete",
     });
@@ -549,18 +754,17 @@ export async function deleteUserAccount(userId: string) {
       return {
         error: guard.error || "এই কাজটি করার অনুমতি নেই।",
         stepUpRequired: guard.stepUpRequired,
+        actionScope: guard.actionScope,
         errorCode: guard.errorCode,
       };
     }
 
-    // Prevent self-deletion
     if (user.id === userId) {
       return { error: "আপনি নিজের চলমান অ্যাকাউন্ট মুছে ফেলতে পারবেন না।" };
     }
 
     const adminClient = await createAdminClient();
 
-    // super_admin অ্যাকাউন্ট কেবল অন্য super_admin মুছতে পারবেন
     const { data: deleteTarget } = await adminClient
       .from("users")
       .select("id, role, full_name, email")
@@ -577,7 +781,24 @@ export async function deleteUserAccount(userId: string) {
       return { error: "সুপার অ্যাডমিন অ্যাকাউন্ট কেবল সুপার অ্যাডমিন মুছতে পারেন।" };
     }
 
-    // Delete from users table
+    // Last active super_admin / admin protection
+    const lastAdminCheck = await checkLastAdminOnUserMutation({
+      adminClient,
+      madrasaId,
+      targetUserId: userId,
+      nextRole: null,
+    });
+    if (!lastAdminCheck.ok) {
+      return { error: lastAdminCheck.error };
+    }
+
+    // Delete from Auth first so login is immediately revoked, then clean up users row & security profile
+    const { error: authError } = await adminClient.auth.admin.deleteUser(userId);
+    if (authError) {
+      console.error("Error deleting from Supabase Auth:", authError);
+      return { error: `লগইন ইউজার মুছে ফেলতে ত্রুটি: ${authError.message}` };
+    }
+
     const { error: dbError } = await adminClient
       .from("users")
       .delete()
@@ -586,13 +807,22 @@ export async function deleteUserAccount(userId: string) {
 
     if (dbError) {
       console.error("Error deleting from users table:", dbError);
+      return { error: `ডাটাবেজ থেকে ইউজার প্রোফাইল মুছে ফেলা যায়নি: ${dbError.message}` };
     }
 
-    // Delete from Auth
-    const { error: authError } = await adminClient.auth.admin.deleteUser(userId);
-    if (authError) {
-      console.error("Error deleting from Supabase Auth:", authError);
-      return { error: `লগইন ইউজার মুছে ফেলতে ত্রুটি: ${authError.message}` };
+    // Clean up any stale security profile override for the deleted user
+    try {
+      const secStore = await readJsonStore(madrasaId, "security");
+      if (secStore?.user_security_profiles?.[userId]) {
+        const nextProfiles = { ...secStore.user_security_profiles };
+        delete nextProfiles[userId];
+        await writeJsonStore(madrasaId, "security", {
+          ...secStore,
+          user_security_profiles: nextProfiles,
+        });
+      }
+    } catch {
+      // non-fatal cleanup
     }
 
     await logAuditEvent({
@@ -621,9 +851,6 @@ export async function deleteUserAccount(userId: string) {
 
 /**
  * FOLLOWUP99: Update per-user blocked modules within the current madrasa.
- * - Requires user-management permission (`user.edit` / `user.create` / `role.assign` or admin roles).
- * - Refuses self-modification (admin cannot block/edit themselves).
- * - Never writes to the platform-only `platform_module_access` namespace (cannot unblock platform blocks).
  */
 export async function updateUserBlockedModulesAction(
   targetUserId: string,
@@ -647,19 +874,18 @@ export async function updateUserBlockedModulesAction(
     const guard = await requirePermission({
       userId: user.id,
       madrasaId,
-      permissions: ["user.edit", "user.create", "role.assign"],
-      roles: ["super_admin", "admin", "muhtamim"],
+      permissions: ["user.edit", "role.assign"],
+      roles: ADMIN_TRIO_ROLES,
+      denyRoles: PORTAL_ROLES,
     });
     if (!guard.allowed) {
       return { error: guard.error || "ইউজার মডিউল অ্যাক্সেস পরিবর্তনের অনুমতি নেই।" };
     }
 
-    // Prevent self-modification / self-lockout
     if (user.id === targetUserId) {
       return { error: "আপনি নিজের মডিউল অ্যাক্সেস পরিবর্তন করতে পারবেন না।" };
     }
 
-    // Enforce module access for `system_users` on the actor too
     const { getEffectiveBlockedModulesForUser, setUserBlockedModulesForUser } = await import(
       "@/lib/module-access-server"
     );
@@ -719,11 +945,24 @@ export async function updateUserBlockedModulesAction(
   }
 }
 
-async function validLinks(db:any,tenant:string,student?:string|null,teacher?:string|null) {
-  if (student && !(await db.from('students').select('id').eq('madrasa_id',tenant).eq('id',student).maybeSingle()).data) return false;
-  if (teacher && !(await db.from('teachers').select('id').eq('madrasa_id',tenant).eq('id',teacher).maybeSingle()).data) {
-    const {getMadrasaMetadata}=await import('@/lib/sessions');
-    return (await getMadrasaMetadata(tenant,true)).staff_members?.some((s:any)=>s.id===teacher || s.legacy_id===teacher) ?? false;
+async function validLinks(db: any, tenant: string, student?: string | null, teacher?: string | null) {
+  if (
+    student &&
+    !(await db.from("students").select("id").eq("madrasa_id", tenant).eq("id", student).maybeSingle())
+      .data
+  )
+    return false;
+  if (
+    teacher &&
+    !(await db.from("teachers").select("id").eq("madrasa_id", tenant).eq("id", teacher).maybeSingle())
+      .data
+  ) {
+    const { getMadrasaMetadata } = await import("@/lib/sessions");
+    return (
+      (await getMadrasaMetadata(tenant, true)).staff_members?.some(
+        (s: any) => s.id === teacher || s.legacy_id === teacher
+      ) ?? false
+    );
   }
   return true;
 }

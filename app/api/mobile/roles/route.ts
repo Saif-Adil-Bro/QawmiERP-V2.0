@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { authenticateMobileRequest, mobileError, mobileSuccess } from "@/lib/mobile-api";
 import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
 import { DEFAULT_SYSTEM_ROLES } from "@/lib/permissions";
+import { validateMobileCustomRoleCreate } from "@/lib/mobile-hr-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -32,27 +33,28 @@ export async function POST(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
     module: "roles",
     requireWrite: true,
+    requiredPermissions: ["role.create"],
   });
   if (!auth.ok) return auth.response;
 
   try {
     const body = await req.json();
-    if (!body?.name) {
-      return mobileError("রোলের নাম আবশ্যক।", 400, "VALIDATION_ERROR");
+    if (!body || typeof body !== "object") {
+      return mobileError("Invalid JSON request body", 400, "INVALID_BODY");
     }
 
     const store = await readJsonStore(auth.ctx.madrasaId, "security");
     const customRoles = Array.isArray(store.custom_roles) ? store.custom_roles : [];
-    const newRole = {
-      id: body.id || `role_${Date.now()}`,
-      ...body,
-      isSystem: false,
-      createdAt: new Date().toISOString(),
-    };
-    store.custom_roles = [newRole, ...customRoles];
-    await writeJsonStore(auth.ctx.madrasaId, "security", store);
+    const validated = validateMobileCustomRoleCreate(body, customRoles, auth.ctx);
+    if (!validated.ok) return validated.response;
 
-    return mobileSuccess(newRole, "রোল তৈরি হয়েছে।", undefined, 201, req);
+    store.custom_roles = [validated.role, ...customRoles];
+    const saved = await writeJsonStore(auth.ctx.madrasaId, "security", store);
+    if (!saved) {
+      return mobileError("রোল সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
+    }
+
+    return mobileSuccess(validated.role, "রোল তৈরি হয়েছে।", undefined, 201, req);
   } catch (err: any) {
     return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
   }

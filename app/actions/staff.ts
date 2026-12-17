@@ -7,7 +7,8 @@ import {rows} from "@/lib/portal/queries";
 import { postingError } from "@/lib/finance/funds";
 
 import { toDhakaDateStringFrom, toDhakaDateString, getDhakaYear } from "@/lib/date-utils";
-import { writeGuard } from "@/lib/action-authorization";
+import { PORTAL_ROLES, writeGuard } from "@/lib/action-authorization";
+import { validDate } from "@/lib/portal/rules";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import {
@@ -38,10 +39,133 @@ import {
   DEFAULT_STAFF_DESIGNATIONS,
   formatStaffIdCode,
   generateStaffVerificationToken,
+  normalizeStaffIdPrefix,
   isCategory,
   isTeachingStaff,
 } from "@/lib/staff-management";
 import { revalidatePath } from "next/cache";
+
+const VALID_STAFF_STATUSES = new Set<StaffStatus>([
+  "ACTIVE",
+  "ON_LEAVE",
+  "INACTIVE",
+  "SUSPENDED",
+  "RESIGNED",
+  "TERMINATED",
+]);
+
+const VALID_STAFF_LEAVE_TYPES = new Set<StaffLeaveRequest["leave_type"]>([
+  "CASUAL",
+  "SICK",
+  "ANNUAL",
+  "EMERGENCY",
+  "HAJJ_UMRAH",
+  "MATERNITY",
+  "UNPAID",
+  "OTHER",
+]);
+
+const VALID_STAFF_LEAVE_REVIEW_STATUSES = new Set<"APPROVED" | "REJECTED" | "CANCELLED">([
+  "APPROVED",
+  "REJECTED",
+  "CANCELLED",
+]);
+
+const VALID_STAFF_DOC_TYPES = new Set([
+  "NID",
+  "CERTIFICATE",
+  "EXPERIENCE",
+  "APPOINTMENT_LETTER",
+  "CONTRACT",
+  "PHOTO",
+  "OTHER",
+]);
+
+const VALID_CATEGORY_CODES = new Set([
+  "teaching",
+  "administration",
+  "support",
+  "management",
+  "custom",
+]);
+
+const SYSTEM_STAFF_CATEGORY_IDS = new Set([
+  "cat-teaching",
+  "cat-admin",
+  "cat-support",
+  "cat-management",
+]);
+
+const HR_ADMIN_ROLES = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "office_staff",
+  "accountant",
+]);
+
+const QR_RATE_WINDOW_MS = 60_000;
+const QR_RATE_MAX_PER_TOKEN = 20;
+const QR_RATE_MAX_GLOBAL = 180;
+const qrRateBuckets = new Map<string, number[]>();
+
+function checkQrVerifyRateLimit(tokenKey: string): boolean {
+  const now = Date.now();
+  const cutoff = now - QR_RATE_WINDOW_MS;
+
+  const touch = (key: string, max: number) => {
+    const prev = (qrRateBuckets.get(key) || []).filter((ts) => ts > cutoff);
+    if (prev.length >= max) {
+      qrRateBuckets.set(key, prev);
+      return false;
+    }
+    prev.push(now);
+    qrRateBuckets.set(key, prev);
+    return true;
+  };
+
+  if (qrRateBuckets.size > 500) {
+    for (const [k, list] of qrRateBuckets.entries()) {
+      const fresh = list.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) qrRateBuckets.delete(k);
+      else qrRateBuckets.set(k, fresh);
+    }
+  }
+
+  return touch("__global__", QR_RATE_MAX_GLOBAL) && touch(`tok:${tokenKey}`, QR_RATE_MAX_PER_TOKEN);
+}
+
+function parseStaffSerialFromCode(code?: string | null): number {
+  if (!code) return 0;
+  const match = String(code).trim().match(/^[A-Z0-9]{2,8}-\d{2}(\d{4,})$/i);
+  if (!match) return 0;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function computeInclusiveLeaveDays(start: string, end: string): number | null {
+  if (!validDate(start) || !validDate(end) || start > end) return null;
+  const [sy, sm, sd] = start.split("-").map(Number);
+  const [ey, em, ed] = end.split("-").map(Number);
+  const d1 = Date.UTC(sy, sm - 1, sd);
+  const d2 = Date.UTC(ey, em - 1, ed);
+  const days = Math.floor((d2 - d1) / (1000 * 60 * 60 * 24)) + 1;
+  if (!Number.isFinite(days) || days < 1 || days > 180) return null;
+  return days;
+}
+
+function isSafeDocumentUrl(url: string): boolean {
+  const trimmed = String(url || "").trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  if (trimmed.startsWith("/")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Storage structure in madrasa metadata for staff module
@@ -73,13 +197,13 @@ async function directoryMembers(madrasaId:string,meta:MadrasaStaffMetadata,prefe
     const admin=await createAdminClient();
     return rows(()=>admin.from('teachers').select('id,first_name,last_name,phone,email,designation,created_at').eq('madrasa_id',madrasaId));
   })();
-  const currentYear=getDhakaYear();
   for (let i = 0; i < teachers.length; i++) {
     const t = teachers[i];
     if (!staffByTeacherId.has(t.id)) {
-      const code=''; // assigned only by explicit registration, under lock
+      const code = ""; // assigned only by explicit registration, under lock
       const newStaff: StaffMember = {
-        id: t.id, directory_only:true,
+        id: t.id,
+        directory_only: true,
         madrasa_id: madrasaId,
         staff_id_code: code,
         personal: {
@@ -111,35 +235,11 @@ async function directoryMembers(madrasaId:string,meta:MadrasaStaffMetadata,prefe
           net_salary: 0,
           payment_method: "CASH",
         },
-        leave_balance: {
-          casual_allocated: 10,
-          casual_used: 0,
-          sick_allocated: 14,
-          sick_used: 0,
-          annual_allocated: 20,
-          annual_used: 0,
-        },
         responsibilities: ["ক্লাস পাঠদান"],
-        employment_history: [
-          {
-            id: `hist_${Date.now()}_${i}`,
-            type: "JOINED",
-            new_designation: t.designation || "সহকারী শিক্ষক",
-            new_department: "একাডেমিক বিভাগ",
-            effective_date: t.created_at ? toDhakaDateStringFrom(t.created_at) : toDhakaDateString(),
-            reason: "প্রাথমিক শিক্ষক হিসেবে যোগদান",
-            created_at: new Date().toISOString(),
-          },
-        ],
-        id_card: {
-          card_number: `QM-${code}`,
-          issue_date: toDhakaDateString(),
-          expiry_date: `${currentYear + 2}-12-31`,
-          verification_token: generateStaffVerificationToken(madrasaId, t.id),
-          is_revoked: false,
-        },
+        // Do not fabricate unsaved employment_history, leave_balance, or ID card tokens for directory_only teachers.
+        employment_history: [],
         created_at: t.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        updated_at: t.created_at || new Date().toISOString(),
       };
 
       existingStaff.push(newStaff);
@@ -423,11 +523,20 @@ export async function createStaffMember(payload: {
     if(payload.salary && !salaryAccess(await writeGuard('staff'),'write')) return {error:'বেতন নির্ধারণের অনুমতি নেই।'};
     const amount=salaryApprovalAmount(startingSalary);
     if(amount>0 && matchApprovalWorkflow(await listWorkflowsForMadrasa(madrasaId,true),'SALARY_CHANGE',amount)) return {error:'প্রথমে বেতন ছাড়া কর্মী নিবন্ধন করুন। তারপর বেতন চুক্তি অনুমোদনের জন্য পাঠান।'};
-    // Increment serial and generate unique Staff ID without collisions
+    // Increment monotonic serial and generate unique Staff ID without reusing deleted serials
     const currentYear = getDhakaYear();
-    const prefix = meta.staff_id_prefix || "STF";
+    const prefix = normalizeStaffIdPrefix(meta.staff_id_prefix) || "STF";
     const existingCodes = new Set(existingStaff.map((s) => s.staff_id_code).filter(Boolean));
-    let serial = (meta.staff_id_serial_counter || existingStaff.length || 0) + 1;
+    const maxExistingSerial = existingStaff.reduce(
+      (max, s) => Math.max(max, parseStaffSerialFromCode(s.staff_id_code)),
+      0
+    );
+    let serial =
+      Math.max(
+        Number(meta.staff_id_serial_counter || 0),
+        maxExistingSerial,
+        existingStaff.length
+      ) + 1;
     let staffIdCode = formatStaffIdCode(prefix, currentYear, serial);
     while (existingCodes.has(staffIdCode)) {
       serial++;
@@ -438,42 +547,104 @@ export async function createStaffMember(payload: {
 
     let authUserId: string | null = null;
     let authRole: "teacher" | "admin" | "staff" | "none" = "none";
+    let userProfileInserted = false;
+    let teacherInserted = false;
+    let adminClientRef: Awaited<ReturnType<typeof createAdminClient>> | null = null;
+
+    const rollbackPartialCreate = async () => {
+      if (!adminClientRef) return;
+      if (teacherInserted) {
+        try {
+          await adminClientRef
+            .from("teachers")
+            .delete()
+            .eq("id", newStaffId)
+            .eq("madrasa_id", madrasaId);
+        } catch (e) {
+          console.error("Rollback teachers row failed:", e);
+        }
+      }
+      if (userProfileInserted && authUserId) {
+        try {
+          await adminClientRef
+            .from("users")
+            .delete()
+            .eq("id", authUserId)
+            .eq("madrasa_id", madrasaId);
+        } catch (e) {
+          console.error("Rollback users row failed:", e);
+        }
+      }
+      if (authUserId) {
+        try {
+          await adminClientRef.auth.admin.deleteUser(authUserId);
+        } catch (e) {
+          console.error("Rollback auth user failed:", e);
+        }
+      }
+    };
+
+    const isTeachCategory = isTeachingStaff(payload.employment?.category_id);
 
     // Create auth account if requested
     if (payload.account?.create_login && payload.account.email && payload.account.password) {
       // An HR writer must not gain a financial administrator through onboarding.
-      if(payload.account.role && !['teacher','staff'].includes(payload.account.role)) return {error:'প্রশাসনিক রোল ইউজার ব্যবস্থাপনা থেকে নির্ধারণ করুন।'};
-      const provision=await requirePermission({userId:user.id,madrasaId,permissions:['user.create'],roles:['admin','super_admin','muhtamim'],requireStepUp:true,actionScope:'staff.create_login'});
-      if(!provision.allowed) return {error:provision.error,stepUpRequired:provision.stepUpRequired,actionScope:provision.actionScope};
-      const adminClient = await createAdminClient();
-      const { data: authData, error: authError } = await adminClient.auth.admin.createUser({
+      if (payload.account.role && !["teacher", "staff"].includes(payload.account.role)) {
+        return { error: "প্রশাসনিক রোল ইউজার ব্যবস্থাপনা থেকে নির্ধারণ করুন।" };
+      }
+      const provision = await requirePermission({
+        userId: user.id,
+        madrasaId,
+        permissions: ["user.create"],
+        roles: ["admin", "super_admin", "muhtamim"],
+        denyRoles: PORTAL_ROLES,
+        requireStepUp: true,
+        riskLevel: "HIGH",
+        actionScope: "staff.create_login",
+      });
+      if (!provision.allowed) {
+        return {
+          error: provision.error,
+          stepUpRequired: provision.stepUpRequired,
+          actionScope: provision.actionScope,
+        };
+      }
+      adminClientRef = await createAdminClient();
+      const { data: authData, error: authError } = await adminClientRef.auth.admin.createUser({
         email: payload.account.email,
         password: payload.account.password,
         email_confirm: true,
       });
 
-      if (authError) {
-        return { error: `লগইন অ্যাকাউন্ট তৈরিতে ত্রুটি: ${authError.message}` };
+      if (authError || !authData?.user?.id) {
+        return { error: `লগইন অ্যাকাউন্ট তৈরিতে ত্রুটি: ${authError?.message || "অ্যাকাউন্ট তৈরি হয়নি"}` };
       }
 
       authUserId = authData.user.id;
       authRole = payload.account.role || (payload.employment.category_id === "cat-teaching" ? "teacher" : "staff");
 
       // Insert into users profile table
-      const {error:profileError}=await adminClient.from("users").insert({
+      const userInsertRow: Record<string, any> = {
         id: authUserId,
         madrasa_id: madrasaId,
         full_name: `${payload.personal.first_name} ${payload.personal.last_name || ""}`.trim(),
         email: payload.account.email,
         role: authRole,
-      });
-      if(profileError) return {error:"লগইন প্রোফাইল সংরক্ষিত হয়নি। পুনরায় নিবন্ধনের আগে ইউজার ব্যবস্থাপনায় যাচাই করুন।"};
+      };
+      const { error: profileError } = await adminClientRef.from("users").insert(userInsertRow);
+      if (profileError) {
+        await rollbackPartialCreate();
+        return {
+          error: "লগইন প্রোফাইল সংরক্ষিত হয়নি। পূর্ববর্তী Auth অ্যাকাউন্ট রোলব্যাক করা হয়েছে।",
+        };
+      }
+      userProfileInserted = true;
     }
 
     // If category is Teaching, also insert in `teachers` table for academic module compatibility
-    if (isTeachingStaff(payload.employment?.category_id)) {
-      const adminClient = await createAdminClient();
-      const {error:teacherError}=await adminClient.from("teachers").insert({
+    if (isTeachCategory) {
+      adminClientRef = adminClientRef || (await createAdminClient());
+      const teacherRow: Record<string, any> = {
         id: newStaffId,
         madrasa_id: madrasaId,
         first_name: payload.personal.first_name,
@@ -481,8 +652,24 @@ export async function createStaffMember(payload: {
         phone: payload.contact.phone || null,
         email: payload.contact.email || null,
         designation: payload.employment.designation || "সহকারী শিক্ষক",
-      });
-      if(teacherError) return {error:'শিক্ষকের রেকর্ড তৈরি নিশ্চিত হয়নি। লগইন ও শিক্ষক তালিকা যাচাই করুন।'};
+      };
+      if (authUserId) teacherRow.auth_user_id = authUserId;
+      const { error: teacherError } = await adminClientRef.from("teachers").insert(teacherRow);
+      if (teacherError) {
+        await rollbackPartialCreate();
+        return {
+          error: "শিক্ষকের রেকর্ড তৈরি নিশ্চিত হয়নি। লগইন অ্যাকাউন্ট রোলব্যাক করা হয়েছে।",
+        };
+      }
+      teacherInserted = true;
+
+      if (authUserId) {
+        await adminClientRef
+          .from("users")
+          .update({ teacher_id: newStaffId })
+          .eq("id", authUserId)
+          .eq("madrasa_id", madrasaId);
+      }
     }
 
     const categories = meta.staff_categories || DEFAULT_STAFF_CATEGORIES;
@@ -567,7 +754,12 @@ export async function createStaffMember(payload: {
       created_at: nowStr,
     });
 
-    if(!await saveMadrasaMetadata(madrasaId,meta)) return {error:"কর্মীর প্রোফাইল সংরক্ষণ নিশ্চিত হয়নি। লগইন বা শিক্ষক রেকর্ড যাচাই করুন।"};
+    if (!(await saveMadrasaMetadata(madrasaId, meta))) {
+      await rollbackPartialCreate();
+      return {
+        error: "কর্মীর প্রোফাইল সংরক্ষণ নিশ্চিত হয়নি। তৈরি হওয়া লগইন ও শিক্ষক রেকর্ড রোলব্যাক করা হয়েছে।",
+      };
+    }
 
     revalidatePath("/dashboard/teachers");
     revalidatePath("/dashboard/staff");
@@ -647,7 +839,10 @@ export async function transferStaffMember(payload: {
 
     existingStaff[index] = current;
     meta.staff_members = existingStaff;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "স্থানান্তর সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath("/dashboard/teachers");
     revalidatePath(`/dashboard/teachers/${payload.staffId}`);
@@ -681,6 +876,10 @@ export async function changeStaffStatus(payload: {
 
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
+
+    if (!VALID_STAFF_STATUSES.has(payload.status)) {
+      return { error: "অবৈধ স্টাফ স্ট্যাটাস।" };
+    }
 
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     let existingStaff: StaffMember[] = meta.staff_members || [];
@@ -750,7 +949,10 @@ export async function changeStaffStatus(payload: {
       created_at: nowStr,
     });
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "স্ট্যাটাস পরিবর্তন সংরক্ষণ করা যায়নি।" };
+    }
 
     revalidatePath("/dashboard/teachers");
     revalidatePath(`/dashboard/teachers/${payload.staffId}`);
@@ -785,12 +987,51 @@ export async function submitStaffLeaveRequest(payload: {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
+    if (!VALID_STAFF_LEAVE_TYPES.has(payload.leaveType)) {
+      return { error: "অবৈধ ছুটির ধরন।" };
+    }
+    const trimmedReason = String(payload.reason || "").trim();
+    if (!trimmedReason) {
+      return { error: "ছুটির কারণ উল্লেখ করা আবশ্যক।" };
+    }
+    const serverTotalDays = computeInclusiveLeaveDays(payload.startDate, payload.endDate);
+    if (!serverTotalDays) {
+      return { error: "ছুটির শুরু ও শেষের তারিখ সঠিক নয় (সর্বোচ্চ ১৮০ দিন)।" };
+    }
+
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const staff = (meta.staff_members || []).find((s) => s.id === payload.staffId);
     if (!staff) return { error: "কর্মী পাওয়া যায়নি।" };
 
+    // Non-HR callers may only apply on behalf of themselves
+    const callerRoles = ((__authz as any).roles || []) as string[];
+    const callerPerms = ((__authz as any).permissions || []) as string[];
+    const isHrOrAdmin =
+      callerRoles.some((r) => HR_ADMIN_ROLES.has(String(r).toLowerCase())) ||
+      callerPerms.includes("staff.edit") ||
+      callerPerms.includes("staff.create");
+    if (!isHrOrAdmin && staff.auth_user_id !== user.id) {
+      return { error: "অন্য কর্মীর নামে ছুটির আবেদন জমা দেওয়ার অনুমতি নেই।" };
+    }
+
+    // Overlap check against existing PENDING / APPROVED leaves for this staff member
+    const { leaves: existingLeaves } = await listStructuredStaffLeaves(
+      madrasaId,
+      meta.staff_leave_requests || []
+    );
+    const hasOverlap = existingLeaves.some(
+      (l) =>
+        l.staff_id === staff.id &&
+        (l.status === "PENDING" || l.status === "APPROVED") &&
+        l.start_date <= payload.endDate &&
+        l.end_date >= payload.startDate
+    );
+    if (hasOverlap) {
+      return { error: "এই তারিখের মধ্যে কর্মীর ইতিমধ্যে একটি সক্রিয় বা অপেক্ষমাণ ছুটির আবেদন রয়েছে।" };
+    }
+
     const leaveReq: StaffLeaveRequest = {
-      id: `leave_${Date.now()}`,
+      id: `leave_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
       madrasa_id: madrasaId,
       staff_id: staff.id,
       staff_name: `${staff.personal.first_name} ${staff.personal.last_name || ""}`.trim(),
@@ -799,8 +1040,8 @@ export async function submitStaffLeaveRequest(payload: {
       leave_type_name_bn: payload.leaveTypeNameBn,
       start_date: payload.startDate,
       end_date: payload.endDate,
-      total_days: payload.totalDays,
-      reason: payload.reason,
+      total_days: serverTotalDays,
+      reason: trimmedReason,
       status: "PENDING",
       created_at: new Date().toISOString(),
     };
@@ -810,7 +1051,10 @@ export async function submitStaffLeaveRequest(payload: {
     if (!sqlRes.ok) {
       if (!meta.staff_leave_requests) meta.staff_leave_requests = [];
       meta.staff_leave_requests.unshift(leaveReq);
-      await saveMadrasaMetadata(madrasaId, meta);
+      const saved = await saveMadrasaMetadata(madrasaId, meta);
+      if (!saved) {
+        return { error: "ছুটির আবেদন সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।" };
+      }
     }
 
     await __authz.logAudit({
@@ -833,15 +1077,15 @@ export async function submitStaffLeaveRequest(payload: {
 }
 
 /**
- * Review Staff Leave Request (Approve or Reject)
+ * Review Staff Leave Request (Approve, Reject, or Cancel)
  */
 export async function reviewStaffLeaveRequest(payload: {
   requestId: string;
-  status: "APPROVED" | "REJECTED";
+  status: "APPROVED" | "REJECTED" | "CANCELLED";
   reviewReason?: string;
 }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   const __authz = await writeGuard("staff");
   if (!__authz.allowed) return __authz.fallback;
 
@@ -853,6 +1097,10 @@ export async function reviewStaffLeaveRequest(payload: {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
+    if (!VALID_STAFF_LEAVE_REVIEW_STATUSES.has(payload.status)) {
+      return { error: "অবৈধ পর্যালোচনা স্ট্যাটাস।" };
+    }
+
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const { leaves: allLeaves } = await listStructuredStaffLeaves(
       madrasaId,
@@ -862,9 +1110,50 @@ export async function reviewStaffLeaveRequest(payload: {
     const req = allLeaves.find((l) => l.id === payload.requestId);
     if (!req) return { error: "আবেদন পাওয়া যায়নি।" };
 
-    const prevStatus = req.status;
-    const nowStr = new Date().toISOString();
+    const staffList = meta.staff_members || [];
+    const sIndex = staffList.findIndex(
+      (s) => s.id === req.staff_id || (s as any).legacy_id === req.staff_id
+    );
+    const staffMember = sIndex !== -1 ? staffList[sIndex] : undefined;
 
+    // Forbid self-approval / self-review
+    let isSelfReview = Boolean(staffMember?.auth_user_id && staffMember.auth_user_id === user.id);
+    if (!isSelfReview) {
+      try {
+        const adminClient = await createAdminClient();
+        if (typeof adminClient?.from === "function") {
+          const { data: actorUser } = await adminClient
+            .from("users")
+            .select("teacher_id")
+            .eq("id", user.id)
+            .eq("madrasa_id", madrasaId)
+            .maybeSingle();
+          if (actorUser?.teacher_id && String(actorUser.teacher_id) === String(req.staff_id)) {
+            isSelfReview = true;
+          }
+        }
+      } catch {
+        // ignore if users lookup unavailable in unit mocks
+      }
+    }
+    if (isSelfReview) {
+      return { error: "নিজের ছুটির আবেদন নিজে অনুমোদন বা পর্যালোচনা করা যাবে না।" };
+    }
+
+    const prevStatus = req.status;
+    // State machine: only PENDING can be APPROVED; only PENDING or APPROVED can be REJECTED/CANCELLED
+    if (payload.status === "APPROVED" && prevStatus !== "PENDING") {
+      return { error: "শুধুমাত্র অপেক্ষমাণ (PENDING) ছুটির আবেদন অনুমোদন করা যাবে।" };
+    }
+    if (
+      (payload.status === "REJECTED" || payload.status === "CANCELLED") &&
+      prevStatus !== "PENDING" &&
+      prevStatus !== "APPROVED"
+    ) {
+      return { error: "এই ছুটির আবেদনটি ইতিমধ্যে নিষ্পত্তি হয়েছে।" };
+    }
+
+    const nowStr = new Date().toISOString();
     const updatedReq: StaffLeaveRequest = {
       ...req,
       status: payload.status,
@@ -886,57 +1175,95 @@ export async function reviewStaffLeaveRequest(payload: {
       meta.staff_leave_requests = [updatedReq, ...legacyLeaves];
     }
 
-    // If approved, update staff's leave balance and audit log
-    if (payload.status === "APPROVED") {
-      const staffList = meta.staff_members || [];
-      const sIndex = staffList.findIndex((s) => s.id === req.staff_id);
-      if (sIndex !== -1) {
-        const staff = staffList[sIndex];
-        if (!staff.leave_balance) {
-          staff.leave_balance = {
-            casual_allocated: 10,
-            casual_used: 0,
-            sick_allocated: 14,
-            sick_used: 0,
-            annual_allocated: 20,
-            annual_used: 0,
-          };
+    let staffMutated = false;
+
+    // PENDING -> APPROVED: deduct leave balance
+    if (payload.status === "APPROVED" && prevStatus === "PENDING" && sIndex !== -1) {
+      const staff = staffList[sIndex];
+      if (!staff.leave_balance) {
+        staff.leave_balance = {
+          casual_allocated: 10,
+          casual_used: 0,
+          sick_allocated: 14,
+          sick_used: 0,
+          annual_allocated: 20,
+          annual_used: 0,
+        };
+      }
+
+      if (req.leave_type === "CASUAL") staff.leave_balance.casual_used += req.total_days;
+      else if (req.leave_type === "SICK") staff.leave_balance.sick_used += req.total_days;
+      else if (req.leave_type === "ANNUAL") staff.leave_balance.annual_used += req.total_days;
+
+      const todayStr = toDhakaDateString();
+      if (req.start_date <= todayStr && req.end_date >= todayStr) {
+        staff.employment.status = "ON_LEAVE";
+      }
+
+      if (!staff.audit_logs) staff.audit_logs = [];
+      staff.audit_logs.push({
+        id: `audit_${Date.now()}`,
+        action: "ছুটি অনুমোদন",
+        details: `${req.leave_type_name_bn} (${req.total_days} দিন)`,
+        user_email: user.email || "অ্যাডমিন",
+        created_at: nowStr,
+      });
+
+      staffList[sIndex] = staff;
+      meta.staff_members = staffList;
+      staffMutated = true;
+    }
+
+    // APPROVED -> REJECTED / CANCELLED: reverse deducted leave balance
+    if (
+      prevStatus === "APPROVED" &&
+      (payload.status === "REJECTED" || payload.status === "CANCELLED") &&
+      sIndex !== -1
+    ) {
+      const staff = staffList[sIndex];
+      if (staff.leave_balance) {
+        if (req.leave_type === "CASUAL") {
+          staff.leave_balance.casual_used = Math.max(0, staff.leave_balance.casual_used - req.total_days);
+        } else if (req.leave_type === "SICK") {
+          staff.leave_balance.sick_used = Math.max(0, staff.leave_balance.sick_used - req.total_days);
+        } else if (req.leave_type === "ANNUAL") {
+          staff.leave_balance.annual_used = Math.max(0, staff.leave_balance.annual_used - req.total_days);
         }
+      }
+      if (staff.employment.status === "ON_LEAVE") {
+        staff.employment.status = "ACTIVE";
+      }
+      if (!staff.audit_logs) staff.audit_logs = [];
+      staff.audit_logs.push({
+        id: `audit_${Date.now()}`,
+        action: "অনুমোদিত ছুটি বাতিল",
+        details: `${req.leave_type_name_bn} (${req.total_days} দিন ফেরত)`,
+        user_email: user.email || "অ্যাডমিন",
+        created_at: nowStr,
+      });
+      staffList[sIndex] = staff;
+      meta.staff_members = staffList;
+      staffMutated = true;
+    }
 
-        if (req.leave_type === "CASUAL") staff.leave_balance.casual_used += req.total_days;
-        else if (req.leave_type === "SICK") staff.leave_balance.sick_used += req.total_days;
-        else if (req.leave_type === "ANNUAL") staff.leave_balance.annual_used += req.total_days;
-
-        // Check if currently on leave today
-        const todayStr = toDhakaDateString();
-        if (req.start_date <= todayStr && req.end_date >= todayStr) {
-          staff.employment.status = "ON_LEAVE";
-        }
-
-        if (!staff.audit_logs) staff.audit_logs = [];
-        staff.audit_logs.push({
-          id: `audit_${Date.now()}`,
-          action: "ছুটি অনুমোদন",
-          details: `${req.leave_type_name_bn} (${req.total_days} দিন)`,
-          user_email: user.email || "অ্যাডমিন",
-          created_at: nowStr,
-        });
-
-        staffList[sIndex] = staff;
-        meta.staff_members = staffList;
+    if (staffMutated || legacyIdx !== -1 || !sqlRes.ok) {
+      const saved = await saveMadrasaMetadata(madrasaId, meta);
+      if (!saved) {
+        return { error: "ছুটির পর্যালোচনা সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।" };
       }
     }
 
-    if (payload.status === "APPROVED" || legacyIdx !== -1 || !sqlRes.ok) {
-      await saveMadrasaMetadata(madrasaId, meta);
-    }
-
     await __authz.logAudit({
-      action: payload.status === "APPROVED" ? "STAFF_LEAVE_APPROVED" : "STAFF_LEAVE_REJECTED",
+      action:
+        payload.status === "APPROVED"
+          ? "STAFF_LEAVE_APPROVED"
+          : payload.status === "CANCELLED"
+            ? "STAFF_LEAVE_CANCELLED"
+            : "STAFF_LEAVE_REJECTED",
       entityType: "staff_leave_request",
       entityId: req.id,
       entityLabel: `${req.staff_name} (${req.leave_type_name_bn})`,
-      summary: `${req.staff_name}-এর ${req.total_days} দিনের ছুটির আবেদন ${payload.status === "APPROVED" ? "অনুমোদন" : "প্রত্যাখ্যান"} করা হয়েছে।`,
+      summary: `${req.staff_name}-এর ${req.total_days} দিনের ছুটির আবেদন ${payload.status === "APPROVED" ? "অনুমোদন" : "প্রত্যাখ্যান/বাতিল"} করা হয়েছে।`,
       oldValue: { status: prevStatus },
       newValue: { status: payload.status, review_reason: payload.reviewReason || "" },
       metadata: { storage: sqlRes.storage },
@@ -954,9 +1281,13 @@ export async function reviewStaffLeaveRequest(payload: {
 /**
  * Generate Monthly Payroll Sheet for all active staff
  */
-export async function generateMonthlyPayroll(month: string, year: string) {
+export async function generateMonthlyPayroll(
+  month: string,
+  year: string,
+  options?: { regenerateCancelled?: boolean }
+) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!salaryAccess(__authz,"write")) return {error:"বেতন ব্যবস্থাপনার অনুমতি নেই।"};
@@ -977,14 +1308,21 @@ export async function generateMonthlyPayroll(month: string, year: string) {
 
     const activeStaff = members.filter((m) => ["ACTIVE", "ON_LEAVE"].includes(m.employment.status));
     const salaryRecords = meta.staff_salary_records || [], additions:StaffSalaryPaymentRecord[]=[];
+    const regenerateCancelled = Boolean(options?.regenerateCancelled);
 
     let generatedCount = 0;
     const nowStr = new Date().toISOString();
 
     for (const staff of activeStaff) {
-      const exists = salaryRecords.some(
-        (r) => (r.staff_id === staff.id || (staff.legacy_id && r.staff_id===staff.legacy_id)) && Number(r.month) === Number(month) && String(r.year) === year
+      const samePeriodRecords = salaryRecords.filter(
+        (r) =>
+          (r.staff_id === staff.id || (staff.legacy_id && r.staff_id === staff.legacy_id)) &&
+          Number(r.month) === Number(month) &&
+          String(r.year) === year
       );
+      const exists = regenerateCancelled
+        ? samePeriodRecords.some((r) => r.status !== "CANCELLED")
+        : samePeriodRecords.length > 0;
 
       if (!exists) {
         const contract=salaryTerms(staff.salary,{});
@@ -992,8 +1330,13 @@ export async function generateMonthlyPayroll(month: string, year: string) {
         if(Number(staff.salary.net_salary)!==contract.net_salary) return {error:'পুরোনো বেতনের যোগফল মেলেনি। চুক্তি যাচাই করুন।'};
         const sum=(v:object)=>Object.values(v).reduce<number>((a,b)=>a+Math.round(Number(b)*100),0)/100;
         const basic=contract.basic_salary,totAllow=sum(contract.allowances),totDeduct=sum(contract.deductions);
+        const cancelledCount = samePeriodRecords.filter((r) => r.status === "CANCELLED").length;
+        const recordId =
+          regenerateCancelled && cancelledCount > 0
+            ? `sal_${staff.id}_${year}_${month}_r${cancelledCount + 1}`
+            : `sal_${staff.id}_${year}_${month}`;
         const newRecord: StaffSalaryPaymentRecord = {
-          id: `sal_${staff.id}_${year}_${month}`,
+          id: recordId,
           madrasa_id: madrasaId,
           staff_id: staff.id,
           staff_name: `${staff.personal.first_name} ${staff.personal.last_name || ""}`.trim(),
@@ -1015,14 +1358,42 @@ export async function generateMonthlyPayroll(month: string, year: string) {
       }
     }
 
+    const adminDb = await createAdminClient();
     if(additions.length){
-      const adminDb = await createAdminClient();
       const {error}=await adminDb.rpc('finance_draft_payroll',{t:madrasaId,actor:user.id,staff_before:meta.staff_members || [],payroll_before:salaryRecords,additions});
-      if(error) return {error:'পেরোল সংরক্ষণ হয়নি। বর্তমান চুক্তি ও মাসের পেরোল যাচাই করুন।'};
+      if(error) {
+        if (regenerateCancelled && String(error.message || "").includes("Invalid payroll draft")) {
+          return {
+            error:
+              "বাতিলকৃত মাসের পেরোল পুনরায় তৈরি করতে supabase_followup148_payroll_regenerate.sql মাইগ্রেশন প্রয়োগ করুন।",
+          };
+        }
+        return {error:'পেরোল সংরক্ষণ হয়নি। বর্তমান চুক্তি ও মাসের পেরোল যাচাই করুন।'};
+      }
       invalidateMadrasaMetadataCache?.(madrasaId);
+    }
+
+    // Retry-safe GL accrual backfill: ensure all PENDING payroll records for this month/year have a GL accrual posted idempotently.
+    const pendingForPeriodMap = new Map<string, StaffSalaryPaymentRecord>();
+    for (const r of salaryRecords) {
+      if (
+        r.status === "PENDING" &&
+        Number(r.month) === Number(month) &&
+        String(r.year) === year &&
+        Number(r.net_salary) > 0 &&
+        (!r.madrasa_id || r.madrasa_id === madrasaId)
+      ) {
+        pendingForPeriodMap.set(r.id, r);
+      }
+    }
+    for (const rec of additions) {
+      pendingForPeriodMap.set(rec.id, rec);
+    }
+
+    if (pendingForPeriodMap.size > 0) {
       const { postGlForSalaryAccrual } = await import("@/lib/finance/double-entry-server");
       const accrualDate = toDhakaDateString();
-      for (const rec of additions) {
+      for (const rec of pendingForPeriodMap.values()) {
         const glRes = await postGlForSalaryAccrual(
           {
             madrasaId,
@@ -1071,13 +1442,17 @@ export async function processSalaryPayment(payload: {
     });
     if (error || !data?.expense_id) return { error: error ? postingError(error) : "বেতন ভাউচার নিশ্চিত হয়নি।" };
     invalidateMadrasaMetadataCache?.(guard.madrasaId);
-    if (!data.already_paid && typeof db?.from === "function") {
-      const { data: expRow } = await db
+    // Always run idempotent GL payment posting (even when data.already_paid === true) so retries fill any missing GL entry.
+    if (typeof db?.from === "function") {
+      const { data: expRow, error: expErr } = await db
         .from("expenses")
         .select("id, amount, expense_date, fund_id, fund_name, description")
         .eq("madrasa_id", guard.madrasaId)
         .eq("id", data.expense_id)
         .maybeSingle();
+      if (expErr) {
+        return { error: expErr.message || "বেতন খরচের তথ্য যাচাই করা যায়নি।" };
+      }
       if (expRow && Number(expRow.amount) > 0) {
         const { postGlForSalaryPayment } = await import("@/lib/finance/double-entry-server");
         const glRes = await postGlForSalaryPayment(
@@ -1109,10 +1484,9 @@ export async function processSalaryPayment(payload: {
 /**
  * Cancel an unpaid (PENDING) monthly payroll draft record.
  * - Refuses PAID records (use expense-void flow instead).
- * - Clean idempotent no-op if already CANCELLED.
+ * - Retry-safe if already CANCELLED: idempotently ensures GL accrual reversal completed.
  * - Preserves record history with `status: "CANCELLED"` (excluded from all totals).
- * - Auto-reverses the linked GL salary accrual (`SALARY_ACCRUAL`, `sourceId = recordId`)
- *   idempotently and pre-migration safely.
+ * - Uses CAS update on `madrasas.registration_no` to prevent concurrent lost writes.
  */
 export async function cancelPendingSalaryRecord(payload: {
   recordId: string;
@@ -1134,6 +1508,15 @@ export async function cancelPendingSalaryRecord(payload: {
 
   try {
     const madrasaId = guard.madrasaId;
+    const db = await createAdminClient();
+    const { data: rawMadrasaRow } = await db
+      .from("madrasas")
+      .select("id, registration_no")
+      .eq("id", madrasaId)
+      .maybeSingle();
+    const prevRawRegistrationNo =
+      typeof rawMadrasaRow?.registration_no === "string" ? rawMadrasaRow.registration_no : null;
+
     const meta = (await getMadrasaMetadata(madrasaId, true)) as MadrasaStaffMetadata;
     const records = meta.staff_salary_records || [];
     const idx = records.findIndex(
@@ -1152,6 +1535,28 @@ export async function cancelPendingSalaryRecord(payload: {
     }
 
     if (target.status === "CANCELLED") {
+      // Retry-safe GL reversal: no-op if no accrual exists or already reversed; completes orphaned reversal if previous cancel failed at GL step.
+      const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+      const glRev = await reverseGlForSource(
+        {
+          madrasaId,
+          sourceType: "SALARY_ACCRUAL",
+          sourceId: target.id,
+          reason:
+            target.cancel_reason ||
+            String(payload.reason || "").trim() ||
+            `পেরোল ড্রাফট বাতিল (${target.month}/${target.year})`,
+          actorId: guard.userId,
+        },
+        db
+      );
+      if (!glRev.ok) {
+        return {
+          error:
+            glRev.error ||
+            "বাতিল পেরোল ড্রাফটের জেনারেল লেজার রিভার্সাল সম্পন্ন হয়নি।",
+        };
+      }
       return {
         success: true,
         alreadyCancelled: true,
@@ -1182,11 +1587,14 @@ export async function cancelPendingSalaryRecord(payload: {
       staff_salary_records: updatedRecords,
     };
 
-    const db = await createAdminClient();
-    const { error: saveError } = await db
+    let updateQuery = db
       .from("madrasas")
       .update({ registration_no: JSON.stringify(updatedMeta) })
       .eq("id", madrasaId);
+    if (prevRawRegistrationNo !== null) {
+      updateQuery = updateQuery.eq("registration_no", prevRawRegistrationNo);
+    }
+    const { data: savedRow, error: saveError } = await updateQuery.select("id").maybeSingle();
 
     if (saveError) {
       if (String(saveError.message || "").includes("সংরক্ষিত পেরোল বদলানো যাবে না")) {
@@ -1197,6 +1605,11 @@ export async function cancelPendingSalaryRecord(payload: {
       }
       return {
         error: saveError.message || "পেরোল ড্রাফট বাতিল সংরক্ষণ করা যায়নি।",
+      };
+    }
+    if (!savedRow) {
+      return {
+        error: "রেকর্ডটি অন্য কোথাও পরিবর্তিত হয়েছে। অনুগ্রহ করে রিফ্রেশ করে আবার চেষ্টা করুন।",
       };
     }
     invalidateMadrasaMetadataCache?.(madrasaId);
@@ -1302,6 +1715,15 @@ export async function addStaffDocument(payload: {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
+    const trimmedTitle = String(payload.title || "").trim();
+    if (!trimmedTitle) return { error: "ডকুমেন্টের শিরোনাম আবশ্যক।" };
+    if (!VALID_STAFF_DOC_TYPES.has(payload.documentType)) {
+      return { error: "অবৈধ ডকুমেন্টের ধরন।" };
+    }
+    if (!isSafeDocumentUrl(payload.fileUrl)) {
+      return { error: "ডকুমেন্টের ফাইল লিংক বৈধ নয়।" };
+    }
+
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     let staffList = meta.staff_members || [];
 
@@ -1311,13 +1733,13 @@ export async function addStaffDocument(payload: {
     const staff = staffList[index];
     const nowStr = new Date().toISOString();
 
-    const docId = `doc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const docId = `doc_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
     const newDoc = {
       id: docId,
-      title: payload.title,
+      title: trimmedTitle,
       document_type: payload.documentType,
-      file_url: payload.fileUrl,
-      file_name: payload.fileName || payload.title,
+      file_url: payload.fileUrl.trim(),
+      file_name: (payload.fileName || trimmedTitle).trim(),
       issue_date: payload.issueDate,
       expiry_date: payload.expiryDate,
       uploaded_at: nowStr,
@@ -1331,14 +1753,17 @@ export async function addStaffDocument(payload: {
     staff.audit_logs.push({
       id: `audit_${Date.now()}`,
       action: "ডকুমেন্ট আপলোড",
-      details: `${payload.title} (${payload.documentType})`,
+      details: `${trimmedTitle} (${payload.documentType})`,
       user_email: user.email || "অ্যাডমিন",
       created_at: nowStr,
     });
 
     staffList[index] = staff;
     meta.staff_members = staffList;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "ডকুমেন্ট সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath(`/dashboard/teachers/${payload.staffId}`);
     return { success: true, document: newDoc };
@@ -1352,7 +1777,7 @@ export async function addStaffDocument(payload: {
  */
 export async function deleteStaffDocument(staffId: string, documentId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1373,11 +1798,18 @@ export async function deleteStaffDocument(staffId: string, documentId: string) {
     if (index === -1) return { error: "কর্মী পাওয়া যায়নি।" };
 
     const staff = staffList[index];
-    staff.documents = (staff.documents || []).filter((d) => d.id !== documentId);
+    const docs = staff.documents || [];
+    if (!docs.some((d) => d.id === documentId)) {
+      return { error: "ডকুমেন্ট পাওয়া যায়নি।" };
+    }
+    staff.documents = docs.filter((d) => d.id !== documentId);
 
     staffList[index] = staff;
     meta.staff_members = staffList;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "ডকুমেন্ট মুছে ফেলা সংরক্ষণ করা যায়নি।" };
+    }
 
     revalidatePath(`/dashboard/teachers/${staffId}`);
     return { success: true };
@@ -1391,7 +1823,7 @@ export async function deleteStaffDocument(staffId: string, documentId: string) {
  */
 export async function generateStaffIdCard(staffId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1435,7 +1867,10 @@ export async function generateStaffIdCard(staffId: string) {
 
     staffList[index] = staff;
     meta.staff_members = staffList;
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "আইডি কার্ড সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath(`/dashboard/teachers/${staffId}`);
     return { success: true, idCard: staff.id_card };
@@ -1447,28 +1882,52 @@ export async function generateStaffIdCard(staffId: string) {
 /**
  * Public Safe Verification of Staff ID QR Code
  */
-export async function verifyStaffQrToken(token: string) {
+export async function verifyStaffQrToken(token: string, scopedMadrasaId?: string) {
   try {
+    const trimmed = String(token || "").trim();
+    if (trimmed.length < 12 || trimmed.length > 128 || !/^[A-Za-z0-9_-]+$/.test(trimmed)) {
+      return { status: "INVALID", message: "অকার্যকর বা অননুমোদিত কিউআর কোড।" };
+    }
+
+    if (!checkQrVerifyRateLimit(trimmed.slice(0, 24))) {
+      return { status: "RATE_LIMITED", message: "অত্যধিক ভেরিফিকেশন অনুরোধ। কিছুক্ষণ পর আবার চেষ্টা করুন।" };
+    }
+
     const adminClient = await createAdminClient();
-    const { data: madrasas, error } = await adminClient.from("madrasas").select("id, name, registration_no");
+    let query = adminClient.from("madrasas").select("id, name, registration_no");
+    if (scopedMadrasaId && String(scopedMadrasaId).trim()) {
+      query = query.eq("id", String(scopedMadrasaId).trim());
+    }
+    const { data: madrasas, error } = await query;
 
     if (error || !madrasas) {
       return { status: "NOT_FOUND", message: "ভেরিফিকেশন রেকর্ড পাওয়া যায়নি।" };
     }
+
+    const todayStr = toDhakaDateString();
 
     for (const m of madrasas) {
       if (m.registration_no && m.registration_no.startsWith("{")) {
         try {
           const parsed = JSON.parse(m.registration_no);
           const staffList: StaffMember[] = parsed.staff_members || [];
-          const matched = staffList.find((s) => s.id_card?.verification_token === token);
+          const matched = staffList.find((s) => s.id_card?.verification_token === trimmed);
 
           if (matched) {
-            let cardStatus: "VERIFIED" | "INACTIVE" | "REVOKED" = "VERIFIED";
+            let cardStatus: "VERIFIED" | "INACTIVE" | "REVOKED" | "EXPIRED" = "VERIFIED";
             if (matched.id_card?.is_revoked || matched.employment.status === "TERMINATED") {
               cardStatus = "REVOKED";
-            } else if (matched.employment.status === "INACTIVE" || matched.employment.status === "RESIGNED") {
+            } else if (
+              matched.employment.status === "INACTIVE" ||
+              matched.employment.status === "RESIGNED" ||
+              matched.employment.status === "SUSPENDED"
+            ) {
               cardStatus = "INACTIVE";
+            } else if (
+              matched.id_card?.expiry_date &&
+              matched.id_card.expiry_date < todayStr
+            ) {
+              cardStatus = "EXPIRED";
             }
 
             return {
@@ -1509,7 +1968,7 @@ export async function updateStaffSettings(payload: {
   idPrefix?: string;
 }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1525,12 +1984,89 @@ export async function updateStaffSettings(payload: {
 
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
 
-    if (payload.categories) meta.staff_categories = payload.categories;
-    if (payload.departments) meta.staff_departments = payload.departments;
-    if (payload.designations) meta.staff_designations = payload.designations;
-    if (payload.idPrefix) meta.staff_id_prefix = payload.idPrefix;
+    if (payload.idPrefix !== undefined) {
+      const normalized = normalizeStaffIdPrefix(payload.idPrefix);
+      if (!normalized) {
+        return { error: "স্টাফ আইডি প্রিফিক্স অবশ্যই ২ থেকে ৮ অক্ষরের ইংরেজি অক্ষর বা সংখ্যা (A-Z, 0-9) হতে হবে।" };
+      }
+      meta.staff_id_prefix = normalized;
+    }
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    if (payload.categories !== undefined) {
+      if (!Array.isArray(payload.categories)) return { error: "ক্যাটাগরি তালিকা সঠিক নয়।" };
+      const seenIds = new Set<string>();
+      const cleaned: StaffCategory[] = [];
+      for (const c of payload.categories) {
+        const id = String(c?.id || "").trim();
+        const name = String(c?.name || "").trim();
+        if (!id || !name || seenIds.has(id)) {
+          return { error: "প্রতিটি ক্যাটাগরির ইউনিক আইডি ও নাম আবশ্যক।" };
+        }
+        const code = VALID_CATEGORY_CODES.has(String(c?.code || "custom"))
+          ? (c.code as StaffCategory["code"])
+          : "custom";
+        seenIds.add(id);
+        cleaned.push({
+          id,
+          name,
+          name_en: String(c?.name_en || name).trim(),
+          code,
+          description: c?.description ? String(c.description).trim() : undefined,
+          is_system: Boolean(c?.is_system || SYSTEM_STAFF_CATEGORY_IDS.has(id)),
+        });
+      }
+      meta.staff_categories = cleaned;
+    }
+
+    if (payload.departments !== undefined) {
+      if (!Array.isArray(payload.departments)) return { error: "বিভাগ তালিকা সঠিক নয়।" };
+      const seenIds = new Set<string>();
+      const cleaned: StaffDepartment[] = [];
+      for (const d of payload.departments) {
+        const id = String(d?.id || "").trim();
+        const name = String(d?.name || "").trim();
+        if (!id || !name || seenIds.has(id)) {
+          return { error: "প্রতিটি বিভাগের ইউনিক আইডি ও নাম আবশ্যক।" };
+        }
+        seenIds.add(id);
+        cleaned.push({
+          id,
+          name,
+          name_en: String(d?.name_en || name).trim(),
+          code: String(d?.code || id).trim(),
+          head_staff_id: d?.head_staff_id ? String(d.head_staff_id).trim() : undefined,
+          description: d?.description ? String(d.description).trim() : undefined,
+        });
+      }
+      meta.staff_departments = cleaned;
+    }
+
+    if (payload.designations !== undefined) {
+      if (!Array.isArray(payload.designations)) return { error: "পদবী তালিকা সঠিক নয়।" };
+      const seenIds = new Set<string>();
+      const cleaned: StaffDesignation[] = [];
+      for (const ds of payload.designations) {
+        const id = String(ds?.id || "").trim();
+        const name = String(ds?.name || "").trim();
+        if (!id || !name || seenIds.has(id)) {
+          return { error: "প্রতিটি পদবীর ইউনিক আইডি ও নাম আবশ্যক।" };
+        }
+        seenIds.add(id);
+        cleaned.push({
+          id,
+          name,
+          category_id: String(ds?.category_id || "cat-teaching").trim(),
+          department_id: ds?.department_id ? String(ds.department_id).trim() : undefined,
+          description: ds?.description ? String(ds.description).trim() : undefined,
+        });
+      }
+      meta.staff_designations = cleaned;
+    }
+
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "সেটিংস সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath("/dashboard/teachers");
     return { success: true };
@@ -1569,7 +2105,7 @@ export async function getStaffMetadataFull() {
 
 export async function addStaffDepartment(name: string, nameEn?: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1582,17 +2118,24 @@ export async function addStaffDepartment(name: string, nameEn?: string) {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
+    const trimmedName = String(name || "").trim();
+    if (!trimmedName) return { error: "বিভাগের নাম আবশ্যক।" };
+
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const depts = meta.staff_departments || DEFAULT_STAFF_DEPARTMENTS;
+    if (depts.some((d) => d.name.trim().toLowerCase() === trimmedName.toLowerCase())) {
+      return { error: "এই নামের বিভাগ ইতিমধ্যে রয়েছে।" };
+    }
     const newDept: StaffDepartment = {
-      id: `dept_${Date.now()}`,
-      name,
-      name_en: nameEn || name,
+      id: `dept_${Date.now()}_${crypto.randomUUID().slice(0, 4)}`,
+      name: trimmedName,
+      name_en: String(nameEn || trimmedName).trim(),
       code: `DEPT-${depts.length + 1}`,
     };
     meta.staff_departments = [...depts, newDept];
-    await saveMadrasaMetadata(madrasaId, meta);
-    return { success: true };
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) return { error: "বিভাগ সংরক্ষণ করা যায়নি।" };
+    return { success: true, department: newDept };
   } catch (err: any) {
     return { error: err.message || "বিভাগ যোগ করা যায়নি।" };
   }
@@ -1600,7 +2143,7 @@ export async function addStaffDepartment(name: string, nameEn?: string) {
 
 export async function deleteStaffDepartment(deptId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1615,8 +2158,16 @@ export async function deleteStaffDepartment(deptId: string) {
 
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const depts = meta.staff_departments || DEFAULT_STAFF_DEPARTMENTS;
+    if (!depts.some((d) => d.id === deptId)) {
+      return { error: "বিভাগটি পাওয়া যায়নি।" };
+    }
+    const inUse = (meta.staff_members || []).some((m) => m.employment?.department_id === deptId);
+    if (inUse) {
+      return { error: "এই বিভাগে কর্মী যুক্ত রয়েছেন; আগে কর্মীদের অন্য বিভাগে স্থানান্তর করুন।" };
+    }
     meta.staff_departments = depts.filter((d) => d.id !== deptId);
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) return { error: "বিভাগ মুছে ফেলা সংরক্ষণ করা যায়নি।" };
     return { success: true };
   } catch (err: any) {
     return { error: err.message || "বিভাগ মুছে ফেলা যায়নি।" };
@@ -1625,7 +2176,7 @@ export async function deleteStaffDepartment(deptId: string) {
 
 export async function addStaffDesignation(name: string, departmentId?: string, nameEn?: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1638,10 +2189,19 @@ export async function addStaffDesignation(name: string, departmentId?: string, n
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
+    const trimmedName = String(name || "").trim();
+    if (!trimmedName) return { error: "পদবীর নাম আবশ্যক।" };
+
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const designations = meta.staff_designations || DEFAULT_STAFF_DESIGNATIONS;
     const depts = meta.staff_departments || DEFAULT_STAFF_DEPARTMENTS;
-    const dept = depts.find((d) => d.id === departmentId);
+    if (designations.some((d) => d.name.trim().toLowerCase() === trimmedName.toLowerCase())) {
+      return { error: "এই নামের পদবী ইতিমধ্যে রয়েছে।" };
+    }
+    const dept = departmentId ? depts.find((d) => d.id === departmentId) : undefined;
+    if (departmentId && !dept) {
+      return { error: "নির্বাচিত বিভাগটি পাওয়া যায়নি।" };
+    }
 
     let derivedCat = "cat-teaching";
     if (dept) {
@@ -1652,14 +2212,15 @@ export async function addStaffDesignation(name: string, departmentId?: string, n
     }
 
     const newDes: StaffDesignation = {
-      id: `des_${Date.now()}`,
-      name,
+      id: `des_${Date.now()}_${crypto.randomUUID().slice(0, 4)}`,
+      name: trimmedName,
       category_id: derivedCat,
       department_id: departmentId,
     };
     meta.staff_designations = [...designations, newDes];
-    await saveMadrasaMetadata(madrasaId, meta);
-    return { success: true };
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) return { error: "পদবী সংরক্ষণ করা যায়নি।" };
+    return { success: true, designation: newDes };
   } catch (err: any) {
     return { error: err.message || "পদবী যোগ করা যায়নি।" };
   }
@@ -1667,7 +2228,7 @@ export async function addStaffDesignation(name: string, departmentId?: string, n
 
 export async function deleteStaffDesignation(desId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1682,8 +2243,19 @@ export async function deleteStaffDesignation(desId: string) {
 
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const designations = meta.staff_designations || DEFAULT_STAFF_DESIGNATIONS;
+    const target = designations.find((d) => d.id === desId);
+    if (!target) {
+      return { error: "পদবীটি পাওয়া যায়নি।" };
+    }
+    const inUse = (meta.staff_members || []).some(
+      (m) => String(m.employment?.designation || "").trim().toLowerCase() === target.name.trim().toLowerCase()
+    );
+    if (inUse) {
+      return { error: "এই পদবীতে কর্মী যুক্ত রয়েছেন; আগে কর্মীদের পদবী পরিবর্তন করুন।" };
+    }
     meta.staff_designations = designations.filter((d) => d.id !== desId);
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) return { error: "পদবী মুছে ফেলা সংরক্ষণ করা যায়নি।" };
     return { success: true };
   } catch (err: any) {
     return { error: err.message || "পদবী মুছে ফেলা যায়নি।" };
@@ -1692,7 +2264,7 @@ export async function deleteStaffDesignation(desId: string) {
 
 export async function addStaffCategory(name: string, code: any = "custom", nameEn?: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1705,17 +2277,27 @@ export async function addStaffCategory(name: string, code: any = "custom", nameE
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
+    const trimmedName = String(name || "").trim();
+    if (!trimmedName) return { error: "ক্যাটাগরির নাম আবশ্যক।" };
+    const safeCode = VALID_CATEGORY_CODES.has(String(code || "custom"))
+      ? (String(code || "custom") as StaffCategory["code"])
+      : "custom";
+
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const cats = meta.staff_categories || DEFAULT_STAFF_CATEGORIES;
+    if (cats.some((c) => c.name.trim().toLowerCase() === trimmedName.toLowerCase())) {
+      return { error: "এই নামের ক্যাটাগরি ইতিমধ্যে রয়েছে।" };
+    }
     const newCat: StaffCategory = {
-      id: `cat_${Date.now()}`,
-      name,
-      name_en: nameEn || name,
-      code: code || "custom",
+      id: `cat_${Date.now()}_${crypto.randomUUID().slice(0, 4)}`,
+      name: trimmedName,
+      name_en: String(nameEn || trimmedName).trim(),
+      code: safeCode,
     };
     meta.staff_categories = [...cats, newCat];
-    await saveMadrasaMetadata(madrasaId, meta);
-    return { success: true };
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) return { error: "ক্যাটাগরি সংরক্ষণ করা যায়নি।" };
+    return { success: true, category: newCat };
   } catch (err: any) {
     return { error: err.message || "ক্যাটাগরি যোগ করা যায়নি।" };
   }
@@ -1723,7 +2305,7 @@ export async function addStaffCategory(name: string, code: any = "custom", nameE
 
 export async function deleteStaffCategory(catId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("staff");
     if (!__authz.allowed) return __authz.fallback;
@@ -1738,8 +2320,20 @@ export async function deleteStaffCategory(catId: string) {
 
     const meta = (await getMadrasaMetadata(madrasaId)) as MadrasaStaffMetadata;
     const cats = meta.staff_categories || DEFAULT_STAFF_CATEGORIES;
+    const target = cats.find((c) => c.id === catId);
+    if (!target) {
+      return { error: "ক্যাটাগরিটি পাওয়া যায়নি।" };
+    }
+    if (target.is_system || SYSTEM_STAFF_CATEGORY_IDS.has(target.id)) {
+      return { error: "সিস্টেম ক্যাটাগরি মুছে ফেলা যাবে না।" };
+    }
+    const inUse = (meta.staff_members || []).some((m) => m.employment?.category_id === catId);
+    if (inUse) {
+      return { error: "এই ক্যাটাগরিতে কর্মী যুক্ত রয়েছেন; আগে কর্মীদের ক্যাটাগরি পরিবর্তন করুন।" };
+    }
     meta.staff_categories = cats.filter((c) => c.id !== catId);
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) return { error: "ক্যাটাগরি মুছে ফেলা সংরক্ষণ করা যায়নি।" };
     return { success: true };
   } catch (err: any) {
     return { error: err.message || "ক্যাটাগরি মুছে ফেলা যায়নি।" };
@@ -1747,11 +2341,14 @@ export async function deleteStaffCategory(catId: string) {
 }
 
 /**
- * Permanently delete a teacher or staff member from both metadata and SQL tables with full safety checks
+ * Permanently delete a teacher or staff member from both metadata and SQL tables with full safety checks.
+ * - Blocks delete when payroll, attendance, or subject assignments exist (instructs admin to archive).
+ * - Deletes teachers/teacher_subjects strictly by ID + madrasa_id (never by email).
+ * - Disables/deletes linked auth/users login account (protecting last active admin & self-delete).
  */
 export async function deleteStaffMember(staffId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   const __authz = await writeGuard("staff");
   if (!__authz.allowed) return __authz.fallback;
 
@@ -1770,21 +2367,118 @@ export async function deleteStaffMember(staffId: string) {
     const staffMembers = meta.staff_members || [];
 
     const targetStaff = staffMembers.find((s) => s.id === staffId || (s as any).legacy_id === staffId);
-    if (!targetStaff || (meta.staff_salary_records || []).some(r=>[targetStaff.id,(targetStaff as any).legacy_id].includes(r.staff_id) && (r.status==='PAID' || r.expense_id || r.finance_drafted))) return {error:"পেরোলসহ কর্মী মুছবেন না। আর্কাইভ করুন।"};
+    if (!targetStaff) {
+      return { error: "কর্মী পাওয়া যায়নি।" };
+    }
+
+    const idsToDelete = Array.from(
+      new Set([targetStaff.id, (targetStaff as any).legacy_id, staffId].filter(Boolean) as string[])
+    );
+
+    if (
+      (meta.staff_salary_records || []).some(
+        (r) =>
+          idsToDelete.includes(r.staff_id) &&
+          (r.status === "PAID" || r.expense_id || r.finance_drafted)
+      )
+    ) {
+      return { error: "পেরোলসহ কর্মী মুছবেন না। আর্কাইভ করুন।" };
+    }
+
+    // Check teacher_attendance and teacher_subjects before allowing hard delete
+    if (typeof adminClient?.from === "function") {
+      const { data: attRows, error: attErr } = await adminClient
+        .from("teacher_attendance")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .in("teacher_id", idsToDelete)
+        .limit(1);
+      if (attErr && attErr.code !== "42P01") {
+        return { error: "শিক্ষকের হাজিরা রেকর্ড যাচাই করা যায়নি।" };
+      }
+      if (Array.isArray(attRows) && attRows.length > 0) {
+        return {
+          error: "এই কর্মী/শিক্ষকের হাজিরা রেকর্ড রয়েছে; স্থায়ীভাবে মুছে না ফেলে আর্কাইভ (Inactive/Resigned) করুন।",
+        };
+      }
+
+      const { data: subRows, error: subErr } = await adminClient
+        .from("teacher_subjects")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .in("teacher_id", idsToDelete)
+        .limit(1);
+      if (subErr && subErr.code !== "42P01") {
+        return { error: "শিক্ষকের বিষয় বণ্টন যাচাই করা যায়নি।" };
+      }
+      if (Array.isArray(subRows) && subRows.length > 0) {
+        return {
+          error: "এই শিক্ষকের ক্লাস/বিষয় বণ্টন সক্রিয় রয়েছে; আগে বিষয় বণ্টন সরান বা আর্কাইভ করুন।",
+        };
+      }
+    }
+
+    // Identify linked login user (via staff.auth_user_id or users.teacher_id)
+    let linkedUserId: string | null = targetStaff.auth_user_id || null;
+    if (!linkedUserId && typeof adminClient?.from === "function") {
+      const { data: linkedUserRows } = await adminClient
+        .from("users")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .in("teacher_id", idsToDelete)
+        .limit(1);
+      if (Array.isArray(linkedUserRows) && linkedUserRows[0]?.id) {
+        linkedUserId = String(linkedUserRows[0].id);
+      }
+    }
+
+    if (linkedUserId) {
+      if (linkedUserId === user.id) {
+        return { error: "নিজের সক্রিয় লগইনযুক্ত কর্মী রেকর্ড মুছে ফেলা যাবে না।" };
+      }
+      if (typeof adminClient?.from === "function") {
+        const { data: tenantUsers } = await adminClient
+          .from("users")
+          .select("id, role")
+          .eq("madrasa_id", madrasaId);
+        const linkedRow = (tenantUsers || []).find((u: any) => u.id === linkedUserId);
+        if (linkedRow && (linkedRow.role === "super_admin" || linkedRow.role === "admin")) {
+          const remainingAdmins = (tenantUsers || []).filter(
+            (u: any) =>
+              u.id !== linkedUserId &&
+              (u.role === "super_admin" || u.role === "admin")
+          );
+          if (remainingAdmins.length === 0) {
+            return {
+              error: "মাদ্রাসার সর্বশেষ অ্যাডমিন অ্যাকাউন্টযুক্ত কর্মী মুছে ফেলা যাবে না।",
+            };
+          }
+        }
+      }
+    }
+
     const targetEmail = targetStaff?.contact?.email?.trim();
 
-    // 2. Remove from staff_members array in metadata
-    meta.staff_members = staffMembers.filter((s) => s.id !== staffId && (s as any).legacy_id !== staffId);
+    // 2. Remove from staff_members array and associated metadata
+    meta.staff_members = staffMembers.filter(
+      (s) => !idsToDelete.includes(s.id) && !idsToDelete.includes((s as any).legacy_id)
+    );
 
-    // Clean up associated leave requests or salary records
     if (meta.staff_leave_requests) {
-      meta.staff_leave_requests = meta.staff_leave_requests.filter((l) => l.staff_id !== staffId);
+      meta.staff_leave_requests = meta.staff_leave_requests.filter(
+        (l) => !idsToDelete.includes(l.staff_id)
+      );
     }
     if (meta.staff_salary_records) {
-      meta.staff_salary_records = meta.staff_salary_records.filter((r) => r.staff_id !== staffId);
+      meta.staff_salary_records = meta.staff_salary_records.filter(
+        (r) => !idsToDelete.includes(r.staff_id)
+      );
     }
-
-    // Also delete associated leave requests from structured SQL table
+    if (linkedUserId && meta.user_security_profiles && typeof meta.user_security_profiles === "object") {
+      const nextSec = { ...meta.user_security_profiles };
+      delete nextSec[linkedUserId];
+      meta.user_security_profiles = nextSec;
+    }
 
     // Add Audit Log
     const auditLogs = meta.staff_audit_logs || [];
@@ -1797,35 +2491,50 @@ export async function deleteStaffMember(staffId: string) {
     });
     meta.staff_audit_logs = auditLogs.slice(0, 50);
 
-    if (!await saveMadrasaMetadata(madrasaId,meta)) return {error:"রেকর্ড বদলেছে। রিফ্রেশ করুন।"};
-    await deleteStructuredStaffLeavesForStaff(madrasaId, staffId);
-
-    // 3. Delete from SQL `teachers` table
-    try {
-      await adminClient
-        .from("teachers")
-        .delete()
-        .eq("id", staffId).eq("madrasa_id",madrasaId);
-
-      if (targetEmail) {
-        await adminClient
-          .from("teachers")
-          .delete()
-          .eq("email", targetEmail)
-          .eq("madrasa_id", madrasaId);
-      }
-    } catch (sqlErr) {
-      console.warn("SQL teachers table delete error:", sqlErr);
+    if (!(await saveMadrasaMetadata(madrasaId, meta))) {
+      return { error: "রেকর্ড বদলেছে। রিফ্রেশ করুন।" };
+    }
+    for (const delId of idsToDelete) {
+      await deleteStructuredStaffLeavesForStaff(madrasaId, delId);
     }
 
-    // 4. Delete from `teacher_subjects` table
-    try {
-      await adminClient
-        .from("teacher_subjects")
+    // 3. Delete from SQL `teachers` table strictly by ID + madrasa_id (never by email!)
+    const { error: teacherDelErr } = await adminClient
+      .from("teachers")
+      .delete()
+      .in("id", idsToDelete)
+      .eq("madrasa_id", madrasaId);
+    if (teacherDelErr) {
+      return { error: `শিক্ষক টেবিল থেকে মুছে ফেলা ব্যর্থ হয়েছে: ${teacherDelErr.message}` };
+    }
+
+    // 4. Delete from `teacher_subjects` table strictly scoped by madrasa_id
+    const { error: subDelErr } = await adminClient
+      .from("teacher_subjects")
+      .delete()
+      .in("teacher_id", idsToDelete)
+      .eq("madrasa_id", madrasaId);
+    if (subDelErr && subDelErr.code !== "42P01") {
+      return { error: `শিক্ষকের বিষয় বণ্টন পরিষ্কার করতে ব্যর্থ হয়েছে: ${subDelErr.message}` };
+    }
+
+    // 5. Disable/delete linked Auth + users login account so terminated/deleted staff cannot log back in
+    if (linkedUserId) {
+      const { error: usersDelErr } = await adminClient
+        .from("users")
         .delete()
-        .eq("teacher_id", staffId);
-    } catch (subErr) {
-      console.warn("Teacher subjects delete error:", subErr);
+        .eq("id", linkedUserId)
+        .eq("madrasa_id", madrasaId);
+      if (usersDelErr) {
+        return { error: `সংযুক্ত ইউজার প্রোফাইল মুছে ফেলা ব্যর্থ হয়েছে: ${usersDelErr.message}` };
+      }
+
+      if (adminClient.auth?.admin?.deleteUser) {
+        const { error: authDelErr } = await adminClient.auth.admin.deleteUser(linkedUserId);
+        if (authDelErr) {
+          return { error: `সংযুক্ত লগইন অ্যাকাউন্ট বন্ধ করা যায়নি: ${authDelErr.message}` };
+        }
+      }
     }
 
     const staffName =
@@ -1839,15 +2548,14 @@ export async function deleteStaffMember(staffId: string) {
       entityId: staffId,
       entityLabel: staffName,
       summary: `${staffName} (স্টাফ/শিক্ষক) সদস্যকে ডাটাবেজ থেকে মুছে ফেলা হয়েছে।`,
-      oldValue: targetStaff
-        ? {
-            id: targetStaff.id,
-            name: staffName,
-            email: targetEmail || null,
-            designation: targetStaff.employment?.designation || null,
-            department_id: targetStaff.employment?.department_id || null,
-          }
-        : { id: staffId },
+      oldValue: {
+        id: targetStaff.id,
+        name: staffName,
+        email: targetEmail || null,
+        linked_user_id: linkedUserId,
+        designation: targetStaff.employment?.designation || null,
+        department_id: targetStaff.employment?.department_id || null,
+      },
       severity: "CRITICAL",
     });
 

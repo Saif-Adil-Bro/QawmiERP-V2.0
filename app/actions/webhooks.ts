@@ -19,7 +19,7 @@ function maskSecret(secret: string): string {
 }
 
 export async function getWebhookEndpointsAction() {
-  const authz = await writeGuard("webhooks");
+  const authz = await writeGuard("webhooksRead");
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", endpoints: [] };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি", endpoints: [] };
 
@@ -246,7 +246,7 @@ export async function testWebhookEndpointAction(id: string) {
 }
 
 export async function getWebhookDeliveriesAction(limit = 50) {
-  const authz = await writeGuard("webhooks");
+  const authz = await writeGuard("webhooksRead");
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", deliveries: [] };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি", deliveries: [] };
 

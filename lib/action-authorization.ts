@@ -41,6 +41,7 @@ export type ModuleKey =
   | "student_health"
   | "studentsRead"
   | "students"
+  | "teachersRead"
   | "teachers"
   | "attendance"
   | "exams"
@@ -69,11 +70,15 @@ export type ModuleKey =
   | "syllabus"
   | "questions"
   | "biometric"
+  | "approvalsRead"
   | "approvals"
   | "security"
+  | "automationRead"
   | "automation"
+  | "webhooksRead"
   | "webhooks"
   | "analytics"
+  | "anomalyRead"
   | "anomaly"
   | "bi"
   | "generic";
@@ -86,7 +91,7 @@ type ModulePolicy = {
 };
 
 /** পোর্টাল ব্যবহারকারীরা ড্যাশবোর্ডের write action সরাসরি চালাতে পারবেন না। */
-const PORTAL_ROLES = ["student", "parent", "guardian", "guardian_student"];
+export const PORTAL_ROLES = ["student", "parent", "guardian", "guardian_student"];
 
 const ACADEMIC_ROLES = [
   "super_admin",
@@ -167,10 +172,17 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     denyRoles: PORTAL_ROLES,
     errorMessage: "শিক্ষার্থীর তথ্য সংরক্ষণ বা পরিবর্তনের অনুমতি আপনার নেই।",
   },
+  teachersRead: {
+    permissions: ["teacher.view", "teacher.create", "teacher.edit", "teacher.archive"],
+    roles: [...ACADEMIC_ROLES, "hr_manager", "accountant", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "শিক্ষক তালিকা দেখার অনুমতি আপনার নেই।",
+  },
   teachers: {
     permissions: ["teacher.create", "teacher.edit", "teacher.archive"],
-    roles: [...ACADEMIC_ROLES, "hr_manager"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "hr_manager", "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "শিক্ষক প্রোফাইল তৈরি বা পরিবর্তনের অনুমতি আপনার নেই।",
   },
   attendance: {
     permissions: ["attendance.create", "attendance.edit", "attendance.approve"],
@@ -331,9 +343,20 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     denyRoles: PORTAL_ROLES,
     errorMessage: "ব্যাকআপ/রিস্টোর করার অনুমতি কেবল প্রশাসনের আছে।",
   },
-  approvals: {
+  approvalsRead: {
     permissions: [
       "approval.view",
+      "approval.manage",
+      "approval.approve",
+      "fee.approve",
+      "finance.approve",
+    ],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "অনুমোদন ওয়ার্কফ্লো দেখার অনুমতি আপনার নেই।",
+  },
+  approvals: {
+    permissions: [
       "approval.manage",
       "approval.approve",
       "fee.approve",
@@ -344,19 +367,31 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     errorMessage: "অনুমোদন ওয়ার্কফ্লো পরিচালনার অনুমতি আপনার নেই।",
   },
   security: {
-    permissions: ["security.sessions.manage", "security.2fa.manage", "role.assign", "audit.view"],
+    permissions: ["security.sessions.manage", "security.2fa.manage", "role.assign"],
     roles: ["super_admin", "admin", "muhtamim"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "নিরাপত্তা সেটিংস পরিচালনার অনুমতি আপনার নেই।",
   },
-  automation: {
+  automationRead: {
     permissions: ["automation.manage", "automation.view", "settings.edit"],
+    roles: ["super_admin", "admin", "muhtamim"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "অটোমেশন ও ক্রন দেখার অনুমতি আপনার নেই।",
+  },
+  automation: {
+    permissions: ["automation.manage", "settings.edit"],
     roles: ["super_admin", "admin", "muhtamim"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "অটোমেশন ও ক্রন পরিচালনার অনুমতি আপনার নেই।",
   },
-  webhooks: {
+  webhooksRead: {
     permissions: ["webhook.manage", "webhook.view", "settings.edit"],
+    roles: ["super_admin", "admin", "muhtamim"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "ওয়েবহুক দেখার অনুমতি আপনার নেই।",
+  },
+  webhooks: {
+    permissions: ["webhook.manage", "settings.edit"],
     roles: ["super_admin", "admin", "muhtamim"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "ওয়েবহুক পরিচালনার অনুমতি আপনার নেই।",
@@ -371,11 +406,17 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     denyRoles: PORTAL_ROLES,
     errorMessage: "বিশ্লেষণ ও আর্লি ওয়ার্নিং দেখার অনুমতি আপনার নেই।",
   },
-  anomaly: {
+  anomalyRead: {
     permissions: ["anomaly.view", "anomaly.manage", "finance.view", "audit.view"],
     roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "accountant"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "আর্থিক ও বোর্ডিং অসঙ্গতি দেখার অনুমতি আপনার নেই।",
+  },
+  anomaly: {
+    permissions: ["anomaly.manage"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "accountant"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "আর্থিক ও বোর্ডিং অসঙ্গতি পরিচালনার অনুমতি আপনার নেই।",
   },
   bi: {
     permissions: financeReadPermissions,

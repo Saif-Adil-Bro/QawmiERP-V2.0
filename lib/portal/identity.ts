@@ -87,49 +87,34 @@ export async function webIdentity(
   }
 }
 export async function linkedStudents(i: Identity, requested?: string | null) {
+  // Trust only server-owned links (users.student_id, security profile linkedStudentIds,
+  // or verified email-identifier lookup within this tenant). Never trust user-editable
+  // auth user_metadata.student_id or match an unrelated student by full_name.
   let ids = hasRole(i, studentRoles)
     ? linkedIds(i.userRow, i.perms.profile)
     : [];
   if (!ids.length && hasRole(i, studentRoles)) {
-    const metaStudentId = i.user?.user_metadata?.student_id;
-    if (typeof metaStudentId === "string" && metaStudentId.trim()) {
-      ids = [metaStudentId.trim()];
-    } else {
-      try {
-        const { findStudentByIdentifier } = await import("@/lib/student-auth");
-        const emailToResolve = String(i.userRow?.email || i.user?.email || "").trim();
-        if (emailToResolve) {
-          const resolved = await findStudentByIdentifier(emailToResolve);
-          if (resolved?.student?.id && (!resolved.madrasaId || resolved.madrasaId === i.tenant)) {
-            ids = [resolved.student.id];
-          }
+    try {
+      const { findStudentByIdentifier } = await import("@/lib/student-auth");
+      const verifiedEmail = i.user?.email_confirmed_at
+        ? String(i.userRow?.email || i.user?.email || "").trim()
+        : String(i.userRow?.email || "").trim();
+      if (verifiedEmail) {
+        const resolved = await findStudentByIdentifier(verifiedEmail);
+        if (resolved?.student?.id && resolved.madrasaId === i.tenant) {
+          ids = [resolved.student.id];
         }
-        if (!ids.length && i.userRow?.full_name) {
-          const targetName = String(i.userRow.full_name).replace(/\s*\(অভিভাবক\)\s*$/, "").trim();
-          const allTenantStudents = await rows(() =>
-            i.db
-              .from("students")
-              .select("id, first_name, last_name")
-              .eq("madrasa_id", i.tenant)
-          );
-          const byName = allTenantStudents.find(
-            (s: any) => `${s.first_name || ""} ${s.last_name || ""}`.trim() === targetName
-          );
-          if (byName?.id) {
-            ids = [byName.id];
-          }
-        }
-        if (ids.length === 1 && i.userRow?.id && !i.userRow.student_id) {
-          await i.db
-            .from("users")
-            .update({ student_id: ids[0] })
-            .eq("id", i.userRow.id)
-            .eq("madrasa_id", i.tenant);
-          i.userRow.student_id = ids[0];
-        }
-      } catch {
-        // non-fatal fallback
       }
+      if (ids.length === 1 && i.userRow?.id && !i.userRow.student_id) {
+        await i.db
+          .from("users")
+          .update({ student_id: ids[0] })
+          .eq("id", i.userRow.id)
+          .eq("madrasa_id", i.tenant);
+        i.userRow.student_id = ids[0];
+      }
+    } catch {
+      // non-fatal fallback
     }
   }
   if (!ids.length && hasRole(i, ["super_admin", "admin", "muhtamim"])) {

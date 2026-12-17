@@ -75,7 +75,7 @@ const loadRequestUserRow = cache(async (userId: string) => {
   const adminClient = await createAdminClient();
   const { data } = await adminClient
     .from("users")
-    .select("*")
+    .select("id, madrasa_id, role, full_name, email, phone")
     .eq("id", userId)
     .maybeSingle();
   return data;
@@ -293,8 +293,13 @@ export async function evaluatePermissionAndStepUp(
     ctx.summary.effectivePermissions.some((p) => wantedPermissions.includes(p));
   const isSuperAdmin = ctx.roles.includes("super_admin") || ctx.role === "super_admin";
   const hasNoConstraints = wantedRoles.length === 0 && wantedPermissions.length === 0;
+  const deniedSet = new Set(ctx.summary.deniedPermissions || []);
+  const allWantedExplicitlyDenied =
+    !isSuperAdmin &&
+    wantedPermissions.length > 0 &&
+    wantedPermissions.every((p) => deniedSet.has(p));
 
-  if (!(isSuperAdmin || hasRole || hasPermission || hasNoConstraints)) {
+  if (allWantedExplicitlyDenied || !(isSuperAdmin || hasRole || hasPermission || hasNoConstraints)) {
     return {
       allowed: false,
       error: opts.errorMessage || NO_PERMISSION_ERROR,

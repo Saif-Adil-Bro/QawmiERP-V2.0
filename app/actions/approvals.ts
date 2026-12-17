@@ -11,8 +11,9 @@ import {logAuditEvent} from '@/lib/audit-log';
 import {canReadApproval,isFinancialRequest,publicApproval} from '@/lib/finance/approval-terms';
 export type {SubmitApprovalRequestInput} from '@/lib/approval-execution';
 
-async function resolveActionActor() {
-  const guard=await writeGuard("approvals");if(!guard.allowed)return {error:guard.error};
+async function resolveActionActor(policy: "approvals" | "approvalsRead" = "approvals") {
+  const guard = await writeGuard(policy);
+  if (!guard.allowed) return { error: guard.error };
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   if (!user) return { error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে লগইন করুন।" as const };
@@ -21,18 +22,20 @@ async function resolveActionActor() {
   if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" as const };
 
   const permCtx = await loadServerPermissions(user.id, madrasaId);
+  if (!permCtx) {
+    return { error: "ব্যবহারকারীর অনুমতি যাচাই করা যায়নি।" as const };
+  }
   return {
     user,
     madrasaId,
     actorName:
-      permCtx?.profile?.fullName ||
-      user.user_metadata?.full_name ||
+      permCtx.profile?.fullName ||
       user.email ||
       "ব্যবহারকারী",
-    actorRole: permCtx?.role || user.user_metadata?.role || "staff",
-    roles: permCtx?.roles || [user.user_metadata?.role || "staff"],
-    permissions: permCtx?.summary?.effectivePermissions || [],
-    status: permCtx?.status || "ACTIVE",
+    actorRole: permCtx.role,
+    roles: permCtx.roles,
+    permissions: permCtx.summary?.effectivePermissions || [],
+    status: permCtx.status,
   };
 }
 
@@ -45,7 +48,7 @@ export async function getApprovalWorkflows(): Promise<{
   error?: string;
 }> {
   try {
-    const actor = await resolveActionActor();
+    const actor = await resolveActionActor("approvalsRead");
     if ("error" in actor) return { workflows: [], error: actor.error };
 
     const workflows = await listWorkflowsForMadrasa(actor.madrasaId);
@@ -295,7 +298,7 @@ export async function getApprovalRequests(filters?: {
   limit?: number;
 }): Promise<ApprovalRequestRecord[]> {
   try {
-    const actor = await resolveActionActor();
+    const actor = await resolveActionActor("approvalsRead");
     if ("error" in actor) return [];
     const requests=await listApprovalRequestsForMadrasa(actor.madrasaId,filters);
     return requests.filter(r=>canReadApproval(r,actor.roles,actor.permissions)).map(publicApproval);

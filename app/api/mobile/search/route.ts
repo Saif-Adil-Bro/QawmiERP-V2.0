@@ -1,6 +1,7 @@
-import {canReadSchoolFinance} from '@/lib/finance/access';
+import { canReadSchoolFinance } from "@/lib/finance/access";
 import { NextRequest } from "next/server";
 import { authenticateMobileRequest, mobileError, mobileSuccess } from "@/lib/mobile-api";
+import { canMobileReadModule, postgrestIlikePattern } from "@/lib/mobile-hr-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -18,40 +19,64 @@ export async function GET(req: NextRequest) {
     }
 
     const madrasaId = auth.ctx.madrasaId;
+    const pat = postgrestIlikePattern(q);
+
+    const canStudents = canMobileReadModule(auth.ctx, "studentsRead");
+    const canTeachers = canMobileReadModule(auth.ctx, "teachersRead");
+    const canClasses = canMobileReadModule(auth.ctx, "classes");
+    const canBooks = canMobileReadModule(auth.ctx, "library");
+    const canDonors =
+      !auth.ctx.isPortalUser &&
+      canReadSchoolFinance([auth.ctx.role, ...auth.ctx.roles], auth.ctx.permissions);
+
     const [studentsRes, teachersRes, classesRes, booksRes, donorsRes] = await Promise.all([
-      auth.adminClient
-        .from("students")
-        .select("id, first_name, last_name, roll_number, photo_url, classes(id, name)")
-        .eq("madrasa_id", madrasaId)
-        .or(`first_name.ilike.%${q}%,last_name.ilike.%${q}%,roll_number.ilike.%${q}%,parent_phone.ilike.%${q}%`)
-        .limit(10),
-      auth.adminClient
-        .from("teachers")
-        .select("id, first_name, last_name, phone, designation")
-        .eq("madrasa_id", madrasaId)
-        .or(`first_name.ilike.%${q}%,last_name.ilike.%${q}%,phone.ilike.%${q}%`)
-        .limit(10),
-      auth.adminClient
-        .from("classes")
-        .select("id, name, description")
-        .eq("madrasa_id", madrasaId)
-        .ilike("name", `%${q}%`)
-        .limit(10),
-      auth.adminClient
-        .from("books")
-        .select("id, title, author, barcode, category")
-        .eq("madrasa_id", madrasaId)
-        .or(`title.ilike.%${q}%,author.ilike.%${q}%`)
-        .limit(10),
-      canReadSchoolFinance([auth.ctx.role,...auth.ctx.roles],auth.ctx.permissions) ? auth.adminClient
-        .from("donors")
-        .select("id, name")
-        .eq("madrasa_id", madrasaId)
-        .ilike("name",`%${q}%`)
-        .limit(10) : {data:[]},
+      canStudents
+        ? auth.adminClient
+            .from("students")
+            .select("id, first_name, last_name, roll_number, photo_url, classes(id, name)")
+            .eq("madrasa_id", madrasaId)
+            .or(
+              `first_name.ilike.${pat},last_name.ilike.${pat},roll_number.ilike.${pat},parent_phone.ilike.${pat}`
+            )
+            .limit(10)
+        : Promise.resolve({ data: [] }),
+      canTeachers
+        ? auth.adminClient
+            .from("teachers")
+            .select("id, first_name, last_name, phone, designation")
+            .eq("madrasa_id", madrasaId)
+            .or(`first_name.ilike.${pat},last_name.ilike.${pat},phone.ilike.${pat}`)
+            .limit(10)
+        : Promise.resolve({ data: [] }),
+      canClasses
+        ? auth.adminClient
+            .from("classes")
+            .select("id, name, description")
+            .eq("madrasa_id", madrasaId)
+            .ilike("name", `%${q}%`)
+            .limit(10)
+        : Promise.resolve({ data: [] }),
+      canBooks
+        ? auth.adminClient
+            .from("books")
+            .select("id, title, author, barcode, category")
+            .eq("madrasa_id", madrasaId)
+            .or(`title.ilike.${pat},author.ilike.${pat}`)
+            .limit(10)
+        : Promise.resolve({ data: [] }),
+      canDonors
+        ? auth.adminClient
+            .from("donors")
+            .select("id, name")
+            .eq("madrasa_id", madrasaId)
+            .ilike("name", `%${q}%`)
+            .limit(10)
+        : Promise.resolve({ data: [] }),
     ]);
 
-    if ("error" in donorsRes && donorsRes.error) return mobileError("দাতা তালিকা পড়া যায়নি।",503,"DONORS_UNAVAILABLE");
+    if ("error" in donorsRes && donorsRes.error) {
+      return mobileError("দাতা তালিকা পড়া যায়নি।", 503, "DONORS_UNAVAILABLE");
+    }
     return mobileSuccess(
       {
         students: studentsRes.data || [],

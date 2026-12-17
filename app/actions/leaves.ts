@@ -32,7 +32,7 @@ export interface StudentLeaveApplication {
   end_date: string;   // YYYY-MM-DD
   total_days: number;
   reason: string;
-  status: "PENDING" | "APPROVED" | "REJECTED" | "ARCHIVED";
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "ARCHIVED";
   admin_remarks?: string;
   approved_start_date?: string;
   approved_end_date?: string;
@@ -58,7 +58,7 @@ export interface TeacherLeaveApplication {
   end_date: string;
   total_days: number;
   reason: string;
-  status: "PENDING" | "APPROVED" | "REJECTED" | "ARCHIVED";
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "ARCHIVED";
   admin_remarks?: string;
   approved_start_date?: string;
   approved_end_date?: string;
@@ -68,6 +68,9 @@ export interface TeacherLeaveApplication {
   created_at: string;
   source?: "PORTAL" | "ADMIN" | "SELF";
 }
+
+const VALID_TEACHER_LEAVE_TYPES = new Set(["CASUAL", "SICK", "ANNUAL", "EMERGENCY", "OTHER"]);
+const VALID_LEAVE_DECISIONS = new Set(["APPROVED", "REJECTED", "CANCELLED"]);
 
 /**
  * Calculates dates between startDate and endDate (inclusive, YYYY-MM-DD)
@@ -416,18 +419,45 @@ export async function submitTeacherLeaveRequest(payload: {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
+    if (!VALID_TEACHER_LEAVE_TYPES.has(payload.leaveType)) {
+      return { error: "অবৈধ ছুটির ধরন।" };
+    }
+    const trimmedReason = String(payload.reason || "").trim();
+    if (!trimmedReason) {
+      return { error: "ছুটির কারণ উল্লেখ করা আবশ্যক।" };
+    }
+
     const { data: teacher } = await supabase
       .from("teachers")
       .select("id, first_name, last_name, designation, phone")
-      .eq("madrasa_id",madrasaId).eq("id", payload.teacherId)
+      .eq("madrasa_id", madrasaId)
+      .eq("id", payload.teacherId)
       .single();
 
-    if (!teacher || !validLeaveRange(payload.startDate,payload.endDate)) return {error:'শিক্ষক বা তারিখ সঠিক নয়।'};
-    const teacherName = teacher ? `${teacher.first_name || ""} ${teacher.last_name || ""}`.trim() : "শিক্ষক";
+    if (!teacher || !validLeaveRange(payload.startDate, payload.endDate)) {
+      return { error: "শিক্ষক বা তারিখ সঠিক নয়।" };
+    }
+
+    const meta = await getMadrasaMetadata(madrasaId);
+    const existingTeacherLeaves: TeacherLeaveApplication[] = Array.isArray(meta.teacher_leave_applications)
+      ? meta.teacher_leave_applications
+      : [];
+    const hasOverlap = existingTeacherLeaves.some(
+      (l) =>
+        l.teacher_id === payload.teacherId &&
+        (l.status === "PENDING" || l.status === "APPROVED") &&
+        (l.approved_start_date || l.start_date) <= payload.endDate &&
+        (l.approved_end_date || l.end_date) >= payload.startDate
+    );
+    if (hasOverlap) {
+      return { error: "এই তারিখের মধ্যে শিক্ষকের ইতিমধ্যে একটি সক্রিয় বা অপেক্ষমাণ ছুটির আবেদন রয়েছে।" };
+    }
+
+    const teacherName = `${teacher.first_name || ""} ${teacher.last_name || ""}`.trim() || "শিক্ষক";
     const totalDays = calculateDays(payload.startDate, payload.endDate);
 
     const newApp: TeacherLeaveApplication = {
-      id: `tch_leave_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      id: `tch_leave_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
       madrasa_id: madrasaId,
       teacher_id: payload.teacherId,
       teacher_name: teacherName,
@@ -438,17 +468,16 @@ export async function submitTeacherLeaveRequest(payload: {
       start_date: payload.startDate,
       end_date: payload.endDate,
       total_days: totalDays,
-      reason: payload.reason,
+      reason: trimmedReason,
       status: "PENDING",
       created_at: new Date().toISOString(),
       source: payload.source || "ADMIN",
     };
 
-    const meta = await getMadrasaMetadata(madrasaId);
     if (!meta.teacher_leave_applications) meta.teacher_leave_applications = [];
     meta.teacher_leave_applications.unshift(newApp);
 
-    if (!await saveMadrasaMetadata(madrasaId, meta)) return {error:'পরিবর্তন সংরক্ষিত হয়নি।'};
+    if (!(await saveMadrasaMetadata(madrasaId, meta))) return { error: "পরিবর্তন সংরক্ষিত হয়নি।" };
 
     revalidatePath("/dashboard/attendance");
     revalidatePath("/dashboard/attendance/leaves");
@@ -471,13 +500,13 @@ export async function submitTeacherLeaveRequest(payload: {
  */
 export async function reviewStudentLeaveRequest(payload: {
   requestId: string;
-  status: "APPROVED" | "REJECTED";
+  status: "APPROVED" | "REJECTED" | "CANCELLED";
   startDate?: string;
   endDate?: string;
   adminRemarks?: string;
 }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("leaves");
     if (!__authz.allowed) return __authz.fallback;
@@ -543,7 +572,21 @@ export async function reviewStudentLeaveRequest(payload: {
 
     const effectiveStartDate = payload.startDate || app.approved_start_date || app.start_date;
     const effectiveEndDate = payload.endDate || app.approved_end_date || app.end_date;
-    if (!['APPROVED','REJECTED'].includes(payload.status) || !validLeaveRange(effectiveStartDate,effectiveEndDate)) return {error:'সিদ্ধান্ত বা তারিখ সঠিক নয়।'};
+    if (!VALID_LEAVE_DECISIONS.has(payload.status) || !validLeaveRange(effectiveStartDate, effectiveEndDate)) {
+      return { error: "সিদ্ধান্ত বা তারিখ সঠিক নয়।" };
+    }
+    // State transitions: only PENDING can be APPROVED (prevents double-approval)
+    if (payload.status === "APPROVED" && app.status !== "PENDING") {
+      return { error: "শুধুমাত্র অপেক্ষমাণ (PENDING) ছুটির আবেদন অনুমোদন করা যাবে।" };
+    }
+    if (
+      (payload.status === "REJECTED" || payload.status === "CANCELLED") &&
+      app.status !== "PENDING" &&
+      app.status !== "APPROVED"
+    ) {
+      return { error: "এই ছুটির আবেদনটি ইতিমধ্যে নিষ্পত্তি হয়েছে।" };
+    }
+
     const effectiveTotalDays = calculateDays(effectiveStartDate, effectiveEndDate);
     const nowStr = new Date().toISOString();
 
@@ -601,20 +644,20 @@ export async function reviewStudentLeaveRequest(payload: {
 
 /**
  * Review Teacher Leave Request:
- * - Approve or Reject
- * - Change Start Date & End Date
- * - Add Remarks
- * - AUTOMATIC ATTENDANCE SYNC: Updates `teacher_attendance` table with status 'Leave'!
+ * - Approve, Reject, or Cancel
+ * - Forbids self-approval and double-approval
+ * - Reverses leave balance & cleans up teacher_attendance on APPROVED -> REJECTED/CANCELLED
+ * - AUTOMATIC ATTENDANCE SYNC: Updates `teacher_attendance` table with status 'Leave' for dates <= today!
  */
 export async function reviewTeacherLeaveRequest(payload: {
   requestId: string;
-  status: "APPROVED" | "REJECTED";
+  status: "APPROVED" | "REJECTED" | "CANCELLED";
   startDate?: string;
   endDate?: string;
   adminRemarks?: string;
 }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("leaves");
     if (!__authz.allowed) return __authz.fallback;
@@ -639,11 +682,51 @@ export async function reviewTeacherLeaveRequest(payload: {
     const app = applications[appIndex];
     const effectiveStartDate = payload.startDate || app.approved_start_date || app.start_date;
     const effectiveEndDate = payload.endDate || app.approved_end_date || app.end_date;
-    if (!['APPROVED','REJECTED'].includes(payload.status) || !validLeaveRange(effectiveStartDate,effectiveEndDate)) return {error:'সিদ্ধান্ত বা তারিখ সঠিক নয়।'};
+    if (!VALID_LEAVE_DECISIONS.has(payload.status) || !validLeaveRange(effectiveStartDate, effectiveEndDate)) {
+      return { error: "সিদ্ধান্ত বা তারিখ সঠিক নয়।" };
+    }
+
+    const { data: teacherRow } = await adminClient
+      .from("teachers")
+      .select("id, auth_user_id")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", app.teacher_id)
+      .maybeSingle();
+    if (!app.teacher_id || !teacherRow) return { error: "শিক্ষক সংযুক্ত নেই।" };
+
+    // Forbid self-approval
+    let isSelfReview = Boolean(teacherRow.auth_user_id && teacherRow.auth_user_id === user.id);
+    if (!isSelfReview) {
+      const { data: actorUser } = await adminClient
+        .from("users")
+        .select("teacher_id")
+        .eq("id", user.id)
+        .eq("madrasa_id", madrasaId)
+        .maybeSingle();
+      if (actorUser?.teacher_id && String(actorUser.teacher_id) === String(app.teacher_id)) {
+        isSelfReview = true;
+      }
+    }
+    if (isSelfReview) {
+      return { error: "নিজের ছুটির আবেদন নিজে অনুমোদন বা পর্যালোচনা করা যাবে না।" };
+    }
+
+    const prevStatus = app.status;
+    if (payload.status === "APPROVED" && prevStatus !== "PENDING") {
+      return { error: "শুধুমাত্র অপেক্ষমাণ (PENDING) ছুটির আবেদন অনুমোদন করা যাবে।" };
+    }
+    if (
+      (payload.status === "REJECTED" || payload.status === "CANCELLED") &&
+      prevStatus !== "PENDING" &&
+      prevStatus !== "APPROVED"
+    ) {
+      return { error: "এই ছুটির আবেদনটি ইতিমধ্যে নিষ্পত্তি হয়েছে।" };
+    }
+
     const effectiveTotalDays = calculateDays(effectiveStartDate, effectiveEndDate);
+    const prevApprovedDays = app.approved_total_days || app.total_days || effectiveTotalDays;
     const nowStr = new Date().toISOString();
 
-    if(!app.teacher_id || !(await adminClient.from('teachers').select('id').eq('madrasa_id',madrasaId).eq('id',app.teacher_id).maybeSingle()).data) return {error:'শিক্ষক সংযুক্ত নেই।'};
     app.status = payload.status;
     app.approved_start_date = effectiveStartDate;
     app.approved_end_date = effectiveEndDate;
@@ -651,6 +734,44 @@ export async function reviewTeacherLeaveRequest(payload: {
     app.admin_remarks = payload.adminRemarks ?? app.admin_remarks ?? "";
     app.reviewed_by = user.email || "অ্যাডমিন";
     app.reviewed_at = nowStr;
+
+    // Sync staff leave_balance if matching staff member exists in metadata
+    if (Array.isArray(meta.staff_members)) {
+      const sIdx = meta.staff_members.findIndex(
+        (s: any) => s.id === app.teacher_id || s.legacy_id === app.teacher_id
+      );
+      if (sIdx !== -1) {
+        const staff = meta.staff_members[sIdx];
+        if (payload.status === "APPROVED" && prevStatus === "PENDING") {
+          if (!staff.leave_balance) {
+            staff.leave_balance = {
+              casual_allocated: 10,
+              casual_used: 0,
+              sick_allocated: 14,
+              sick_used: 0,
+              annual_allocated: 20,
+              annual_used: 0,
+            };
+          }
+          if (app.leave_type === "CASUAL") staff.leave_balance.casual_used += effectiveTotalDays;
+          else if (app.leave_type === "SICK") staff.leave_balance.sick_used += effectiveTotalDays;
+          else if (app.leave_type === "ANNUAL") staff.leave_balance.annual_used += effectiveTotalDays;
+        } else if (
+          prevStatus === "APPROVED" &&
+          (payload.status === "REJECTED" || payload.status === "CANCELLED") &&
+          staff.leave_balance
+        ) {
+          if (app.leave_type === "CASUAL") {
+            staff.leave_balance.casual_used = Math.max(0, staff.leave_balance.casual_used - prevApprovedDays);
+          } else if (app.leave_type === "SICK") {
+            staff.leave_balance.sick_used = Math.max(0, staff.leave_balance.sick_used - prevApprovedDays);
+          } else if (app.leave_type === "ANNUAL") {
+            staff.leave_balance.annual_used = Math.max(0, staff.leave_balance.annual_used - prevApprovedDays);
+          }
+        }
+        meta.staff_members[sIdx] = staff;
+      }
+    }
 
     applications[appIndex] = app;
     meta.teacher_leave_applications = applications;
@@ -676,11 +797,11 @@ export async function reviewTeacherLeaveRequest(payload: {
 }
 
 /**
- * Delete a leave application
+ * Delete a leave application (verifies existence and cleans up attendance & balance if APPROVED)
  */
 export async function deleteLeaveApplication(requestId: string, type: "STUDENT" | "TEACHER") {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
     const __authz = await writeGuard("leaves");
     if (!__authz.allowed) return __authz.fallback;
@@ -696,27 +817,84 @@ export async function deleteLeaveApplication(requestId: string, type: "STUDENT" 
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
     const meta = await getMadrasaMetadata(madrasaId);
+    const adminClient = await createAdminClient();
 
     if (type === "STUDENT") {
-      let list: StudentLeaveApplication[] = meta.student_leave_applications || [];
+      const list: StudentLeaveApplication[] = meta.student_leave_applications || [];
       const itemToDelete = list.find((a: StudentLeaveApplication) => a.id === requestId);
-      meta.student_leave_applications = list.filter((a: StudentLeaveApplication) => a.id !== requestId);
-      if (!await saveMadrasaMetadata(madrasaId, meta)) return {error:'পরিবর্তন সংরক্ষিত হয়নি।'};
+      const isPortalFeedbackOnly = !itemToDelete && requestId.startsWith("portal_fb_");
+      if (!itemToDelete && !isPortalFeedbackOnly) {
+        return { error: "ছুটির আবেদনটি পাওয়া যায়নি।" };
+      }
+
+      if (itemToDelete) {
+        meta.student_leave_applications = list.filter((a: StudentLeaveApplication) => a.id !== requestId);
+        if (!(await saveMadrasaMetadata(madrasaId, meta))) return { error: "পরিবর্তন সংরক্ষিত হয়নি।" };
+
+        if (itemToDelete.status === "APPROVED" && itemToDelete.student_id) {
+          await syncApprovedAttendance(
+            adminClient,
+            madrasaId,
+            "student",
+            itemToDelete.student_id,
+            itemToDelete.id,
+            "CANCELLED",
+            itemToDelete.approved_start_date || itemToDelete.start_date,
+            itemToDelete.approved_end_date || itemToDelete.end_date
+          );
+        }
+      }
 
       const targetFeedbackId =
         itemToDelete?.feedback_id || (requestId.startsWith("portal_fb_") ? requestId.replace("portal_fb_", "") : undefined);
       if (targetFeedbackId) {
         try {
-          const adminClient = await createAdminClient();
-          await adminClient.from("fee_audit_logs").delete().eq("madrasa_id",madrasaId).like("action","PARENT_FEEDBACK%").eq("id", targetFeedbackId);
+          await adminClient
+            .from("fee_audit_logs")
+            .delete()
+            .eq("madrasa_id", madrasaId)
+            .like("action", "PARENT_FEEDBACK%")
+            .eq("id", targetFeedbackId);
         } catch (delLogErr) {
           console.warn("Could not delete from fee_audit_logs:", delLogErr);
         }
       }
     } else {
-      let list: TeacherLeaveApplication[] = meta.teacher_leave_applications || [];
+      const list: TeacherLeaveApplication[] = meta.teacher_leave_applications || [];
+      const itemToDelete = list.find((a: TeacherLeaveApplication) => a.id === requestId);
+      if (!itemToDelete) {
+        return { error: "শিক্ষকের ছুটির আবেদনটি পাওয়া যায়নি।" };
+      }
+
+      // Reverse staff leave balance if deleting an already-approved leave
+      if (itemToDelete.status === "APPROVED" && Array.isArray(meta.staff_members)) {
+        const sIdx = meta.staff_members.findIndex(
+          (s: any) => s.id === itemToDelete.teacher_id || s.legacy_id === itemToDelete.teacher_id
+        );
+        if (sIdx !== -1 && meta.staff_members[sIdx].leave_balance) {
+          const days = itemToDelete.approved_total_days || itemToDelete.total_days || 0;
+          const lb = meta.staff_members[sIdx].leave_balance;
+          if (itemToDelete.leave_type === "CASUAL") lb.casual_used = Math.max(0, lb.casual_used - days);
+          else if (itemToDelete.leave_type === "SICK") lb.sick_used = Math.max(0, lb.sick_used - days);
+          else if (itemToDelete.leave_type === "ANNUAL") lb.annual_used = Math.max(0, lb.annual_used - days);
+        }
+      }
+
       meta.teacher_leave_applications = list.filter((a: TeacherLeaveApplication) => a.id !== requestId);
-      if (!await saveMadrasaMetadata(madrasaId, meta)) return {error:'পরিবর্তন সংরক্ষিত হয়নি।'};
+      if (!(await saveMadrasaMetadata(madrasaId, meta))) return { error: "পরিবর্তন সংরক্ষিত হয়নি।" };
+
+      if (itemToDelete.status === "APPROVED" && itemToDelete.teacher_id) {
+        await syncApprovedAttendance(
+          adminClient,
+          madrasaId,
+          "teacher",
+          itemToDelete.teacher_id,
+          itemToDelete.id,
+          "CANCELLED",
+          itemToDelete.approved_start_date || itemToDelete.start_date,
+          itemToDelete.approved_end_date || itemToDelete.end_date
+        );
+      }
     }
 
     revalidatePath("/dashboard/attendance/leaves");

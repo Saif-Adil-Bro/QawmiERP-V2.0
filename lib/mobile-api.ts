@@ -197,6 +197,7 @@ export interface MobileAuthOptions {
   module?: ModuleKey;
   requireWrite?: boolean;
   allowPortalRoles?: boolean;
+  requiredPermissions?: string[];
 }
 
 /**
@@ -357,6 +358,9 @@ export async function authenticateMobileRequest(
       };
     }
 
+    const deniedPermissions = permCtx?.summary?.deniedPermissions || [];
+    const deniedPermSet = new Set(deniedPermissions);
+
     if (options.module) {
       const policy = MODULE_POLICIES[options.module];
       if (policy) {
@@ -375,28 +379,43 @@ export async function authenticateMobileRequest(
           };
         }
 
+        const opPerms =
+          options.requiredPermissions && options.requiredPermissions.length > 0
+            ? options.requiredPermissions
+            : policy.permissions || [];
+
         const shouldCheckPolicyAccess =
           !isSuperAdmin &&
           !(options.allowPortalRoles && isPortalUser && !options.requireWrite) &&
           !(isFinanceModule && !options.requireWrite) &&
-          Boolean((policy.roles && policy.roles.length > 0) || (policy.permissions && policy.permissions.length > 0));
+          Boolean((policy.roles && policy.roles.length > 0) || opPerms.length > 0);
 
         if (shouldCheckPolicyAccess) {
           const hasRole =
             policy.roles?.some((r) => allUserRoles.includes(r.toLowerCase())) ?? false;
-          const hasWritePerm =
-            policy.permissions?.some((p) => permissions.includes(p)) ?? false;
+          const hasWritePerm = opPerms.some((p) => permissions.includes(p));
           let hasReadPerm = false;
-          if (!options.requireWrite && policy.permissions && policy.permissions.length > 0) {
-            const readPerms = new Set<string>();
-            for (const p of policy.permissions) {
+          let readPermsForDenyCheck: string[] = [];
+          if (!options.requireWrite && opPerms.length > 0) {
+            const readPerms = new Set<string>(opPerms);
+            for (const p of opPerms) {
               const prefix = p.split(".")[0];
               if (prefix) readPerms.add(`${prefix}.view`);
             }
+            readPermsForDenyCheck = Array.from(readPerms);
             hasReadPerm = permissions.some((p) => readPerms.has(p));
           }
 
-          if (!hasRole && !hasWritePerm && !hasReadPerm) {
+          // Honor explicit deniedPermissions even when caller matched via role path
+          const checkedPerms = options.requireWrite
+            ? opPerms
+            : options.requiredPermissions && options.requiredPermissions.length > 0
+              ? options.requiredPermissions
+              : readPermsForDenyCheck;
+          const allExplicitlyDenied =
+            checkedPerms.length > 0 && checkedPerms.every((p) => deniedPermSet.has(p));
+
+          if (allExplicitlyDenied || (!hasRole && !hasWritePerm && !hasReadPerm)) {
             return {
               ok: false,
               response: mobileError(
@@ -407,6 +426,15 @@ export async function authenticateMobileRequest(
             };
           }
         }
+      }
+    } else if (options.requiredPermissions && options.requiredPermissions.length > 0 && !isSuperAdmin) {
+      const allDenied = options.requiredPermissions.every((p) => deniedPermSet.has(p));
+      const hasAny = options.requiredPermissions.some((p) => permissions.includes(p));
+      if (allDenied || !hasAny) {
+        return {
+          ok: false,
+          response: mobileError("এই কাজটি করার অনুমতি আপনার নেই।", 403, "PERMISSION_DENIED"),
+        };
       }
     }
 
@@ -462,7 +490,13 @@ export function parsePagination(req: NextRequest) {
 }
 
 export type MobileWriteCheck = (input: {
-  db: Awaited<ReturnType<typeof createAdminClient>>; tenant: string; actor:string; id?: string; operation?: "create" | "update" | "delete"; payload: Record<string, unknown>;
+  db: Awaited<ReturnType<typeof createAdminClient>>;
+  tenant: string;
+  actor: string;
+  ctx?: MobileAuthContext;
+  id?: string;
+  operation?: "create" | "update" | "delete";
+  payload: Record<string, unknown>;
 }) => Promise<NextResponse | undefined>;
 
 export interface TableCrudConfig {
@@ -475,6 +509,9 @@ export interface TableCrudConfig {
   table: string;
   module: ModuleKey;
   writeModule?: ModuleKey;
+  createPermissions?: string[];
+  updatePermissions?: string[];
+  deletePermissions?: string[];
   select?: string;
   detailSelect?: string;
   searchColumns?: string[];
@@ -565,6 +602,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.writeModule ?? config.module,
       requireWrite: true,
+      requiredPermissions: config.createPermissions,
     });
     if (!auth.ok) return auth.response;
 
@@ -596,7 +634,14 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
         insertPayload[tenantCol] = auth.ctx.madrasaId;
       }
 
-      const blocked = await config.beforeWrite?.({db: auth.adminClient, tenant: auth.ctx.madrasaId, actor:auth.ctx.userId, operation: "create", payload: insertPayload});
+      const blocked = await config.beforeWrite?.({
+        db: auth.adminClient,
+        tenant: auth.ctx.madrasaId,
+        actor: auth.ctx.userId,
+        ctx: auth.ctx,
+        operation: "create",
+        payload: insertPayload,
+      });
       if (blocked) return blocked;
       const { data, error } = await auth.adminClient
         .from(config.table)
@@ -664,6 +709,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.writeModule ?? config.module,
       requireWrite: true,
+      requiredPermissions: config.updatePermissions,
     });
     if (!auth.ok) return auth.response;
 
@@ -678,7 +724,15 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       delete updatePayload.id;
       if (tenantCol) delete updatePayload[tenantCol];
 
-      const blocked = await config.beforeWrite?.({db: auth.adminClient, tenant: auth.ctx.madrasaId, actor:auth.ctx.userId, id, operation: "update", payload: updatePayload});
+      const blocked = await config.beforeWrite?.({
+        db: auth.adminClient,
+        tenant: auth.ctx.madrasaId,
+        actor: auth.ctx.userId,
+        ctx: auth.ctx,
+        id,
+        operation: "update",
+        payload: updatePayload,
+      });
       if (blocked) return blocked;
       let query = auth.adminClient
         .from(config.table)
@@ -710,13 +764,22 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.writeModule ?? config.module,
       requireWrite: true,
+      requiredPermissions: config.deletePermissions,
     });
     if (!auth.ok) return auth.response;
 
     try {
       const { id } = await context.params;
       const reason=config.beforeWrite ? (await req.json().catch(()=>({})))?.reason : undefined;
-      const blocked = await config.beforeWrite?.({db: auth.adminClient, tenant: auth.ctx.madrasaId, actor:auth.ctx.userId, id, operation:"delete", payload: {reason}});
+      const blocked = await config.beforeWrite?.({
+        db: auth.adminClient,
+        tenant: auth.ctx.madrasaId,
+        actor: auth.ctx.userId,
+        ctx: auth.ctx,
+        id,
+        operation: "delete",
+        payload: { reason },
+      });
       if (blocked) return blocked;
       let query = auth.adminClient.from(config.table).delete().eq("id",id);
 
@@ -742,10 +805,36 @@ export interface MetadataListConfig {
   storeKey: string;
   storeKind?: "meta" | "security";
   module: ModuleKey;
+  writeModule?: ModuleKey;
+  createPermissions?: string[];
+  updatePermissions?: string[];
+  deletePermissions?: string[];
   idPrefix?: string;
   searchFields?: string[];
   requiredFields?: string[];
   allowPortalRead?: boolean;
+  presentRow?: (row: any, ctx: MobileAuthContext) => any;
+  beforeCreate?: (input: {
+    body: Record<string, any>;
+    ctx: MobileAuthContext;
+    items: any[];
+    store: Record<string, any>;
+  }) => Promise<{ error?: NextResponse; item?: Record<string, any> } | void>;
+  beforeUpdate?: (input: {
+    id: string;
+    body: Record<string, any>;
+    existing: any;
+    ctx: MobileAuthContext;
+    items: any[];
+    store: Record<string, any>;
+  }) => Promise<{ error?: NextResponse; patch?: Record<string, any> } | void>;
+  beforeDelete?: (input: {
+    id: string;
+    existing: any;
+    ctx: MobileAuthContext;
+    items: any[];
+    store: Record<string, any>;
+  }) => Promise<NextResponse | undefined>;
 }
 
 /**
@@ -765,9 +854,9 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
     try {
       const { page, limit, search } = parsePagination(req);
       const store = await readJsonStore(auth.ctx.madrasaId, kind);
-      let items: any[] = Array.isArray(store[config.storeKey])
-        ? store[config.storeKey]
-        : [];
+      let items: any[] = (
+        Array.isArray(store[config.storeKey]) ? store[config.storeKey] : []
+      ).filter((item: any) => !item?.madrasa_id || item.madrasa_id === auth.ctx.madrasaId);
 
       if (search && config.searchFields && config.searchFields.length > 0) {
         const lower = search.toLowerCase();
@@ -780,7 +869,9 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
 
       const total = items.length;
       const start = (page - 1) * limit;
-      const paged = items.slice(start, start + limit);
+      const paged = items
+        .slice(start, start + limit)
+        .map((row) => (config.presentRow ? config.presentRow(row, auth.ctx) : row));
 
       return mobileSuccess(
         paged,
@@ -801,8 +892,9 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
 
   async function POST(req: NextRequest) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.module,
+      module: config.writeModule ?? config.module,
       requireWrite: true,
+      requiredPermissions: config.createPermissions,
     });
     if (!auth.ok) return auth.response;
 
@@ -829,7 +921,19 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
         ? store[config.storeKey]
         : [];
 
-      const { id: _ignoredId, madrasa_id: _ignoredMadrasaId, ...safeBody } = body;
+      let sanitizedBody = body;
+      if (config.beforeCreate) {
+        const check = await config.beforeCreate({
+          body,
+          ctx: auth.ctx,
+          items,
+          store,
+        });
+        if (check?.error) return check.error;
+        if (check?.item) sanitizedBody = check.item;
+      }
+
+      const { id: _ignoredId, madrasa_id: _ignoredMadrasaId, ...safeBody } = sanitizedBody;
       const newItem = {
         ...safeBody,
         id: `${config.idPrefix || config.storeKey}_${Date.now()}_${Math.random()
@@ -846,7 +950,13 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
         return mobileError("তথ্য সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
       }
 
-      return mobileSuccess(newItem, "Created successfully", undefined, 201, req);
+      return mobileSuccess(
+        config.presentRow ? config.presentRow(newItem, auth.ctx) : newItem,
+        "Created successfully",
+        undefined,
+        201,
+        req
+      );
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
     }
@@ -878,9 +988,19 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       const items: any[] = Array.isArray(store[config.storeKey])
         ? store[config.storeKey]
         : [];
-      const found = items.find((i) => String(i?.id) === String(id));
+      const found = items.find(
+        (i) =>
+          String(i?.id) === String(id) &&
+          (!i?.madrasa_id || i.madrasa_id === auth.ctx.madrasaId)
+      );
       if (!found) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
-      return mobileSuccess(found, "Success", undefined, 200, req);
+      return mobileSuccess(
+        config.presentRow ? config.presentRow(found, auth.ctx) : found,
+        "Success",
+        undefined,
+        200,
+        req
+      );
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
     }
@@ -891,25 +1011,49 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
     context: { params: Promise<{ id: string }> }
   ) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.module,
+      module: config.writeModule ?? config.module,
       requireWrite: true,
+      requiredPermissions: config.updatePermissions,
     });
     if (!auth.ok) return auth.response;
 
     try {
       const { id } = await context.params;
       const body = await req.json();
+      if (!body || typeof body !== "object") {
+        return mobileError("Invalid JSON request body", 400, "INVALID_BODY");
+      }
       const store = await readJsonStore(auth.ctx.madrasaId, kind);
       const items: any[] = Array.isArray(store[config.storeKey])
         ? store[config.storeKey]
         : [];
-      const idx = items.findIndex((i) => String(i?.id) === String(id));
+      const idx = items.findIndex(
+        (i) =>
+          String(i?.id) === String(id) &&
+          (!i?.madrasa_id || i.madrasa_id === auth.ctx.madrasaId)
+      );
       if (idx === -1) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
+      let safePatch = body;
+      if (config.beforeUpdate) {
+        const check = await config.beforeUpdate({
+          id,
+          body,
+          existing: items[idx],
+          ctx: auth.ctx,
+          items,
+          store,
+        });
+        if (check?.error) return check.error;
+        if (check?.patch) safePatch = check.patch;
+      }
+
+      const { id: _ignoredId, madrasa_id: _ignoredMadrasaId, ...cleanPatch } = safePatch;
       const updated = {
         ...items[idx],
-        ...body,
+        ...cleanPatch,
         id: items[idx].id,
+        madrasa_id: auth.ctx.madrasaId,
         updated_at: new Date().toISOString(),
       };
       items[idx] = updated;
@@ -919,7 +1063,13 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
         return mobileError("তথ্য হালনাগাদ সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
       }
 
-      return mobileSuccess(updated, "Updated successfully", undefined, 200, req);
+      return mobileSuccess(
+        config.presentRow ? config.presentRow(updated, auth.ctx) : updated,
+        "Updated successfully",
+        undefined,
+        200,
+        req
+      );
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
     }
@@ -930,8 +1080,9 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
     context: { params: Promise<{ id: string }> }
   ) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.module,
+      module: config.writeModule ?? config.module,
       requireWrite: true,
+      requiredPermissions: config.deletePermissions,
     });
     if (!auth.ok) return auth.response;
 
@@ -941,8 +1092,23 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       const items: any[] = Array.isArray(store[config.storeKey])
         ? store[config.storeKey]
         : [];
-      const idx = items.findIndex((i) => String(i?.id) === String(id));
+      const idx = items.findIndex(
+        (i) =>
+          String(i?.id) === String(id) &&
+          (!i?.madrasa_id || i.madrasa_id === auth.ctx.madrasaId)
+      );
       if (idx === -1) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+
+      if (config.beforeDelete) {
+        const blocked = await config.beforeDelete({
+          id,
+          existing: items[idx],
+          ctx: auth.ctx,
+          items,
+          store,
+        });
+        if (blocked) return blocked;
+      }
 
       items.splice(idx, 1);
       store[config.storeKey] = items;

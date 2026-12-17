@@ -45,10 +45,11 @@ async function loadMadrasaModuleAccessUncached(
       .eq("setting_key", MODULE_ACCESS_SETTING_KEY);
 
     if (error) {
-      if (!isMissingTableError(error)) {
-        console.warn("loadMadrasaModuleAccessUncached error:", error.message);
+      if (isMissingTableError(error)) {
+        return { tenantBlocked: [], userBlockedByUserId: {} };
       }
-      return { tenantBlocked: [], userBlockedByUserId: {} };
+      console.error("loadMadrasaModuleAccessUncached error (fail-closed):", error.message);
+      throw new Error(`Module access lookup failed: ${error.message || "DB error"}`);
     }
 
     let tenantBlocked: string[] = [];
@@ -63,9 +64,12 @@ async function loadMadrasaModuleAccessUncached(
     }
 
     return { tenantBlocked, userBlockedByUserId };
-  } catch (err) {
-    console.warn("loadMadrasaModuleAccessUncached catch:", err);
-    return { tenantBlocked: [], userBlockedByUserId: {} };
+  } catch (err: any) {
+    if (isMissingTableError(err)) {
+      return { tenantBlocked: [], userBlockedByUserId: {} };
+    }
+    console.error("loadMadrasaModuleAccessUncached catch (fail-closed):", err);
+    throw err instanceof Error ? err : new Error("Module access lookup failed");
   }
 }
 
