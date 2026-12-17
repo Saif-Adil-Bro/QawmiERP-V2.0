@@ -15,7 +15,7 @@ const VALID_VEHICLE_TYPES = new Set(["BUS", "VAN", "MICROBUS", "OTHER"]);
 
 export async function GET(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
-    module: "transport",
+    module: "transportRead",
     requireWrite: false,
   });
   if (!auth.ok) return auth.response;
@@ -123,7 +123,10 @@ export async function POST(req: NextRequest) {
       ? store.transport_vehicles
       : [];
     store.transport_vehicles = [newItem, ...items];
-    await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    if (!saved) {
+      return mobileError("গাড়ির তথ্য সংরক্ষণ করা যায়নি।", 500, "STORE_WRITE_FAILED");
+    }
 
     await logAuditEvent({
       madrasaId: auth.ctx.madrasaId,

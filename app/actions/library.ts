@@ -164,12 +164,13 @@ export async function backfillBookBarcodes() {
     const nextCode = generateNextLibraryBarcode(existingCodes);
     existingCodes.push(nextCode);
 
-    const { error: updErr } = await supabase
+    const { data: updatedRows, error: updErr } = await supabase
       .from("books")
       .update({ barcode: nextCode })
       .eq("id", book.id)
       .eq("madrasa_id", madrasaId)
-      .is("barcode", null);
+      .is("barcode", null)
+      .select("id");
 
     if (updErr) {
       if (isMissingRound16ColumnError(updErr)) {
@@ -180,7 +181,9 @@ export async function backfillBookBarcodes() {
       }
       return { error: `বারকোড আপডেটে ত্রুটি: ${updErr.message}` };
     }
-    updatedCount += 1;
+    if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+      updatedCount += updatedRows.length;
+    }
   }
 
   revalidatePath("/dashboard/library");
@@ -274,13 +277,27 @@ export async function deleteBook(id: string) {
   const supabase = await createClient();
 
   // Block delete if any active "Issued" loan or "DUE" fine exists for this book
-  const { data: relatedIssues, error: issueCheckErr } = await supabase
+  let { data: relatedIssues, error: issueCheckErr } = await supabase
     .from("book_issues")
     .select("id, status, fine_status")
     .eq("book_id", id)
     .eq("madrasa_id", madrasaId);
 
-  if (issueCheckErr && !isMissingRound16ColumnError(issueCheckErr)) {
+  if (issueCheckErr && isMissingRound16ColumnError(issueCheckErr)) {
+    // Fallback when fine_status column is not yet migrated: STILL check active Issued loans
+    const fallbackRes = await supabase
+      .from("book_issues")
+      .select("id, status")
+      .eq("book_id", id)
+      .eq("madrasa_id", madrasaId);
+    if (fallbackRes.error) {
+      return { error: `কিতাবের ইস্যু যাচাই করা যায়নি: ${fallbackRes.error.message}` };
+    }
+    relatedIssues = (fallbackRes.data || []).map((r: any) => ({ ...r, fine_status: null }));
+    issueCheckErr = null;
+  }
+
+  if (issueCheckErr) {
     return { error: `কিতাবের ইস্যু যাচাই করা যায়নি: ${issueCheckErr.message}` };
   }
 
@@ -658,40 +675,117 @@ async function collectFineInternal(params: {
     const today = toDhakaDateString();
 
     const currentStatus = String(issue.fine_status || "NONE").toUpperCase() as LibraryFineStatus;
-    if (currentStatus === "PAID") {
-      // Retry-safe GL completion: if a previous attempt marked PAID + posted fund RPC
-      // but failed during GL posting, complete GL ONCE without re-posting the donation RPC.
-      try {
-        const { data: existingGl, error: glLookupErr } = await adminClient
-          .from("gl_journal_entries")
-          .select("id")
-          .eq("madrasa_id", params.madrasaId)
-          .eq("source_type", "LIBRARY_FINE")
-          .eq("source_id", String(issue.id))
-          .limit(1)
-          .maybeSingle();
+    const method = String(params.paymentMethod || "Cash").trim() || "Cash";
+    const notes = `[লাইব্রেরি জরিমানা] কিতাব: ${bookTitle} | শিক্ষার্থী: ${studentName} | ইস্যু: ${issue.id}`;
 
-        if (!glLookupErr && !existingGl && Number.isFinite(fineAmount) && fineAmount > 0) {
-          const { postGlForLibraryFine } = await import("@/lib/finance/double-entry-server");
-          const retryGl = await postGlForLibraryFine(
-            {
-              madrasaId: params.madrasaId,
-              date: String(issue.fine_paid_at || today).slice(0, 10),
-              issueId: String(issue.id),
-              amount: fineAmount,
-              bookTitle,
-              studentName,
-              receiptNo: `LF-RETRY-${String(issue.id).slice(0, 8)}`,
-              actorId: params.actorId,
-            },
-            adminClient
-          );
-          if (!retryGl.ok) {
-            return { error: retryGl.error || "জেনারেল লেজার পোস্টিং সম্পন্ন করা যায়নি।" };
+    if (currentStatus === "PAID") {
+      // Retry-safe completion: verify BOTH fund donation receipt AND GL entry exist.
+      // Never return silent success on lookup error or missing fund posting.
+      if (!Number.isFinite(fineAmount) || fineAmount <= 0) {
+        return {
+          success: true,
+          alreadyPaid: true,
+          fineAmount,
+          fineStatus: "PAID" as const,
+        };
+      }
+
+      const baseDonQ = adminClient
+        .from("donations")
+        .select("id, receipt_no, notes, status")
+        .eq("madrasa_id", params.madrasaId);
+      const { data: existingDonations, error: donLookupErr } =
+        typeof (baseDonQ as any)?.ilike === "function"
+          ? await (baseDonQ as any).ilike("notes", `%ইস্যু: ${issue.id}%`)
+          : await baseDonQ;
+
+      if (donLookupErr) {
+        return { error: `ফান্ড রসিদ যাচাই করা যায়নি: ${donLookupErr.message}` };
+      }
+
+      const validDonation = (Array.isArray(existingDonations) ? existingDonations : []).find(
+        (d: any) =>
+          String(d?.notes || "").includes(`ইস্যু: ${issue.id}`) &&
+          String(d?.status || "").toUpperCase() !== "VOID" &&
+          !String(d?.notes || "").includes("[VOID:")
+      );
+
+      let resolvedReceiptNo = validDonation?.receipt_no
+        ? String(validDonation.receipt_no).trim()
+        : "";
+
+      if (!validDonation) {
+        // Fund donation was never recorded — resolve fund strictly (no silent fallback) and post ONCE
+        let fund: { id: string; name: string };
+        try {
+          const resolved = await postingFund(params.madrasaId, "fund-general", "deposit");
+          if (!resolved?.id) {
+            return { error: "জরিমানা জমার জন্য বৈধ সাধারণ ফান্ড পাওয়া যায়নি।" };
           }
+          fund = { id: resolved.id, name: resolved.name };
+        } catch (err: any) {
+          return {
+            error: err?.message || "জরিমানা জমার জন্য বৈধ সাধারণ ফান্ড পাওয়া যায়নি।",
+          };
         }
-      } catch {
-        // Pre-migration / mocked DB without GL table
+
+        resolvedReceiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
+        const { error: retryFundErr } = await adminClient.rpc("finance_receive_donation", {
+          t: params.madrasaId,
+          p_operator: params.actorId,
+          p_method: method,
+          p_donor: null,
+          p_receipt: {
+            donor_id: null,
+            member_id: null,
+            amount: fineAmount,
+            fund_id: fund.id,
+            fund_name: fund.name,
+            donation_date: String(issue.fine_paid_at || today).slice(0, 10),
+            receipt_no: resolvedReceiptNo,
+            notes,
+          },
+        });
+        if (retryFundErr) {
+          return { error: `ফান্ড খতিয়ানে জরিমানা পোস্টিং ব্যর্থ: ${retryFundErr.message}` };
+        }
+      }
+
+      if (!resolvedReceiptNo || !/^LF-\d{5,}$/.test(resolvedReceiptNo)) {
+        resolvedReceiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
+      }
+
+      const { data: existingGl, error: glLookupErr } = await adminClient
+        .from("gl_journal_entries")
+        .select("id")
+        .eq("madrasa_id", params.madrasaId)
+        .eq("source_type", "LIBRARY_FINE")
+        .eq("source_id", String(issue.id))
+        .limit(1)
+        .maybeSingle();
+
+      if (glLookupErr) {
+        return { error: `জেনারেল লেজার যাচাই করা যায়নি: ${glLookupErr.message}` };
+      }
+
+      if (!existingGl) {
+        const { postGlForLibraryFine } = await import("@/lib/finance/double-entry-server");
+        const retryGl = await postGlForLibraryFine(
+          {
+            madrasaId: params.madrasaId,
+            date: String(issue.fine_paid_at || today).slice(0, 10),
+            issueId: String(issue.id),
+            amount: fineAmount,
+            bookTitle,
+            studentName,
+            receiptNo: resolvedReceiptNo,
+            actorId: params.actorId,
+          },
+          adminClient
+        );
+        if (!retryGl.ok) {
+          return { error: retryGl.error || "জেনারেল লেজার পোস্টিং সম্পন্ন করা যায়নি।" };
+        }
       }
 
       return {
@@ -699,6 +793,7 @@ async function collectFineInternal(params: {
         alreadyPaid: true,
         fineAmount,
         fineStatus: "PAID" as const,
+        receiptNo: resolvedReceiptNo,
       };
     }
 
@@ -710,8 +805,21 @@ async function collectFineInternal(params: {
       return { error: "জরিমানার পরিমাণ ০-এর বেশি হতে হবে।" };
     }
 
+    // Resolve General fund strictly BEFORE claiming CAS so we never silently fall back
+    let fund: { id: string; name: string };
+    try {
+      const resolved = await postingFund(params.madrasaId, "fund-general", "deposit");
+      if (!resolved?.id) {
+        return { error: "জরিমানা জমার জন্য বৈধ সাধারণ ফান্ড পাওয়া যায়নি।" };
+      }
+      fund = { id: resolved.id, name: resolved.name };
+    } catch (err: any) {
+      return {
+        error: err?.message || "জরিমানা জমার জন্য বৈধ সাধারণ ফান্ড পাওয়া যায়নি।",
+      };
+    }
+
     const paidAtIso = new Date().toISOString();
-    const method = String(params.paymentMethod || "Cash").trim() || "Cash";
 
     // 1. Atomic CAS claim: DUE -> PAID FIRST so concurrent callers can never double-post
     const { data: claimedRows, error: claimErr } = await adminClient
@@ -729,26 +837,36 @@ async function collectFineInternal(params: {
       return { error: `জরিমানা স্ট্যাটাস আপডেট ব্যর্থ: ${claimErr.message}` };
     }
     if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+      // Inspect actual post-race state: WAIVED or non-PAID must NOT return alreadyPaid success!
+      const { data: latestIssue, error: latestErr } = await adminClient
+        .from("book_issues")
+        .select("fine_status")
+        .eq("id", issue.id)
+        .eq("madrasa_id", params.madrasaId)
+        .maybeSingle();
+      if (latestErr) {
+        return { error: `জরিমানার বর্তমান অবস্থা যাচাই করা যায়নি: ${latestErr.message}` };
+      }
+      const latestStatus = String(latestIssue?.fine_status || "").toUpperCase();
+      if (latestStatus === "PAID") {
+        return {
+          success: true,
+          alreadyPaid: true,
+          fineAmount,
+          fineStatus: "PAID" as const,
+        };
+      }
       return {
-        success: true,
-        alreadyPaid: true,
-        fineAmount,
-        fineStatus: "PAID" as const,
+        error:
+          latestStatus === "WAIVED"
+            ? "এই জরিমানা ইতিমধ্যে মওকুফ করা হয়েছে।"
+            : "জরিমানার অবস্থা ইতিমধ্যে পরিবর্তিত হয়েছে। অনুগ্রহ করে রিফ্রেশ করে আবার দেখুন।",
       };
     }
 
     const receiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
 
-    // 2. Resolve General fund & post ONCE into fund books via finance_receive_donation RPC
-    let fund = { id: "fund-general", name: "সাধারণ ফান্ড" };
-    try {
-      const resolved = await postingFund(params.madrasaId, "fund-general", "deposit");
-      if (resolved?.id) fund = { id: resolved.id, name: resolved.name };
-    } catch {
-      // Fallback to canonical General fund id/name when legacy RPC is absent in unit tests
-    }
-
-    const notes = `[লাইব্রেরি জরিমানা] কিতাব: ${bookTitle} | শিক্ষার্থী: ${studentName} | ইস্যু: ${issue.id}`;
+    // 2. Post ONCE into fund books via finance_receive_donation RPC
     const { data: posted, error: fundErr } = await adminClient.rpc("finance_receive_donation", {
       t: params.madrasaId,
       p_operator: params.actorId,
@@ -768,13 +886,17 @@ async function collectFineInternal(params: {
 
     if (fundErr) {
       // Roll back CAS claim so retry can post cleanly
-      await adminClient
+      const { error: rollbackErr } = await adminClient
         .from("book_issues")
         .update({ fine_status: "DUE", fine_paid_at: null })
         .eq("id", issue.id)
         .eq("madrasa_id", params.madrasaId)
         .eq("fine_status", "PAID");
-      return { error: `ফান্ড খতিয়ানে জরিমানা পোস্টিং ব্যর্থ: ${fundErr.message}` };
+      return {
+        error: rollbackErr
+          ? `ফান্ড খতিয়ানে জরিমানা পোস্টিং ব্যর্থ (${fundErr.message}) এবং স্ট্যাটাস রোলব্যাকও ব্যর্থ (${rollbackErr.message})।`
+          : `ফান্ড খতিয়ানে জরিমানা পোস্টিং ব্যর্থ: ${fundErr.message}`,
+      };
     }
 
     // 3. Post ONCE into double-entry GL (Dr Cash—General / Cr Library Fine Income 4210)
@@ -925,31 +1047,82 @@ export async function returnBook(
     return { error: "কিতাবটি ইতিমধ্যে ফেরত নেওয়া হয়েছে।" };
   }
 
-  // Increase available copies by 1, capped at total_copies
-  if (issue.books) {
-    const bookObj: any = Array.isArray(issue.books) ? issue.books[0] : issue.books;
-    const currentAvail = Number(bookObj.available_copies || 0);
-    const totalCopies =
-      bookObj.total_copies !== undefined && bookObj.total_copies !== null
-        ? Number(bookObj.total_copies)
-        : currentAvail + 1;
-    const cappedAvailable = Math.min(totalCopies, currentAvail + 1);
+  // Increase available copies by 1 under tenant book lock + CAS, capped at current total_copies.
+  // If stock increment fails, roll back issue status and return error (never fake success).
+  if (issue.book_id) {
+    const stockRes = await withTenantSerialLock(`${madrasaId}:BOOK:${issue.book_id}`, async () => {
+      const { data: freshBook, error: freshBookErr } = await supabase
+        .from("books")
+        .select("id, available_copies, total_copies")
+        .eq("id", issue.book_id)
+        .eq("madrasa_id", madrasaId)
+        .maybeSingle();
 
-    const { error: updateBookError } = await supabase
-      .from("books")
-      .update({ available_copies: cappedAvailable })
-      .eq("id", issue.book_id)
-      .eq("madrasa_id", madrasaId);
+      if (freshBookErr || !freshBook) {
+        return {
+          error: freshBookErr?.message || "কিতাবের স্টক তথ্য খুঁজে পাওয়া যায়নি।",
+        };
+      }
 
-    if (updateBookError) {
-      console.error("Error updating available copies on return:", updateBookError);
+      const currentAvail = Number(freshBook.available_copies ?? 0);
+      const totalCopies =
+        freshBook.total_copies !== undefined && freshBook.total_copies !== null
+          ? Number(freshBook.total_copies)
+          : currentAvail + 1;
+      const cappedAvailable = Math.min(totalCopies, currentAvail + 1);
+
+      const { data: bookUpdatedRows, error: updateBookError } = await supabase
+        .from("books")
+        .update({ available_copies: cappedAvailable })
+        .eq("id", issue.book_id)
+        .eq("madrasa_id", madrasaId)
+        .eq("available_copies", currentAvail)
+        .select("id");
+
+      if (updateBookError) {
+        return { error: `স্টক হালনাগাদে ত্রুটি: ${updateBookError.message}` };
+      }
+      if (!Array.isArray(bookUpdatedRows) || bookUpdatedRows.length === 0) {
+        return { error: "একই সময়ে কিতাবের স্টক পরিবর্তিত হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+      }
+      return { ok: true as const };
+    });
+
+    if ("error" in stockRes && stockRes.error) {
+      // Compensate: revert book_issues back to Issued so return can be retried cleanly
+      const revertPayload: Record<string, any> = {
+        status: "Issued",
+        return_date: null,
+      };
+      if (!fineColumnsMissing) {
+        revertPayload.fine_amount = 0;
+        revertPayload.fine_status = "NONE";
+      }
+      const { error: revertErr } = await supabase
+        .from("book_issues")
+        .update(revertPayload)
+        .eq("id", issueId)
+        .eq("madrasa_id", madrasaId)
+        .eq("status", "Returned");
+      return {
+        error: revertErr
+          ? `${stockRes.error} (ইস্যু স্ট্যাটাস রোলব্যাক ব্যর্থ: ${revertErr.message})`
+          : stockRes.error,
+      };
     }
   }
 
-  let finalFineStatus: LibraryFineStatus = fineStatus;
+  let finalFineStatus: LibraryFineStatus = fineColumnsMissing ? "NONE" : fineStatus;
+  let storedFineAmount = fineColumnsMissing ? 0 : fineCalc.fineAmount;
   let receiptNo: string | undefined;
+  let warning: string | undefined;
 
-  if (options?.collectFineNow && fineCalc.fineAmount > 0 && !fineColumnsMissing) {
+  if (fineColumnsMissing && fineCalc.fineAmount > 0) {
+    warning =
+      "কিতাব ফেরত নেওয়া হয়েছে, তবে ডাটাবেসে জরিমানা কলাম না থাকায় জরিমানা সংরক্ষণ করা যায়নি।";
+  }
+
+  if (options?.collectFineNow && storedFineAmount > 0 && !fineColumnsMissing) {
     const colRes = await collectFineInternal({
       madrasaId,
       issueId,
@@ -961,7 +1134,7 @@ export async function returnBook(
       return {
         success: true,
         returnDate,
-        fineAmount: fineCalc.fineAmount,
+        fineAmount: storedFineAmount,
         fineStatus: "DUE" as const,
         warning: `কিতাব ফেরত নেওয়া হয়েছে, তবে জরিমানা আদায় সম্পন্ন হয়নি: ${colRes.error}`,
       };
@@ -978,9 +1151,10 @@ export async function returnBook(
     returnDate,
     daysLate: fineCalc.daysLate,
     chargeableDays: fineCalc.chargeableDays,
-    fineAmount: fineCalc.fineAmount,
+    fineAmount: storedFineAmount,
     fineStatus: finalFineStatus,
     receiptNo,
+    ...(warning ? { warning } : {}),
   };
 }
 

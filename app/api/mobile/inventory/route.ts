@@ -16,30 +16,11 @@ import {
   VALID_ASSET_CONDITIONS,
   generateNextAssetCode,
   getAssetCategoryName,
+  mergeCanonicalAndLegacyInventoryItems,
+  hydrateCanonicalInventoryItemsInPlace,
 } from "@/lib/inventory";
 
 export const dynamic = "force-dynamic";
-
-function readUnifiedInventoryItems(store: Record<string, any>): AssetItem[] {
-  const canonical: AssetItem[] = Array.isArray(store.inventory?.items)
-    ? store.inventory.items
-    : [];
-  const legacy: any[] = Array.isArray(store.inventory_items)
-    ? store.inventory_items
-    : [];
-  if (legacy.length === 0) return canonical;
-
-  const seen = new Set(canonical.map((i) => String(i.id)));
-  const merged: AssetItem[] = [...canonical];
-  for (const item of legacy) {
-    if (!item || typeof item !== "object") continue;
-    const id = String(item.id || "").trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    merged.push(item as AssetItem);
-  }
-  return merged;
-}
 
 export async function GET(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
@@ -51,7 +32,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const store = await readJsonStore(auth.ctx.madrasaId, "meta");
-    let list = readUnifiedInventoryItems(store);
+    let list = mergeCanonicalAndLegacyInventoryItems(store).items;
 
     const { page, limit, search, from, to } = parsePagination(req);
     if (search) {
@@ -123,15 +104,10 @@ export async function POST(req: NextRequest) {
     }
 
     const store = await readJsonStore(auth.ctx.madrasaId, "meta");
-    if (!store.inventory || typeof store.inventory !== "object") {
-      store.inventory = { items: [], allocations: [], maintenance: [] };
-    }
-    if (!Array.isArray(store.inventory.items)) {
-      store.inventory.items = [];
-    }
+    const canonicalItems = hydrateCanonicalInventoryItemsInPlace(store);
 
     const now = new Date().toISOString();
-    const assetCode = generateNextAssetCode(store.inventory.items, category);
+    const assetCode = generateNextAssetCode(canonicalItems, category);
 
     const newItem: AssetItem = {
       id: `ast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,

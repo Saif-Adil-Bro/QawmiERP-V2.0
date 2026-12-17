@@ -135,3 +135,49 @@ export function generateNextAssetCode(
 export function getAssetCategoryName(category: AssetCategory): string {
   return ASSET_CATEGORIES.find((c) => c.id === category)?.name || "মাদরাসা সম্পদ";
 }
+
+/**
+ * Reads canonical `store.inventory.items` merged with any legacy-only entries from
+ * `store.inventory_items` (deduped by `id`, canonical winning on collision).
+ */
+export function mergeCanonicalAndLegacyInventoryItems(
+  store: Record<string, any> | null | undefined,
+): { items: AssetItem[]; hadLegacy: boolean } {
+  const canonical: AssetItem[] = Array.isArray(store?.inventory?.items)
+    ? store.inventory.items
+    : [];
+  const legacy: any[] = Array.isArray(store?.inventory_items)
+    ? store.inventory_items
+    : [];
+  if (legacy.length === 0) {
+    return { items: canonical, hadLegacy: false };
+  }
+  const seen = new Set(canonical.map((i) => String(i?.id || "")));
+  const merged: AssetItem[] = [...canonical];
+  for (const item of legacy) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    merged.push(item as AssetItem);
+  }
+  return { items: merged, hadLegacy: true };
+}
+
+/**
+ * Promotes any legacy `store.inventory_items` entries into canonical `store.inventory.items`
+ * and deletes `store.inventory_items` so subsequent updates/deletes stay permanently consistent.
+ */
+export function hydrateCanonicalInventoryItemsInPlace(
+  store: Record<string, any>,
+): AssetItem[] {
+  if (!store.inventory || typeof store.inventory !== "object") {
+    store.inventory = { items: [], allocations: [], maintenance: [] };
+  }
+  const { items, hadLegacy } = mergeCanonicalAndLegacyInventoryItems(store);
+  store.inventory.items = items;
+  if (hadLegacy || "inventory_items" in store) {
+    delete store.inventory_items;
+  }
+  return items;
+}

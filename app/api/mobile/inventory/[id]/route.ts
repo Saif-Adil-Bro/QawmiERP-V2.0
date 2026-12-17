@@ -10,6 +10,8 @@ import {
   VALID_ASSET_CATEGORIES,
   VALID_ASSET_CONDITIONS,
   getAssetCategoryName,
+  mergeCanonicalAndLegacyInventoryItems,
+  hydrateCanonicalInventoryItemsInPlace,
 } from "@/lib/inventory";
 
 export const dynamic = "force-dynamic";
@@ -30,12 +32,8 @@ export async function GET(
   try {
     const { id } = await context.params;
     const store = await readJsonStore(auth.ctx.madrasaId, "meta");
-    const items: AssetItem[] = Array.isArray(store.inventory?.items) ? store.inventory.items : [];
-    const found =
-      items.find((i) => String(i.id) === id) ||
-      (Array.isArray(store.inventory_items)
-        ? store.inventory_items.find((i: any) => String(i?.id) === id)
-        : undefined);
+    const { items } = mergeCanonicalAndLegacyInventoryItems(store);
+    const found = items.find((i) => String(i.id) === id);
     if (!found) return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
     return mobileSuccess(found, "Success", undefined, 200, req);
   } catch (err: any) {
@@ -70,14 +68,15 @@ async function updateHandler(
     }
 
     const store = await readJsonStore(auth.ctx.madrasaId, "meta");
-    if (!Array.isArray(store.inventory?.items)) {
+    const items = hydrateCanonicalInventoryItemsInPlace(store);
+    if (items.length === 0) {
       return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
     }
 
-    const idx = store.inventory.items.findIndex((i: AssetItem) => String(i.id) === id);
+    const idx = items.findIndex((i: AssetItem) => String(i.id) === id);
     if (idx === -1) return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
-    const existing: AssetItem = store.inventory.items[idx];
+    const existing: AssetItem = items[idx];
     const allocatedQty = Number(existing.allocated_qty || 0);
     const damagedQty = Number(existing.damaged_qty || 0);
 
@@ -209,11 +208,12 @@ export async function DELETE(
   try {
     const { id } = await context.params;
     const store = await readJsonStore(auth.ctx.madrasaId, "meta");
-    if (!Array.isArray(store.inventory?.items)) {
+    const items = hydrateCanonicalInventoryItemsInPlace(store);
+    if (items.length === 0) {
       return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
     }
 
-    const target = store.inventory.items.find((i: AssetItem) => String(i.id) === id);
+    const target = items.find((i: AssetItem) => String(i.id) === id);
     if (!target) return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
     const allocations: AssetAllocation[] = Array.isArray(store.inventory.allocations)

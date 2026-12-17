@@ -1715,7 +1715,6 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     mahfils,
     donation_boxes,
     inventory: inventoryData,
-    inventory_items: inventoryData.items,
     library_books,
     teacher_attendance,
     notices,

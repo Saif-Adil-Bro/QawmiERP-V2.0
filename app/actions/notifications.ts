@@ -222,12 +222,10 @@ export async function getUnreadNotificationCount(): Promise<{
       { webIdentity, webTeacher, hasRole, linkedStudents },
       { studentRoles, teacherRoles, isLeaveFeedback },
       { listStructuredStaffLeaves },
-      { getDefaultAdmissionsSeed },
     ] = await Promise.all([
       import("@/lib/portal/identity"),
       import("@/lib/portal/rules"),
       import("@/lib/structured-config"),
-      import("@/lib/admissions"),
     ]);
 
     const adminClient = await createAdminClient();
@@ -422,10 +420,9 @@ export async function getUnreadNotificationCount(): Promise<{
     }
 
     // 3. Online Admission Applications
-    const rawAdmissions: any[] =
-      Array.isArray(meta.admissions) && meta.admissions.length > 0
-        ? meta.admissions
-        : getDefaultAdmissionsSeed(madrasaId);
+    const rawAdmissions: any[] = Array.isArray(meta.admissions)
+      ? meta.admissions
+      : [];
     for (const a of rawAdmissions) {
       if (!a || a.is_archived) continue;
       if (!isClassAllowed(a.target_class_id || a.class_id, a.target_class_name || a.class_name)) {
@@ -879,7 +876,17 @@ export async function getGlobalNotifications(limit = 60): Promise<{
       // 5. Fetch Online Donations & Fundraising Collections (Admin / Finance only)
       if (!isTeacher) {
         try {
-          const onlineDonations: any[] = meta.online_donations || [];
+          const seenDonIds = new Set<string>();
+          const onlineDonations: any[] = [
+            ...(Array.isArray(meta.online_donations) ? meta.online_donations : []),
+            ...(Array.isArray((meta as any).zakat_donations) ? (meta as any).zakat_donations : []),
+          ].filter((d) => {
+            const key = String(d?.id || d?.trx_id || "");
+            if (!key) return true;
+            if (seenDonIds.has(key)) return false;
+            seenDonIds.add(key);
+            return true;
+          });
           onlineDonations.slice(0, 20).forEach((don) => {
             const isVerified = don.status === "VERIFIED" || don.status === "COMPLETED";
             items.push({

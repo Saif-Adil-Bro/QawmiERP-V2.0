@@ -18,6 +18,8 @@ import {
   VALID_ASSET_CONDITIONS,
   generateNextAssetCode,
   getAssetCategoryName,
+  mergeCanonicalAndLegacyInventoryItems,
+  hydrateCanonicalInventoryItemsInPlace,
 } from "@/lib/inventory";
 
 export interface InventoryMetadata {
@@ -49,8 +51,9 @@ export async function getInventoryData(): Promise<InventoryMetadata> {
   try {
     const meta = await getMadrasaMetadata(madrasaId);
     const inv = meta.inventory || {};
+    const { items } = mergeCanonicalAndLegacyInventoryItems(meta);
     return {
-      items: Array.isArray(inv.items) ? inv.items : [],
+      items,
       allocations: Array.isArray(inv.allocations) ? inv.allocations : [],
       maintenance: Array.isArray(inv.maintenance) ? inv.maintenance : [],
     };
@@ -105,8 +108,7 @@ export async function createAssetItem(data: {
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    meta.inventory = meta.inventory || { items: [], allocations: [], maintenance: [] };
-    if (!Array.isArray(meta.inventory.items)) meta.inventory.items = [];
+    hydrateCanonicalInventoryItemsInPlace(meta);
 
     const assetCode = generateNextAssetCode(meta.inventory.items, data.category);
     const now = new Date().toISOString();
@@ -168,9 +170,10 @@ export async function updateAssetItem(
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    const items = hydrateCanonicalInventoryItemsInPlace(meta);
+    if (items.length === 0) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
-    const index = meta.inventory.items.findIndex((i: AssetItem) => i.id === id);
+    const index = items.findIndex((i: AssetItem) => i.id === id);
     if (index === -1) return { error: "সম্পদ পাওয়া যায়নি" };
 
     const existing: AssetItem = meta.inventory.items[index];
@@ -285,9 +288,10 @@ export async function deleteAssetItem(id: string) {
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    const items = hydrateCanonicalInventoryItemsInPlace(meta);
+    if (items.length === 0) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
-    const target = meta.inventory.items.find((i: AssetItem) => i.id === id);
+    const target = items.find((i: AssetItem) => i.id === id);
     if (!target) return { error: "সম্পদ পাওয়া যায়নি।" };
 
     const allocations: AssetAllocation[] = Array.isArray(meta.inventory.allocations)
@@ -336,9 +340,10 @@ export async function archiveAssetItem(id: string) {
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    const items = hydrateCanonicalInventoryItemsInPlace(meta);
+    if (items.length === 0) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
-    const item = meta.inventory.items.find((i: AssetItem) => i.id === id);
+    const item = items.find((i: AssetItem) => i.id === id);
     if (!item) return { error: "সম্পদ পাওয়া যায়নি" };
 
     item.is_archived = !item.is_archived;
@@ -389,9 +394,10 @@ export async function allocateAsset(data: {
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    const items = hydrateCanonicalInventoryItemsInPlace(meta);
+    if (items.length === 0) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
-    const item = meta.inventory.items.find((i: AssetItem) => i.id === data.asset_id);
+    const item = items.find((i: AssetItem) => i.id === data.asset_id);
     if (!item) return { error: "সম্পদ নির্বাচন সঠিক নয়" };
     if (item.is_archived) return { error: "আর্কাইভকৃত সম্পদ বরাদ্দ দেওয়া যাবে না।" };
 
@@ -544,9 +550,10 @@ export async function recordMaintenance(data: {
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    const { items } = mergeCanonicalAndLegacyInventoryItems(meta);
+    if (items.length === 0) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
-    const item = meta.inventory.items.find((i: AssetItem) => i.id === data.asset_id);
+    const item = items.find((i: AssetItem) => i.id === data.asset_id);
     if (!item) return { error: "সম্পদ পাওয়া যায়নি" };
 
     const now = new Date().toISOString();
@@ -606,26 +613,44 @@ export async function recordMaintenance(data: {
       );
       if (!glRes.ok) {
         // Compensate: void the posted expense voucher & remove the maintenance entry so no orphan money remains
-        await changeVoucherStatus(
-          madrasaId,
-          __authz.userId || "",
-          String(record.expense_id),
-          false,
-          `[Maintenance GL posting failed compensation] ${glRes.error || ""}`.trim(),
-          true,
-        ).catch(() => {});
+        let voucherVoidOk = false;
         try {
-          const rollbackMeta = await getMadrasaMetadata(madrasaId);
+          const voided = await changeVoucherStatus(
+            madrasaId,
+            __authz.userId || "",
+            String(record.expense_id),
+            false,
+            `[Maintenance GL posting failed compensation] ${glRes.error || ""}`.trim(),
+            true,
+          );
+          voucherVoidOk = Boolean(voided);
+        } catch {
+          voucherVoidOk = false;
+        }
+        let metaRollbackOk = true;
+        try {
+          const rollbackMeta = await getMadrasaMetadata(madrasaId, true);
           if (Array.isArray(rollbackMeta.inventory?.maintenance)) {
             rollbackMeta.inventory.maintenance = rollbackMeta.inventory.maintenance.filter(
               (m: MaintenanceRecord) => m.id !== newRecord.id,
             );
-            await saveMadrasaMetadata(madrasaId, rollbackMeta);
+            metaRollbackOk = await saveMadrasaMetadata(madrasaId, rollbackMeta);
           }
         } catch {
-          // Best-effort cleanup of maintenance note
+          metaRollbackOk = false;
         }
-        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হওয়ায় ব্যয় ভাউচার বাতিল করা হয়েছে।" };
+        const baseErr =
+          glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হওয়ায় ব্যয় ভাউচার বাতিল করা হয়েছে।";
+        if (voucherVoidOk && metaRollbackOk) {
+          return { error: baseErr };
+        }
+        const failedParts = [
+          !voucherVoidOk ? "ব্যয় ভাউচার বাতিল" : null,
+          !metaRollbackOk ? "রক্ষণাবেক্ষণ রেকর্ড রোলব্যাক" : null,
+        ].filter(Boolean);
+        return {
+          error: `${baseErr} (সতর্কতা: স্বয়ংক্রিয় সমন্বয় আংশিক/ব্যর্থ হয়েছে — ${failedParts.join(" ও ")} ব্যর্থ; ম্যানুয়াল সমন্বয় প্রয়োজন।)`,
+        };
       }
     }
 

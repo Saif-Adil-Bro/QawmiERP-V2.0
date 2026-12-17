@@ -5,7 +5,9 @@ import type {HifzSummary} from "@/lib/hifz-utils";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { redirect } from "next/navigation";
 import { webIdentity, hasRole } from "@/lib/portal/identity";
-import { studentRoles, teacherRoles } from "@/lib/portal/rules";
+import { studentRoles, teacherRoles, published } from "@/lib/portal/rules";
+import { publicationFlags } from "@/lib/portal/exams";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { createClient } from "@/lib/supabase/server";
 import { getStaffRoster } from "@/app/actions/staff";
 import { getFeeMetadata } from "@/app/actions/fee-management";
@@ -397,7 +399,7 @@ export default async function DashboardPage() {
             ? Promise.all([
                 supabase
                   .from("exam_results")
-                  .select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title), students(class_id)")
+                  .select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title, status), students(class_id)")
                   .eq("madrasa_id", profile.madrasa_id),
                 supabase
                   .from("exam_subjects")
@@ -409,12 +411,14 @@ export default async function DashboardPage() {
                   .select("scope_key, setting_key, setting_value")
                   .eq("madrasa_id", profile.madrasa_id)
                   .in("setting_key", ["compulsory_subjects", "evaluation_rules"]),
+                getMadrasaMetadata(profile.madrasa_id).catch(() => ({} as Record<string, any>)),
               ])
             : Promise.resolve([
                 { data: [] as any[] },
                 { data: [] as any[] },
                 undefined,
                 { data: [] as any[] },
+                {} as Record<string, any>,
               ] as const),
           widgetAccess.staffCard ? getStaffRoster().catch(()=>[]) : Promise.resolve([]),
         ]).then(data => ({ ok: true as const, data }), error => ({ ok: false as const, error })),
@@ -437,6 +441,7 @@ export default async function DashboardPage() {
         { data: examSubjectsData },
         examGradingConfig,
         { data: examSettingsData },
+        examMeta,
       ] = examChartBundle;
       branchScope = branchStats.resolvedBranchScope;
       const {
@@ -503,15 +508,22 @@ export default async function DashboardPage() {
         else if (a.status === 'Late') lateTotal++;
       });
 
-      // Process Exam Pass Rate (per-student, matching tabulation computeStudentExamSummary)
+      // Process Exam Pass Rate (per-student, published exams only, matching tabulation computeStudentExamSummary)
       const examSubjectsByExam: Record<string, any[]> = {};
       for (const s of examSubjectsData || []) {
         if (!s?.exam_id) continue;
         if (!examSubjectsByExam[s.exam_id]) examSubjectsByExam[s.exam_id] = [];
         examSubjectsByExam[s.exam_id].push(s);
       }
-      const compulsorySubjectsByExam: Record<string, Record<string, boolean>> = {};
+      const compulsorySubjectsByExam: Record<string, Record<string, boolean>> = {
+        ...((examMeta as any)?.exam_compulsory_subjects || {}),
+      };
       const failPolicyByExam: Record<string, string> = {};
+      for (const [eid, rule] of Object.entries(
+        (((examMeta as any)?.exam_evaluation_rules || {}) as Record<string, any>)
+      )) {
+        if (rule?.fail_policy) failPolicyByExam[eid] = String(rule.fail_policy);
+      }
       for (const row of examSettingsData || []) {
         if (!row?.scope_key) continue;
         if (row.setting_key === "compulsory_subjects" && row.setting_value && typeof row.setting_value === "object") {
@@ -520,6 +532,9 @@ export default async function DashboardPage() {
           failPolicyByExam[row.scope_key] = String(row.setting_value.fail_policy);
         }
       }
+      const pubFlags = widgetAccess.examsChart
+        ? await publicationFlags(supabase, profile.madrasa_id, examMeta || {}).catch(() => ({}))
+        : {};
 
       incomeExpenseData = Object.keys(monthlyData).sort().map(month => ({
         month,
@@ -548,6 +563,8 @@ export default async function DashboardPage() {
         compulsorySubjectsByExam,
         failPolicyByExam,
         unknownExamLabel: "অজানা পরীক্ষা",
+        isExamPublished: (examId, joinedExam) =>
+          published(pubFlags, { id: examId, status: joinedExam?.status }),
       }).map(({ exam, passRate }) => ({ exam, passRate }));
     } else {
       [dashboardWidgets, prayerConfig] = await Promise.all([

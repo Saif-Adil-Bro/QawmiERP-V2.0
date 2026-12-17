@@ -841,7 +841,10 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
       };
 
       store[config.storeKey] = [newItem, ...items];
-      await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      const saved = await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      if (!saved) {
+        return mobileError("তথ্য সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
+      }
 
       return mobileSuccess(newItem, "Created successfully", undefined, 201, req);
     } catch (err: any) {
@@ -911,7 +914,10 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       };
       items[idx] = updated;
       store[config.storeKey] = items;
-      await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      const saved = await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      if (!saved) {
+        return mobileError("তথ্য হালনাগাদ সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
+      }
 
       return mobileSuccess(updated, "Updated successfully", undefined, 200, req);
     } catch (err: any) {
@@ -940,7 +946,10 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
 
       items.splice(idx, 1);
       store[config.storeKey] = items;
-      await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      const saved = await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      if (!saved) {
+        return mobileError("মুছে ফেলার পরিবর্তন সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
+      }
 
       return mobileSuccess({ id, deleted: true }, "Deleted successfully");
     } catch (err: any) {

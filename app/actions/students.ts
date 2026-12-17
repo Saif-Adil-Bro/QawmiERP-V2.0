@@ -480,21 +480,70 @@ export async function getAuthMadrasaId(supabase?: any, user?: any): Promise<stri
   }
 }
 
+const ALLOWED_STUDENT_STATUSES = new Set([
+  "ACTIVE",
+  "IRREGULAR",
+  "GRADUATED",
+  "DROPOUT",
+  "ALUMNI",
+  "TC",
+  "SCHOLARSHIP",
+  "INACTIVE",
+  "TRANSFERRED",
+  "SUSPENDED",
+]);
+
+function parseNonNegativeFeeField(
+  raw: FormDataEntryValue | number | string | null | undefined,
+  label: string,
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (raw === null || raw === undefined) return { ok: true, value: 0 };
+  const str = String(raw).trim();
+  if (!str) return { ok: true, value: 0 };
+  const num = Number(str);
+  if (!Number.isFinite(num) || num < 0) {
+    return { ok: false, error: `${label} ০ বা ধনাত্মক বৈধ সংখ্যা হতে হবে।` };
+  }
+  return { ok: true, value: num };
+}
+
+function validateStudentStatusValue(raw: string | null | undefined): {
+  ok: true;
+  value: string;
+} | { ok: false; error: string } {
+  const normalized = String(raw || "ACTIVE").trim().toUpperCase() || "ACTIVE";
+  if (!ALLOWED_STUDENT_STATUSES.has(normalized)) {
+    return { ok: false, error: "অবৈধ শিক্ষার্থী স্ট্যাটাস নির্বাচন করা হয়েছে।" };
+  }
+  return { ok: true, value: normalized };
+}
+
 export async function getNextClassRoll(classId: string): Promise<{ nextRoll: string; existingRolls: string[] }> {
   try {
-    if (!classId) return { nextRoll: "1", existingRolls: [] };
+    const cleanClassId = String(classId || "").trim();
+    if (!cleanClassId) return { nextRoll: "1", existingRolls: [] };
+
+    const supabase = await createClient();
+    const authMadrasaId = await getAuthMadrasaId(supabase);
+    if (!authMadrasaId) return { nextRoll: "1", existingRolls: [] };
+
     const adminClient = await createAdminClient();
-    const [studentsRes, classRes] = await Promise.all([
-      adminClient
-        .from("students")
-        .select("id, roll_number, class_id, first_name, last_name")
-        .eq("class_id", classId),
-      adminClient
-        .from("classes")
-        .select("madrasa_id")
-        .eq("id", classId)
-        .maybeSingle(),
-    ]);
+    const { data: classRow } = await adminClient
+      .from("classes")
+      .select("id, madrasa_id")
+      .eq("id", cleanClassId)
+      .eq("madrasa_id", authMadrasaId)
+      .maybeSingle();
+
+    if (!classRow) {
+      return { nextRoll: "1", existingRolls: [] };
+    }
+
+    const { data: studentsData } = await adminClient
+      .from("students")
+      .select("id, roll_number, class_id, first_name, last_name")
+      .eq("class_id", cleanClassId)
+      .eq("madrasa_id", authMadrasaId);
 
     const rolls: string[] = [];
     let maxRollNum = 0;
@@ -510,18 +559,13 @@ export async function getNextClassRoll(classId: string): Promise<{ nextRoll: str
       }
     };
 
-    (studentsRes.data || []).forEach((s) => recordRoll(s.roll_number));
+    (studentsData || []).forEach((s) => recordRoll(s.roll_number));
 
-    const resolvedMadrasaId =
-      (classRes.data as { madrasa_id?: string | null } | null)?.madrasa_id ||
-      (await getAuthMadrasaId(await createClient()));
-    if (resolvedMadrasaId) {
-      const meta = await getMadrasaMetadata(resolvedMadrasaId);
-      const profiles = meta?.student_profiles || {};
-      for (const profile of Object.values(profiles)) {
-        if (!profile || String(profile.class_id || "").trim() !== classId) continue;
-        recordRoll(profile.roll_number);
-      }
+    const meta = await getMadrasaMetadata(authMadrasaId);
+    const profiles = meta?.student_profiles || {};
+    for (const profile of Object.values(profiles)) {
+      if (!profile || String(profile.class_id || "").trim() !== cleanClassId) continue;
+      recordRoll(profile.roll_number);
     }
 
     const nextRoll = (maxRollNum + 1).toString();
@@ -539,37 +583,49 @@ export async function checkRollAvailability(
   madrasaId?: string,
 ): Promise<{ available: boolean; conflictStudentName?: string; nextRoll?: string }> {
   try {
-    if (!classId || !rollNumber) {
+    const cleanClassId = String(classId || "").trim();
+    const cleanRoll = String(rollNumber || "").trim();
+    if (!cleanClassId || !cleanRoll) {
       return { available: true };
     }
+
+    const supabase = await createClient();
+    const authMadrasaId = await getAuthMadrasaId(supabase);
+    if (!authMadrasaId) {
+      return { available: false, conflictStudentName: "অননুমোদিত অ্যাক্সেস" };
+    }
+    if (madrasaId && String(madrasaId).trim() && String(madrasaId).trim() !== authMadrasaId) {
+      return { available: false, conflictStudentName: "অননুমোদিত অ্যাক্সেস" };
+    }
+
     const adminClient = await createAdminClient();
-    const [studentsRes, classRes] = await Promise.all([
-      adminClient
-        .from("students")
-        .select("id, roll_number, class_id, first_name, last_name")
-        .eq("class_id", classId),
-      madrasaId
-        ? Promise.resolve({ data: { madrasa_id: madrasaId } })
-        : adminClient
-            .from("classes")
-            .select("madrasa_id")
-            .eq("id", classId)
-            .maybeSingle(),
-    ]);
+    const { data: classRow, error: classErr } = await adminClient
+      .from("classes")
+      .select("id, madrasa_id")
+      .eq("id", cleanClassId)
+      .eq("madrasa_id", authMadrasaId)
+      .maybeSingle();
 
-    const resolvedMadrasaId =
-      madrasaId ||
-      (classRes.data as { madrasa_id?: string | null } | null)?.madrasa_id ||
-      (await getAuthMadrasaId(await createClient()));
+    if (classErr || !classRow) {
+      return { available: false, conflictStudentName: "নির্বাচিত জামাত খুঁজে পাওয়া যায়নি" };
+    }
 
-    const meta = resolvedMadrasaId
-      ? await getMadrasaMetadata(resolvedMadrasaId)
-      : null;
+    const { data: studentsData, error: studentsErr } = await adminClient
+      .from("students")
+      .select("id, roll_number, class_id, first_name, last_name")
+      .eq("class_id", cleanClassId)
+      .eq("madrasa_id", authMadrasaId);
+
+    if (studentsErr) {
+      return { available: false, conflictStudentName: "রোল যাচাই করা যায়নি" };
+    }
+
+    const meta = await getMadrasaMetadata(authMadrasaId);
 
     const result = findRollConflict({
-      classId,
-      rollNumber,
-      sqlStudents: studentsRes.data || [],
+      classId: cleanClassId,
+      rollNumber: cleanRoll,
+      sqlStudents: studentsData || [],
       metaProfiles: meta?.student_profiles || null,
       excludeStudentId,
     });
@@ -581,6 +637,7 @@ export async function checkRollAvailability(
           .from("students")
           .select("first_name, last_name")
           .eq("id", result.conflictStudentId)
+          .eq("madrasa_id", authMadrasaId)
           .maybeSingle();
         if (conflictRow) {
           conflictName = `${conflictRow.first_name || ""} ${conflictRow.last_name || ""}`.trim();
@@ -595,23 +652,24 @@ export async function checkRollAvailability(
     return { available: true };
   } catch (err) {
     console.error("Error in checkRollAvailability:", err);
-    return { available: true };
+    return { available: false, conflictStudentName: "রোল যাচাইয়ে ত্রুটি ঘটেছে" };
   }
 }
 
-export async function createStudent(prevState: any, formData: FormData) {
+export async function createStudent(
+  prevState: any,
+  formData: FormData
+): Promise<{ error?: string; success?: boolean }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("students");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("students");
+  if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   if (!user) return { error: "Unauthorized" };
 
-  const finalMadrasaId = await getAuthMadrasaId(supabase, user);
+  const finalMadrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
   if (!finalMadrasaId) {
     return { error: "No Madrasa exists in the system. Please register a Madrasa first." };
   }
@@ -646,32 +704,53 @@ export async function createStudent(prevState: any, formData: FormData) {
   const previousMadrasa = (formData.get("previous_madrasa") as string)?.trim() || "";
   const roomNo = (formData.get("room_no") as string)?.trim() || "";
   const seatNo = (formData.get("seat_no") as string)?.trim() || "";
-  const studentStatus = (formData.get("student_status") as string) || "ACTIVE";
+  const studentStatusCheck = validateStudentStatusValue(formData.get("student_status") as string);
+  if (!studentStatusCheck.ok) {
+    return { error: studentStatusCheck.error };
+  }
+  const studentStatus = studentStatusCheck.value;
   const medicalNotes = (formData.get("medical_notes") as string)?.trim() || "";
   const remarks = (formData.get("remarks") as string)?.trim() || "";
 
-  // Fee structure fields
-  const admissionFee = Number(formData.get("admission_fee") || 0);
-  const monthlyFee = Number(formData.get("monthly_fee") || 0);
-  const khorakiFee = Number(formData.get("khoraki_fee") || 0);
-  const accommodationFee = Number(formData.get("accommodation_fee") || 0);
-  const transportFee = Number(formData.get("transport_fee") || 0);
-  const otherFee = Number(formData.get("other_fee") || 0);
-  const feeDiscount = Number(formData.get("fee_discount") || 0);
+  // Fee structure fields (must be finite non-negative numbers)
+  const admissionFeeCheck = parseNonNegativeFeeField(formData.get("admission_fee"), "ভর্তি ফি");
+  const monthlyFeeCheck = parseNonNegativeFeeField(formData.get("monthly_fee"), "মাসিক বেতন");
+  const khorakiFeeCheck = parseNonNegativeFeeField(formData.get("khoraki_fee"), "খোরাকি ফি");
+  const accommodationFeeCheck = parseNonNegativeFeeField(formData.get("accommodation_fee"), "আবাসন ফি");
+  const transportFeeCheck = parseNonNegativeFeeField(formData.get("transport_fee"), "পরিবহন ফি");
+  const otherFeeCheck = parseNonNegativeFeeField(formData.get("other_fee"), "অন্যান্য ফি");
+  const feeDiscountCheck = parseNonNegativeFeeField(formData.get("fee_discount"), "ফি ছাড়");
+  if (!admissionFeeCheck.ok) return { error: admissionFeeCheck.error };
+  if (!monthlyFeeCheck.ok) return { error: monthlyFeeCheck.error };
+  if (!khorakiFeeCheck.ok) return { error: khorakiFeeCheck.error };
+  if (!accommodationFeeCheck.ok) return { error: accommodationFeeCheck.error };
+  if (!transportFeeCheck.ok) return { error: transportFeeCheck.error };
+  if (!otherFeeCheck.ok) return { error: otherFeeCheck.error };
+  if (!feeDiscountCheck.ok) return { error: feeDiscountCheck.error };
+  const admissionFee = admissionFeeCheck.value;
+  const monthlyFee = monthlyFeeCheck.value;
+  const khorakiFee = khorakiFeeCheck.value;
+  const accommodationFee = accommodationFeeCheck.value;
+  const transportFee = transportFeeCheck.value;
+  const otherFee = otherFeeCheck.value;
+  const feeDiscount = feeDiscountCheck.value;
   const feeDiscountReason = (formData.get("fee_discount_reason") as string)?.trim() || "";
   const totalMonthlyFee = Math.max(0, (monthlyFee + khorakiFee + accommodationFee + transportFee + otherFee) - feeDiscount);
 
   if (!firstName || !classId) {
-    return { error: "শিক্ষার্থীর নাম এবং জামাত/শ্রেণি নির্বাচন আবশ্যকপরিষ্কার" };
+    return { error: "শিক্ষার্থীর নাম এবং জামাত/শ্রেণি নির্বাচন আবশ্যক।" };
   }
 
-  // FOLLOWUP118: Validate section assignment (fail-soft when classes.sections column is absent)
+  // Verify class belongs to caller's madrasa + validate section assignment (FOLLOWUP118)
   const requestedSectionId = (formData.get("section_id") as string | null)?.trim() || "";
   const classSectionLookup = await fetchClassWithSectionsFailSoft(
     await createAdminClient(),
     classId,
     finalMadrasaId
   );
+  if (!classSectionLookup.row) {
+    return { error: "নির্বাচিত জামাত/শ্রেণি এই মাদ্রাসায় খুঁজে পাওয়া যায়নি।" };
+  }
   const sectionValidation = validateStudentSectionAssignment(
     classSectionLookup.sections,
     requestedSectionId
@@ -961,9 +1040,31 @@ export async function createStudent(prevState: any, formData: FormData) {
           });
         }
       }
-      await saveMadrasaMetadata(finalMadrasaId, meta);
-    } catch (sessionEnrollErr) {
-      console.warn("Auto enrollment error:", sessionEnrollErr);
+      const metaSaved = await saveMadrasaMetadata(finalMadrasaId, meta);
+      if (!metaSaved) {
+        throw new Error("শিক্ষার্থীর প্রোফাইল ও এনরোলমেন্ট মেটাডেটা সংরক্ষণ ব্যর্থ হয়েছে।");
+      }
+    } catch (sessionEnrollErr: any) {
+      console.error("Auto enrollment/metadata save error, compensating SQL student row:", sessionEnrollErr);
+      try {
+        const compAdmin = await createAdminClient();
+        await compAdmin
+          .from("students")
+          .delete()
+          .eq("id", insertedStudent.id)
+          .eq("madrasa_id", finalMadrasaId);
+        if (authUserId) {
+          await compAdmin.from("users").delete().eq("id", authUserId).eq("madrasa_id", finalMadrasaId);
+          await compAdmin.auth.admin.deleteUser(authUserId);
+        }
+      } catch (compErr) {
+        console.error("Student creation rollback failed:", compErr);
+      }
+      return {
+        error:
+          sessionEnrollErr?.message ||
+          "শিক্ষার্থীর প্রোফাইল মেটাডেটা সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।",
+      };
     }
   }
 
@@ -1038,24 +1139,30 @@ export async function createStudent(prevState: any, formData: FormData) {
   return { success: true };
 }
 
-export async function updateStudent(prevState: any, formData: FormData) {
+export async function updateStudent(
+  prevState: any,
+  formData: FormData
+): Promise<{ error?: string; success?: boolean }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("students");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("students");
+  if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
   const adminClient = await createAdminClient();
   const user = await getAuthUser(supabase);
   if (!user) return { error: "Unauthorized" };
 
-  const id = formData.get("id") as string;
+  const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+  if (!madrasaId) {
+    return { error: "মাদ্রাসা সনাক্ত করা যায়নি।" };
+  }
+
+  const id = String(formData.get("id") || "").trim();
   const firstName = (formData.get("first_name") as string)?.trim();
   const lastName = (formData.get("last_name") as string)?.trim();
   const rollNumber = (formData.get("roll_number") as string)?.trim() || "";
-  const classId = formData.get("class_id") as string;
+  const classId = String(formData.get("class_id") || "").trim();
   const bloodGroup = (formData.get("blood_group") as string) || "";
   const dateOfBirth = (formData.get("date_of_birth") as string) || "";
   const gender = (formData.get("gender") as string) || "MALE";
@@ -1083,46 +1190,56 @@ export async function updateStudent(prevState: any, formData: FormData) {
   const previousMadrasa = (formData.get("previous_madrasa") as string)?.trim() || "";
   const roomNo = (formData.get("room_no") as string)?.trim() || "";
   const seatNo = (formData.get("seat_no") as string)?.trim() || "";
-  const studentStatus = (formData.get("student_status") as string) || "ACTIVE";
+  const studentStatusCheck = validateStudentStatusValue(formData.get("student_status") as string);
+  if (!studentStatusCheck.ok) {
+    return { error: studentStatusCheck.error };
+  }
+  const studentStatus = studentStatusCheck.value;
   const medicalNotes = (formData.get("medical_notes") as string)?.trim() || "";
   const remarks = (formData.get("remarks") as string)?.trim() || "";
 
-  // Fee structure fields
-  const admissionFee = formData.get("admission_fee") !== null ? Number(formData.get("admission_fee") || 0) : undefined;
-  const monthlyFee = formData.get("monthly_fee") !== null ? Number(formData.get("monthly_fee") || 0) : undefined;
-  const khorakiFee = formData.get("khoraki_fee") !== null ? Number(formData.get("khoraki_fee") || 0) : undefined;
-  const accommodationFee = formData.get("accommodation_fee") !== null ? Number(formData.get("accommodation_fee") || 0) : undefined;
-  const transportFee = formData.get("transport_fee") !== null ? Number(formData.get("transport_fee") || 0) : undefined;
-  const otherFee = formData.get("other_fee") !== null ? Number(formData.get("other_fee") || 0) : undefined;
-  const feeDiscount = formData.get("fee_discount") !== null ? Number(formData.get("fee_discount") || 0) : undefined;
+  // Fee structure fields (when provided, must be finite non-negative numbers)
+  const parseOptFee = (key: string, label: string): { ok: true; value: number | undefined } | { ok: false; error: string } => {
+    const raw = formData.get(key);
+    if (raw === null) return { ok: true, value: undefined };
+    return parseNonNegativeFeeField(raw, label);
+  };
+  const admissionFeeCheck = parseOptFee("admission_fee", "ভর্তি ফি");
+  const monthlyFeeCheck = parseOptFee("monthly_fee", "মাসিক বেতন");
+  const khorakiFeeCheck = parseOptFee("khoraki_fee", "খোরাকি ফি");
+  const accommodationFeeCheck = parseOptFee("accommodation_fee", "আবাসন ফি");
+  const transportFeeCheck = parseOptFee("transport_fee", "পরিবহন ফি");
+  const otherFeeCheck = parseOptFee("other_fee", "অন্যান্য ফি");
+  const feeDiscountCheck = parseOptFee("fee_discount", "ফি ছাড়");
+  if (!admissionFeeCheck.ok) return { error: admissionFeeCheck.error };
+  if (!monthlyFeeCheck.ok) return { error: monthlyFeeCheck.error };
+  if (!khorakiFeeCheck.ok) return { error: khorakiFeeCheck.error };
+  if (!accommodationFeeCheck.ok) return { error: accommodationFeeCheck.error };
+  if (!transportFeeCheck.ok) return { error: transportFeeCheck.error };
+  if (!otherFeeCheck.ok) return { error: otherFeeCheck.error };
+  if (!feeDiscountCheck.ok) return { error: feeDiscountCheck.error };
+  const admissionFee = admissionFeeCheck.value;
+  const monthlyFee = monthlyFeeCheck.value;
+  const khorakiFee = khorakiFeeCheck.value;
+  const accommodationFee = accommodationFeeCheck.value;
+  const transportFee = transportFeeCheck.value;
+  const otherFee = otherFeeCheck.value;
+  const feeDiscount = feeDiscountCheck.value;
   const feeDiscountReason = formData.get("fee_discount_reason") !== null ? ((formData.get("fee_discount_reason") as string)?.trim() || "") : undefined;
-  const totalMonthlyFee = (monthlyFee !== undefined || khorakiFee !== undefined) 
+  const totalMonthlyFee = (monthlyFee !== undefined || khorakiFee !== undefined)
     ? Math.max(0, ((monthlyFee || 0) + (khorakiFee || 0) + (accommodationFee || 0) + (transportFee || 0) + (otherFee || 0)) - (feeDiscount || 0))
     : undefined;
 
   if (!id || !firstName || !classId) {
-    return { error: "শিক্ষার্থীর আইডি, নাম এবং জামাত/শ্রেণি আবশ্যকপরিষ্কার" };
+    return { error: "শিক্ষার্থীর আইডি, নাম এবং জামাত/শ্রেণি আবশ্যক।" };
   }
 
-  // Check roll duplication in this class
-  if (rollNumber) {
-    const rollCheck = await checkRollAvailability(classId, rollNumber, id);
-    if (!rollCheck.available) {
-      return {
-        error: `এই জামাতে '${rollNumber}' রোল নম্বরটি ইতিমধ্যে অন্য একজন শিক্ষার্থীর (${rollCheck.conflictStudentName}) জন্য নির্ধারিত আছেপরিষ্কার অনুগ্রহ করে ভিন্ন রোল নম্বর দিনপরিষ্কার`,
-      };
-    }
-  }
-
-  // 1 & 2. Look up class details (including fail-soft sections) and existing student madrasa_id in parallel
+  // 1 & 2. Verify BOTH target student AND target class belong strictly to caller's madrasa
   const requestedSectionId = (formData.get("section_id") as string | null)?.trim() || "";
-  let className = "";
-  let classMadrasaId = "";
-  let madrasaId = "";
   const [clsLookup, stdLookup] = await Promise.all([
     (async () => {
       try {
-        return await fetchClassWithSectionsFailSoft(adminClient, classId);
+        return await fetchClassWithSectionsFailSoft(adminClient, classId, madrasaId);
       } catch (clsErr) {
         console.warn("Class lookup warning:", clsErr);
         return { row: null, sections: [], sectionsColumnMissing: false, error: clsErr };
@@ -1132,9 +1249,10 @@ export async function updateStudent(prevState: any, formData: FormData) {
       try {
         const { data: std } = await adminClient
           .from("students")
-          .select("madrasa_id")
+          .select("id, madrasa_id")
           .eq("id", id)
-          .single();
+          .eq("madrasa_id", madrasaId)
+          .maybeSingle();
         return std || null;
       } catch {
         return null;
@@ -1142,9 +1260,24 @@ export async function updateStudent(prevState: any, formData: FormData) {
     })(),
   ]);
 
+  if (!stdLookup) {
+    return { error: "শিক্ষার্থী এই মাদ্রাসায় খুঁজে পাওয়া যায়নি বা সম্পাদনার অনুমতি নেই।" };
+  }
+  if (!clsLookup.row) {
+    return { error: "নির্বাচিত জামাত/শ্রেণি এই মাদ্রাসায় খুঁজে পাওয়া যায়নি।" };
+  }
+
+  // Check roll duplication in this class within the caller's madrasa
+  if (rollNumber) {
+    const rollCheck = await checkRollAvailability(classId, rollNumber, id);
+    if (!rollCheck.available) {
+      return {
+        error: `এই জামাতে '${rollNumber}' রোল নম্বরটি ইতিমধ্যে অন্য একজন শিক্ষার্থীর (${rollCheck.conflictStudentName}) জন্য নির্ধারিত আছে। অনুগ্রহ করে ভিন্ন রোল নম্বর দিন।`,
+      };
+    }
+  }
+
   // FOLLOWUP118: Validate section assignment against target class sections.
-  // Changing to a sectionless class automatically clears old section_id/section;
-  // changing to a class with sections requires selecting a valid section of that class.
   const sectionValidation = validateStudentSectionAssignment(
     clsLookup.sections,
     requestedSectionId
@@ -1154,18 +1287,9 @@ export async function updateStudent(prevState: any, formData: FormData) {
   }
   const resolvedSectionId = sectionValidation.section_id;
   const resolvedSectionName = sectionValidation.section;
+  const className = clsLookup.row.name || "";
 
-  if (clsLookup.row) {
-    className = clsLookup.row.name || "";
-    classMadrasaId = clsLookup.row.madrasa_id || "";
-  }
-  madrasaId = stdLookup?.madrasa_id || classMadrasaId;
-
-  if (!madrasaId) {
-    madrasaId = await getAuthMadrasaId(supabase, user);
-  }
-
-  // 3. Update PostgreSQL `students` table
+  // 3. Update PostgreSQL `students` table (strictly scoped to caller's madrasa_id)
   let updatePayload: any = {
     first_name: firstName,
     last_name: lastName,
@@ -1187,7 +1311,8 @@ export async function updateStudent(prevState: any, formData: FormData) {
   let { error: updateError } = await adminClient
     .from("students")
     .update(updatePayload)
-    .eq("id", id);
+    .eq("id", id)
+    .eq("madrasa_id", madrasaId);
 
   if (updateError) {
     // Strip optional/new columns that may not exist in older physical students tables
@@ -1198,34 +1323,36 @@ export async function updateStudent(prevState: any, formData: FormData) {
       delete updatePayload.section_id;
       delete updatePayload.section;
     }
-    let res = await adminClient.from("students").update(updatePayload).eq("id", id);
+    let res = await adminClient.from("students").update(updatePayload).eq("id", id).eq("madrasa_id", madrasaId);
     if (res.error && isMissingStudentSectionColumnError(res.error)) {
       delete updatePayload.section_id;
       delete updatePayload.section;
-      res = await adminClient.from("students").update(updatePayload).eq("id", id);
+      res = await adminClient.from("students").update(updatePayload).eq("id", id).eq("madrasa_id", madrasaId);
     }
     if (res.error && res.error.message?.includes("class_name")) {
       delete updatePayload.class_name;
-      res = await adminClient.from("students").update(updatePayload).eq("id", id);
+      res = await adminClient.from("students").update(updatePayload).eq("id", id).eq("madrasa_id", madrasaId);
     }
     if (res.error && res.error.message?.includes("photo_url")) {
       delete updatePayload.photo_url;
-      res = await adminClient.from("students").update(updatePayload).eq("id", id);
+      res = await adminClient.from("students").update(updatePayload).eq("id", id).eq("madrasa_id", madrasaId);
     }
     updateError = res.error;
   }
 
   if (updateError) {
-    // Fallback attempt with standard supabase client
+    // Fallback attempt with standard supabase client (still tenant-scoped)
     delete updatePayload.blood_group;
     delete updatePayload.date_of_birth;
     delete updatePayload.gender;
     const { error: userClientErr } = await supabase
       .from("students")
       .update(updatePayload)
-      .eq("id", id);
+      .eq("id", id)
+      .eq("madrasa_id", madrasaId);
     if (userClientErr) {
       console.error("Error updating student in students table:", userClientErr);
+      return { error: userClientErr.message || "শিক্ষার্থীর তথ্য ডেটাবেজে হালনাগাদ করা যায়নি।" };
     }
   }
 
@@ -1394,10 +1521,14 @@ export async function updateStudent(prevState: any, formData: FormData) {
         });
       }
 
-      await saveMadrasaMetadata(madrasaId, meta);
+      const metaSaved = await saveMadrasaMetadata(madrasaId, meta);
+      if (!metaSaved) {
+        return { error: "শিক্ষার্থীর অতিরিক্ত প্রোফাইল মেটাডেটা সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।" };
+      }
     }
-  } catch (syncErr) {
+  } catch (syncErr: any) {
     console.error("Error syncing student update with metadata:", syncErr);
+    return { error: syncErr?.message || "শিক্ষার্থীর প্রোফাইল মেটাডেটা হালনাগাদ ব্যর্থ হয়েছে।" };
   }
 
   try {
@@ -1449,28 +1580,142 @@ export async function updateStudent(prevState: any, formData: FormData) {
 
 export async function deleteStudent(studentId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   const __authz = await writeGuard("students", undefined, {
     riskLevel: "CRITICAL",
     actionScope: "student.delete",
   });
   if (!__authz.allowed) return __authz.fallback;
 
+  const cleanStudentId = String(studentId || "").trim();
+  if (!cleanStudentId) {
+    return { error: "শিক্ষার্থীর আইডি আবশ্যক।" };
+  }
+
   const supabase = await createClient();
-  const { data: oldStudent } = await supabase
+  const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase));
+  if (!madrasaId) {
+    return { error: "মাদ্রাসা সনাক্ত করা যায়নি।" };
+  }
+
+  const adminClient = await createAdminClient();
+  const { data: oldStudent, error: lookupErr } = await adminClient
     .from("students")
     .select("id, first_name, last_name, roll_number, class_id")
-    .eq("id", studentId)
+    .eq("id", cleanStudentId)
+    .eq("madrasa_id", madrasaId)
     .maybeSingle();
 
-  const { error } = await supabase
+  if (lookupErr) {
+    return { error: lookupErr.message || "শিক্ষার্থীর তথ্য যাচাই করা যায়নি।" };
+  }
+  if (!oldStudent) {
+    return { error: "শিক্ষার্থী এই মাদ্রাসায় খুঁজে পাওয়া যায়নি বা মুছে ফেলার অনুমতি নেই।" };
+  }
+
+  // FOLLOWUP147: Hard-delete default block when attendance or fee/payment history exists
+  const { data: attRows, error: attErr } = await adminClient
+    .from("attendance")
+    .select("id")
+    .eq("madrasa_id", madrasaId)
+    .eq("student_id", cleanStudentId)
+    .limit(1);
+
+  if (attErr && !["42P01", "PGRST205"].includes(String(attErr.code || ""))) {
+    return { error: attErr.message || "উপস্থিতির ইতিহাস যাচাই করা যায়নি।" };
+  }
+  if (Array.isArray(attRows) && attRows.length > 0) {
+    return {
+      error:
+        "এই শিক্ষার্থীর উপস্থিতির (Attendance) রেকর্ড রয়েছে। সরাসরি মুছে ফেলা যাবে না; অনুগ্রহ করে স্ট্যাটাস DROPOUT বা TC হিসেবে সংরক্ষণ করুন।",
+    };
+  }
+
+  try {
+    const { getFeeMetadata } = await import("@/lib/fee-store");
+    const feeData = await getFeeMetadata(madrasaId);
+    const hasFeeInvoices = (feeData.student_fees || []).some(
+      (sf) => String(sf?.student_id || "") === cleanStudentId,
+    );
+    const hasPayments = (feeData.payments || []).some(
+      (p) =>
+        String(p?.student_id || "") === cleanStudentId &&
+        !["VOIDED", "CANCELLED"].includes(String(p?.status || "").toUpperCase()),
+    );
+    if (hasFeeInvoices || hasPayments) {
+      return {
+        error:
+          "এই শিক্ষার্থীর ফি বিল, বকেয়া বা পেমেন্ট ইতিহাস রয়েছে। আর্থিক রেকর্ড রক্ষার্থে সরাসরি মুছে ফেলা যাবে না; অনুগ্রহ করে স্ট্যাটাস পরিবর্তন (DROPOUT/TC) করুন।",
+      };
+    }
+  } catch (feeCheckErr: any) {
+    return {
+      error:
+        feeCheckErr?.message ||
+        "শিক্ষার্থীর ফি ইতিহাস যাচাই করা যায়নি, তাই মুছে ফেলা বাতিল করা হয়েছে।",
+    };
+  }
+
+  const { data: deletedRows, error } = await adminClient
     .from("students")
     .delete()
-    .eq("id", studentId);
+    .eq("id", cleanStudentId)
+    .eq("madrasa_id", madrasaId)
+    .select("id");
 
   if (error) {
     console.error("Error deleting student:", error);
     return { error: error.message };
+  }
+  if (!Array.isArray(deletedRows) || deletedRows.length === 0) {
+    return { error: "শিক্ষার্থী মুছে ফেলা যায়নি (রেকর্ড পাওয়া যায়নি)।" };
+  }
+
+  // Clean up orphaned metadata references (profiles, enrollments, id_cards, transport assignments)
+  try {
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    let metaDirty = false;
+    if (meta.student_profiles && cleanStudentId in meta.student_profiles) {
+      delete meta.student_profiles[cleanStudentId];
+      metaDirty = true;
+    }
+    if (Array.isArray(meta.enrollments)) {
+      const nextEnr = meta.enrollments.filter((e: any) => String(e?.student_id || "") !== cleanStudentId);
+      if (nextEnr.length !== meta.enrollments.length) {
+        meta.enrollments = nextEnr;
+        metaDirty = true;
+      }
+    }
+    if (Array.isArray((meta as any).id_cards)) {
+      const nextCards = (meta as any).id_cards.filter((c: any) => String(c?.student_id || "") !== cleanStudentId);
+      if (nextCards.length !== (meta as any).id_cards.length) {
+        (meta as any).id_cards = nextCards;
+        metaDirty = true;
+      }
+    }
+    if (Array.isArray((meta as any).transport_assignments)) {
+      const nextTrans = (meta as any).transport_assignments.filter((t: any) => String(t?.student_id || "") !== cleanStudentId);
+      if (nextTrans.length !== (meta as any).transport_assignments.length) {
+        (meta as any).transport_assignments = nextTrans;
+        metaDirty = true;
+      }
+    }
+    if (metaDirty) {
+      const metaSaved = await saveMadrasaMetadata(madrasaId, meta);
+      if (!metaSaved) {
+        return {
+          error:
+            "শিক্ষার্থী ডেটাবেজ থেকে মুছে ফেলা হয়েছে, কিন্তু সংশ্লিষ্ট মেটাডেটা পরিষ্কার করা যায়নি।",
+        };
+      }
+    }
+  } catch (cleanupErr: any) {
+    console.error("Student delete metadata cleanup error:", cleanupErr);
+    return {
+      error:
+        cleanupErr?.message ||
+        "শিক্ষার্থী ডেটাবেজ থেকে মুছে ফেলা হয়েছে, কিন্তু সংশ্লিষ্ট মেটাডেটা পরিষ্কার করা যায়নি।",
+    };
   }
 
   try {
@@ -1479,20 +1724,18 @@ export async function deleteStudent(studentId: string) {
       action_type: "DELETE",
       module: "STUDENTS",
       title: "শিক্ষার্থীর প্রোফাইল মুছে ফেলা হয়েছে",
-      description: `শিক্ষার্থী আইডি (${studentId}) এর রেকর্ড সিস্টেম থেকে অপসারণ করা হয়েছে`,
-      entity_id: studentId,
+      description: `শিক্ষার্থী আইডি (${cleanStudentId}) এর রেকর্ড সিস্টেম থেকে অপসারণ করা হয়েছে`,
+      entity_id: cleanStudentId,
       entity_type: "student",
       severity: "WARNING",
     });
     await __authz.logAudit({
       action: "STUDENT_DELETED",
       entityType: "student",
-      entityId: studentId,
-      entityLabel: oldStudent
-        ? `${oldStudent.first_name || ""} ${oldStudent.last_name || ""}`.trim()
-        : studentId,
-      summary: `শিক্ষার্থী "${oldStudent ? `${oldStudent.first_name || ""} ${oldStudent.last_name || ""}`.trim() : studentId}"-এর প্রোফাইল মুছে ফেলা হয়েছে।`,
-      oldValue: oldStudent || null,
+      entityId: cleanStudentId,
+      entityLabel: `${oldStudent.first_name || ""} ${oldStudent.last_name || ""}`.trim() || cleanStudentId,
+      summary: `শিক্ষার্থী "${`${oldStudent.first_name || ""} ${oldStudent.last_name || ""}`.trim() || cleanStudentId}"-এর প্রোফাইল মুছে ফেলা হয়েছে।`,
+      oldValue: oldStudent,
       severity: "CRITICAL",
     });
   } catch (actErr) {
@@ -1537,7 +1780,7 @@ export async function bulkCreateStudents(
       return { success: false, count: 0, error: "অনুগ্রহ করে সিস্টেমে লগইন করুন।" };
     }
 
-    const finalMadrasaId = await getAuthMadrasaId(supabase, user);
+    const finalMadrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!finalMadrasaId) {
       return { success: false, count: 0, error: "কোনো সক্রিয় মাদ্রাসা পাওয়া যায়নি।" };
     }
@@ -1550,14 +1793,26 @@ export async function bulkCreateStudents(
     if (validRows.length === 0) {
       return { success: false, count: 0, error: "কোনো বৈধ শিক্ষার্থীর নাম খুঁজে পাওয়া যায়নি।" };
     }
+    if (validRows.length > 200) {
+      return { success: false, count: 0, error: "একবারে সর্বোচ্চ ২০০ জন শিক্ষার্থী আমদানি করা যাবে।" };
+    }
+
+    for (const r of validRows) {
+      if (r.monthly_fee !== undefined && r.monthly_fee !== null && String(r.monthly_fee).trim() !== "") {
+        const feeCheck = parseNonNegativeFeeField(r.monthly_fee, "মাসিক বেতন");
+        if (!feeCheck.ok) {
+          return { success: false, count: 0, error: `${r.name.trim()}: ${feeCheck.error}` };
+        }
+      }
+    }
 
     const adminClient = await createAdminClient();
 
-    // 1. Fetch classes for matching
+    // 1. Fetch classes strictly for caller's madrasa
     const { data: dbClasses } = await adminClient
       .from("classes")
       .select("id, name")
-      .or(`madrasa_id.eq.${finalMadrasaId},madrasa_id.is.null`);
+      .eq("madrasa_id", finalMadrasaId);
 
     const classList = dbClasses || [];
     const classMapByName = new Map<string, string>();
@@ -1566,6 +1821,14 @@ export async function bulkCreateStudents(
       classMapByName.set(c.name.trim().toLowerCase(), c.id);
       classMapById.set(c.id, c.id);
     });
+
+    if (defaultClassId && !classMapById.has(defaultClassId)) {
+      return {
+        success: false,
+        count: 0,
+        error: "নির্বাচিত ডিফল্ট জামাত/শ্রেণি এই মাদ্রাসার নয়।",
+      };
+    }
 
     const fallbackClassId =
       (defaultClassId && classMapById.has(defaultClassId) ? defaultClassId : null) ||
@@ -1579,18 +1842,24 @@ export async function bulkCreateStudents(
       };
     }
 
-    // Identify target class for each row
-    const resolvedRows = validRows.map((row) => {
+    // Identify target class for each row (explicit class_id must belong to this tenant)
+    const resolvedRows: Array<BulkStudentRowInput & { resolvedClassId: string }> = [];
+    for (const row of validRows) {
       let targetClassId = "";
-      if (row.class_id && classMapById.has(row.class_id)) {
-        targetClassId = row.class_id;
+      if (row.class_id && String(row.class_id).trim()) {
+        if (!classMapById.has(String(row.class_id).trim())) {
+          return {
+            success: false,
+            count: 0,
+            error: `"${row.name.trim()}"-এর নির্বাচিত শ্রেণি এই মাদ্রাসায় খুঁজে পাওয়া যায়নি।`,
+          };
+        }
+        targetClassId = String(row.class_id).trim();
       } else if (row.class_name && row.class_name.trim()) {
         const rawClassName = row.class_name.trim().toLowerCase();
-        // Exact match
         if (classMapByName.has(rawClassName)) {
           targetClassId = classMapByName.get(rawClassName)!;
         } else {
-          // Partial/fuzzy match
           const found = classList.find((c) =>
             c.name.toLowerCase().includes(rawClassName) || rawClassName.includes(c.name.toLowerCase())
           );
@@ -1602,17 +1871,18 @@ export async function bulkCreateStudents(
         targetClassId = fallbackClassId;
       }
 
-      return {
+      resolvedRows.push({
         ...row,
         resolvedClassId: targetClassId,
-      };
-    });
+      });
+    }
 
-    // 2. Fetch existing rolls for all referenced classes
+    // 2. Fetch existing rolls strictly for caller's madrasa
     const uniqueClassIds = Array.from(new Set(resolvedRows.map((r) => r.resolvedClassId)));
     const { data: existingClassStudents } = await adminClient
       .from("students")
       .select("id, class_id, roll_number")
+      .eq("madrasa_id", finalMadrasaId)
       .in("class_id", uniqueClassIds);
 
     // Initialize roll trackers per class
@@ -1803,9 +2073,31 @@ export async function bulkCreateStudents(
 
       meta.enrollments = enrollments;
       meta.student_profiles = studentProfiles;
-      await saveMadrasaMetadata(finalMadrasaId, meta);
-    } catch (metaErr) {
-      console.warn("Bulk import metadata hydration warning:", metaErr);
+      const metaSaved = await saveMadrasaMetadata(finalMadrasaId, meta);
+      if (!metaSaved) {
+        throw new Error("বাল্ক শিক্ষার্থীদের প্রোফাইল মেটাডেটা সংরক্ষণ ব্যর্থ হয়েছে।");
+      }
+    } catch (metaErr: any) {
+      console.error("Bulk import metadata hydration failed, rolling back inserted students:", metaErr);
+      try {
+        const insertedIds = insertedStudents.map((s) => s.id).filter(Boolean);
+        if (insertedIds.length > 0) {
+          await adminClient
+            .from("students")
+            .delete()
+            .eq("madrasa_id", finalMadrasaId)
+            .in("id", insertedIds);
+        }
+      } catch (rbErr) {
+        console.error("Bulk import rollback failed:", rbErr);
+      }
+      return {
+        success: false,
+        count: 0,
+        error:
+          metaErr?.message ||
+          "বাল্ক শিক্ষার্থীদের মেটাডেটা সংরক্ষণ করা যায়নি, তাই আমদানি বাতিল করা হয়েছে।",
+      };
     }
 
     // 6. Record activity log
@@ -2155,7 +2447,22 @@ export async function transferStudentClass(input: {
       MAX_CLASS_TRANSFERS,
     );
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const metaSaved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!metaSaved) {
+      try {
+        await adminClient
+          .from("students")
+          .update({
+            class_id: fromClassId,
+            roll_number: fromRoll,
+          })
+          .eq("id", studentId)
+          .eq("madrasa_id", madrasaId);
+      } catch (rbErr) {
+        console.error("Class transfer rollback failed:", rbErr);
+      }
+      return { error: "জামাত পরিবর্তনের ইতিহাস ও মেটাডেটা সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।" };
+    }
 
     // 5. Audit & activity logs
     const studentFullName =

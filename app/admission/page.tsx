@@ -61,6 +61,7 @@ function PublicAdmissionContent() {
 
   // Search State
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchPhone, setSearchPhone] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searchOtherInfo, setSearchOtherInfo] = useState<{ foundInOtherMadrasa?: boolean; otherMadrasaName?: string } | null>(null);
@@ -299,16 +300,12 @@ function PublicAdmissionContent() {
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim() || !currentMadrasa?.id) return;
+    if (!searchQuery.trim() || !searchPhone.trim() || !currentMadrasa?.id) return;
     setIsSearching(true);
     try {
-      const res = await searchAdmissionPublic(searchQuery, currentMadrasa.id);
+      const res = await searchAdmissionPublic(searchQuery, currentMadrasa.id, searchPhone);
       setSearchResults(res.applications || []);
-      setSearchOtherInfo(
-        res.foundInOtherMadrasa
-          ? { foundInOtherMadrasa: true, otherMadrasaName: res.otherMadrasaName }
-          : null
-      );
+      setSearchOtherInfo(null);
       setHasSearched(true);
     } catch (err) {
       console.error("Admission search failed:", err);
@@ -589,16 +586,14 @@ function PublicAdmissionContent() {
                   <button
                     type="button"
                     onClick={() => {
+                      const submittedPhone = submissionSuccess.application?.guardian_phone || formData.guardian_phone || "";
                       setActiveTab("search");
                       setSearchQuery(submissionSuccess.application_no);
+                      setSearchPhone(submittedPhone);
                       setIsSearching(true);
-                      searchAdmissionPublic(submissionSuccess.application_no, currentMadrasa?.id).then((res) => {
+                      searchAdmissionPublic(submissionSuccess.application_no, currentMadrasa?.id, submittedPhone).then((res) => {
                         setSearchResults(res.applications || []);
-                        setSearchOtherInfo(
-                          res.foundInOtherMadrasa
-                            ? { foundInOtherMadrasa: true, otherMadrasaName: res.otherMadrasaName }
-                            : null
-                        );
+                        setSearchOtherInfo(null);
                         setHasSearched(true);
                         setIsSearching(false);
                       });
@@ -1104,19 +1099,30 @@ function PublicAdmissionContent() {
             <div className="max-w-xl mx-auto text-center space-y-2">
               <h2 className="text-xl font-bold text-slate-900">প্রবেশপত্র ও এন্ট্রি টেস্ট ফলাফল অনুসন্ধান</h2>
               <p className="text-xs sm:text-sm text-slate-500">
-                আপনার আবেদন নম্বর (যেমন ADM-2026-0001), পরীক্ষার রোল নম্বর বা অভিভাবকের মোবাইল নম্বর লিখে খুঁজুন।
+                আপনার সঠিক আবেদন নম্বর (যেমন ADM-2026-0001) এবং অভিভাবকের মোবাইল নম্বর উভয়ই লিখে খুঁজুন।
               </p>
             </div>
 
-            <form onSubmit={handleSearch} className="max-w-lg mx-auto flex gap-2">
+            <form onSubmit={handleSearch} className="max-w-2xl mx-auto flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
                 <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="আবেদন নং / রোল নং / ফোন নম্বর লিখুন..."
+                  required
+                  placeholder="আবেদন নম্বর (যেমন ADM-2026-0001)..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full pl-11 pr-4 py-3 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              <div className="relative flex-1">
+                <input
+                  type="tel"
+                  required
+                  placeholder="অভিভাবকের মোবাইল নম্বর..."
+                  value={searchPhone}
+                  onChange={(e) => setSearchPhone(e.target.value)}
+                  className="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
               <button

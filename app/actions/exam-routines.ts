@@ -5,6 +5,7 @@ import { assertExamUnlocked } from "@/lib/lock-guards";
 import { hasRole, webIdentity } from "@/lib/portal/identity";
 import { studentRoles } from "@/lib/portal/rules";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 
@@ -50,11 +51,43 @@ export async function getExamRoutines(examId: string, classId?: string) {
     .order("exam_date", { ascending: true })
     .order("start_time", { ascending: true });
 
+  const sqlRows = !error && Array.isArray(data) ? data : [];
   if (error) {
     console.error("Error fetching exam routines:", error);
-    return [];
   }
-  return data || [];
+
+  // Surface any legacy mobile routines stored in madrasas.metadata.exam_routines so they are not silently lost
+  let legacyRows: any[] = [];
+  try {
+    const meta = await getMadrasaMetadata(identity.tenant);
+    if (Array.isArray((meta as any)?.exam_routines)) {
+      const seenKeys = new Set(
+        sqlRows.map(
+          (r: any) =>
+            `${r.exam_id}:${r.class_id}:${r.subject_id || ""}:${r.exam_date}`
+        )
+      );
+      legacyRows = (meta as any).exam_routines
+        .filter((r: any) => {
+          if (!r || typeof r !== "object") return false;
+          if (String(r.exam_id || "") !== String(examId)) return false;
+          if (classId && String(r.class_id || "") !== String(classId)) return false;
+          const key = `${r.exam_id}:${r.class_id}:${r.subject_id || ""}:${r.exam_date}`;
+          return !seenKeys.has(key);
+        })
+        .map((r: any) => ({ ...r, _legacy_metadata: true }));
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+
+  const combined = [...sqlRows, ...legacyRows];
+  combined.sort((a: any, b: any) => {
+    const dc = String(a.exam_date || "").localeCompare(String(b.exam_date || ""));
+    if (dc !== 0) return dc;
+    return String(a.start_time || "").localeCompare(String(b.start_time || ""));
+  });
+  return combined;
 }
 
 export async function saveExamRoutine(data: {
@@ -94,7 +127,10 @@ export async function saveExamRoutine(data: {
   }
   const normStart = normalizeComparableTime(startTime);
   const normEnd = normalizeComparableTime(endTime);
-  if (normStart && normEnd && normStart >= normEnd) {
+  if (!normStart || !normEnd) {
+    return { error: "শুরুর সময় ও শেষের সময়ের ফরম্যাট সঠিক নয় (HH:MM)।" };
+  }
+  if (normStart >= normEnd) {
     return { error: "শেষের সময় শুরুর সময়ের পরে হতে হবে।" };
   }
 

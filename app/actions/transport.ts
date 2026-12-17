@@ -49,7 +49,7 @@ export async function getTransportOverview(): Promise<{
   allStudents: any[];
   error?: string;
 }> {
-  const guard = await writeGuard("transport");
+  const guard = await writeGuard("transportRead");
   if (!guard.allowed) {
     return {
       vehicles: [],
@@ -357,7 +357,13 @@ export async function assignStudentToVehicle(data: {
     const configuredStops = Array.isArray(targetVeh.stops)
       ? targetVeh.stops.map((s) => String(s || "").trim()).filter(Boolean)
       : [];
-    if (configuredStops.length > 0 && !configuredStops.includes(pickupStop)) {
+    if (configuredStops.length === 0) {
+      return {
+        success: false,
+        error: "এই গাড়িতে কোনো স্টপেজ নির্ধারিত নেই। আগে গাড়ির রুটে স্টপেজ যুক্ত করুন।",
+      };
+    }
+    if (!configuredStops.includes(pickupStop)) {
       return { success: false, error: "নির্বাচিত স্টপেজটি এই গাড়ির রুটে নেই।" };
     }
 
@@ -548,7 +554,7 @@ export async function getTransportFeeReport(
     },
   };
 
-  const guard = await writeGuard("transport");
+  const guard = await writeGuard("transportRead");
   if (!guard.allowed || !guard.madrasaId) {
     return empty;
   }

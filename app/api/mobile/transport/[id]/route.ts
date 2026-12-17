@@ -38,7 +38,7 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await authenticateMobileRequest(req, {
-    module: "transport",
+    module: "transportRead",
     requireWrite: false,
   });
   if (!auth.ok) return auth.response;
@@ -145,7 +145,10 @@ async function handleUpdate(
 
     items[idx] = updated;
     store.transport_vehicles = items;
-    await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    if (!saved) {
+      return mobileError("গাড়ির তথ্য হালনাগাদ সংরক্ষণ করা যায়নি।", 500, "STORE_WRITE_FAILED");
+    }
 
     await logAuditEvent({
       madrasaId: auth.ctx.madrasaId,
@@ -218,7 +221,10 @@ export async function DELETE(
       }
     }
 
-    await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    if (!saved) {
+      return mobileError("গাড়ি মুছে ফেলা সংরক্ষণ করা যায়নি।", 500, "STORE_WRITE_FAILED");
+    }
 
     await logAuditEvent({
       madrasaId: auth.ctx.madrasaId,

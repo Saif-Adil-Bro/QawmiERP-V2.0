@@ -18,6 +18,7 @@ import {
   getMadrasaMetadata,
   saveMadrasaMetadata,
 } from "@/lib/sessions";
+import { normalizeRollForComparison } from "@/lib/student-utils";
 
 async function persistSessionActivation(tenant:string,before:any,meta:any,session:string|null) {
   if (!session) return saveMadrasaMetadata(tenant,meta);
@@ -710,17 +711,15 @@ export interface PromotionRequest {
 export async function executeStudentPromotion(request: PromotionRequest) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("sessions");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("sessions");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
     const { fromSessionId, toSessionId, fromClassId, items } = request;
@@ -744,18 +743,94 @@ export async function executeStudentPromotion(request: PromotionRequest) {
     const fromSession = sessions.find((s) => s.id === fromSessionId);
 
     if (!toSession) return { error: "টার্গেট শিক্ষাবর্ষ পাওয়া যায়নি।" };
+    if (String(toSession.status || "").toUpperCase() === "ARCHIVED") {
+      return { error: "আর্কাইভকৃত (ARCHIVED) শিক্ষাবর্ষে শিক্ষার্থী প্রমোশন করা যাবে না।" };
+    }
 
     let enrollments = meta.enrollments || [];
     const now = new Date().toISOString();
 
-    const { data: classes } = await supabase.from("classes").select("*").eq("madrasa_id", madrasaId);
+    const adminClient = await createAdminClient();
+    const { data: classes } = await adminClient.from("classes").select("*").eq("madrasa_id", madrasaId);
     const classMap = new Map((classes || []).map((c) => [c.id, c]));
 
     if (items.some(x=>!['PROMOTE','REPEAT','GRADUATE','TRANSFER','WITHDRAW'].includes(x.actionStatus)) || !fromSession || !classMap.has(fromClassId) || items.some(x=>x.actionStatus==='PROMOTE' && !classMap.has(x.targetClassId))) return {error:'উৎস বা গন্তব্য জামাত/শিক্ষাবর্ষ সঠিক নয়।'};
     const owned:any[]=[];
-    for (let j=0;j<items.length;j+=80) owned.push(...await rows(()=>supabase.from('students').select('*').eq('madrasa_id',madrasaId).in('id',items.slice(j,j+80).map(x=>x.studentId))));
+    for (let j=0;j<items.length;j+=80) owned.push(...await rows(()=>adminClient.from('students').select('*').eq('madrasa_id',madrasaId).in('id',items.slice(j,j+80).map(x=>x.studentId))));
     const oldRows = new Map(owned.map(s=>[s.id,s]));
     if (items.some(x=>!oldRows.has(x.studentId) || (enrollments.find(e=>e.student_id===x.studentId && e.session_id===fromSessionId)?.class_id ?? oldRows.get(x.studentId)?.class_id)!==fromClassId)) return {error:'শিক্ষার্থী উৎস জামাতের নয়।'};
+
+    // FOLLOWUP147: Validate targetRoll required, unique within batch, and non-conflicting with destination roster
+    const batchStudentIds = new Set(items.map((x) => x.studentId));
+    const batchRollTracker = new Map<string, Set<string>>();
+    const destClassIdsToCheck = new Set<string>();
+
+    for (const item of items) {
+      if (item.actionStatus === "PROMOTE" || item.actionStatus === "REPEAT") {
+        const destClassId = item.actionStatus === "PROMOTE" ? item.targetClassId : fromClassId;
+        const cleanRoll = String(item.targetRoll || "").trim();
+        if (!cleanRoll) {
+          return {
+            error: "প্রমোশন বা পুনরাবৃত্তির জন্য প্রতিটি শিক্ষার্থীর নতুন রোল নম্বর নির্ধারণ আবশ্যক।",
+          };
+        }
+        const normRoll = normalizeRollForComparison(cleanRoll);
+        if (!normRoll) {
+          return { error: `অবৈধ রোল নম্বর: "${cleanRoll}"।` };
+        }
+        const clsKey = String(destClassId || "");
+        if (!batchRollTracker.has(clsKey)) batchRollTracker.set(clsKey, new Set());
+        const usedInBatch = batchRollTracker.get(clsKey)!;
+        if (usedInBatch.has(normRoll)) {
+          return {
+            error: `গন্তব্য জামাতে রোল নম্বর '${cleanRoll}' একাধিক শিক্ষার্থীর জন্য নির্ধারিত হয়েছে। প্রতিটি শিক্ষার্থীর ভিন্ন রোল দিন।`,
+          };
+        }
+        usedInBatch.add(normRoll);
+        if (clsKey) destClassIdsToCheck.add(clsKey);
+      }
+    }
+
+    if (destClassIdsToCheck.size > 0) {
+      // Check against existing destination session enrollments (excluding students in this batch)
+      for (const enr of enrollments) {
+        if (
+          enr.session_id !== toSessionId ||
+          !enr.class_id ||
+          !destClassIdsToCheck.has(enr.class_id) ||
+          batchStudentIds.has(enr.student_id) ||
+          String(enr.status || "").toUpperCase() === "WITHDRAWN"
+        ) {
+          continue;
+        }
+        const existingNorm = normalizeRollForComparison(String(enr.roll_number || "").trim());
+        if (existingNorm && batchRollTracker.get(enr.class_id)?.has(existingNorm)) {
+          return {
+            error: `গন্তব্য জামাতে রোল নম্বর '${enr.roll_number}' ইতিমধ্যে অন্য একজন শিক্ষার্থীর জন্য নির্ধারিত আছে।`,
+          };
+        }
+      }
+
+      // If targeting current active session, also check live students table roster
+      if (toSession.is_current) {
+        const destClassArray = Array.from(destClassIdsToCheck);
+        const { data: liveRoster } = await adminClient
+          .from("students")
+          .select("id, class_id, roll_number")
+          .eq("madrasa_id", madrasaId)
+          .in("class_id", destClassArray);
+        for (const st of liveRoster || []) {
+          if (!st.class_id || batchStudentIds.has(st.id)) continue;
+          const existingNorm = normalizeRollForComparison(String(st.roll_number || "").trim());
+          if (existingNorm && batchRollTracker.get(st.class_id)?.has(existingNorm)) {
+            return {
+              error: `গন্তব্য জামাতে রোল নম্বর '${st.roll_number}' ইতিমধ্যে বর্তমান তালিকায় অন্য শিক্ষার্থীর জন্য নির্ধারিত আছে।`,
+            };
+          }
+        }
+      }
+    }
+
     let promotedCount = 0;
     let repeatedCount = 0;
     let otherCount = 0;
@@ -848,8 +923,36 @@ export async function executeStudentPromotion(request: PromotionRequest) {
 
     meta.enrollments = enrollments;
     const changes=toSession.is_current ? activatePlacements(meta,toSessionId) : [];
-    const {error}=await (await createAdminClient()).rpc('apply_portal_promotion',{p_tenant:madrasaId,p_before:before,p_after:meta,p_changes:changes});
+    const {error}=await adminClient.rpc('apply_portal_promotion',{p_tenant:madrasaId,p_before:before,p_after:meta,p_changes:changes});
     if (error) return {error:`প্রমোশন সংরক্ষিত হয়নি: ${error.message}`};
+
+    // Audit log entry for promotion
+    try {
+      const { logAuditEvent } = await import("@/lib/audit-log");
+      await logAuditEvent({
+        madrasaId,
+        actorId: user.id,
+        actorEmail: user.email || null,
+        module: "sessions",
+        action: "STUDENTS_PROMOTED",
+        entityType: "session",
+        entityId: toSessionId,
+        entityLabel: toSession.name,
+        summary: `শিক্ষার্থী প্রমোশন সম্পন্ন (${fromSession.name} → ${toSession.name}): মোট ${items.length} জন (উত্তীর্ণ: ${promotedCount}, পুনরাবৃত্তি: ${repeatedCount}, অন্যান্য: ${otherCount})।`,
+        newValue: {
+          fromSessionId,
+          toSessionId,
+          fromClassId,
+          total: items.length,
+          promotedCount,
+          repeatedCount,
+          otherCount,
+        },
+        severity: "INFO",
+      });
+    } catch (auditErr) {
+      console.warn("Promotion audit log warning:", auditErr);
+    }
 
     revalidatePath("/dashboard/students");
     revalidatePath("/portal", "layout");

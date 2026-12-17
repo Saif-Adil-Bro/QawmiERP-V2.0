@@ -39,6 +39,7 @@ export type ModuleKey =
   | "users"
   | "roles"
   | "student_health"
+  | "studentsRead"
   | "students"
   | "teachers"
   | "attendance"
@@ -50,6 +51,7 @@ export type ModuleKey =
   | "subjects"
   | "library"
   | "inventory"
+  | "transportRead"
   | "transport"
   | "communication"
   | "boarding"
@@ -57,6 +59,8 @@ export type ModuleKey =
   | "staff"
   | "sessions"
   | "admissions"
+  | "id_cardsRead"
+  | "id_cards"
   | "certificates"
   | "backup"
   | "kitab"
@@ -136,17 +140,32 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
 
   // ── পড়াশোনা ও প্রশাসন: স্টাফ রোল + সংশ্লিষ্ট পারমিশন ──────────────────────
   student_health: { roles: HEALTH_ROLES, denyRoles: PORTAL_ROLES, errorMessage: "স্বাস্থ্য নথি দেখার বা পরিবর্তনের অনুমতি নেই।" },
+  studentsRead: {
+    permissions: [
+      "student.view",
+      "student.create",
+      "student.edit",
+      "student.archive",
+      "student.delete",
+      "student.documents.view",
+      "student.documents.manage",
+      "student.profile.approve",
+    ],
+    roles: [...ACADEMIC_ROLES, "accountant", "office_staff", "hr_manager"],
+    denyRoles: PORTAL_ROLES,
+  },
   students: {
     permissions: [
       "student.create",
       "student.edit",
       "student.archive",
+      "student.delete",
       "student.documents.manage",
       "student.profile.approve",
-      "student.view",
     ],
-    roles: [...ACADEMIC_ROLES, "accountant", "office_staff", "hr_manager"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff", "hr_manager"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "শিক্ষার্থীর তথ্য সংরক্ষণ বা পরিবর্তনের অনুমতি আপনার নেই।",
   },
   teachers: {
     permissions: ["teacher.create", "teacher.edit", "teacher.archive"],
@@ -225,11 +244,17 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff", "accountant"],
     denyRoles: PORTAL_ROLES,
   },
-  transport: {
+  transportRead: {
     permissions: ["transport.view", "transport.edit", "transport.manage"],
     roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"],
     denyRoles: PORTAL_ROLES,
-    errorMessage: "পরিবহন ব্যবস্থাপনা করার বা তথ্য দেখার অনুমতি আপনার নেই।",
+    errorMessage: "পরিবহন তথ্য দেখার অনুমতি আপনার নেই।",
+  },
+  transport: {
+    permissions: ["transport.edit", "transport.manage"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "পরিবহন ব্যবস্থাপনা পরিবর্তন করার অনুমতি আপনার নেই।",
   },
   kitab: {
     permissions: ["kitab.create", "kitab.edit", "kitab.delete"],
@@ -264,8 +289,21 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
   },
   admissions: {
     permissions: ["admission.create", "admission.edit", "admission.approve", "student.create"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "ভর্তি আবেদন পরিচালনার অনুমতি আপনার নেই।",
+  },
+  id_cardsRead: {
+    permissions: ["id.view", "id.generate", "id.issue", "id.revoke", "student.documents.view", "student.documents.manage"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "আইডি কার্ডের তথ্য দেখার অনুমতি আপনার নেই।",
+  },
+  id_cards: {
+    permissions: ["id.generate", "id.issue", "id.revoke", "student.documents.manage"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "আইডি কার্ড ইস্যু বা পরিচালনার অনুমতি আপনার নেই।",
   },
   certificates: {
     permissions: ["certificate.issue", "certificate.manage", "academic.manage"],

@@ -3,7 +3,7 @@
 import { toDhakaDateString, getDhakaYear } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
-import { getAuthMadrasaId, getStudents } from "@/app/actions/students";
+import { getAuthMadrasaId } from "@/app/actions/students";
 import { getMadrasaMetadata, saveMadrasaMetadata, AcademicSession } from "@/lib/sessions";
 import {
   StudentIDCard,
@@ -15,14 +15,33 @@ import {
   DEFAULT_BUILDER_CONFIG,
   generateVerificationToken,
   formatCardNumber,
-  normalizeStudentIdCode,
 } from "@/lib/id-card-management";
 import { getStudentIdNumber } from "@/lib/student-utils";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
 import { revalidatePath } from "next/cache";
 
+const VALID_ID_CARD_STATUSES = new Set<IDCardStatus>([
+  "ACTIVE",
+  "EXPIRED",
+  "LOST",
+  "DAMAGED",
+  "BLOCKED",
+  "REVOKED",
+  "REISSUED",
+]);
+
+const ALLOWED_ID_CARD_TRANSITIONS: Record<IDCardStatus, ReadonlySet<IDCardStatus>> = {
+  ACTIVE: new Set<IDCardStatus>(["LOST", "DAMAGED", "EXPIRED", "BLOCKED", "REVOKED", "REISSUED"]),
+  BLOCKED: new Set<IDCardStatus>(["ACTIVE", "LOST", "DAMAGED", "REVOKED", "REISSUED"]),
+  LOST: new Set<IDCardStatus>(["REISSUED", "BLOCKED", "REVOKED"]),
+  DAMAGED: new Set<IDCardStatus>(["REISSUED", "BLOCKED", "REVOKED"]),
+  EXPIRED: new Set<IDCardStatus>(["REISSUED", "REVOKED"]),
+  REVOKED: new Set<IDCardStatus>([]),
+  REISSUED: new Set<IDCardStatus>([]),
+};
+
 /**
- * Fetch all ID card data and metadata for a madrasa
+ * Fetch all ID card data and metadata for a madrasa (pure read-only, scoped via id_cardsRead)
  */
 export async function getIdCardsData(filters?: {
   class_id?: string;
@@ -30,28 +49,31 @@ export async function getIdCardsData(filters?: {
   status?: string;
   search?: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("id_cardsRead");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+    if (!madrasaId) {
+      return {
+        cards: [],
+        templates: DEFAULT_IDCARD_TEMPLATES,
+        auditLogs: [],
+        stats: { total: 0, active: 0, expired: 0, lost: 0, blocked: 0, reissued: 0 },
+        builderConfig: DEFAULT_BUILDER_CONFIG,
+      };
+    }
 
     const meta = await getMadrasaMetadata(madrasaId);
-    let cards: StudentIDCard[] = meta.id_cards || [];
+    let cards: StudentIDCard[] = Array.isArray(meta.id_cards) ? [...meta.id_cards] : [];
     const templates: IDCardTemplateConfig[] = meta.id_card_templates || DEFAULT_IDCARD_TEMPLATES;
     const auditLogs: IDCardAuditLog[] = meta.id_card_audit_logs || [];
 
-    // Auto check expired status on load, sync student photos/details, and normalize IDs to consistent 480001 / QM-480001
+    // Compute live view (expired status + synced photo/details) purely in memory — never mutate metadata on read
     const todayStr = toDhakaDateString();
-    let isModified = false;
 
-    // Fetch all students to sync current photo_url and profile changes
     const adminClient = await createAdminClient();
     const { data: allMadrasaStudents } = await adminClient
       .from("students")
@@ -61,58 +83,22 @@ export async function getIdCardsData(filters?: {
 
     const madrasaPrefix = await getMadrasaPrefixById(madrasaId, meta, adminClient);
 
-    cards = cards.map((card, idx) => {
-      let updatedCard = { ...card };
+    cards = cards.map((card) => {
+      let updatedCard = { ...card, snapshot: { ...card.snapshot } };
       const std = studentMap.get(card.student_id);
 
       if (std) {
-        const currentPhoto = std.photo_url || undefined;
-        if (currentPhoto && (updatedCard.photo_url !== currentPhoto || updatedCard.snapshot?.photo_url !== currentPhoto)) {
-          isModified = true;
-          updatedCard.photo_url = currentPhoto;
-          updatedCard.snapshot = {
-            ...updatedCard.snapshot,
-            photo_url: currentPhoto,
-          };
+        const stdPhoto = std.photo_url || std.avatar_url || undefined;
+        if (stdPhoto) {
+          updatedCard.photo_url = stdPhoto;
+          updatedCard.snapshot.photo_url = stdPhoto;
         }
         const stdFullName = `${std.first_name || ""} ${std.last_name || ""}`.trim();
-        if (stdFullName && updatedCard.snapshot?.student_name !== stdFullName) {
-          isModified = true;
-          updatedCard.snapshot = {
-            ...updatedCard.snapshot,
-            student_name: stdFullName,
-          };
-        }
-        if (std.classes?.name && updatedCard.snapshot?.class_name !== std.classes.name) {
-          isModified = true;
-          updatedCard.snapshot = {
-            ...updatedCard.snapshot,
-            class_name: std.classes.name,
-          };
-        }
-        if (std.roll_number && updatedCard.snapshot?.roll_number !== std.roll_number) {
-          isModified = true;
-          updatedCard.snapshot = {
-            ...updatedCard.snapshot,
-            roll_number: std.roll_number,
-          };
-        }
-        if (std.blood_group && updatedCard.snapshot?.blood_group !== std.blood_group) {
-          isModified = true;
-          updatedCard.snapshot = {
-            ...updatedCard.snapshot,
-            blood_group: std.blood_group,
-          };
-        }
-        const stdPhoto = std.photo_url || std.avatar_url;
-        if (stdPhoto && (updatedCard.photo_url !== stdPhoto || updatedCard.snapshot?.photo_url !== stdPhoto)) {
-          isModified = true;
-          updatedCard.photo_url = stdPhoto;
-          updatedCard.snapshot = {
-            ...updatedCard.snapshot,
-            photo_url: stdPhoto,
-          };
-        }
+        if (stdFullName) updatedCard.snapshot.student_name = stdFullName;
+        const clsName = Array.isArray(std.classes) ? std.classes[0]?.name : std.classes?.name;
+        if (clsName) updatedCard.snapshot.class_name = clsName;
+        if (std.roll_number) updatedCard.snapshot.roll_number = std.roll_number;
+        if (std.blood_group) updatedCard.snapshot.blood_group = std.blood_group;
       }
 
       const stdCode = getStudentIdNumber(
@@ -125,18 +111,13 @@ export async function getIdCardsData(filters?: {
         allMadrasaStudents || [],
         madrasaPrefix
       );
-      const stdCardNum = stdCode;
       let updatedStatus = updatedCard.status;
       if (updatedCard.status === "ACTIVE" && updatedCard.expiry_date && updatedCard.expiry_date < todayStr) {
-        isModified = true;
         updatedStatus = "EXPIRED";
-      }
-      if (updatedCard.card_number !== stdCardNum || updatedCard.snapshot?.student_id_code !== stdCode || updatedCard.student_number !== stdCode) {
-        isModified = true;
       }
       return {
         ...updatedCard,
-        card_number: stdCardNum,
+        card_number: stdCode,
         student_number: stdCode,
         status: updatedStatus,
         snapshot: {
@@ -146,22 +127,15 @@ export async function getIdCardsData(filters?: {
       };
     });
 
-    if (isModified) {
-      meta.id_cards = cards;
-      await saveMadrasaMetadata(madrasaId, meta);
-    }
-
-    // Stats
     const stats = {
       total: cards.length,
       active: cards.filter((c) => c.status === "ACTIVE").length,
       expired: cards.filter((c) => c.status === "EXPIRED").length,
       lost: cards.filter((c) => c.status === "LOST").length,
-      blocked: cards.filter((c) => c.status === "BLOCKED").length,
+      blocked: cards.filter((c) => c.status === "BLOCKED" || c.status === "REVOKED").length,
       reissued: cards.filter((c) => c.status === "REISSUED").length,
     };
 
-    // Filter cards
     if (filters) {
       if (filters.session_id) {
         cards = cards.filter((c) => c.session_id === filters.session_id);
@@ -204,7 +178,7 @@ export async function getIdCardsData(filters?: {
 }
 
 /**
- * Issue a new Student ID Card for a student
+ * Issue a new Student ID Card for a student (strictly scoped to caller's madrasa)
  */
 export async function issueStudentIdCard(payload: {
   student_id: string;
@@ -213,39 +187,54 @@ export async function issueStudentIdCard(payload: {
   issue_date?: string;
   expiry_date?: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("id_cards");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
+    const cleanStudentId = String(payload?.student_id || "").trim();
+    if (!cleanStudentId) {
+      return { error: "শিক্ষার্থীর আইডি আবশ্যক।" };
+    }
+
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত ব্যবহারকারী" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+    if (!madrasaId) return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
+
     const meta = await getMadrasaMetadata(madrasaId);
 
-    // Get student info
+    // Strictly verify student belongs to caller's madrasa
     const adminClient = await createAdminClient();
     const { data: student, error: studentErr } = await adminClient
       .from("students")
-      .select("*, classes(name)")
-      .eq("id", payload.student_id)
-      .single();
+      .select("*, classes(id, name, madrasa_id)")
+      .eq("id", cleanStudentId)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
 
     if (studentErr || !student) {
-      return { error: "শিক্ষার্থীর তথ্য পাওয়া যায়নি। অনুগ্রহ করে প্রোফাইল চেক করুন।" };
+      return { error: "শিক্ষার্থীর তথ্য এই মাদরাসায় পাওয়া যায়নি বা অ্যাক্সেস নেই।" };
     }
 
-    // Required fields check
     if (!student.first_name || !student.class_id) {
       return {
         error: "ID Card তৈরি করার আগে Student Profile সম্পূর্ণ করুন। (নাম এবং জামাত বাধ্যতামূলক)",
         incomplete: true,
       };
+    }
+
+    // Verify student's class also belongs to caller's madrasa
+    const { data: classRow, error: classErr } = await adminClient
+      .from("classes")
+      .select("id, name")
+      .eq("id", student.class_id)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
+
+    if (classErr || !classRow) {
+      return { error: "শিক্ষার্থীর জামাত/শ্রেণি এই মাদরাসায় পাওয়া যায়নি।" };
     }
 
     // Session resolution
@@ -255,7 +244,7 @@ export async function issueStudentIdCard(payload: {
       targetSession = sessions.find((s) => s.is_current) || sessions[0];
     }
 
-    const cards: StudentIDCard[] = meta.id_cards || [];
+    const cards: StudentIDCard[] = Array.isArray(meta.id_cards) ? [...meta.id_cards] : [];
     let counter = meta.id_card_counter || cards.length + 100;
     counter += 1;
     meta.id_card_counter = counter;
@@ -267,14 +256,12 @@ export async function issueStudentIdCard(payload: {
     const verificationId = generateVerificationToken();
 
     const today = payload.issue_date || toDhakaDateString();
-    // Default 1 year expiry
-    // P2-Fix: expiry = ঢাকা-আজ + ১ বছর (UTC Date-গণনা বাদ)
     const dhakaToday = toDhakaDateString();
     const expiry = payload.expiry_date || `${Number(dhakaToday.slice(0, 4)) + 1}${dhakaToday.slice(4)}`;
 
     // Deactivate previous ACTIVE card for same student and session
     cards.forEach((c) => {
-      if (c.student_id === payload.student_id && c.session_id === targetSession?.id && c.status === "ACTIVE") {
+      if (c.student_id === cleanStudentId && c.session_id === targetSession?.id && c.status === "ACTIVE") {
         c.status = "REISSUED";
         c.status_reason = "নতুন কার্ড ইস্যু করা হয়েছে";
         c.updated_at = new Date().toISOString();
@@ -299,7 +286,7 @@ export async function issueStudentIdCard(payload: {
         student_name: `${student.first_name} ${student.last_name || ""}`.trim(),
         student_id_code: studentIdCode,
         roll_number: student.roll_number || "-",
-        class_name: student.classes?.name || student.class_name || "অনির্ধারিত",
+        class_name: classRow.name || student.class_name || "অনির্ধারিত",
         session_name: targetSession?.name || "১৪৪৭-৪৮ হিজরি",
         father_name: student.father_name || "তথ্য নেই",
         parent_phone: student.parent_phone || "-",
@@ -315,7 +302,6 @@ export async function issueStudentIdCard(payload: {
     cards.unshift(newCard);
     meta.id_cards = cards;
 
-    // Audit log
     const auditLogs: IDCardAuditLog[] = meta.id_card_audit_logs || [];
     auditLogs.unshift({
       id: `log_${Date.now()}`,
@@ -329,7 +315,10 @@ export async function issueStudentIdCard(payload: {
     });
     meta.id_card_audit_logs = auditLogs;
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "আইডি কার্ড মেটাডেটা সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath("/dashboard/academic/id-cards");
     revalidatePath(`/dashboard/students/${student.id}`);
@@ -341,7 +330,7 @@ export async function issueStudentIdCard(payload: {
 }
 
 /**
- * Bulk generate ID cards for a class/session
+ * Bulk generate ID cards for a class/session (skips non-ACTIVE students)
  */
 export async function bulkGenerateIdCards(payload: {
   class_id?: string;
@@ -350,22 +339,32 @@ export async function bulkGenerateIdCards(payload: {
   issue_date?: string;
   expiry_date?: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("id_cards");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত ব্যবহারকারী" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
-    const meta = await getMadrasaMetadata(madrasaId);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+    if (!madrasaId) return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
 
+    const meta = await getMadrasaMetadata(madrasaId);
     const adminClient = await createAdminClient();
+
+    if (payload.class_id && payload.class_id !== "ALL") {
+      const { data: clsRow } = await adminClient
+        .from("classes")
+        .select("id")
+        .eq("id", payload.class_id)
+        .eq("madrasa_id", madrasaId)
+        .maybeSingle();
+      if (!clsRow) {
+        return { error: "নির্বাচিত জামাত/শ্রেণি এই মাদরাসায় পাওয়া যায়নি।" };
+      }
+    }
+
     let query = adminClient.from("students").select("*, classes(name)").eq("madrasa_id", madrasaId);
     if (payload.class_id && payload.class_id !== "ALL") {
       query = query.eq("class_id", payload.class_id);
@@ -382,23 +381,32 @@ export async function bulkGenerateIdCards(payload: {
       targetSession = sessions.find((s) => s.is_current) || sessions[0];
     }
 
-    const cards: StudentIDCard[] = meta.id_cards || [];
+    const cards: StudentIDCard[] = Array.isArray(meta.id_cards) ? [...meta.id_cards] : [];
     let counter = meta.id_card_counter || cards.length + 100;
     const today = payload.issue_date || toDhakaDateString();
-    // P2-Fix: expiry = ঢাকা-আজ + ১ বছর (UTC Date-গণনা বাদ)
     const dhakaToday = toDhakaDateString();
     const expiry = payload.expiry_date || `${Number(dhakaToday.slice(0, 4)) + 1}${dhakaToday.slice(4)}`;
-    const yearShort = targetSession?.academic_year?.split("-")?.[0]?.slice(-2) || String(getDhakaYear()).slice(-2);
 
     const madrasaPrefix = await getMadrasaPrefixById(madrasaId, meta);
 
     let createdCount = 0;
+    let skippedInactiveCount = 0;
     const createdCards: StudentIDCard[] = [];
 
     for (const student of students) {
-      // Check if student already has ACTIVE card for this session
-      const existing = cards.find((c) => c.student_id === student.id && c.session_id === targetSession?.id && c.status === "ACTIVE");
-      if (existing) continue; // Skip if already active
+      const profile = meta.student_profiles?.[student.id];
+      const studentStatus = String(
+        profile?.student_status || student.student_status || "ACTIVE",
+      ).toUpperCase();
+      if (studentStatus !== "ACTIVE") {
+        skippedInactiveCount += 1;
+        continue;
+      }
+
+      const existing = cards.find(
+        (c) => c.student_id === student.id && c.session_id === targetSession?.id && c.status === "ACTIVE",
+      );
+      if (existing) continue;
 
       counter += 1;
       const studentIdCode = getStudentIdNumber(student, students, madrasaPrefix);
@@ -444,7 +452,6 @@ export async function bulkGenerateIdCards(payload: {
     meta.id_card_counter = counter;
     meta.id_cards = cards;
 
-    // Audit log
     const auditLogs: IDCardAuditLog[] = meta.id_card_audit_logs || [];
     auditLogs.unshift({
       id: `log_${Date.now()}`,
@@ -453,15 +460,23 @@ export async function bulkGenerateIdCards(payload: {
       user_name: user.email?.split("@")[0] || "Admin",
       student_id: "BULK",
       card_number: `BULK-${createdCount}`,
-      details: `${createdCount} জন শিক্ষার্থীর জন্য এক সাথে আইডি কার্ড তৈরি করা হয়েছে। (সেশন: ${targetSession?.name})`,
+      details: `${createdCount} জন সক্রিয় শিক্ষার্থীর জন্য আইডি কার্ড তৈরি করা হয়েছে (নিষ্ক্রিয় বাদ: ${skippedInactiveCount})।`,
       created_at: new Date().toISOString(),
     });
     meta.id_card_audit_logs = auditLogs;
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "বাল্ক আইডি কার্ড মেটাডেটা সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath("/dashboard/academic/id-cards");
-    return { success: true, count: createdCount, cards: createdCards };
+    return {
+      success: true,
+      count: createdCount,
+      skippedInactive: skippedInactiveCount,
+      cards: createdCards,
+    };
   } catch (err: any) {
     console.error("Error bulk generating ID cards:", err);
     return { error: err.message || "বাল্ক আইডি কার্ড তৈরি করতে ব্যর্থ হয়েছে।" };
@@ -472,34 +487,37 @@ export async function bulkGenerateIdCards(payload: {
  * Reissue Student ID Card (Marks old as REISSUED and generates new active card)
  */
 export async function reissueStudentIdCard(cardId: string, reason?: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("id_cards");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
+    const cleanCardId = String(cardId || "").trim();
+    if (!cleanCardId) return { error: "আইডি কার্ডের আইডি আবশ্যক।" };
+
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত ব্যবহারকারী" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
-    const meta = await getMadrasaMetadata(madrasaId);
-    const cards: StudentIDCard[] = meta.id_cards || [];
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+    if (!madrasaId) return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
 
-    const oldCardIndex = cards.findIndex((c) => c.id === cardId);
+    const meta = await getMadrasaMetadata(madrasaId);
+    const cards: StudentIDCard[] = Array.isArray(meta.id_cards) ? [...meta.id_cards] : [];
+
+    const oldCardIndex = cards.findIndex((c) => c.id === cleanCardId);
     if (oldCardIndex === -1) {
       return { error: "পুরানো আইডি কার্ড রেকর্ড পাওয়া যায়নি।" };
     }
 
     const oldCard = cards[oldCardIndex];
-    // Mark old card REISSUED
+    if (oldCard.status === "REISSUED" || oldCard.status === "REVOKED") {
+      return { error: `এই কার্ডটি ইতিমধ্যে ${oldCard.status} অবস্থায় রয়েছে; পুনরায় রি-ইস্যু করা যাবে না।` };
+    }
+
     oldCard.status = "REISSUED";
     oldCard.status_reason = reason || "নতুন কার্ড রি-ইস্যু করা হয়েছে";
     oldCard.updated_at = new Date().toISOString();
 
-    // Generate new card
     let counter = meta.id_card_counter || cards.length + 100;
     counter += 1;
     meta.id_card_counter = counter;
@@ -515,7 +533,6 @@ export async function reissueStudentIdCard(cardId: string, reason?: string) {
     const verificationId = generateVerificationToken();
 
     const today = toDhakaDateString();
-    // P2-Fix: expiry = ঢাকা-আজ + ১ বছর (UTC Date-গণনা বাদ)
     const dhakaToday = toDhakaDateString();
     const expiry = `${Number(dhakaToday.slice(0, 4)) + 1}${dhakaToday.slice(4)}`;
 
@@ -536,7 +553,6 @@ export async function reissueStudentIdCard(cardId: string, reason?: string) {
     cards.unshift(newCard);
     meta.id_cards = cards;
 
-    // Audit log
     const auditLogs: IDCardAuditLog[] = meta.id_card_audit_logs || [];
     auditLogs.unshift({
       id: `log_${Date.now()}`,
@@ -550,7 +566,10 @@ export async function reissueStudentIdCard(cardId: string, reason?: string) {
     });
     meta.id_card_audit_logs = auditLogs;
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "রি-ইস্যুকৃত আইডি কার্ড সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath("/dashboard/academic/id-cards");
     revalidatePath(`/dashboard/students/${oldCard.student_id}`);
@@ -562,36 +581,54 @@ export async function reissueStudentIdCard(cardId: string, reason?: string) {
 }
 
 /**
- * Update ID Card Status (LOST / BLOCKED / ACTIVE)
+ * Update ID Card Status with strict lifecycle transition whitelist
  */
 export async function updateIdCardStatus(cardId: string, newStatus: IDCardStatus, reason?: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("id_cards");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
+    const cleanCardId = String(cardId || "").trim();
+    if (!cleanCardId) return { error: "আইডি কার্ডের আইডি আবশ্যক।" };
+    if (!VALID_ID_CARD_STATUSES.has(newStatus)) {
+      return { error: `অবৈধ আইডি কার্ড স্ট্যাটাস: ${String(newStatus)}` };
+    }
+
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত ব্যবহারকারী" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
-    const meta = await getMadrasaMetadata(madrasaId);
-    const cards: StudentIDCard[] = meta.id_cards || [];
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+    if (!madrasaId) return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
 
-    const card = cards.find((c) => c.id === cardId);
+    const meta = await getMadrasaMetadata(madrasaId);
+    const cards: StudentIDCard[] = Array.isArray(meta.id_cards) ? [...meta.id_cards] : [];
+
+    const card = cards.find((c) => c.id === cleanCardId);
     if (!card) return { error: "আইডি কার্ডটি পাওয়া যায়নি।" };
 
     const oldStatus = card.status;
+    if (oldStatus === newStatus) {
+      return { success: true };
+    }
+    const allowedNext = ALLOWED_ID_CARD_TRANSITIONS[oldStatus];
+    if (!allowedNext || !allowedNext.has(newStatus)) {
+      return {
+        error: `আইডি কার্ডের স্ট্যাটাস ${oldStatus} থেকে ${newStatus}-এ পরিবর্তন অনুমোদিত নয়।`,
+      };
+    }
+
     card.status = newStatus;
     card.status_reason = reason;
     card.updated_at = new Date().toISOString();
 
-    // Audit log
     const auditLogs: IDCardAuditLog[] = meta.id_card_audit_logs || [];
-    const actionType = newStatus === "LOST" ? "MARKED_LOST" : newStatus === "BLOCKED" ? "BLOCKED" : "UNBLOCKED";
+    const actionType =
+      newStatus === "LOST"
+        ? "MARKED_LOST"
+        : newStatus === "BLOCKED" || newStatus === "REVOKED"
+        ? "BLOCKED"
+        : "UNBLOCKED";
     auditLogs.unshift({
       id: `log_${Date.now()}`,
       madrasa_id: madrasaId,
@@ -603,8 +640,12 @@ export async function updateIdCardStatus(cardId: string, newStatus: IDCardStatus
       created_at: new Date().toISOString(),
     });
     meta.id_card_audit_logs = auditLogs;
+    meta.id_cards = cards;
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "আইডি কার্ডের স্ট্যাটাস সংরক্ষণ করা যায়নি। পুনরায় চেষ্টা করুন।" };
+    }
 
     revalidatePath("/dashboard/academic/id-cards");
     return { success: true };
@@ -615,18 +656,18 @@ export async function updateIdCardStatus(cardId: string, newStatus: IDCardStatus
 }
 
 /**
- * Get active Digital ID card for student, or auto-issue if not exists
+ * Get active Digital ID card for student (strictly read-only)
  */
 export async function getStudentDigitalId(studentId: string) {
   try {
-    const {getUserDataAccessScope} = await import('@/lib/data-access-guards');
+    const { getUserDataAccessScope } = await import("@/lib/data-access-guards");
     const scope = await getUserDataAccessScope();
     if (!scope.madrasaId || (!scope.isUnrestricted && !scope.allowedStudentIds.includes(studentId))) return null;
     const adminClient = await createAdminClient();
     const { data: student } = await adminClient
       .from("students")
       .select("*, classes(name)")
-      .eq("madrasa_id",scope.madrasaId)
+      .eq("madrasa_id", scope.madrasaId)
       .eq("id", studentId)
       .single();
 
@@ -636,11 +677,11 @@ export async function getStudentDigitalId(studentId: string) {
     const meta = await getMadrasaMetadata(madrasaId);
     const cards: StudentIDCard[] = meta.id_cards || [];
 
-    const today=toDhakaDateString();
-    const activeCard=cards.find(c=>c.student_id===studentId && c.status==="ACTIVE" && (!c.expiry_date || c.expiry_date>=today));
+    const today = toDhakaDateString();
+    const activeCard = cards.find(
+      (c) => c.student_id === studentId && c.status === "ACTIVE" && (!c.expiry_date || c.expiry_date >= today)
+    );
 
-    // Rendering a digital copy must neither issue a credential nor mutate its signed snapshot.
-    // Get madrasa info
     const { data: madrasa } = await adminClient
       .from("madrasas")
       .select("name, address, contact_phone")
@@ -667,21 +708,18 @@ export async function getStudentDigitalId(studentId: string) {
  * Persist ID Card Builder and Template Customization Settings
  */
 export async function saveIdCardBuilderConfig(config: Partial<IDCardBuilderConfig>) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("id_cards");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত ব্যবহারকারী" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
-    const meta = await getMadrasaMetadata(madrasaId);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+    if (!madrasaId) return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
 
+    const meta = await getMadrasaMetadata(madrasaId);
     const existingConfig: IDCardBuilderConfig = meta.id_card_builder_config || DEFAULT_BUILDER_CONFIG;
 
     const mergedConfig: IDCardBuilderConfig = {
@@ -700,7 +738,6 @@ export async function saveIdCardBuilderConfig(config: Partial<IDCardBuilderConfi
 
     meta.id_card_builder_config = mergedConfig;
 
-    // Also sync the template list if needed
     const templates: IDCardTemplateConfig[] = meta.id_card_templates || DEFAULT_IDCARD_TEMPLATES;
     const currentTplIdx = templates.findIndex((t) => t.id === mergedConfig.template);
     if (currentTplIdx >= 0) {
@@ -714,7 +751,6 @@ export async function saveIdCardBuilderConfig(config: Partial<IDCardBuilderConfi
       meta.id_card_templates = templates;
     }
 
-    // Audit log
     const auditLogs: IDCardAuditLog[] = meta.id_card_audit_logs || [];
     auditLogs.unshift({
       id: `log_${Date.now()}`,
@@ -750,19 +786,17 @@ export async function saveIdCardBuilderConfig(config: Partial<IDCardBuilderConfi
  * Reset ID Card Builder Configuration to Default
  */
 export async function resetIdCardBuilderConfig() {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("id_cards");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত ব্যবহারকারী" };
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
+    if (!madrasaId) return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
+
     const meta = await getMadrasaMetadata(madrasaId);
 
     meta.id_card_builder_config = {
@@ -788,16 +822,25 @@ export async function resetIdCardBuilderConfig() {
 
 /**
  * Public QR Code Student Verification Action
- * Exposes ONLY safe public data for verification, without leaking sensitive guardian details.
+ * - Accepts ONLY the unguessable crypto verification_id token (NEVER predictable card_number)
+ * - Strictly read-only: performs NO synchronous metadata write per public request
+ * - Exposes ONLY safe minimal public verification data (no private guardian phone/address)
  */
-export async function verifyStudentIdCard(verificationId: string) {
+export async function verifyStudentIdCard(verificationToken: string) {
   try {
-    const adminClient = await createAdminClient();
+    const cleanToken = String(verificationToken || "").trim();
+    if (cleanToken.length < 16) {
+      return {
+        isValid: false,
+        status: "INVALID",
+        reason: "ভুল বা অকার্যকর কিউআর যাচাইকরণ টোকেন।",
+      };
+    }
 
-    // We search all madrasas for the card matching this verification_id
+    const adminClient = await createAdminClient();
     const { data: madrasas } = await adminClient
       .from("madrasas")
-      .select("id, name, address, registration_no");
+      .select("id, name, address, registration_no, metadata");
 
     if (!madrasas) {
       return {
@@ -808,90 +851,70 @@ export async function verifyStudentIdCard(verificationId: string) {
     }
 
     let foundCard: StudentIDCard | null = null;
-    let foundMadrasaId = "";
-    let foundMadrasaMeta: any = null;
     let foundMadrasaName = "QawmiERP Madrasa";
     let foundMadrasaAddress = "";
 
-    for (const m of madrasas) {
-      if (m.registration_no && m.registration_no.startsWith("{")) {
+    for (const m of madrasas as any[]) {
+      const candidateLists: StudentIDCard[][] = [];
+      if (m?.metadata && typeof m.metadata === "object" && Array.isArray(m.metadata.id_cards)) {
+        candidateLists.push(m.metadata.id_cards);
+      }
+      if (typeof m?.registration_no === "string" && m.registration_no.trimStart().startsWith("{")) {
         try {
           const parsed = JSON.parse(m.registration_no);
-          const cards: StudentIDCard[] = parsed.id_cards || [];
-          const matched = cards.find((c) => c.verification_id === verificationId || c.card_number === verificationId);
-          if (matched) {
-            foundCard = matched;
-            foundMadrasaId = m.id;
-            foundMadrasaMeta = parsed;
-            foundMadrasaName = m.name || "মাদরাসা";
-            foundMadrasaAddress = m.address || "";
-            break;
+          if (Array.isArray(parsed?.id_cards)) {
+            candidateLists.push(parsed.id_cards);
           }
         } catch {}
       }
+
+      for (const cards of candidateLists) {
+        // STRICTLY match ONLY verification_id token (NEVER card_number!)
+        const matched = cards.find(
+          (c) => typeof c?.verification_id === "string" && c.verification_id === cleanToken,
+        );
+        if (matched) {
+          foundCard = { ...matched };
+          foundMadrasaName = m.name || "মাদরাসা";
+          foundMadrasaAddress = m.address || "";
+          break;
+        }
+      }
+      if (foundCard) break;
     }
 
     if (!foundCard) {
       return {
         isValid: false,
         status: "INVALID",
-        reason: "এই কিউআর কোডের বিপরিতে কোনো ভ্যালিড শিক্ষার্থী আইডি কার্ড পাওয়া যায়নি।",
+        reason: "এই কিউআর কোডের বিপরীতে কোনো ভ্যালিড শিক্ষার্থী আইডি কার্ড পাওয়া যায়নি।",
       };
     }
 
-    // Track verification count & timestamp for security auditing
     const nowIso = new Date().toISOString();
-    foundCard.verification_count = (foundCard.verification_count || 0) + 1;
-    foundCard.last_verified_at = nowIso;
-    const currentLogs = foundCard.verification_logs || [];
-    foundCard.verification_logs = [
-      { verified_at: nowIso, status: foundCard.status },
-      ...currentLogs.slice(0, 49),
-    ];
-
-    if (foundMadrasaId && foundMadrasaMeta) {
-      const centralLogs: any[] = foundMadrasaMeta.verification_logs || [];
-      const newCentralLog = {
-        id: `vlog_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        madrasa_id: foundMadrasaId,
-        doc_type: "ID_CARD",
-        doc_number: foundCard.card_number,
-        doc_title: "স্টুডেন্ট ডিজিটাল আইডি কার্ড",
-        student_name: foundCard.snapshot.student_name,
-        student_id_code: foundCard.student_number || foundCard.card_number,
-        class_name: foundCard.snapshot.class_name,
-        roll_number: foundCard.snapshot.roll_number,
-        verified_at: nowIso,
-        status: foundCard.status,
-        verification_count: foundCard.verification_count,
-      };
-      foundMadrasaMeta.verification_logs = [newCentralLog, ...centralLogs.slice(0, 199)];
-      saveMadrasaMetadata(foundMadrasaId, foundMadrasaMeta).catch((e) =>
-        console.error("Failed to save ID card verification log:", e)
-      );
-    }
-
-    // Expiry check
     const today = toDhakaDateString();
-    if (foundCard.status === "ACTIVE" && foundCard.expiry_date && foundCard.expiry_date < today) {
-      foundCard.status = "EXPIRED";
+    let effectiveStatus = foundCard.status;
+    if (effectiveStatus === "ACTIVE" && foundCard.expiry_date && foundCard.expiry_date < today) {
+      effectiveStatus = "EXPIRED";
     }
 
-    if (foundCard.status !== "ACTIVE") {
+    if (effectiveStatus !== "ACTIVE") {
       const statusMap: Record<string, string> = {
         EXPIRED: "কার্ডটির মেয়াদ শেষ হয়ে গেছে। (EXPIRED)",
         LOST: "কার্ডটি হারিয়ে যাওয়া হিসেবে রিপোর্টকৃত। (LOST)",
+        DAMAGED: "কার্ডটি ক্ষতিগ্রস্ত হিসেবে চিহ্নিত। (DAMAGED)",
         BLOCKED: "আইডি কার্ডটি ব্লকড করা হয়েছে। (BLOCKED)",
+        REVOKED: "আইডি কার্ডটি বাতিল করা হয়েছে। (REVOKED)",
         REISSUED: "কার্ডটি পূর্বে বাতিল করে নতুন আইডি রি-ইস্যু করা হয়েছে। (REISSUED)",
       };
       return {
         isValid: false,
-        status: foundCard.status,
-        reason: statusMap[foundCard.status] || foundCard.status_reason || "কার্ডটি সচল নয়।",
+        status: effectiveStatus,
+        reason: statusMap[effectiveStatus] || foundCard.status_reason || "কার্ডটি সচল নয়।",
         cardNumber: foundCard.card_number,
         studentName: foundCard.snapshot.student_name,
         madrasaName: foundMadrasaName,
-        verificationCount: foundCard.verification_count,
+        verificationCount: foundCard.verification_count || 0,
         lastVerifiedAt: foundCard.last_verified_at,
       };
     }
@@ -903,14 +926,14 @@ export async function verifyStudentIdCard(verificationId: string) {
           .from("students")
           .select("photo_url")
           .eq("id", foundCard.student_id)
-          .single();
+          .eq("madrasa_id", foundCard.madrasa_id)
+          .maybeSingle();
         if (stdRecord?.photo_url) {
           verifiedPhotoUrl = stdRecord.photo_url;
         }
       } catch {}
     }
 
-    // Return safe minimal public verification data (NO private phone/address leaked)
     return {
       isValid: true,
       status: "ACTIVE",
@@ -926,7 +949,7 @@ export async function verifyStudentIdCard(verificationId: string) {
         madrasaName: foundMadrasaName,
         madrasaAddress: foundMadrasaAddress,
       },
-      verificationCount: foundCard.verification_count,
+      verificationCount: foundCard.verification_count || 0,
       lastVerifiedAt: foundCard.last_verified_at,
       verifiedAt: nowIso,
     };

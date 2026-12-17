@@ -524,7 +524,18 @@ export async function createExam(prevState: any, formData: FormData) {
     meta.exam_end_dates[newExamId] = end_date;
     const saved = await saveMadrasaMetadata(finalMadrasaId, meta);
     if (!saved) {
-      return { error: "পরীক্ষার শেষের তারিখ সংরক্ষণ করা যায়নি।" };
+      // Compensate: remove the newly inserted SQL exam row so retry never creates duplicates
+      const { error: compErr } = await supabase
+        .from("exams")
+        .delete()
+        .eq("id", newExamId)
+        .eq("madrasa_id", finalMadrasaId);
+      if (compErr) {
+        return {
+          error: `পরীক্ষার শেষের তারিখ সংরক্ষণ ব্যর্থ হয়েছে এবং তৈরি হওয়া পরীক্ষাটি রোলব্যাক করা যায়নি (${compErr.message}) — অনুগ্রহ করে পরীক্ষা তালিকা যাচাই করুন।`,
+        };
+      }
+      return { error: "পরীক্ষার শেষের তারিখ সংরক্ষণ করা যায়নি; পরীক্ষাটি বাতিল করা হয়েছে।" };
     }
   }
 
@@ -616,7 +627,33 @@ export async function updateExamDetails(examId: string, data: { title?: string; 
     }
     const saved = await saveMadrasaMetadata(finalMadrasaId, meta);
     if (!saved) {
-      return { error: "পরীক্ষার শেষের তারিখ সংরক্ষণ করা যায়নি।" };
+      // Compensate: restore previous SQL exam fields so SQL and metadata stay in sync
+      const restorePayload: any = {
+        title: oldExam.title,
+        year: oldExam.year,
+        start_date: oldExam.start_date ?? null,
+        end_date: oldExam.end_date ?? null,
+      };
+      let { error: restoreErr } = await supabase
+        .from("exams")
+        .update(restorePayload)
+        .eq("id", examId)
+        .eq("madrasa_id", finalMadrasaId);
+      if (restoreErr && (restoreErr.message?.includes("end_date") || restoreErr.code === "PGRST204")) {
+        delete restorePayload.end_date;
+        const retryRestore = await supabase
+          .from("exams")
+          .update(restorePayload)
+          .eq("id", examId)
+          .eq("madrasa_id", finalMadrasaId);
+        restoreErr = retryRestore.error;
+      }
+      if (restoreErr) {
+        return {
+          error: `পরীক্ষার শেষের তারিখ সংরক্ষণ ব্যর্থ হয়েছে এবং পূর্বের তথ্য রোলব্যাক করা যায়নি (${restoreErr.message})।`,
+        };
+      }
+      return { error: "পরীক্ষার শেষের তারিখ সংরক্ষণ করা যায়নি; পরিবর্তন বাতিল করা হয়েছে।" };
     }
   }
 
@@ -688,7 +725,9 @@ export async function deleteExam(examId: string) {
       delete meta.exam_end_dates[examId];
       const saved = await saveMadrasaMetadata(finalMadrasaId, meta);
       if (!saved) {
-        return { error: "পরীক্ষার মেটাডেটা পরিষ্কার করা যায়নি।" };
+        return {
+          error: "পরীক্ষাটি ডাটাবেস থেকে মুছে ফেলা হয়েছে, তবে মেটাডেটা পরিষ্কার করা যায়নি — অনুগ্রহ করে অ্যাডমিন প্যানেলে যাচাই করুন।",
+        };
       }
     }
   }
@@ -1343,6 +1382,58 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
     .eq("class_id", classId);
   if (snapshotError) return { error: snapshotError.message };
 
+  // Snapshot existing structured settings & metadata BEFORE mutating SQL so any later failure can roll back cleanly
+  const [existingComp, existingSubParts, existingEvalRule, madrasaMeta] = await Promise.all([
+    getStructuredExamSetting<Record<string, boolean>>(
+      finalMadrasaId,
+      examId,
+      "compulsory_subjects"
+    ),
+    getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(
+      finalMadrasaId,
+      examId,
+      "subject_sub_parts"
+    ),
+    getStructuredExamSetting<{ fail_policy: string; updated_at?: string }>(
+      finalMadrasaId,
+      examId,
+      "evaluation_rules"
+    ),
+    getMadrasaMetadata(finalMadrasaId),
+  ]);
+
+  const restoreExamSubjectsSql = async (): Promise<string | null> => {
+    const delRes = await supabase
+      .from("exam_subjects")
+      .delete()
+      .eq("madrasa_id", finalMadrasaId)
+      .eq("exam_id", examId)
+      .eq("class_id", classId);
+    if (delRes.error) return delRes.error.message;
+    if (previousSubjects && previousSubjects.length > 0) {
+      const insRes = await supabase.from("exam_subjects").insert(previousSubjects);
+      if (insRes.error) return insRes.error.message;
+      const prevSubPartsMap = existingSubParts.value || {};
+      for (const prev of previousSubjects) {
+        const prevParts = prevSubPartsMap[`${classId}:${prev.subject_name}`];
+        if (Array.isArray(prevParts)) {
+          try {
+            await supabase
+              .from("exam_subjects")
+              .update({ sub_parts: prevParts })
+              .eq("madrasa_id", finalMadrasaId)
+              .eq("exam_id", examId)
+              .eq("class_id", classId)
+              .eq("subject_name", prev.subject_name);
+          } catch {
+            // Optional column
+          }
+        }
+      }
+    }
+    return null;
+  };
+
   const deletion = await supabase
     .from("exam_subjects")
     .delete()
@@ -1369,27 +1460,16 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
     if (error) {
       console.error("Error saving exam subjects:", error);
       // Restore previous subjects so a failed insert does not wipe existing configuration
-      if (previousSubjects && previousSubjects.length > 0) {
-        await supabase.from("exam_subjects").insert(previousSubjects);
+      const restoreErr = await restoreExamSubjectsSql();
+      if (restoreErr) {
+        return {
+          error: `${error.message} (সতর্কতা: পূর্বের বিষয় তালিকা রোলব্যাক ব্যর্থ: ${restoreErr})`,
+        };
       }
       return { error: error.message };
     }
   }
 
-  // Persist compulsory flags, sub_parts & fail policy to structured exam_settings first, with fallback
-  const [existingComp, existingSubParts, madrasaMeta] = await Promise.all([
-    getStructuredExamSetting<Record<string, boolean>>(
-      finalMadrasaId,
-      examId,
-      "compulsory_subjects"
-    ),
-    getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(
-      finalMadrasaId,
-      examId,
-      "subject_sub_parts"
-    ),
-    getMadrasaMetadata(finalMadrasaId),
-  ]);
   const currentExamCompulsory: Record<string, boolean> = {
     ...(madrasaMeta.exam_compulsory_subjects?.[examId] || {}),
     ...(existingComp.value || {}),
@@ -1428,21 +1508,6 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
     ),
   ]);
 
-  // Best-effort sync to SQL exam_subjects.sub_parts column if migrated
-  for (const sub of normalizedSubjects) {
-    try {
-      await supabase
-        .from("exam_subjects")
-        .update({ sub_parts: sub.sub_parts })
-        .eq("madrasa_id", finalMadrasaId)
-        .eq("exam_id", examId)
-        .eq("class_id", classId)
-        .eq("subject_name", sub.subject_name);
-    } catch {
-      // Structured setting already persisted safely
-    }
-  }
-
   let ruleSqlOk = true;
   if (failPolicy) {
     const nextRule = {
@@ -1460,10 +1525,56 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
     ruleSqlOk = rRes.ok;
   }
 
+  const rollbackSettingsAndSql = async (baseError: string) => {
+    const failures: string[] = [];
+    const sqlRestoreErr = await restoreExamSubjectsSql();
+    if (sqlRestoreErr) failures.push(`exam_subjects রোলব্যাক: ${sqlRestoreErr}`);
+    if (compSqlRes.ok && existingComp.found && existingComp.value) {
+      const r = await saveStructuredExamSetting(
+        finalMadrasaId,
+        examId,
+        "compulsory_subjects",
+        existingComp.value,
+        user.id
+      );
+      if (!r.ok) failures.push("compulsory_subjects রোলব্যাক ব্যর্থ");
+    }
+    if (subPartsSqlRes.ok && existingSubParts.found && existingSubParts.value) {
+      const r = await saveStructuredExamSetting(
+        finalMadrasaId,
+        examId,
+        "subject_sub_parts",
+        existingSubParts.value,
+        user.id
+      );
+      if (!r.ok) failures.push("subject_sub_parts রোলব্যাক ব্যর্থ");
+    }
+    if (failPolicy && ruleSqlOk && existingEvalRule.found && existingEvalRule.value) {
+      const r = await saveStructuredExamSetting(
+        finalMadrasaId,
+        examId,
+        "evaluation_rules",
+        existingEvalRule.value,
+        user.id
+      );
+      if (!r.ok) failures.push("evaluation_rules রোলব্যাক ব্যর্থ");
+    }
+    return {
+      error:
+        failures.length > 0
+          ? `${baseError} (সতর্কতা: ${failures.join("; ")})`
+          : baseError,
+    };
+  };
+
+  if (!subPartsSqlRes.ok && normalizedSubjects.some((s) => s.sub_parts.length > 0)) {
+    return rollbackSettingsAndSql("বিষয়ের উপবিভাগ (sub-parts) সংরক্ষণ করা যায়নি।");
+  }
+
   if (!compSqlRes.ok || !ruleSqlOk) {
-    const compulsoryMeta = madrasaMeta.exam_compulsory_subjects || {};
+    const compulsoryMeta = { ...(madrasaMeta.exam_compulsory_subjects || {}) };
     compulsoryMeta[examId] = currentExamCompulsory;
-    const examRules = madrasaMeta.exam_evaluation_rules || {};
+    const examRules = { ...(madrasaMeta.exam_evaluation_rules || {}) };
     if (failPolicy) {
       examRules[examId] = {
         ...(examRules[examId] || {}),
@@ -1477,11 +1588,23 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
       exam_evaluation_rules: examRules,
     });
     if (!metaSaved) {
-      return { error: "পরীক্ষার বিষয়ের সেটিংস সংরক্ষণ করা যায়নি।" };
+      return rollbackSettingsAndSql("পরীক্ষার বিষয়ের সেটিংস সংরক্ষণ করা যায়নি।");
     }
   }
-  if (!subPartsSqlRes.ok && normalizedSubjects.some((s) => s.sub_parts.length > 0)) {
-    return { error: "বিষয়ের উপবিভাগ (sub-parts) সংরক্ষণ করা যায়নি।" };
+
+  // Best-effort sync to SQL exam_subjects.sub_parts column if migrated
+  for (const sub of normalizedSubjects) {
+    try {
+      await supabase
+        .from("exam_subjects")
+        .update({ sub_parts: sub.sub_parts })
+        .eq("madrasa_id", finalMadrasaId)
+        .eq("exam_id", examId)
+        .eq("class_id", classId)
+        .eq("subject_name", sub.subject_name);
+    } catch {
+      // Structured setting already persisted safely
+    }
   }
 
   await __authz.logAudit({

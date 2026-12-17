@@ -346,7 +346,7 @@ export function computeStudentExamSummary(
         : Number(subDef?.total_marks) > 0
         ? Number(subDef?.total_marks)
         : 100;
-    const obtM = Math.max(0, Number(r.marks_obtained) || 0);
+    const obtM = Math.min(maxM, Math.max(0, Number(r.marks_obtained) || 0));
     const pct = maxM > 0 ? (obtM / maxM) * 100 : 0;
 
     // Resolve per-subject pass mark & compulsory flag matching Admin ReportCardsClient
@@ -491,6 +491,8 @@ export interface DashboardPassRateOptions {
   failPolicyByExam?: Record<string, string>;
   studentClassById?: Record<string, string | null | undefined>;
   unknownExamLabel?: string;
+  /** Optional predicate to exclude unpublished exams from dashboard pass-rate aggregation. */
+  isExamPublished?: (examId: string, joinedExam?: any) => boolean;
 }
 
 /**
@@ -522,6 +524,9 @@ export function computeDashboardExamPassRates(
 
     const joinedExam = Array.isArray(raw.exams) ? raw.exams[0] : raw.exams;
     const examId = String(raw.exam_id || joinedExam?.id || "").trim();
+    if (options?.isExamPublished && !options.isExamPublished(examId, joinedExam)) {
+      continue;
+    }
     const title = String(joinedExam?.title || raw.exam_title || unknownLabel).trim() || unknownLabel;
     const examKey = examId || title;
 

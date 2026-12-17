@@ -61,6 +61,19 @@ function isValidIsoDate(val: unknown): val is string {
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(val.trim());
 }
 
+function parseStrictFiniteNumber(val: unknown): number | null {
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? val : null;
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 function normalizeComparableTime(val: unknown): string | null {
   if (typeof val !== "string") return null;
   const trimmed = val.trim();
@@ -202,7 +215,9 @@ export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, oper
   if (id) {
     const { data, error } = await db
       .from("exam_results")
-      .select("id, exam_id, student_id, subject_name, marks_obtained, total_marks")
+      .select(
+        "id, exam_id, student_id, subject_name, marks_obtained, total_marks, written_marks, oral_marks, tutorial_marks, attendance_marks"
+      )
       .eq("madrasa_id", tenant)
       .eq("id", id)
       .maybeSingle();
@@ -229,18 +244,12 @@ export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, oper
 
   const rawObtained = "marks_obtained" in payload ? payload.marks_obtained : existing?.marks_obtained;
   const rawTotal = "total_marks" in payload ? payload.total_marks : existing?.total_marks;
-  const marksObtained = typeof rawObtained === "number" ? rawObtained : Number(rawObtained);
-  const totalMarks = typeof rawTotal === "number" ? rawTotal : Number(rawTotal);
+  const marksObtained = parseStrictFiniteNumber(rawObtained);
+  const totalMarks = parseStrictFiniteNumber(rawTotal);
 
   if (
-    rawObtained === null ||
-    rawObtained === undefined ||
-    rawObtained === "" ||
-    rawTotal === null ||
-    rawTotal === undefined ||
-    rawTotal === "" ||
-    !Number.isFinite(marksObtained) ||
-    !Number.isFinite(totalMarks) ||
+    marksObtained === null ||
+    totalMarks === null ||
     totalMarks <= 0 ||
     marksObtained < 0 ||
     marksObtained > totalMarks
@@ -251,18 +260,23 @@ export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, oper
   if ("total_marks" in payload) payload.total_marks = totalMarks;
 
   const compFields = ["written_marks", "oral_marks", "tutorial_marks", "attendance_marks"] as const;
-  const providedParts: number[] = [];
+  const effectiveParts: number[] = [];
+  let anyCompPresent = false;
   for (const field of compFields) {
-    if (field in payload && payload[field] !== null && payload[field] !== undefined && payload[field] !== "") {
-      const v = Number(payload[field]);
-      if (!Number.isFinite(v) || v < 0) {
-        return mobileError("বিভাগভিত্তিক নম্বর সঠিক নয়।", 400, "INVALID_MARKS_RANGE");
-      }
-      payload[field] = v;
-      providedParts.push(v);
+    const rawVal = field in payload ? payload[field] : existing?.[field];
+    if (rawVal === null || rawVal === undefined || rawVal === "") {
+      if (field in payload) payload[field] = null;
+      continue;
     }
+    const v = parseStrictFiniteNumber(rawVal);
+    if (v === null || v < 0) {
+      return mobileError("বিভাগভিত্তিক নম্বর সঠিক নয়।", 400, "INVALID_MARKS_RANGE");
+    }
+    if (field in payload) payload[field] = v;
+    anyCompPresent = true;
+    effectiveParts.push(v);
   }
-  if (providedParts.length > 0 && Math.abs(providedParts.reduce((a, b) => a + b, 0) - marksObtained) > 0.000001) {
+  if (anyCompPresent && Math.abs(effectiveParts.reduce((a, b) => a + b, 0) - marksObtained) > 0.000001) {
     return mobileError("বিভাগভিত্তিক নম্বরের যোগফল মোট প্রাপ্ত নম্বরের সমান হতে হবে।", 400, "INVALID_MARKS_RANGE");
   }
 
@@ -282,23 +296,24 @@ export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, oper
   const meta = await getMadrasaMetadata(tenant, true);
   const cohort = await examCohort(db, tenant, examRow, meta);
   const studentClassId = cohort(studentRow).class_id;
-  if (studentClassId) {
-    const defs = await rows(
-      () =>
-        db
-          .from("exam_subjects")
-          .select("subject_name, total_marks")
-          .eq("madrasa_id", tenant)
-          .eq("exam_id", examId)
-          .eq("class_id", studentClassId),
-      true,
-    );
-    if (
-      defs.length > 0 &&
-      !defs.some((d: any) => d.subject_name === subjectName && Number(d.total_marks) === totalMarks)
-    ) {
-      return mobileError("পরীক্ষার জামাত, বিষয় বা পূর্ণমান কনফিগারেশনের সাথে মিলছে না।", 400, "EXAM_SUBJECT_MISMATCH");
-    }
+  if (!studentClassId) {
+    return mobileError("শিক্ষার্থীর পরীক্ষার জামাত নির্ধারিত নেই।", 400, "COHORT_CLASS_MISSING");
+  }
+  const defs = await rows(
+    () =>
+      db
+        .from("exam_subjects")
+        .select("subject_name, total_marks")
+        .eq("madrasa_id", tenant)
+        .eq("exam_id", examId)
+        .eq("class_id", studentClassId),
+    true,
+  );
+  if (
+    defs.length > 0 &&
+    !defs.some((d: any) => d.subject_name === subjectName && Number(d.total_marks) === totalMarks)
+  ) {
+    return mobileError("পরীক্ষার জামাত, বিষয় বা পূর্ণমান কনফিগারেশনের সাথে মিলছে না।", 400, "EXAM_SUBJECT_MISMATCH");
   }
 
   // Duplicate check on (exam_id, student_id, subject_name)
@@ -372,7 +387,10 @@ export const guardMobileExamRoutine: MobileWriteCheck = async ({ db, tenant, id,
   }
   const normStart = normalizeComparableTime(startTime);
   const normEnd = normalizeComparableTime(endTime);
-  if (normStart && normEnd && normStart >= normEnd) {
+  if (!normStart || !normEnd) {
+    return mobileError("শুরুর সময় ও শেষের সময়ের ফরম্যাট সঠিক নয় (HH:MM)।", 400, "VALIDATION_ERROR");
+  }
+  if (normStart >= normEnd) {
     return mobileError("শেষের সময় শুরুর সময়ের পরে হতে হবে।", 400, "VALIDATION_ERROR");
   }
 
@@ -389,16 +407,17 @@ export const guardMobileExamRoutine: MobileWriteCheck = async ({ db, tenant, id,
     return mobileError("পরীক্ষা বা জামাত এই মাদ্রাসায় পাওয়া যায়নি।", 404, "INVALID_REFERENCE");
   }
 
-  if (subjectId && UUID_RE.test(subjectId)) {
-    const { data: subRow } = await db
-      .from("subjects")
-      .select("id")
-      .eq("madrasa_id", tenant)
-      .eq("id", subjectId)
-      .maybeSingle();
-    if (!subRow) {
-      return mobileError("নির্বাচিত বিষয় এই মাদ্রাসায় পাওয়া যায়নি।", 404, "INVALID_REFERENCE");
-    }
+  if (!subjectId || !UUID_RE.test(subjectId)) {
+    return mobileError("বৈধ বিষয় (subject_id UUID) নির্বাচন আবশ্যক।", 400, "VALIDATION_ERROR");
+  }
+  const { data: subRow } = await db
+    .from("subjects")
+    .select("id")
+    .eq("madrasa_id", tenant)
+    .eq("id", subjectId)
+    .maybeSingle();
+  if (!subRow) {
+    return mobileError("নির্বাচিত বিষয় এই মাদ্রাসায় পাওয়া যায়নি।", 404, "INVALID_REFERENCE");
   }
 
   let dupQuery = db

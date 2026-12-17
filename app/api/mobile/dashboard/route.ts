@@ -9,6 +9,8 @@ import { readJsonStore } from "@/lib/madrasa-store";
 import { computeRosterAttendanceTruth } from "@/lib/attendance-truth";
 import { computeDashboardExamPassRates } from "@/lib/exam-grading";
 import { getStructuredExamGradingConfig } from "@/lib/structured-config";
+import { publicationFlags } from "@/lib/portal/exams";
+import { published } from "@/lib/portal/rules";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +44,7 @@ export async function GET(req: NextRequest) {
       auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).eq("date", today),
       canReadSchoolFinance([auth.ctx.role,...auth.ctx.roles],auth.ctx.permissions) ? readBooks(madrasaId,getFeeMetadata).then(b=>dashboardFinance(b,today)) : null,
       auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).gte("date", thirtyDaysAgo).lte("date", today),
-      auth.adminClient.from("exam_results").select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title)").eq("madrasa_id", madrasaId),
+      auth.adminClient.from("exam_results").select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title, status)").eq("madrasa_id", madrasaId),
       auth.adminClient
         .from("exam_subjects")
         .select("exam_id, class_id, subject_name, total_marks, pass_marks")
@@ -108,6 +110,9 @@ export async function GET(req: NextRequest) {
     for (const s of activeRoster) {
       studentClassById[String(s.id)] = s.class_id ? String(s.class_id) : null;
     }
+    const pubFlags = await publicationFlags(auth.adminClient, madrasaId, metaStore || {}).catch(
+      () => ({})
+    );
     const exam_pass_rate = computeDashboardExamPassRates(examResultsData || [], {
       gradingConfig: examGradingConfig,
       examSubjectsByExam,
@@ -115,6 +120,8 @@ export async function GET(req: NextRequest) {
       failPolicyByExam,
       studentClassById,
       unknownExamLabel: "পরীক্ষা",
+      isExamPublished: (examId, joinedExam) =>
+        published(pubFlags, { id: examId, status: joinedExam?.status }),
     }).map(({ exam, passRate }) => ({ exam, passRate }));
 
     return mobileSuccess(

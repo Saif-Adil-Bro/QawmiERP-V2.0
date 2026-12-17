@@ -99,11 +99,6 @@ export interface BoardExamWorkspaceData {
     student_code: string;
     father_name: string;
     mother_name: string;
-    date_of_birth: string;
-    nid_or_birth_cert: string;
-    parent_phone: string;
-    address: string;
-    photo_url: string;
     student_status: string;
   }>;
   ilhaqCounts: {
@@ -133,7 +128,7 @@ export async function getBoardExamWorkspaceData(): Promise<BoardExamWorkspaceDat
     db
       .from("students")
       .select(
-        "id, first_name, last_name, class_id, roll_number, father_name, mother_name, date_of_birth, nid_or_birth_cert, parent_phone, address, photo_url, student_status, created_at, classes(id, name)"
+        "id, first_name, last_name, class_id, roll_number, father_name, mother_name, student_status, created_at, classes(id, name)"
       )
       .eq("madrasa_id", madrasaId)
       .order("created_at", { ascending: true }),
@@ -170,11 +165,6 @@ export async function getBoardExamWorkspaceData(): Promise<BoardExamWorkspaceDat
       student_code: getStudentIdNumber(s, hydratedStudents, prefix),
       father_name: String(s.father_name || ""),
       mother_name: String(s.mother_name || ""),
-      date_of_birth: String(s.date_of_birth || ""),
-      nid_or_birth_cert: String(s.nid_or_birth_cert || ""),
-      parent_phone: String(s.parent_phone || ""),
-      address: String(s.address || ""),
-      photo_url: String(s.photo_url || ""),
       student_status: String(s.student_status || "ACTIVE"),
     };
   });
@@ -812,12 +802,23 @@ export async function registerStudentsForBoardExamAction(payload: {
       });
     }
 
+    if (hydratedMap.size !== uniqueStudentIds.length) {
+      return { error: "নির্বাচিত শিক্ষার্থীদের এক বা একাধিক এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+
     const outcome = await patchTenantJson(guard.madrasaId, (meta) => {
       const store = hydrateBoardExamStore(guard.madrasaId, meta.board_exam, madrasaInfo);
       const exam = store.exams.find((e) => e.id === payload.exam_id);
       if (!exam) throw new Error("বোর্ড পরীক্ষা পাওয়া যায়নি।");
       if (!store.marhalas.some((m) => m.id === payload.marhala_id)) {
         throw new Error("নির্বাচিত মারহালাটি পাওয়া যায়নি।");
+      }
+      if (
+        Array.isArray(exam.marhala_ids) &&
+        exam.marhala_ids.length > 0 &&
+        !exam.marhala_ids.includes(payload.marhala_id)
+      ) {
+        throw new Error("নির্বাচিত মারহালাটি এই বোর্ড পরীক্ষার অন্তর্ভুক্ত নয়।");
       }
       const markaz = store.markazConfigs.find(
         (m) => m.exam_id === payload.exam_id && m.marhala_id === payload.marhala_id
@@ -930,35 +931,70 @@ export async function reorderBoardRegistrationsAction(payload: {
   const guard = await requireBoardWriteGuard();
   if (!guard.ok) return { error: guard.error };
 
+  if (!Array.isArray(payload.ordered_ids) || payload.ordered_ids.length === 0) {
+    return { error: "পুনর্বিন্যাসের জন্য বৈধ নিবন্ধন তালিকা আবশ্যক।" };
+  }
+
   try {
     const actor = await getActorAdminStatus(guard.userId, guard.madrasaId);
     const madrasaInfo = toPublicMadrasaInfo(await getMadrasaInfo(guard.madrasaId));
-    await patchTenantJson(guard.madrasaId, (meta) => {
+    const { shiftsLocked } = await patchTenantJson(guard.madrasaId, (meta) => {
       const store = hydrateBoardExamStore(guard.madrasaId, meta.board_exam, madrasaInfo);
       const beforeMap = new Map(
         store.registrations
           .filter((r) => r.exam_id === payload.exam_id && r.marhala_id === payload.marhala_id)
           .map((r) => [r.id, r])
       );
+      if (beforeMap.size === 0) {
+        throw new Error("এই পরীক্ষা ও মারহালায় কোনো নিবন্ধন পাওয়া যায়নি।");
+      }
+      const uniqueOrdered = Array.from(new Set(payload.ordered_ids.map((id) => String(id || "").trim()).filter(Boolean)));
+      if (uniqueOrdered.length !== payload.ordered_ids.length || uniqueOrdered.some((id) => !beforeMap.has(id))) {
+        throw new Error("পুনর্বিন্যাসের তালিকায় অজানা বা ডুপ্লিকেট নিবন্ধন আইডি রয়েছে।");
+      }
       const reordered = reorderRegistrationsByIds(
         store.registrations,
         payload.exam_id,
         payload.marhala_id,
-        payload.ordered_ids
+        uniqueOrdered
       );
-      const shiftsLocked = reordered.some((r) => {
+      const lockedShifted = reordered.some((r) => {
         const prior = beforeMap.get(r.id);
         return prior && isBoardRegistrationLocked(prior.status) && prior.serial_no !== r.serial_no;
       });
-      if (shiftsLocked && (!actor.isAdmin || !payload.adminOverride || !payload.overrideReason?.trim())) {
+      if (lockedShifted && (!actor.isAdmin || !payload.adminOverride || !payload.overrideReason?.trim())) {
         throw new Error(
           "জমা বা নিশ্চিত হওয়া নিবন্ধনের ক্রমিক নম্বর বদলাতে অ্যাডমিন ওভাররাইড ও কারণ আবশ্যক।"
         );
       }
       return {
         patch: { board_exam: { ...store, registrations: reordered } },
-        result: true,
+        result: { shiftsLocked: lockedShifted },
       };
+    });
+
+    await logAuditEvent({
+      madrasaId: guard.madrasaId,
+      actorId: guard.userId,
+      actorName: actor.actorName,
+      actorEmail: actor.actorEmail,
+      actorRole: actor.actorRole,
+      module: "exams",
+      action: shiftsLocked ? "BOARD_REGISTRATIONS_REORDERED_OVERRIDE" : "BOARD_REGISTRATIONS_REORDERED",
+      entityType: "board_registration",
+      entityId: `${payload.exam_id}:${payload.marhala_id}`,
+      summary: shiftsLocked
+        ? `লককৃত বোর্ড নিবন্ধনের ক্রমিক নম্বর অ্যাডমিন ওভাররাইডে পুনর্বিন্যাস করা হয়েছে (কারণ: ${payload.overrideReason})`
+        : `বোর্ড নিবন্ধনের ক্রমিক নম্বর পুনর্বিন্যাস করা হয়েছে (${payload.ordered_ids.length} জন)`,
+      metadata: {
+        exam_id: payload.exam_id,
+        marhala_id: payload.marhala_id,
+        ordered_ids: payload.ordered_ids,
+        adminOverride: Boolean(payload.adminOverride),
+        overrideReason: payload.overrideReason?.trim() || null,
+        shiftsLocked,
+      },
+      severity: shiftsLocked ? "WARNING" : "INFO",
     });
 
     revalidatePath(BOARD_PATH);
@@ -1355,11 +1391,19 @@ export async function saveBoardFeePaymentAction(payload: {
 
     const saved = await patchTenantJson(guard.madrasaId, (meta) => {
       const store = hydrateBoardExamStore(guard.madrasaId, meta.board_exam, madrasaInfo);
-      if (!store.exams.some((e) => e.id === payload.exam_id)) {
+      const exam = store.exams.find((e) => e.id === payload.exam_id);
+      if (!exam) {
         throw new Error("নির্বাচিত বোর্ড পরীক্ষা পাওয়া যায়নি।");
       }
       if (!store.marhalas.some((m) => m.id === payload.marhala_id)) {
         throw new Error("নির্বাচিত মারহালাটি পাওয়া যায়নি।");
+      }
+      if (
+        Array.isArray(exam.marhala_ids) &&
+        exam.marhala_ids.length > 0 &&
+        !exam.marhala_ids.includes(payload.marhala_id)
+      ) {
+        throw new Error("নির্বাচিত মারহালাটি এই বোর্ড পরীক্ষার অন্তর্ভুক্ত নয়।");
       }
       const regs = store.registrations.filter(
         (r) => r.exam_id === payload.exam_id && r.marhala_id === payload.marhala_id
@@ -1368,6 +1412,21 @@ export async function saveBoardFeePaymentAction(payload: {
         (m) => m.exam_id === payload.exam_id && m.marhala_id === payload.marhala_id
       );
       const summary = computeBoardFeeSummary(regs, markaz);
+
+      if (paidAmount > summary.totalPayable) {
+        throw new Error(
+          `পরিশোধিত টাকা (৳${paidAmount}) মোট প্রদেয় বোর্ড ফি (৳${summary.totalPayable})-এর চেয়ে বেশি হতে পারবে না।`
+        );
+      }
+      if (payload.status === "unpaid" && paidAmount !== 0) {
+        throw new Error("অপরিশোধিত (unpaid) স্ট্যাটাসে পরিশোধিত টাকার পরিমাণ ০ হতে হবে।");
+      }
+      if (payload.status === "partial" && !(summary.totalPayable > 0 && paidAmount > 0 && paidAmount < summary.totalPayable)) {
+        throw new Error("আংশিক (partial) স্ট্যাটাসে পরিশোধিত টাকা ০-এর বেশি এবং মোট প্রদেয় ফি-এর কম হতে হবে।");
+      }
+      if (payload.status === "paid" && paidAmount !== summary.totalPayable) {
+        throw new Error(`সম্পূর্ণ পরিশোধ (paid) স্ট্যাটাসে পরিশোধিত টাকা মোট প্রদেয় ফি (৳${summary.totalPayable})-এর সমান হতে হবে।`);
+      }
 
       const idx = store.boardPayments.findIndex(
         (p) => p.exam_id === payload.exam_id && p.marhala_id === payload.marhala_id

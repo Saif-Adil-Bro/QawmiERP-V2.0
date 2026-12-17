@@ -167,7 +167,16 @@ function createFakeDb() {
     rpc: vi.fn(async (name: string, args: any) => {
       if (name === "finance_receive_donation") {
         stHolder.current.donationRpcs.push(args);
-        return { data: { receipt: { id: `don-${stHolder.current.donationRpcs.length}` } }, error: null };
+        const rec = {
+          id: `don-${stHolder.current.donationRpcs.length}`,
+          madrasa_id: args.t,
+          ...(args.p_receipt || {}),
+        };
+        if (!Array.isArray((stHolder.current as any).donations)) {
+          (stHolder.current as any).donations = [];
+        }
+        (stHolder.current as any).donations.push(rec);
+        return { data: { receipt: { id: rec.id } }, error: null };
       }
       return { data: null, error: null };
     }),

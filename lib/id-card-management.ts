@@ -1,6 +1,13 @@
 import { isUuid } from "./student-utils";
 
-export type IDCardStatus = "ACTIVE" | "EXPIRED" | "LOST" | "BLOCKED" | "REISSUED";
+export type IDCardStatus =
+  | "ACTIVE"
+  | "EXPIRED"
+  | "LOST"
+  | "DAMAGED"
+  | "BLOCKED"
+  | "REVOKED"
+  | "REISSUED";
 
 export interface IDCardSnapshot {
   student_name: string;
@@ -225,15 +232,17 @@ export const DEFAULT_IDCARD_TEMPLATES: IDCardTemplateConfig[] = [
 ];
 
 /**
- * Generate a unique random verification token for QR verification
+ * Generate a cryptographically random verification token (128 bits entropy) for QR verification
  */
 export function generateVerificationToken(): string {
-  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
-  let token = "v_";
-  for (let i = 0; i < 24; i++) {
-    token += chars.charAt(Math.floor(Math.random() * chars.length));
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis !== "undefined" && globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    throw new Error("Cryptographic RNG unavailable for verification token generation");
   }
-  return token;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `v_${hex}`;
 }
 
 /**

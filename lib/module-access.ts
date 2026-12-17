@@ -75,8 +75,11 @@ export type ActionModuleMapping =
   | { kind: "allOf"; moduleIds: string[] };
 
 export const WRITE_GUARD_MODULE_MAP: Readonly<Record<string, ActionModuleMapping>> = {
+  studentsRead: { kind: "single", moduleId: "students" },
   students: { kind: "single", moduleId: "students" },
   admissions: { kind: "single", moduleId: "students" },
+  id_cardsRead: { kind: "single", moduleId: "students" },
+  id_cards: { kind: "single", moduleId: "students" },
   student_health: { kind: "single", moduleId: "student_health" },
   staff: { kind: "single", moduleId: "staff" },
   staffRead: { kind: "single", moduleId: "staff" },
@@ -106,6 +109,7 @@ export const WRITE_GUARD_MODULE_MAP: Readonly<Record<string, ActionModuleMapping
   boarding: { kind: "single", moduleId: "boarding" },
   library: { kind: "single", moduleId: "admin_assets" },
   inventory: { kind: "single", moduleId: "admin_assets" },
+  transportRead: { kind: "single", moduleId: "admin_assets" },
   transport: { kind: "single", moduleId: "admin_assets" },
   communication: { kind: "single", moduleId: "communication" },
   users: { kind: "single", moduleId: "system_users" },

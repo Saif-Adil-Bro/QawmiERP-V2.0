@@ -14,7 +14,7 @@ import {
   saveStructuredMadrasaSetting,
 } from "@/lib/structured-config";
 import { getFundChoices } from "@/app/actions/zakat";
-import { isRestrictedFund } from "@/lib/fund-utils";
+import { isRestrictedFund, isVoidDonation } from "@/lib/fund-utils";
 import {
   applySaleStockDecrement,
   applySaleStockRestock,
@@ -35,10 +35,7 @@ import {
   type ShopSale,
   type ShopSaleLine,
 } from "@/lib/shop-pos";
-import {
-  allocateLockedTenantSerial,
-  withTenantSerialLock,
-} from "@/lib/document-serials";
+import { withTenantSerialLock } from "@/lib/document-serials";
 
 export interface ShopPosWorkspaceData {
   products: ShopProduct[];
@@ -538,19 +535,28 @@ async function collectShopSaleInternal(params: {
 
   if (!glRes.ok) {
     // Compensate: void the fund receipt so no orphan money remains in fund books
+    let voucherCompFailed = false;
     if (fundReceiptId) {
-      await changeVoucherStatus(
-        params.madrasaId,
-        params.actorId || "",
-        fundReceiptId,
-        true,
-        `[দোকান বিক্রয় GL ব্যর্থতায় স্বয়ংক্রিয় বাতিল: ${params.receiptNo}]`,
-        true
-      ).catch(() => {});
+      try {
+        const voided = await changeVoucherStatus(
+          params.madrasaId,
+          params.actorId || "",
+          fundReceiptId,
+          true,
+          `[দোকান বিক্রয় GL ব্যর্থতায় স্বয়ংক্রিয় বাতিল: ${params.receiptNo}]`,
+          true
+        );
+        if (!voided) voucherCompFailed = true;
+      } catch {
+        voucherCompFailed = true;
+      }
     }
+    const baseErr = glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।";
     return {
       ok: false,
-      error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।",
+      error: voucherCompFailed
+        ? `${baseErr} (সতর্কতা: ফান্ড রসিদ স্বয়ংক্রিয়ভাবে বাতিল করা যায়নি — ম্যানুয়াল সমন্বয় প্রয়োজন।)`
+        : baseErr,
     };
   }
 
@@ -592,7 +598,7 @@ export async function recordShopSale(input: {
 
   try {
     return await withTenantSerialLock(`${madrasaId}:POS`, async () => {
-      const meta = await getMadrasaMetadata(madrasaId);
+      const meta = await getMadrasaMetadata(madrasaId, true);
       ensureInventoryBucket(meta);
       const products = normalizeShopProducts(meta.inventory.shop_products);
       const existingSales = normalizeShopSales(meta.inventory.shop_sales);
@@ -645,16 +651,9 @@ export async function recordShopSale(input: {
         Number(meta.inventory.shop_sale_counter || 0),
         Number(meta.document_counters?.POS || 0),
       );
+      // Compute next candidate receipt number without burning a persistent counter before posting succeeds.
       const localSerial = nextShopReceiptNo(existingSales, storedCounter);
-      const allocated = await allocateLockedTenantSerial({
-        adminClient,
-        madrasaId,
-        series: "POS",
-        prefix: "POS-",
-        localFloor: localSerial.floor,
-        minDigits: 5,
-      });
-      const receiptNo = allocated.number;
+      const receiptNo = localSerial.receiptNo;
 
       const today = toDhakaDateString();
 
@@ -703,38 +702,59 @@ export async function recordShopSale(input: {
       meta.inventory.shop_sales = [saleRecord, ...existingSales];
       meta.inventory.shop_sale_counter = Math.max(
         Number(meta.inventory.shop_sale_counter || 0),
-        allocated.nextCounter,
+        localSerial.nextCounter,
       );
       meta.document_counters = {
         ...(meta.document_counters || {}),
-        POS: Math.max(Number(meta.document_counters?.POS || 0), allocated.nextCounter),
+        POS: Math.max(Number(meta.document_counters?.POS || 0), localSerial.nextCounter),
       };
       const saved = await saveMadrasaMetadata(madrasaId, meta);
       if (!saved) {
-        // Compensate both fund receipt & GL entry so no orphan money remains
+        // Compensate both fund receipt & GL entry so no orphan money remains, and verify compensation results honestly
+        let voucherCompOk = true;
         if (posted.fundReceiptId) {
-          await changeVoucherStatus(
-            madrasaId,
-            actorId,
-            posted.fundReceiptId,
-            true,
-            `[দোকান বিক্রয় মেটাডেটা সংরক্ষণ ব্যর্থতায় স্বয়ংক্রিয় বাতিল: ${receiptNo}]`,
-            true
-          ).catch(() => {});
+          try {
+            const voided = await changeVoucherStatus(
+              madrasaId,
+              actorId,
+              posted.fundReceiptId,
+              true,
+              `[দোকান বিক্রয় মেটাডেটা সংরক্ষণ ব্যর্থতায় স্বয়ংক্রিয় বাতিল: ${receiptNo}]`,
+              true
+            );
+            voucherCompOk = Boolean(voided);
+          } catch {
+            voucherCompOk = false;
+          }
         }
-        const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
-        await reverseGlForSource(
-          {
-            madrasaId,
-            sourceType: "SHOP_SALE",
-            sourceId: saleId,
-            reason: `দোকান বিক্রয় মেটাডেটা সংরক্ষণ ব্যর্থতায় স্বয়ংক্রিয় রিভার্সাল (${receiptNo})`,
-            actorId: actorId || null,
-          },
-          adminClient
-        ).catch(() => {});
+        let glCompOk = true;
+        try {
+          const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+          const revRes = await reverseGlForSource(
+            {
+              madrasaId,
+              sourceType: "SHOP_SALE",
+              sourceId: saleId,
+              reason: `দোকান বিক্রয় মেটাডেটা সংরক্ষণ ব্যর্থতায় স্বয়ংক্রিয় রিভার্সাল (${receiptNo})`,
+              actorId: actorId || null,
+            },
+            adminClient
+          );
+          glCompOk = Boolean(revRes?.ok);
+        } catch {
+          glCompOk = false;
+        }
+        if (voucherCompOk && glCompOk) {
+          return {
+            error: "বিক্রয় রেকর্ড সংরক্ষণ ব্যর্থ হওয়ায় ফান্ড ও লেজার পোস্টিং স্বয়ংক্রিয়ভাবে বাতিল করা হয়েছে।",
+          };
+        }
+        const failedParts = [
+          !voucherCompOk ? "ফান্ড রসিদ বাতিল" : null,
+          !glCompOk ? "লেজার রিভার্সাল" : null,
+        ].filter(Boolean);
         return {
-          error: "বিক্রয় রেকর্ড সংরক্ষণ ব্যর্থ হওয়ায় ফান্ড ও লেজার পোস্টিং স্বয়ংক্রিয়ভাবে বাতিল করা হয়েছে।",
+          error: `বিক্রয় রেকর্ড সংরক্ষণ ব্যর্থ হয়েছে এবং স্বয়ংক্রিয় সমন্বয় আংশিক/ব্যর্থ হয়েছে (${failedParts.join(" ও ")} ব্যর্থ) — অনুগ্রহ করে ম্যানুয়াল সমন্বয় করুন।`,
         };
       }
 
@@ -812,21 +832,45 @@ export async function voidShopSale(
         };
       }
 
-      // 1. Void the fund receipt in SQL & roll back fund balance
-      const voucherVoided = await changeVoucherStatus(
-        madrasaId,
-        actorId,
-        sale.fund_receipt_id,
-        true,
-        `[দোকান বিক্রয় বাতিল: ${sale.receipt_no}] ${cleanReason}`,
-        true
-      );
-      if (!voucherVoided) {
-        return { error: "ফান্ড খতিয়ানে মূল বিক্রয় রসিদ খুঁজে পাওয়া যায়নি।" };
+      const adminClient = await createAdminClient();
+
+      // 1. Check whether the fund receipt was already voided on a prior retry
+      let voucherAlreadyVoided = false;
+      if (typeof adminClient?.from === "function") {
+        const lookupQ = adminClient
+          .from("donations")
+          ?.select?.("id, notes, status")
+          ?.eq?.("madrasa_id", madrasaId)
+          ?.eq?.("id", sale.fund_receipt_id);
+        if (typeof lookupQ?.maybeSingle === "function") {
+          const { data: donationRow, error: donationLookupErr } = await lookupQ.maybeSingle();
+          if (donationLookupErr) {
+            return {
+              error: `ফান্ড রসিদের অবস্থা যাচাই ব্যর্থ হয়েছে: ${donationLookupErr.message}`,
+            };
+          }
+          if (donationRow && isVoidDonation(donationRow)) {
+            voucherAlreadyVoided = true;
+          }
+        }
       }
 
-      // 2. Reverse the GL journal entry for SHOP_SALE
-      const adminClient = await createAdminClient();
+      if (!voucherAlreadyVoided) {
+        // Void the fund receipt in SQL & roll back fund balance
+        const voucherVoided = await changeVoucherStatus(
+          madrasaId,
+          actorId,
+          sale.fund_receipt_id,
+          true,
+          `[দোকান বিক্রয় বাতিল: ${sale.receipt_no}] ${cleanReason}`,
+          true
+        );
+        if (!voucherVoided) {
+          return { error: "ফান্ড খতিয়ানে মূল বিক্রয় রসিদ খুঁজে পাওয়া যায়নি।" };
+        }
+      }
+
+      // 2. Reverse the GL journal entry for SHOP_SALE (idempotent: alreadyReversed => ok: true)
       const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
       const glRev = await reverseGlForSource(
         {
@@ -839,17 +883,28 @@ export async function voidShopSale(
         adminClient
       );
       if (!glRev.ok) {
-        // Restore voucher status if GL reversal failed so books stay consistent
-        await changeVoucherStatus(
-          madrasaId,
-          actorId,
-          sale.fund_receipt_id,
-          true,
-          `[GL রিভার্সাল ব্যর্থতায় রসিদ পুনর্বহাল: ${sale.receipt_no}]`,
-          false
-        ).catch(() => {});
+        // Restore voucher status ONLY if we voided it in this call, and verify restore result
+        let restoreFailed = false;
+        if (!voucherAlreadyVoided) {
+          try {
+            const restored = await changeVoucherStatus(
+              madrasaId,
+              actorId,
+              sale.fund_receipt_id,
+              true,
+              `[GL রিভার্সাল ব্যর্থতায় রসিদ পুনর্বহাল: ${sale.receipt_no}]`,
+              false
+            );
+            if (!restored) restoreFailed = true;
+          } catch {
+            restoreFailed = true;
+          }
+        }
+        const baseErr = glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।";
         return {
-          error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।",
+          error: restoreFailed
+            ? `${baseErr} (সতর্কতা: ফান্ড রসিদ পুনর্বহাল করা যায়নি — ম্যানুয়াল সমন্বয় প্রয়োজন।)`
+            : baseErr,
         };
       }
 
