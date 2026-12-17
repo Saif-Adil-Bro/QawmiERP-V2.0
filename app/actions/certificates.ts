@@ -68,7 +68,9 @@ async function countVerifiedHifzParasForStudent(
         .eq("student_id", studentId),
       admin
         .from("hifz_student_profiles")
-        .select("completed_paras, memorized_paras, total_paras")
+        .select(
+          "previously_memorized_paras, current_khatam_paras_done, total_khatams_completed, hifz_category"
+        )
         .eq("madrasa_id", madrasaId)
         .eq("student_id", studentId)
         .maybeSingle(),
@@ -80,11 +82,17 @@ async function countVerifiedHifzParasForStudent(
 
     const prof = !profileRes?.error ? (profileRes?.data as any) : null;
     if (prof) {
-      if (Array.isArray(prof.completed_paras)) {
-        for (const p of prof.completed_paras) addPara(p);
-      } else {
-        const cnt = Number(prof.memorized_paras ?? prof.total_paras ?? prof.completed_paras ?? 0);
-        if (Number.isFinite(cnt) && cnt > explicitMax) explicitMax = Math.min(30, Math.floor(cnt));
+      if (Array.isArray(prof.previously_memorized_paras)) {
+        for (const p of prof.previously_memorized_paras) addPara(p);
+      }
+      if (Array.isArray(prof.current_khatam_paras_done)) {
+        for (const p of prof.current_khatam_paras_done) addPara(p);
+      }
+      if (
+        Number(prof.total_khatams_completed || 0) > 0 ||
+        prof.hifz_category === "khatmi"
+      ) {
+        explicitMax = 30;
       }
     }
   } catch {

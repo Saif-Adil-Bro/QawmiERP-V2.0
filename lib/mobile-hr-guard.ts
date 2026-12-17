@@ -12,6 +12,10 @@ import {
 } from "@/lib/permissions";
 import { MODULE_POLICIES, type ModuleKey } from "@/lib/action-authorization";
 import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { toDhakaDateString } from "@/lib/date-utils";
+import { attendanceStatuses } from "@/lib/portal/rules";
+import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
+import { verifyStepUpToken } from "@/lib/step-up-auth";
 
 export const MOBILE_ALLOWED_USER_ROLES = new Set([
   "super_admin",
@@ -980,4 +984,767 @@ export function canMobileReadModule(ctx: MobileAuthContext, moduleKey: ModuleKey
 
 export function postgrestIlikePattern(query: string): string {
   return JSON.stringify(`%${query}%`);
+}
+
+// ── 7. Mobile Attendance & Teacher Attendance Guards ─────────────────────────
+
+const ATTENDANCE_STATUS_SET = new Set<string>(attendanceStatuses as readonly string[]);
+const ATTENDANCE_ADMIN_ROLES = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "attendance_manager",
+]);
+const ALLOWED_MOBILE_ATTENDANCE_FIELDS = new Set([
+  "madrasa_id",
+  "student_id",
+  "date",
+  "status",
+  "notes",
+]);
+const ALLOWED_MOBILE_TEACHER_ATTENDANCE_FIELDS = new Set([
+  "madrasa_id",
+  "teacher_id",
+  "date",
+  "status",
+  "notes",
+]);
+
+export function parseIsoDateYmdStrict(value: unknown): string | null {
+  return parseIsoDateYmd(value);
+}
+
+export function isAttendanceAdminOrApprover(ctx?: MobileAuthContext): boolean {
+  if (!ctx) return false;
+  const roles = ctxRoles(ctx);
+  if (roles.includes("super_admin")) return true;
+  const denied = new Set(ctx.permCtx?.summary?.deniedPermissions || []);
+  if (denied.has("attendance.approve")) return false;
+  const perms = ctx.permissions || [];
+  return roles.some((r) => ATTENDANCE_ADMIN_ROLES.has(r)) || perms.includes("attendance.approve");
+}
+
+export function canEditPastAttendanceCtx(ctx?: MobileAuthContext): boolean {
+  if (!ctx) return false;
+  if (isAttendanceAdminOrApprover(ctx)) return true;
+  const denied = new Set(ctx.permCtx?.summary?.deniedPermissions || []);
+  if (denied.has("attendance.edit")) return false;
+  return (ctx.permissions || []).includes("attendance.edit");
+}
+
+function normalizeNotesRemark(payload: Record<string, unknown>) {
+  if ("remarks" in payload) {
+    if (payload.notes === undefined && payload.remarks !== undefined) {
+      payload.notes = payload.remarks;
+    }
+    delete payload.remarks;
+  }
+}
+
+export const mobileAttendanceBeforeWrite: MobileWriteCheck = async ({
+  db,
+  tenant,
+  ctx,
+  id,
+  operation,
+  payload,
+}) => {
+  const canApprove = isAttendanceAdminOrApprover(ctx);
+
+  if (operation === "delete") {
+    if (!id) return mobileError("হাজিরা আইডি আবশ্যক।", 400, "VALIDATION_ERROR");
+    const { data: existing } = await db
+      .from("attendance")
+      .select("id, leave_request_id")
+      .eq("id", id)
+      .eq("madrasa_id", tenant)
+      .maybeSingle();
+    if (!existing) return mobileError("হাজিরা রেকর্ড পাওয়া যায়নি।", 404, "NOT_FOUND");
+    if (existing.leave_request_id && !canApprove) {
+      return mobileError(
+        "অনুমোদিত ছুটির হাজিরা রেকর্ড মুছে ফেলার জন্য attendance.approve অনুমতি প্রয়োজন।",
+        403,
+        "LEAVE_OVERRIDE_FORBIDDEN"
+      );
+    }
+    return undefined;
+  }
+
+  normalizeNotesRemark(payload);
+
+  for (const key of Object.keys(payload)) {
+    if (!ALLOWED_MOBILE_ATTENDANCE_FIELDS.has(key)) {
+      return mobileError(`অঅনুমোদিত ফিল্ড: ${key}`, 403, "FORBIDDEN_FIELD");
+    }
+  }
+  if (operation === "update" && Object.keys(payload).length === 0) {
+    return mobileError("আপডেট করার মতো কোনো বৈধ ফিল্ড পাওয়া যায়নি।", 400, "VALIDATION_ERROR");
+  }
+
+  if (payload.notes !== undefined && payload.notes !== null) {
+    payload.notes = String(payload.notes).slice(0, 300);
+  }
+
+  let existing: any = null;
+  if (operation === "update") {
+    if (!id) return mobileError("হাজিরা আইডি আবশ্যক।", 400, "VALIDATION_ERROR");
+    const { data: found } = await db
+      .from("attendance")
+      .select("id, student_id, date, status, leave_request_id")
+      .eq("id", id)
+      .eq("madrasa_id", tenant)
+      .maybeSingle();
+    if (!found) return mobileError("হাজিরা রেকর্ড পাওয়া যায়নি।", 404, "NOT_FOUND");
+    existing = found;
+  }
+
+  const targetDateRaw = payload.date !== undefined ? payload.date : existing?.date;
+  const targetDate = parseIsoDateYmd(targetDateRaw);
+  const todayStr = toDhakaDateString();
+  if (!targetDate) {
+    return mobileError("তারিখের ফরম্যাট সঠিক নয় (YYYY-MM-DD)।", 400, "INVALID_DATE");
+  }
+  if (targetDate > todayStr) {
+    return mobileError("ভবিষ্যতের তারিখে হাজিরা সংরক্ষণ করা যাবে না।", 400, "FUTURE_DATE_FORBIDDEN");
+  }
+  if (payload.date !== undefined) {
+    payload.date = targetDate;
+  }
+
+  const nextStatus =
+    payload.status !== undefined ? String(payload.status).trim() : String(existing?.status || "");
+  if (!ATTENDANCE_STATUS_SET.has(nextStatus)) {
+    return mobileError(
+      "অবৈধ হাজিরা স্ট্যাটাস (Present, Absent, Late, Leave অনুমোদিত)।",
+      400,
+      "INVALID_STATUS"
+    );
+  }
+  if (payload.status !== undefined) {
+    payload.status = nextStatus;
+  }
+
+  const daysDiff = Math.floor(
+    (Date.parse(`${todayStr}T00:00:00Z`) - Date.parse(`${targetDate}T00:00:00Z`)) / 86400000
+  );
+  if (daysDiff > 7 && !canApprove) {
+    return mobileError(
+      "৭ দিনের বেশি পুরোনো হাজিরা সংশোধনের জন্য attendance.approve অনুমতি প্রয়োজন।",
+      403,
+      "BACKDATE_REQUIRES_APPROVAL"
+    );
+  }
+
+  const targetStudentId = String(payload.student_id ?? existing?.student_id ?? "").trim();
+  if (!targetStudentId) {
+    return mobileError("শিক্ষার্থী আইডি আবশ্যক।", 400, "VALIDATION_ERROR");
+  }
+  const { data: studentRow } = await db
+    .from("students")
+    .select("id, class_id")
+    .eq("id", targetStudentId)
+    .eq("madrasa_id", tenant)
+    .maybeSingle();
+  if (!studentRow) {
+    return mobileError("নির্বাচিত শিক্ষার্থী এই প্রতিষ্ঠানের নয়।", 404, "TENANT_MISMATCH");
+  }
+
+  const assignedClassIds = ctx?.permCtx?.profile?.assignedClassIds;
+  if (
+    !canApprove &&
+    !isAdminTrioCtx(ctx) &&
+    Array.isArray(assignedClassIds) &&
+    assignedClassIds.length > 0 &&
+    !assignedClassIds.includes(String(studentRow.class_id || ""))
+  ) {
+    return mobileError(
+      "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর হাজিরা পরিবর্তন করার অনুমতি নেই।",
+      403,
+      "CLASS_SCOPE_FORBIDDEN"
+    );
+  }
+
+  if (operation === "create") {
+    const { data: existingRow } = await db
+      .from("attendance")
+      .select("id, leave_request_id")
+      .eq("madrasa_id", tenant)
+      .eq("student_id", targetStudentId)
+      .eq("date", targetDate)
+      .maybeSingle();
+    if (existingRow) {
+      if (existingRow.leave_request_id && nextStatus !== "Leave" && !canApprove) {
+        return mobileError(
+          "অনুমোদিত ছুটির রেকর্ড পরিবর্তন করার অনুমতি (attendance.approve) আপনার নেই।",
+          403,
+          "LEAVE_OVERRIDE_FORBIDDEN"
+        );
+      }
+      if (targetDate < todayStr && !canEditPastAttendanceCtx(ctx)) {
+        return mobileError(
+          "পূর্ববর্তী তারিখের সংরক্ষিত হাজিরা সংশোধনের (attendance.edit) অনুমতি নেই।",
+          403,
+          "PAST_ATTENDANCE_EDIT_FORBIDDEN"
+        );
+      }
+    }
+  } else if (existing) {
+    if (existing.leave_request_id && nextStatus !== "Leave" && !canApprove) {
+      return mobileError(
+        "অনুমোদিত ছুটির রেকর্ড পরিবর্তন করার অনুমতি (attendance.approve) আপনার নেই।",
+        403,
+        "LEAVE_OVERRIDE_FORBIDDEN"
+      );
+    }
+    if (targetDate < todayStr && !canEditPastAttendanceCtx(ctx)) {
+      return mobileError(
+        "পূর্ববর্তী তারিখের সংরক্ষিত হাজিরা সংশোধনের (attendance.edit) অনুমতি নেই।",
+        403,
+        "PAST_ATTENDANCE_EDIT_FORBIDDEN"
+      );
+    }
+  }
+
+  return undefined;
+};
+
+export function presentMobileTeacherAttendanceRow(row: any, ctx: MobileAuthContext) {
+  if (!row || typeof row !== "object") return row;
+  if (canViewUnmaskedField(ctx.permCtx?.summary) || !row.teachers || typeof row.teachers !== "object") {
+    return row;
+  }
+  return {
+    ...row,
+    teachers: {
+      ...row.teachers,
+      phone: row.teachers.phone ? maskPhoneNumber(row.teachers.phone) : row.teachers.phone,
+    },
+  };
+}
+
+export const mobileTeacherAttendanceBeforeWrite: MobileWriteCheck = async ({
+  db,
+  tenant,
+  ctx,
+  operation,
+  payload,
+}) => {
+  if (operation === "delete") return undefined;
+
+  const canManageTeacherAtt =
+    isAttendanceAdminOrApprover(ctx) ||
+    Boolean((ctx?.permissions || []).includes("staff.attendance")) ||
+    Boolean((ctx?.permissions || []).includes("attendance.edit"));
+  if (!canManageTeacherAtt) {
+    return mobileError(
+      "শিক্ষকদের হাজিরা সংরক্ষণ করার অনুমতি আপনার নেই।",
+      403,
+      "PERMISSION_DENIED"
+    );
+  }
+
+  normalizeNotesRemark(payload);
+
+  for (const key of Object.keys(payload)) {
+    if (!ALLOWED_MOBILE_TEACHER_ATTENDANCE_FIELDS.has(key)) {
+      return mobileError(`অঅনুমোদিত ফিল্ড: ${key}`, 403, "FORBIDDEN_FIELD");
+    }
+  }
+
+  if (payload.notes !== undefined && payload.notes !== null) {
+    payload.notes = String(payload.notes).slice(0, 300);
+  }
+
+  const targetDate = parseIsoDateYmd(payload.date);
+  const todayStr = toDhakaDateString();
+  if (!targetDate) {
+    return mobileError("তারিখের ফরম্যাট সঠিক নয় (YYYY-MM-DD)।", 400, "INVALID_DATE");
+  }
+  if (targetDate > todayStr) {
+    return mobileError("ভবিষ্যতের তারিখে হাজিরা সংরক্ষণ করা যাবে না।", 400, "FUTURE_DATE_FORBIDDEN");
+  }
+  payload.date = targetDate;
+
+  const nextStatus = String(payload.status || "").trim();
+  if (!ATTENDANCE_STATUS_SET.has(nextStatus)) {
+    return mobileError("অবৈধ হাজিরা স্ট্যাটাস।", 400, "INVALID_STATUS");
+  }
+  payload.status = nextStatus;
+
+  const daysDiff = Math.floor(
+    (Date.parse(`${todayStr}T00:00:00Z`) - Date.parse(`${targetDate}T00:00:00Z`)) / 86400000
+  );
+  if (daysDiff > 7 && !isAttendanceAdminOrApprover(ctx)) {
+    return mobileError(
+      "৭ দিনের বেশি পুরোনো হাজিরা সংশোধনের জন্য attendance.approve অনুমতি প্রয়োজন।",
+      403,
+      "BACKDATE_REQUIRES_APPROVAL"
+    );
+  }
+
+  const teacherId = String(payload.teacher_id || "").trim();
+  if (!teacherId) {
+    return mobileError("শিক্ষক আইডি আবশ্যক।", 400, "VALIDATION_ERROR");
+  }
+  const { data: teacherRow } = await db
+    .from("teachers")
+    .select("id")
+    .eq("id", teacherId)
+    .eq("madrasa_id", tenant)
+    .maybeSingle();
+  if (!teacherRow) {
+    return mobileError("নির্বাচিত শিক্ষক এই প্রতিষ্ঠানের নয়।", 404, "TENANT_MISMATCH");
+  }
+
+  return undefined;
+};
+
+// ── 8. Mobile Leaves Projection (Scope + Phone Masking) ──────────────────────
+
+export function presentMobileLeaveRow(row: any, ctx: MobileAuthContext) {
+  if (!row || typeof row !== "object") return row;
+  const allowUnmasked = canViewUnmaskedField(ctx.permCtx?.summary);
+  const hrOrAdmin = isHrOrAdminCtx(ctx);
+  const isOwner =
+    row?.applicant_user_id === ctx.userId ||
+    row?.applicant_id === ctx.userId ||
+    (ctx.userRow?.teacher_id &&
+      (row?.applicant_id === ctx.userRow.teacher_id || row?.staff_id === ctx.userRow.teacher_id));
+
+  const out: Record<string, any> = { ...row };
+  for (const phoneKey of ["phone", "guardian_phone", "contact_phone"] as const) {
+    if (out[phoneKey]) {
+      out[phoneKey] = allowUnmasked ? out[phoneKey] : maskPhoneNumber(out[phoneKey]);
+    }
+  }
+  if (!hrOrAdmin && !isOwner) {
+    out.reason = "";
+    out.review_reason = "";
+    out.admin_remarks = "";
+  }
+  return out;
+}
+
+// ── 9. Mobile Holidays Validation Guard ──────────────────────────────────────
+
+const ALLOWED_MOBILE_HOLIDAY_FIELDS = new Set([
+  "title",
+  "start_date",
+  "end_date",
+  "type",
+  "category",
+  "is_half_day",
+  "description",
+  "target_classes",
+  "applicable_classes",
+  "applicable_class_ids",
+  "applicable_to",
+  "reopen_date",
+  "reopen_time",
+  "notice_number",
+  "publish_to_portal",
+  "is_archived",
+  "notice_id",
+]);
+
+const VALID_HOLIDAY_CATEGORIES = new Set([
+  "exam_vacation",
+  "eid_vacation",
+  "ramadan",
+  "religious",
+  "national",
+  "general",
+  "emergency",
+]);
+
+export async function mobileHolidaysBeforeCreate(input: {
+  body: Record<string, any>;
+}) {
+  const { body } = input;
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_MOBILE_HOLIDAY_FIELDS.has(key)) {
+      return {
+        error: mobileError(`ছুটি তৈরিতে অঅনুমোদিত ফিল্ড: ${key}`, 403, "FORBIDDEN_FIELD"),
+      };
+    }
+  }
+
+  const title = String(body.title || "").trim();
+  if (!title || title.length > 200) {
+    return {
+      error: mobileError("ছুটির শিরোনাম সঠিক নয়।", 400, "VALIDATION_ERROR"),
+    };
+  }
+  const startDate = parseIsoDateYmd(body.start_date);
+  const endDate = parseIsoDateYmd(body.end_date ?? body.start_date);
+  if (!startDate || !endDate || startDate > endDate) {
+    return {
+      error: mobileError("শুরু ও শেষের তারিখ সঠিক হতে হবে (start_date <= end_date)।", 400, "INVALID_DATE_RANGE"),
+    };
+  }
+  if (calcInclusiveDays(startDate, endDate) > 365) {
+    return {
+      error: mobileError("ছুটির মেয়াদ সর্বোচ্চ ৩৬৫ দিন হতে পারে।", 400, "INVALID_DURATION"),
+    };
+  }
+  if (body.reopen_date !== undefined && body.reopen_date !== null && body.reopen_date !== "") {
+    if (!parseIsoDateYmd(body.reopen_date)) {
+      return {
+        error: mobileError("ক্লাস শুরুর তারিখ (reopen_date) সঠিক নয়।", 400, "INVALID_DATE"),
+      };
+    }
+  }
+  if (body.category !== undefined && !VALID_HOLIDAY_CATEGORIES.has(String(body.category))) {
+    return {
+      error: mobileError("অবৈধ ছুটির ক্যাটাগরি।", 400, "INVALID_CATEGORY"),
+    };
+  }
+
+  const item: Record<string, any> = {};
+  for (const key of ALLOWED_MOBILE_HOLIDAY_FIELDS) {
+    if (body[key] !== undefined) item[key] = body[key];
+  }
+  item.title = title;
+  item.start_date = startDate;
+  item.end_date = endDate;
+  return { item };
+}
+
+export async function mobileHolidaysBeforeUpdate(input: {
+  body: Record<string, any>;
+  existing: any;
+}) {
+  const { body, existing } = input;
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_MOBILE_HOLIDAY_FIELDS.has(key)) {
+      return {
+        error: mobileError(`ছুটি হালনাগাদে অঅনুমোদিত ফিল্ড: ${key}`, 403, "FORBIDDEN_FIELD"),
+      };
+    }
+  }
+
+  const patch: Record<string, any> = {};
+  for (const key of ALLOWED_MOBILE_HOLIDAY_FIELDS) {
+    if (body[key] !== undefined) patch[key] = body[key];
+  }
+
+  if (patch.title !== undefined) {
+    const title = String(patch.title || "").trim();
+    if (!title || title.length > 200) {
+      return { error: mobileError("ছুটির শিরোনাম সঠিক নয়।", 400, "VALIDATION_ERROR") };
+    }
+    patch.title = title;
+  }
+
+  const startDate = parseIsoDateYmd(patch.start_date ?? existing?.start_date);
+  const endDate = parseIsoDateYmd(patch.end_date ?? existing?.end_date ?? startDate);
+  if (!startDate || !endDate || startDate > endDate) {
+    return {
+      error: mobileError("শুরু ও শেষের তারিখ সঠিক হতে হবে (start_date <= end_date)।", 400, "INVALID_DATE_RANGE"),
+    };
+  }
+  if (calcInclusiveDays(startDate, endDate) > 365) {
+    return {
+      error: mobileError("ছুটির মেয়াদ সর্বোচ্চ ৩৬৫ দিন হতে পারে।", 400, "INVALID_DURATION"),
+    };
+  }
+  if (patch.start_date !== undefined) patch.start_date = startDate;
+  if (patch.end_date !== undefined) patch.end_date = endDate;
+
+  if (patch.reopen_date !== undefined && patch.reopen_date !== null && patch.reopen_date !== "") {
+    if (!parseIsoDateYmd(patch.reopen_date)) {
+      return { error: mobileError("reopen_date সঠিক নয়।", 400, "INVALID_DATE") };
+    }
+  }
+  if (patch.category !== undefined && !VALID_HOLIDAY_CATEGORIES.has(String(patch.category))) {
+    return { error: mobileError("অবৈধ ছুটির ক্যাটাগরি।", 400, "INVALID_CATEGORY") };
+  }
+
+  return { patch };
+}
+
+// ── 10. Mobile Boarding Meals Guard ──────────────────────────────────────────
+
+const ALLOWED_MOBILE_MEAL_FIELDS = new Set([
+  "madrasa_id",
+  "student_id",
+  "entry_date",
+  "meal_status",
+]);
+
+function canEditPastMealCtx(ctx?: MobileAuthContext): boolean {
+  if (!ctx) return false;
+  const roles = ctxRoles(ctx);
+  if (roles.includes("super_admin")) return true;
+  const denied = new Set(ctx.permCtx?.summary?.deniedPermissions || []);
+  if (denied.has("boarding.edit")) return false;
+  return (
+    roles.some((r) => ["admin", "muhtamim", "naib_muhtamim", "hostel_manager"].includes(r)) ||
+    (ctx.permissions || []).includes("boarding.edit")
+  );
+}
+
+function isStudentActiveBoardingInStore(studentId: string, store: any): boolean {
+  const profile = store?.student_profiles?.[studentId] || {};
+  const admission = (Array.isArray(store?.admissions) ? store.admissions : []).find(
+    (a: any) => a?.confirmed_student_id === studentId
+  );
+  const residentialStatus =
+    profile.residential_status !== undefined
+      ? profile.residential_status
+      : admission?.residential_status || "অনাবাসিক";
+  return profile.is_boarding !== undefined
+    ? Boolean(profile.is_boarding)
+    : residentialStatus === "আবাসিক";
+}
+
+export const mobileMealsBeforeWrite: MobileWriteCheck = async ({
+  db,
+  tenant,
+  ctx,
+  id,
+  operation,
+  payload,
+}) => {
+  if (operation === "delete") {
+    if (!id) return mobileError("মিল এন্ট্রি আইডি আবশ্যক।", 400, "VALIDATION_ERROR");
+    const { data: existing } = await db
+      .from("meal_entries")
+      .select("id")
+      .eq("id", id)
+      .eq("madrasa_id", tenant)
+      .maybeSingle();
+    if (!existing) return mobileError("মিল এন্ট্রি পাওয়া যায়নি।", 404, "NOT_FOUND");
+    return undefined;
+  }
+
+  for (const key of Object.keys(payload)) {
+    if (!ALLOWED_MOBILE_MEAL_FIELDS.has(key)) {
+      return mobileError(`মিল এন্ট্রিতে অঅনুমোদিত ফিল্ড: ${key}`, 403, "FORBIDDEN_FIELD");
+    }
+  }
+
+  let existing: any = null;
+  if (operation === "update") {
+    if (!id) return mobileError("মিল এন্ট্রি আইডি আবশ্যক।", 400, "VALIDATION_ERROR");
+    if (Object.keys(payload).length === 0) {
+      return mobileError("আপডেট করার মতো কোনো বৈধ ফিল্ড পাওয়া যায়নি।", 400, "VALIDATION_ERROR");
+    }
+    const { data: found } = await db
+      .from("meal_entries")
+      .select("id, student_id, entry_date, meal_status")
+      .eq("id", id)
+      .eq("madrasa_id", tenant)
+      .maybeSingle();
+    if (!found) return mobileError("মিল এন্ট্রি পাওয়া যায়নি।", 404, "NOT_FOUND");
+    existing = found;
+  }
+
+  const entryDate = parseIsoDateYmd(payload.entry_date ?? existing?.entry_date);
+  const todayStr = toDhakaDateString();
+  if (!entryDate) {
+    return mobileError("মিলের তারিখ সঠিক নয় (YYYY-MM-DD)।", 400, "INVALID_DATE");
+  }
+  if (entryDate > todayStr) {
+    return mobileError("ভবিষ্যতের তারিখে মিল এন্ট্রি সংরক্ষণ করা যাবে না।", 400, "FUTURE_DATE_FORBIDDEN");
+  }
+  if (payload.entry_date !== undefined) {
+    payload.entry_date = entryDate;
+  }
+
+  const mealStatus =
+    payload.meal_status !== undefined
+      ? String(payload.meal_status).trim()
+      : existing?.meal_status ?? "On";
+  if (mealStatus !== "On" && mealStatus !== "Off") {
+    return mobileError("meal_status অবশ্যই On বা Off হতে হবে।", 400, "INVALID_STATUS");
+  }
+  if (payload.meal_status !== undefined || operation === "create") {
+    payload.meal_status = mealStatus;
+  }
+
+  const targetStudentId = String(payload.student_id ?? existing?.student_id ?? "").trim();
+  if (!targetStudentId) {
+    return mobileError("শিক্ষার্থী আইডি আবশ্যক।", 400, "VALIDATION_ERROR");
+  }
+
+  const { data: studentRow } = await db
+    .from("students")
+    .select("id")
+    .eq("id", targetStudentId)
+    .eq("madrasa_id", tenant)
+    .maybeSingle();
+  if (!studentRow) {
+    return mobileError("নির্বাচিত শিক্ষার্থী এই প্রতিষ্ঠানের নয়।", 404, "TENANT_MISMATCH");
+  }
+
+  const meta = await readJsonStore(tenant, "meta");
+  if (!isStudentActiveBoardingInStore(targetStudentId, meta)) {
+    return mobileError(
+      "শুধুমাত্র সক্রিয় আবাসিক শিক্ষার্থীর মিল এন্ট্রি সংরক্ষণ করা যাবে।",
+      400,
+      "NON_BOARDING_STUDENT"
+    );
+  }
+
+  if (entryDate < todayStr && !canEditPastMealCtx(ctx)) {
+    if (operation === "update") {
+      return mobileError(
+        "পূর্ববর্তী তারিখের মিল এন্ট্রি পরিবর্তনের (boarding.edit) অনুমতি নেই।",
+        403,
+        "PAST_MEAL_EDIT_FORBIDDEN"
+      );
+    }
+    const { data: prevEntry } = await db
+      .from("meal_entries")
+      .select("id")
+      .eq("madrasa_id", tenant)
+      .eq("student_id", targetStudentId)
+      .eq("entry_date", entryDate)
+      .maybeSingle();
+    if (prevEntry) {
+      return mobileError(
+        "পূর্ববর্তী তারিখের সংরক্ষিত মিল এন্ট্রি সংশোধনের (boarding.edit) অনুমতি নেই।",
+        403,
+        "PAST_MEAL_EDIT_FORBIDDEN"
+      );
+    }
+  }
+
+  return undefined;
+};
+
+// ── 11. Mobile Child Safety Guard ────────────────────────────────────────────
+
+const ALLOWED_CHILD_SAFETY_FIELDS = new Set([
+  "title",
+  "description",
+  "status",
+  "student_id",
+  "class_id",
+  "incident_date",
+  "severity",
+  "category",
+  "action_taken",
+  "reported_by",
+  "is_override",
+  "override_reason",
+  "stepUpToken",
+]);
+
+const VALID_CHILD_SAFETY_STATUSES = new Set([
+  "OPEN",
+  "IN_REVIEW",
+  "RESOLVED",
+  "CLOSED",
+]);
+
+export function presentMobileChildSafetyRow(row: any, ctx: MobileAuthContext) {
+  if (!row || typeof row !== "object") return row;
+  if (canViewUnmaskedField(ctx.permCtx?.summary)) return row;
+  const out: Record<string, any> = { ...row };
+  for (const k of ["phone", "parent_phone", "guardian_phone", "pickup_phone", "visitor_phone"] as const) {
+    if (out[k]) out[k] = maskPhoneNumber(out[k]);
+  }
+  return out;
+}
+
+export async function mobileChildSafetyBeforeCreate(input: {
+  db?: any;
+  body: Record<string, any>;
+  ctx: MobileAuthContext;
+}) {
+  const { db, body, ctx } = input;
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_CHILD_SAFETY_FIELDS.has(key)) {
+      return {
+        error: mobileError(`চাইল্ড সেফটি এন্ট্রিতে অঅনুমোদিত ফিল্ড: ${key}`, 403, "FORBIDDEN_FIELD"),
+      };
+    }
+  }
+
+  const title = String(body.title || "").trim();
+  if (!title || title.length > 250) {
+    return { error: mobileError("শিরোনাম সঠিক নয়।", 400, "VALIDATION_ERROR") };
+  }
+
+  const status = body.status !== undefined ? String(body.status).trim().toUpperCase() : "OPEN";
+  if (!VALID_CHILD_SAFETY_STATUSES.has(status)) {
+    return { error: mobileError("অবৈধ স্ট্যাটাস।", 400, "INVALID_STATUS") };
+  }
+
+  if (body.is_override || body.override_reason) {
+    const roles = ctxRoles(ctx);
+    const isAdminOverride = roles.some((r) =>
+      ["super_admin", "admin", "muhtamim", "naib_muhtamim"].includes(r)
+    );
+    if (!isAdminOverride || !isAttendanceAdminOrApprover(ctx)) {
+      return {
+        error: mobileError(
+          "গেট-পাস বা চাইল্ড সেফটি ওভাররাইডের অনুমতি কেবল প্রশাসনের আছে।",
+          403,
+          "PERMISSION_DENIED"
+        ),
+      };
+    }
+    const stepUpRes = await verifyStepUpToken(
+      typeof body.stepUpToken === "string" ? body.stepUpToken : null,
+      {
+        userId: ctx.userId,
+        madrasaId: ctx.madrasaId,
+        requiredRiskLevel: "CRITICAL",
+        actionScope: "gate_pass.override",
+      }
+    );
+    if (!stepUpRes.valid) {
+      return {
+        error: mobileError(
+          "ওভাররাইড রেকর্ডের জন্য Step-Up যাচাইকরণ আবশ্যক।",
+          403,
+          "STEP_UP_REQUIRED"
+        ),
+      };
+    }
+  }
+
+  let verifiedClassId: string | undefined = body.class_id ? String(body.class_id) : undefined;
+  if (body.student_id && db) {
+    const { data: studentRow } = await db
+      .from("students")
+      .select("id, class_id")
+      .eq("id", String(body.student_id).trim())
+      .eq("madrasa_id", ctx.madrasaId)
+      .maybeSingle();
+    if (!studentRow) {
+      return { error: mobileError("নির্বাচিত শিক্ষার্থী এই প্রতিষ্ঠানের নয়।", 404, "TENANT_MISMATCH") };
+    }
+    verifiedClassId = studentRow.class_id ? String(studentRow.class_id) : verifiedClassId;
+    const assignedClassIds = ctx.permCtx?.profile?.assignedClassIds;
+    if (
+      !isAttendanceAdminOrApprover(ctx) &&
+      !isAdminTrioCtx(ctx) &&
+      Array.isArray(assignedClassIds) &&
+      assignedClassIds.length > 0 &&
+      !assignedClassIds.includes(verifiedClassId || "")
+    ) {
+      return {
+        error: mobileError(
+          "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর চাইল্ড সেফটি রেকর্ড তৈরি করা যাবে না।",
+          403,
+          "CLASS_SCOPE_FORBIDDEN"
+        ),
+      };
+    }
+  }
+
+  const item: Record<string, any> = {};
+  for (const key of ALLOWED_CHILD_SAFETY_FIELDS) {
+    if (key === "stepUpToken") continue;
+    if (body[key] !== undefined) item[key] = body[key];
+  }
+  item.title = title;
+  item.status = status;
+  if (verifiedClassId) item.class_id = verifiedClassId;
+  return { item };
 }

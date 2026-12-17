@@ -9,6 +9,7 @@ import {
   getModuleClassScope,
 } from "@/lib/module-scope";
 import { requirePermission } from "@/lib/permissions-server";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import AdminHifzWorkspaceClient from "./AdminHifzWorkspaceClient";
 import ModuleIntro from "@/components/common/ModuleIntro";
 
@@ -29,18 +30,18 @@ export default async function HifzPage({
     hifzScope = [];
   }
 
-  const [classes, allTeachers, teacherSubjects, classRoutines, bundle, editPerm] = await Promise.all([
+  const [classes, allTeachers, teacherSubjects, classRoutines, meta, bundle, editPerm] = await Promise.all([
     rows(() =>
       scope.db
         .from("classes")
-        .select("id,name,class_teacher_id,in_charge_teacher_id")
+        .select("id,name")
         .eq("madrasa_id", scope.tenant)
         .order("name"),
     ),
     rows(() =>
       scope.db
         .from("teachers")
-        .select("id,first_name,last_name,designation,department")
+        .select("id,first_name,last_name,designation")
         .eq("madrasa_id", scope.tenant),
     ),
     rows(() =>
@@ -55,6 +56,7 @@ export default async function HifzPage({
         .select("teacher_id,class_id")
         .eq("madrasa_id", scope.tenant),
     ),
+    getMadrasaMetadata(scope.tenant).catch(() => ({} as Record<string, any>)),
     readHifz(scope.db, scope.tenant, scope.roster, scope.legacy),
     requirePermission({
       userId: scope.actor,
@@ -69,10 +71,34 @@ export default async function HifzPage({
   const inScopeClassIds = new Set(inScopeClasses.map((c: any) => String(c.id)));
   const assignedTeacherIds = new Set<string>();
   if (scope.teacherId) assignedTeacherIds.add(String(scope.teacherId));
-  for (const c of inScopeClasses as any[]) {
-    if (c.class_teacher_id) assignedTeacherIds.add(String(c.class_teacher_id));
-    if (c.in_charge_teacher_id) assignedTeacherIds.add(String(c.in_charge_teacher_id));
+
+  // Read class-teacher assignments fail-soft from madrasa metadata `class_teachers` map
+  const classTeachersMap: Record<string, any> =
+    meta && typeof (meta as any).class_teachers === "object" && (meta as any).class_teachers !== null
+      ? (meta as any).class_teachers
+      : {};
+  const staffMembers: any[] = Array.isArray((meta as any)?.staff_members)
+    ? (meta as any).staff_members
+    : [];
+  const staffLegacyMap = new Map<string, string>();
+  for (const s of staffMembers) {
+    if (s?.id && s?.legacy_id) {
+      staffLegacyMap.set(String(s.id), String(s.legacy_id));
+    }
   }
+  for (const c of inScopeClasses as any[]) {
+    const entry = classTeachersMap[String(c.id)];
+    const assignedId =
+      typeof entry === "string"
+        ? entry.trim()
+        : String(entry?.teacher_id || "").trim();
+    if (assignedId) {
+      assignedTeacherIds.add(assignedId);
+      const legacyId = staffLegacyMap.get(assignedId);
+      if (legacyId) assignedTeacherIds.add(legacyId);
+    }
+  }
+
   for (const ts of teacherSubjects as any[]) {
     if (ts.teacher_id && ts.class_id && inScopeClassIds.has(String(ts.class_id))) {
       assignedTeacherIds.add(String(ts.teacher_id));
@@ -88,7 +114,7 @@ export default async function HifzPage({
     .filter(
       (t: any) =>
         assignedTeacherIds.has(String(t.id)) ||
-        HIFZ_TEACHER_RE.test(`${t.designation || ""} ${t.department || ""}`),
+        HIFZ_TEACHER_RE.test(String(t.designation || "")),
     )
     .map((t: any) => ({
       id: t.id,

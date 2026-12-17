@@ -19,6 +19,7 @@ import {
 } from "@/lib/attendance-truth";
 import { autoMarkHolidayAttendanceForDate } from "@/lib/automation/attendance-cron-service";
 import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
+import { getMadrasaMetadata } from "@/lib/sessions";
 
 const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
 
@@ -220,22 +221,48 @@ async function resolveScopedClassIdsForAi(
 
   const classIdSet = new Set<string>(assignedFromProfile);
 
-  // Also resolve classes assigned via teachers / classes / teacher_subjects / routines
+  // Also resolve classes assigned via metadata class_teachers, teacher_subjects, and routines
   try {
-    const { data: userRow } = await adminClient
+    let userRow: any = null;
+    const userRes = await adminClient
       .from("users")
       .select("id, teacher_id, email")
       .eq("id", ctx.userId)
       .eq("madrasa_id", ctx.madrasaId)
       .maybeSingle();
+    if (userRes?.error) {
+      const fbUser = await adminClient
+        .from("users")
+        .select("id, email")
+        .eq("id", ctx.userId)
+        .eq("madrasa_id", ctx.madrasaId)
+        .maybeSingle();
+      userRow = fbUser?.data || null;
+    } else {
+      userRow = userRes?.data || null;
+    }
 
     const teacherKeys = new Set<string>();
-    if (userRow?.teacher_id) teacherKeys.add(String(userRow.teacher_id));
+    const sqlTeacherIds = new Set<string>();
+    if (userRow?.teacher_id) {
+      teacherKeys.add(String(userRow.teacher_id));
+      sqlTeacherIds.add(String(userRow.teacher_id));
+    }
 
-    const { data: teacherRows } = await adminClient
+    let teacherRows: any[] = [];
+    const teacherRes = await adminClient
       .from("teachers")
       .select("id, auth_user_id, email")
       .eq("madrasa_id", ctx.madrasaId);
+    if (teacherRes?.error) {
+      const fbTeachers = await adminClient
+        .from("teachers")
+        .select("id, email")
+        .eq("madrasa_id", ctx.madrasaId);
+      teacherRows = fbTeachers?.data || [];
+    } else {
+      teacherRows = teacherRes?.data || [];
+    }
 
     for (const t of teacherRows || []) {
       if (
@@ -246,40 +273,67 @@ async function resolveScopedClassIdsForAi(
           String(t.email).toLowerCase() === String(userRow.email).toLowerCase())
       ) {
         teacherKeys.add(String(t.id));
+        sqlTeacherIds.add(String(t.id));
       }
     }
 
-    const keys = Array.from(teacherKeys);
-    if (keys.length > 0) {
-      const [{ data: clsRows }, { data: tsRows }, { data: rtRows }] = await Promise.all([
-        adminClient
-          .from("classes")
-          .select("id, class_teacher_id, in_charge_teacher_id")
-          .eq("madrasa_id", ctx.madrasaId),
+    // Load metadata class_teachers (and staff_members aliases) fail-soft
+    const meta: any = await getMadrasaMetadata(ctx.madrasaId).catch(() => ({}));
+    const staffMembers: any[] = Array.isArray(meta?.staff_members)
+      ? meta.staff_members
+      : [];
+    for (const s of staffMembers) {
+      const matchesStaff =
+        (s?.id && teacherKeys.has(String(s.id))) ||
+        (s?.legacy_id && teacherKeys.has(String(s.legacy_id))) ||
+        (s?.auth_user_id && String(s.auth_user_id) === String(ctx.userId)) ||
+        (userRow?.email &&
+          s?.contact?.email &&
+          String(s.contact.email).toLowerCase() === String(userRow.email).toLowerCase());
+      if (matchesStaff) {
+        if (s?.id) teacherKeys.add(String(s.id));
+        if (s?.legacy_id) {
+          teacherKeys.add(String(s.legacy_id));
+          sqlTeacherIds.add(String(s.legacy_id));
+        }
+      }
+    }
+
+    const classTeachersMap: Record<string, any> =
+      meta && typeof meta.class_teachers === "object" && meta.class_teachers !== null
+        ? meta.class_teachers
+        : {};
+    if (teacherKeys.size > 0) {
+      for (const [cid, assignment] of Object.entries(classTeachersMap)) {
+        const assignedTeacherId =
+          typeof assignment === "string"
+            ? assignment.trim()
+            : String((assignment as any)?.teacher_id || "").trim();
+        if (assignedTeacherId && teacherKeys.has(assignedTeacherId)) {
+          classIdSet.add(String(cid));
+        }
+      }
+    }
+
+    const uuidKeys = Array.from(sqlTeacherIds);
+    if (uuidKeys.length > 0) {
+      const [tsRes, rtRes] = await Promise.all([
         adminClient
           .from("teacher_subjects")
           .select("class_id")
           .eq("madrasa_id", ctx.madrasaId)
-          .in("teacher_id", keys),
+          .in("teacher_id", uuidKeys),
         adminClient
           .from("routines")
           .select("class_id")
           .eq("madrasa_id", ctx.madrasaId)
-          .in("teacher_id", keys),
+          .in("teacher_id", uuidKeys),
       ]);
 
-      for (const c of clsRows || []) {
-        if (
-          (c.class_teacher_id && teacherKeys.has(String(c.class_teacher_id))) ||
-          (c.in_charge_teacher_id && teacherKeys.has(String(c.in_charge_teacher_id)))
-        ) {
-          classIdSet.add(String(c.id));
-        }
-      }
-      for (const ts of tsRows || []) {
+      for (const ts of tsRes?.data || []) {
         if (ts.class_id) classIdSet.add(String(ts.class_id));
       }
-      for (const rt of rtRows || []) {
+      for (const rt of rtRes?.data || []) {
         if (rt.class_id) classIdSet.add(String(rt.class_id));
       }
     }

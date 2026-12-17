@@ -1,14 +1,14 @@
 "use server";
 import {rows} from '@/lib/portal/queries';
 import {getPortalStudentData} from '@/lib/portal-data';
-import {portalHolidays,holidayApplies} from '@/lib/portal/rules';
+import { portalHolidays, holidayApplies, validDate } from '@/lib/portal/rules';
 
 import { toDhakaDateString, getDhakaYear } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
-import { getMadrasaMetadata, saveMadrasaMetadata, AcademicHoliday, HOLIDAY_CATEGORIES } from "@/lib/sessions";
+import { getMadrasaMetadata, saveMadrasaMetadata, AcademicHoliday } from "@/lib/sessions";
 import { ensureAutoHolidayAttendanceForRange } from "@/lib/automation/attendance-cron-service";
 
 /**
@@ -99,11 +99,22 @@ async function deleteHolidayNotice(holidayId: string, madrasaId: string) {
   try {
     const admin = await createAdminClient();
     const noticeTag = `[HOLIDAY_REF:${holidayId}]`;
-    await admin
+    const { data: candidates } = await admin
       .from("notices")
-      .delete()
+      .select("id, content")
       .eq("madrasa_id", madrasaId)
       .ilike("content", `%${noticeTag}%`);
+    const matchedIds = (candidates || [])
+      .filter((row: any) => String(row?.content || "").includes(noticeTag))
+      .map((row: any) => row.id)
+      .filter(Boolean);
+    if (matchedIds.length > 0) {
+      await admin
+        .from("notices")
+        .delete()
+        .eq("madrasa_id", madrasaId)
+        .in("id", matchedIds);
+    }
   } catch (err) {
     console.warn("deleteHolidayNotice warning:", err);
   }
@@ -235,33 +246,47 @@ export async function cleanupHolidayAttendanceRecords({
   startDate: string;
   endDate: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
     const __authz = await writeGuard("holidays");
     if (!__authz.allowed) return __authz.fallback;
+    if (!madrasaId || __authz.madrasaId !== madrasaId) {
+      return { error: "অন্য প্রতিষ্ঠানের ছুটির হাজিরা পরিষ্কার করার অনুমতি নেই।" };
+    }
   }
 
   try {
     const admin = await createAdminClient();
     const dates = getDatesInRange(startDate, endDate);
-    if (dates.length === 0) return;
+    if (dates.length === 0) return { success: true };
 
-    await admin
+    const { error: stuErr } = await admin
       .from("attendance")
       .delete()
       .eq("madrasa_id", madrasaId)
       .eq("status", "Leave")
+      .is("leave_request_id", null)
+      .ilike("notes", "স্বয়ংক্রিয় ছুটি%")
       .in("date", dates);
+    if (stuErr) {
+      console.error("cleanupHolidayAttendanceRecords student error:", stuErr);
+      return { error: "ছুটির হাজিরা পরিষ্কার করতে সমস্যা হয়েছে।" };
+    }
 
-    await admin
+    const { error: tchErr } = await admin
       .from("teacher_attendance")
       .delete()
       .eq("madrasa_id", madrasaId)
       .eq("status", "Leave")
+      .is("leave_request_id", null)
       .in("date", dates);
+    if (tchErr) {
+      console.error("cleanupHolidayAttendanceRecords teacher error:", tchErr);
+      return { error: "শিক্ষক ছুটির হাজিরা পরিষ্কার করতে সমস্যা হয়েছে।" };
+    }
+    return { success: true };
   } catch (err) {
     console.warn("cleanupHolidayAttendanceRecords warning:", err);
+    return { error: "ছুটির হাজিরা পরিষ্কার করতে সমস্যা হয়েছে।" };
   }
 }
 
@@ -269,12 +294,14 @@ export async function cleanupHolidayAttendanceRecords({
  * Bulk sync all active academic holidays to the attendance tables
  */
 export async function syncAllAcademicHolidaysAttendance() {
-  try {
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    if (!user) return { error: "অননুমোদিত" };
+  {
+    const __authz = await writeGuard("holidays");
+    if (!__authz.allowed) return __authz.fallback;
+  }
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+  try {
+    const { madrasaId, user } = await resolveCurrentMadrasaId();
+    if (!user) return { error: "অননুমোদিত" };
     if (!madrasaId) return { error: "মাদরাসা তথ্য পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(madrasaId);
@@ -338,6 +365,11 @@ function computeHolidayStatus(startDate: string, endDate: string): "upcoming" | 
  * Fetch all holidays for current madrasa
  */
 export async function getAcademicHolidays(includeArchived = false) {
+  {
+    const __authz = await writeGuard("holidaysRead");
+    if (!__authz.allowed) return [];
+  }
+
   try {
     const { madrasaId } = await resolveCurrentMadrasaId();
     if (!madrasaId) return [];
@@ -367,6 +399,7 @@ export async function getAcademicHolidays(includeArchived = false) {
  * Get a single holiday by ID
  */
 export async function getAcademicHolidayById(id: string) {
+  if (!id || typeof id !== "string") return null;
   try {
     const holidays = await getAcademicHolidays(true);
     return holidays.find((h) => h.id === id) || null;
@@ -497,8 +530,6 @@ export async function createAcademicHoliday(payload: Omit<AcademicHoliday, "id" 
  * Update an existing academic holiday
  */
 export async function updateAcademicHoliday(id: string, payload: Partial<AcademicHoliday>) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
     const __authz = await writeGuard("holidays");
     if (!__authz.allowed) return __authz.fallback;
@@ -519,21 +550,59 @@ export async function updateAcademicHoliday(id: string, payload: Partial<Academi
     }
 
     const existing = meta.academic_holidays[index];
-    const startDate = payload.start_date || existing.start_date;
-    const endDate = payload.end_date || existing.end_date;
+    const startDate =
+      payload.start_date !== undefined ? String(payload.start_date) : existing.start_date;
+    const endDate =
+      payload.end_date !== undefined ? String(payload.end_date) : existing.end_date;
 
+    if (!validDate(startDate) || !validDate(endDate)) {
+      return { error: "শুরু ও শেষ তারিখ সঠিকভাবে নির্ধারণ করুন (YYYY-MM-DD)।" };
+    }
     if (startDate > endDate) {
       return { error: "শেষ তারিখ অবশ্যই শুরু তারিখের সমান বা পরবর্তী হতে হবে।" };
+    }
+    if (payload.reopen_date !== undefined && payload.reopen_date !== "" && !validDate(String(payload.reopen_date))) {
+      return { error: "পুনরায় খোলার তারিখ সঠিক ফরম্যাটে হতে হবে (YYYY-MM-DD)।" };
+    }
+    if (payload.title !== undefined && !String(payload.title).trim()) {
+      return { error: "ছুটির শিরোনাম অবশ্যই প্রদান করতে হবে।" };
     }
 
     const totalDays = calculateDays(startDate, endDate);
 
     meta.academic_holidays[index] = {
       ...existing,
-      ...payload,
+      ...(payload.title !== undefined ? { title: String(payload.title).trim() } : {}),
+      ...(payload.category !== undefined ? { category: payload.category } : {}),
       start_date: startDate,
       end_date: endDate,
       total_days: totalDays,
+      ...(payload.reopen_date !== undefined
+        ? { reopen_date: payload.reopen_date ? String(payload.reopen_date) : undefined }
+        : {}),
+      ...(payload.reopen_time !== undefined
+        ? { reopen_time: payload.reopen_time ? String(payload.reopen_time).trim() : undefined }
+        : {}),
+      ...(payload.applicable_to !== undefined ? { applicable_to: payload.applicable_to } : {}),
+      ...(payload.applicable_classes !== undefined
+        ? {
+            applicable_classes: Array.isArray(payload.applicable_classes)
+              ? payload.applicable_classes.map(String)
+              : existing.applicable_classes,
+          }
+        : {}),
+      ...(payload.description !== undefined
+        ? { description: String(payload.description || "").trim() }
+        : {}),
+      ...(payload.notice_number !== undefined
+        ? { notice_number: String(payload.notice_number || "").trim() }
+        : {}),
+      ...(typeof payload.publish_to_portal === "boolean"
+        ? { publish_to_portal: payload.publish_to_portal }
+        : {}),
+      ...(typeof payload.is_archived === "boolean"
+        ? { is_archived: payload.is_archived }
+        : {}),
       updated_at: new Date().toISOString(),
     };
 
@@ -603,9 +672,12 @@ export async function deleteAcademicHoliday(id: string) {
     if (!madrasaId) return { error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
 
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.academic_holidays) return { success: true };
+    if (!meta.academic_holidays) return { error: "ছুটির রেকর্ডটি খুঁজে পাওয়া যায়নি।" };
 
     const targetHoliday = meta.academic_holidays.find((h) => h.id === id);
+    if (!targetHoliday) {
+      return { error: "ছুটির রেকর্ডটি খুঁজে পাওয়া যায়নি।" };
+    }
     meta.academic_holidays = meta.academic_holidays.filter((h) => h.id !== id);
 
     const saved = await saveMadrasaMetadata(madrasaId, meta);
@@ -825,6 +897,14 @@ export async function seedDefaultQawmiHolidays(year?: string) {
  * Check if a specific date is a registered holiday or weekend
  */
 export async function checkHolidayForDate(dateStr: string, targetClass?: {id:string;name?:string}) {
+  {
+    const __authz = await writeGuard("holidaysRead");
+    if (!__authz.allowed) return { isHoliday: false, isWeekend: false, holiday: null };
+  }
+  if (!validDate(dateStr)) {
+    return { isHoliday: false, isWeekend: false, holiday: null };
+  }
+
   try {
     const { madrasaId } = await resolveCurrentMadrasaId();
     if (!madrasaId) return { isHoliday: false, isWeekend: false, holiday: null };
@@ -893,20 +973,27 @@ export async function updateWeeklyHolidays(weekendDays: string[]) {
   }
 
   try {
+    const validDays = ["Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+    if (!Array.isArray(weekendDays) || weekendDays.some((d) => !validDays.includes(String(d)))) {
+      return { error: "সাপ্তাহিক ছুটির দিনের নাম সঠিক নয়।" };
+    }
+    const cleanDays = Array.from(new Set(weekendDays.map(String)));
+
     const { madrasaId } = await resolveCurrentMadrasaId();
     if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
 
     // 1. Update metadata
     const meta = await getMadrasaMetadata(madrasaId);
-    meta.weekend_days = weekendDays;
-    await saveMadrasaMetadata(madrasaId, meta);
+    meta.weekend_days = cleanDays;
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) return { error: "সাপ্তাহিক ছুটি সংরক্ষণ ব্যর্থ হয়েছে।" };
 
     // 2. Also update database column if present
     try {
       const admin = await createAdminClient();
       await admin
         .from("madrasas")
-        .update({ weekend_days: weekendDays })
+        .update({ weekend_days: cleanDays })
         .eq("id", madrasaId);
     } catch (colErr) {
       console.warn("Could not update madrasas table column weekend_days:", colErr);
@@ -918,7 +1005,7 @@ export async function updateWeeklyHolidays(weekendDays: string[]) {
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard/academic/routine");
 
-    return { success: true, weekend_days: weekendDays };
+    return { success: true, weekend_days: cleanDays };
   } catch (err: any) {
     console.error("updateWeeklyHolidays error:", err);
     return { error: err?.message || "সাপ্তাহিক ছুটি সংরক্ষণ ব্যর্থ হয়েছে।" };

@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { findIngressDevice } from "@/lib/biometric-registry";
+import { findIngressDevice, safeTokenEqual } from "@/lib/biometric-registry";
 import { ingestPunches } from "@/lib/biometric-ingest";
 import { parsePunch, type ParsedPunchRecord } from "@/lib/biometric";
+
+const MAX_BIOMETRIC_PUSH_BATCH = 2000;
 
 export async function POST(req: NextRequest) {
   try {
     const b = await req.json().catch(() => null);
-    if (!b)
+    if (!b || typeof b !== "object")
       return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
     const token =
       req.headers
@@ -23,12 +25,18 @@ export async function POST(req: NextRequest) {
         sn: b.device_sn ? String(b.device_sn) : undefined,
       },
       found = await findIngressDevice(credential);
-    if (!found)
+    if (!found || !safeTokenEqual(found.device.secret_token, token))
       return NextResponse.json(
         { error: "Unconfigured device" },
         { status: 403 },
       );
     const input = Array.isArray(b.punches) ? b.punches : [b];
+    if (input.length === 0 || input.length > MAX_BIOMETRIC_PUSH_BATCH) {
+      return NextResponse.json(
+        { error: `Batch size must be between 1 and ${MAX_BIOMETRIC_PUSH_BATCH} punches` },
+        { status: 422 },
+      );
+    }
     const records: ParsedPunchRecord[] = [],
       rejected: number[] = [];
     input.forEach((p: any, i: number) => {

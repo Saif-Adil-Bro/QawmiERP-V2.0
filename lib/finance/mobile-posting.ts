@@ -12,6 +12,27 @@ import {
 } from "@/lib/mobile-api";
 import { postingFund, type FundUse } from "./funds";
 
+const ALLOWED_BAZAR_KEYS = new Set([
+  "madrasa_id",
+  "amount",
+  "expense_date",
+  "items_details",
+  "voucher_no",
+  "buyer_name",
+  "payment_method",
+  "fund_id",
+  "fund_name",
+  "operator_id",
+]);
+
+function isValidIsoDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const dt = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === value;
+}
+
 export function validateMobilePosting(use: FundUse): MobileWriteCheck {
   return async ({ db, tenant, actor, id, payload, operation }) => {
     try {
@@ -51,8 +72,24 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
       }
       if ('operator_id' in payload || 'head_name' in payload) throw Error('Operator and head label are server assigned');
       if(!id && use!=='expense') {payload.operator_id=actor;payload.payment_method=payload.payment_method||'Unknown';}
-      if (payload.amount != null && !bdtPoisha(payload.amount))
+      if (payload.amount != null && (!bdtPoisha(payload.amount) || Number(payload.amount) <= 0))
         throw Error("Invalid posting amount");
+      if (use === "bazar") {
+        if (!id) {
+          payload.expense_date = String(payload.expense_date || toDhakaDateString());
+        }
+        if (payload.expense_date != null) {
+          const expDate = String(payload.expense_date);
+          if (!isValidIsoDate(expDate) || expDate > toDhakaDateString()) {
+            throw Error("সঠিক বাজারের তারিখ (YYYY-MM-DD, ভবিষ্যতের নয়) দিন");
+          }
+        }
+        for (const k of Object.keys(payload)) {
+          if (!ALLOWED_BAZAR_KEYS.has(k) || (id && k === "madrasa_id")) {
+            delete payload[k];
+          }
+        }
+      }
       if (!id && use === "expense") {
         if ("status" in payload || "payroll_record_id" in payload)
           throw Error("Use the source voucher workflow");

@@ -235,7 +235,7 @@ export async function getUnreadNotificationCount(): Promise<{
       getMadrasaMetadata(madrasaId).catch(() => ({})),
       webTeacher().catch(() => null),
       webIdentity().catch(() => null),
-      writeGuard("leaves").catch(() => ({ allowed: false as const })),
+      writeGuard("leavesRead").catch(() => ({ allowed: false as const })),
       writeGuard("communication").catch(() => ({ allowed: false as const })),
       (async () => {
         try {

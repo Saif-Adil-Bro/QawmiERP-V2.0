@@ -297,7 +297,8 @@ export async function evaluatePermissionAndStepUp(
   const allWantedExplicitlyDenied =
     !isSuperAdmin &&
     wantedPermissions.length > 0 &&
-    wantedPermissions.every((p) => deniedSet.has(p));
+    (wantedPermissions.every((p) => deniedSet.has(p)) ||
+      (!hasPermission && wantedPermissions.some((p) => deniedSet.has(p))));
 
   if (allWantedExplicitlyDenied || !(isSuperAdmin || hasRole || hasPermission || hasNoConstraints)) {
     return {

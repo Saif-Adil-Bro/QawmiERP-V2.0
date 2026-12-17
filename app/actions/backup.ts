@@ -393,7 +393,7 @@ export async function getBackupOverviewStats(): Promise<{
       admin.from("donors").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin.from("funds").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin.from("zakat_funds").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
-      admin.from("hifz_student_profiles").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
+      admin.from("hifz_student_profiles").select("student_id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin.from("hifz_weekly_sabina").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin.from("hifz_special_sabina").select("id", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       admin

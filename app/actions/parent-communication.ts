@@ -6,6 +6,7 @@ import {studentRoles,teacherRoles,isLeaveFeedback} from '@/lib/portal/rules';
 import { toDhakaDateString } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
 import { loadServerPermissions } from "@/lib/permissions-server";
+import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
@@ -58,12 +59,15 @@ export async function getParentFeedbacks(filter?: {
     // ⛔ পোর্টাল প্রাইভেসি: অভিভাবক/শিক্ষার্থী যেন অন্য অভিভাবকের অভিযোগ,
     // পরামর্শ বা সাক্ষাতের আবেদন পড়তে না পারেন। স্টাফ/কর্মকর্তা (যাঁদের
     // communication মডিউলে অনুমতি আছে) আগের মতোই মাদ্রাসার সব ফিডব্যাক দেখবেন।
-    const staffView = (await writeGuard(filter?.leaveOnly ? "leaves" : "communication")).allowed;
+    const staffView = (await writeGuard(filter?.leaveOnly ? "leavesRead" : "communication")).allowed;
 
     const i = await webIdentity(); if (!i) return [];
     const portal = hasRole(i,studentRoles);
     if ((!staffView || hasRole(i,teacherRoles)) && !portal) return [];
     const portalOwnership = portal ? {userId:i.user.id,studentIds:new Set((await linkedStudents(i)).students.map(s=>s.id))} : null;
+    const allowUnmaskedPhone = portal
+      ? true
+      : canViewUnmaskedField(i.perms?.summary, "leaves", "phone");
     const records = await rows(()=>adminClient
       .from("fee_audit_logs")
       .select("*")
@@ -114,7 +118,9 @@ export async function getParentFeedbacks(filter?: {
           student_roll: parsed.student_roll,
           class_name: parsed.class_name,
           guardian_name: r.user_name || parsed.guardian_name || "সম্মানিত অভিভাবক",
-          guardian_phone: parsed.guardian_phone || "",
+          guardian_phone: allowUnmaskedPhone
+            ? parsed.guardian_phone || ""
+            : maskPhoneNumber(parsed.guardian_phone),
           urgency: parsed.urgency || "Normal",
           urgency_bangla: parsed.urgency_bangla || "সাধারণ",
           preferred_date: parsed.preferred_date,

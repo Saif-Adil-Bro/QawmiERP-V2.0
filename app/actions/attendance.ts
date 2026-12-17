@@ -33,10 +33,8 @@ import {
 } from "@/lib/automation/attendance-cron-service";
 
 export async function getStudentsForAttendance(date: string, classId?: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
-    const __authz = await writeGuard("attendance");
+    const __authz = await writeGuard("attendanceRead");
     if (!__authz.allowed) return __authz.fallback;
   }
 
@@ -111,10 +109,8 @@ export async function getStudentsForAttendance(date: string, classId?: string) {
 export async function saveAttendance(
   date: string,
   attendanceData: { student_id: string; status: string; notes?: string }[],
-  options?: { rosterVerifiedForTenant?: string },
+  _options?: { rosterVerifiedForTenant?: string },
 ) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   const __authz = await writeGuard("attendance");
   if (!__authz.allowed) return __authz.fallback;
 
@@ -124,30 +120,83 @@ export async function saveAttendance(
   if (!Array.isArray(attendanceData) || attendanceData.length === 0) {
     return { error: "সংরক্ষণের জন্য অন্তত একজন শিক্ষার্থীর হাজিরা চিহ্নিত করুন।" };
   }
+  if (attendanceData.length > 500) {
+    return { error: "একবারে সর্বোচ্চ ৫০০ জন শিক্ষার্থীর হাজিরা সংরক্ষণ করা যাবে।" };
+  }
 
-  const alreadyVerified =
-    options?.rosterVerifiedForTenant &&
-    options.rosterVerifiedForTenant === finalMadrasaId;
-
+  const todayStr = toDhakaDateString();
   if (
     !validDate(date) ||
-    date > toDhakaDateString() ||
+    date > todayStr ||
     attendanceData.some(
-      (r) => !attendanceStatuses.some((s) => s === r.status),
+      (r) => !r?.student_id || !attendanceStatuses.some((s) => s === r.status),
     ) ||
-    (!alreadyVerified && !(await verifyRoster(finalMadrasaId, attendanceData)))
-  )
+    !(await verifyRoster(finalMadrasaId, attendanceData))
+  ) {
     return { error: "শিক্ষার্থী বা হাজিরা বৈধ নয়।" };
-  const recordsToUpsert = attendanceData.map((record) => ({
-    madrasa_id: finalMadrasaId,
-    student_id: record.student_id,
-    date: date,
-    leave_request_id: null,
-    status: record.status,
-    ...(record.notes !== undefined ? { notes: record.notes } : {}),
-  }));
+  }
+
+  const roles = (__authz.roles || []).map((r) => String(r).toLowerCase());
+  const perms = __authz.permissions || [];
+  const isAdminTier = roles.some((r) =>
+    ["super_admin", "admin", "muhtamim", "naib_muhtamim", "attendance_manager"].includes(r),
+  );
+  const canApproveOrBackdate = isAdminTier || perms.includes("attendance.approve");
+  const canEditPast = canApproveOrBackdate || perms.includes("attendance.edit");
+
+  const daysDiff = Math.floor(
+    (Date.parse(`${todayStr}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86400000,
+  );
+  if (daysDiff > 7 && !canApproveOrBackdate) {
+    return { error: "৭ দিনের বেশি পুরোনো হাজিরা সংশোধনের জন্য attendance.approve অনুমতি প্রয়োজন।" };
+  }
 
   const adminClient = await createAdminClient();
+  const studentIds = Array.from(new Set(attendanceData.map((r) => r.student_id)));
+  const { data: existingRows, error: existingErr } = await adminClient
+    .from("attendance")
+    .select("student_id, status, leave_request_id")
+    .eq("madrasa_id", finalMadrasaId)
+    .eq("date", date)
+    .in("student_id", studentIds);
+
+  if (existingErr) {
+    console.error("Error inspecting existing attendance:", existingErr);
+    return { error: existingErr.message };
+  }
+
+  const existingByStudent = new Map<string, any>(
+    (existingRows || []).map((r: any) => [String(r.student_id), r]),
+  );
+
+  if (!canApproveOrBackdate) {
+    const blockedLeave = attendanceData.some((record) => {
+      const prev = existingByStudent.get(String(record.student_id));
+      return Boolean(prev?.leave_request_id && record.status !== "Leave");
+    });
+    if (blockedLeave) {
+      return { error: "অনুমোদিত ছুটির রেকর্ড পরিবর্তন করার অনুমতি (attendance.approve) আপনার নেই।" };
+    }
+  }
+
+  if (date < todayStr && !canEditPast && existingByStudent.size > 0) {
+    return { error: "পূর্ববর্তী তারিখের সংরক্ষিত হাজিরা সংশোধনের (attendance.edit) অনুমতি নেই।" };
+  }
+
+  const recordsToUpsert = attendanceData.map((record) => {
+    const prev = existingByStudent.get(String(record.student_id));
+    const preservedLeaveId =
+      record.status === "Leave" && prev?.leave_request_id ? prev.leave_request_id : null;
+    return {
+      madrasa_id: finalMadrasaId,
+      student_id: record.student_id,
+      date: date,
+      leave_request_id: preservedLeaveId,
+      status: record.status,
+      ...(record.notes !== undefined ? { notes: String(record.notes).slice(0, 300) } : {}),
+    };
+  });
+
   const { error } = await adminClient
     .from("attendance")
     .upsert(recordsToUpsert, { onConflict: "student_id, date" });
@@ -182,10 +231,8 @@ export async function saveAttendance(
 }
 
 export async function getTeachersForAttendance(date: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
-    const __authz = await writeGuard("attendance");
+    const __authz = await writeGuard("attendanceRead");
     if (!__authz.allowed) return __authz.fallback;
   }
 
@@ -342,6 +389,13 @@ export async function getAttendanceReport(
   year: string,
   type: "student" | "teacher",
 ) {
+  if (
+    !/^\d{4}$/.test(year) ||
+    !/^(?:0?[1-9]|1[0-2])$/.test(month) ||
+    !(await writeGuard("attendanceRead")).allowed
+  )
+    return [];
+
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   if (!user) return [];
@@ -349,12 +403,6 @@ export async function getAttendanceReport(
   const finalMadrasaId = await getAuthMadrasaId(supabase, user);
   if (!finalMadrasaId) return [];
 
-  if (
-    !/^\d{4}$/.test(year) ||
-    !/^(?:0?[1-9]|1[0-2])$/.test(month) ||
-    !(await writeGuard("attendance")).allowed
-  )
-    return [];
   const teacher = await webTeacher();
   if (teacher && type === "teacher") return [];
   const startDate = `${year}-${month.padStart(2, "0")}-01`;

@@ -43,7 +43,10 @@ export type ModuleKey =
   | "students"
   | "teachersRead"
   | "teachers"
+  | "attendanceRead"
   | "attendance"
+  | "attendanceApprove"
+  | "attendanceDelete"
   | "exams"
   | "examsAdmin"
   | "hifzRead"
@@ -63,7 +66,9 @@ export type ModuleKey =
   | "transportRead"
   | "transport"
   | "communication"
+  | "boardingRead"
   | "boarding"
+  | "boardingDelete"
   | "staffRead"
   | "staff"
   | "sessionsRead"
@@ -76,7 +81,11 @@ export type ModuleKey =
   | "kitabRead"
   | "kitab"
   | "kitabDelete"
+  | "leavesRead"
   | "leaves"
+  | "leavesApprove"
+  | "leavesDelete"
+  | "holidaysRead"
   | "holidays"
   | "syllabusRead"
   | "syllabus"
@@ -84,6 +93,7 @@ export type ModuleKey =
   | "questionsRead"
   | "questions"
   | "questionsAdmin"
+  | "biometricRead"
   | "biometric"
   | "approvalsRead"
   | "approvals"
@@ -203,10 +213,36 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     denyRoles: PORTAL_ROLES,
     errorMessage: "শিক্ষক প্রোফাইল তৈরি বা পরিবর্তনের অনুমতি আপনার নেই।",
   },
+  attendanceRead: {
+    permissions: [
+      "attendance.view",
+      "attendance.create",
+      "attendance.edit",
+      "attendance.approve",
+      "attendance.export",
+      "attendance.delete",
+    ],
+    roles: [...ACADEMIC_ROLES, "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "উপস্থিতি ও গেট-পাস দেখার অনুমতি আপনার নেই।",
+  },
   attendance: {
     permissions: ["attendance.create", "attendance.edit", "attendance.approve"],
     roles: [...ACADEMIC_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "উপস্থিতি সংরক্ষণ বা পরিবর্তনের অনুমতি আপনার নেই।",
+  },
+  attendanceApprove: {
+    permissions: ["attendance.approve"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "attendance_manager"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "হাজিরা অনুমোদন, পূর্ববর্তী তারিখ সংশোধন বা গেট-পাস ওভাররাইডের অনুমতি নেই।",
+  },
+  attendanceDelete: {
+    permissions: ["attendance.delete"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "হাজিরা বা গেট-পাস রেকর্ড মুছে ফেলার অনুমতি কেবল প্রশাসনের আছে।",
   },
   exams: {
     permissions: [
@@ -383,10 +419,32 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     denyRoles: PORTAL_ROLES,
     errorMessage: "কিতাব লগ মুছে ফেলার অনুমতি কেবল প্রশাসনের (বা kitab.delete অনুমতির) আছে।",
   },
+  boardingRead: {
+    permissions: ["boarding.view", "boarding.create", "boarding.edit", "boarding.delete"],
+    roles: [
+      "super_admin",
+      "admin",
+      "muhtamim",
+      "naib_muhtamim",
+      "office_staff",
+      "accountant",
+      "teacher",
+      "hifz_supervisor",
+    ],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "বোর্ডিং ও খাবারের তালিকা দেখার অনুমতি আপনার নেই।",
+  },
   boarding: {
-    permissions: ["boarding.create", "boarding.edit", "boarding.delete", "finance.create"],
+    permissions: ["boarding.create", "boarding.edit"],
     roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff", "accountant"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "বোর্ডিং ও মিল এন্ট্রি সংরক্ষণের অনুমতি আপনার নেই।",
+  },
+  boardingDelete: {
+    permissions: ["boarding.delete"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "বোর্ডিং বা মিল রেকর্ড মুছে ফেলার অনুমতি কেবল প্রশাসনের আছে।",
   },
   staffRead: {
     permissions:["staff.view","staff.edit","staff.create","staff.salary.view","staff.salary.manage","hr.manage"],
@@ -437,20 +495,60 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: [...ACADEMIC_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
   },
-  leaves: {
-    permissions: ["staff.leave", "staff.leave.approve", "leave.create", "leave.approve"],
+  leavesRead: {
+    permissions: [
+      "leave.view",
+      "leave.create",
+      "leave.approve",
+      "leave.delete",
+      "staff.leave",
+      "staff.leave.approve",
+    ],
     roles: [...ACADEMIC_ROLES, "hr_manager", "office_staff"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "ছুটির আবেদন তালিকা দেখার অনুমতি আপনার নেই।",
+  },
+  leaves: {
+    permissions: ["staff.leave", "leave.create", "staff.leave.approve", "leave.approve"],
+    roles: [...ACADEMIC_ROLES, "hr_manager", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "ছুটির আবেদন তৈরি বা পরিবর্তনের অনুমতি আপনার নেই।",
+  },
+  leavesApprove: {
+    permissions: ["leave.approve", "staff.leave.approve"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "hr_manager"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "ছুটির আবেদন অনুমোদন বা বাতিল করার অনুমতি কেবল প্রশাসন/এইচআর-এর আছে।",
+  },
+  leavesDelete: {
+    permissions: ["leave.delete"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "hr_manager"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "ছুটির আবেদন মুছে ফেলার অনুমতি কেবল প্রশাসন/এইচআর-এর আছে।",
+  },
+  holidaysRead: {
+    permissions: ["holiday.view", "holiday.manage"],
+    roles: [...ACADEMIC_ROLES, "hr_manager", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "ছুটির ক্যালেন্ডার দেখার অনুমতি আপনার নেই।",
   },
   holidays: {
-    permissions: ["holiday.manage", "academic.manage"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    permissions: ["holiday.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "একাডেমিক ও সাপ্তাহিক ছুটি পরিচালনার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  biometricRead: {
+    permissions: ["biometric.view", "biometric.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "attendance_manager", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "বায়োমেট্রিক ডিভাইস ও পাঞ্চ লগ দেখার অনুমতি আপনার নেই।",
   },
   biometric: {
-    permissions: ["biometric.manage", "attendance.edit", "attendance.create"],
-    roles: [...ACADEMIC_ROLES, "office_staff"],
+    permissions: ["biometric.manage"],
+    roles: [...ACADEMIC_ADMIN_ROLES, "attendance_manager"],
     denyRoles: PORTAL_ROLES,
+    errorMessage: "বায়োমেট্রিক ডিভাইস বা সিঙ্ক পরিচালনার অনুমতি কেবল প্রশাসনের আছে।",
   },
   backup: {
     permissions: ["settings.backup", "settings.manage", "system.backup"],

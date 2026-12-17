@@ -420,3 +420,23 @@ export async function deleteStructuredStaffLeavesForStaff(
     // safe no-op if table doesn't exist
   }
 }
+
+export async function deleteStructuredStaffLeaveById(
+  madrasaId: string,
+  leaveId: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const adminClient = await createAdminClient();
+    const { error } = await adminClient
+      .from("staff_leave_requests")
+      .delete()
+      .eq("madrasa_id", madrasaId)
+      .eq("id", leaveId);
+    if (!error) return { ok: true };
+    if (isMissingTableError(error)) return { ok: true };
+    return { ok: false, error: error.message };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "ছুটি মুছতে সমস্যা হয়েছে।" };
+  }
+}
+

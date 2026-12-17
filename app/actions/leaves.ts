@@ -10,6 +10,8 @@ import { getAuthMadrasaId, getStudents, getClasses } from "@/app/actions/student
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import {listStructuredStaffLeaves} from "@/lib/structured-config";
 import { getStaffRoster } from "@/app/actions/staff";
+import { loadServerPermissions } from "@/lib/permissions-server";
+import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
 import {
   getParentFeedbacks,
   updateParentFeedbackStatus,
@@ -131,7 +133,10 @@ async function syncApprovedAttendance(db:any,tenant:string,kind:'student'|'teach
 }
 
 export async function getAllLeaveData(options?: { includeDirectory?: boolean }) {
-  if (!(await writeGuard('leaves')).allowed || await webTeacher()) return {error:'ছুটির তালিকা দেখার অনুমতি নেই।'};
+  const __readAuthz = await writeGuard("leavesRead");
+  if (!__readAuthz.allowed || (await webTeacher())) {
+    return { error: "ছুটির তালিকা দেখার অনুমতি নেই।" };
+  }
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
@@ -141,6 +146,8 @@ export async function getAllLeaveData(options?: { includeDirectory?: boolean }) 
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
     const includeDirectory = options?.includeDirectory !== false;
+    const permCtx = await loadServerPermissions(user.id, madrasaId).catch(() => null);
+    const allowUnmasked = canViewUnmaskedField(permCtx?.summary, "leaves", "phone");
 
     const [meta, allParentFeedbacks, studentsData, classesData, teachersData] = await Promise.all([
       getMadrasaMetadata(madrasaId),
@@ -281,15 +288,55 @@ export async function getAllLeaveData(options?: { includeDirectory?: boolean }) 
       }
     });
 
-    // Sort by created_at desc
-    studentLeaves.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-    teacherLeaves.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    // Sort by created_at desc & mask phone PII unless data.unmask is allowed
+    const maskedStudentLeaves = studentLeaves
+      .map((item) => ({
+        ...item,
+        guardian_phone: allowUnmasked
+          ? item.guardian_phone || ""
+          : maskPhoneNumber(item.guardian_phone),
+      }))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+    const maskedTeacherLeaves = teacherLeaves
+      .map((item) => ({
+        ...item,
+        phone: allowUnmasked ? item.phone || "" : maskPhoneNumber(item.phone),
+      }))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+    const directoryStudents = includeDirectory
+      ? studentsList.map((s: any) => ({
+          id: s.id,
+          first_name: s.first_name || "",
+          last_name: s.last_name || "",
+          roll_number: s.roll_number ?? "",
+          class_id: s.class_id || "",
+          class_name:
+            s.class_name ||
+            (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||
+            "",
+          classes: s.classes || null,
+          guardian_name: s.guardian_name || s.father_name || "",
+        }))
+      : [];
+
+    const directoryTeachers = includeDirectory
+      ? (Array.isArray(teachersData) ? teachersData : []).map((t: any) => ({
+          id: t.id,
+          first_name: t.first_name || t.personal?.first_name || "",
+          last_name: t.last_name || t.personal?.last_name || "",
+          full_name: t.full_name || t.personal?.full_name_bn || "",
+          designation: t.designation || t.employment?.designation || "",
+          staff_id_code: t.staff_id_code || "",
+        }))
+      : [];
 
     return {
-      studentLeaves,
-      teacherLeaves,
-      students: studentsList,
-      teachers: teachersData || [],
+      studentLeaves: maskedStudentLeaves,
+      teacherLeaves: maskedTeacherLeaves,
+      students: directoryStudents,
+      teachers: directoryTeachers,
       classes: classesData || [],
     };
   } catch (err: any) {
@@ -316,7 +363,7 @@ export async function submitStudentLeaveRequest(payload: {
     if (!payload.reason?.trim() || !validLeaveRange(payload.startDate,payload.endDate)) return {error:'ছুটির কারণ ও তারিখ যাচাই করুন।'};
     const teacher=await webTeacher();
     const source=hasRole(i,studentRoles) ? 'PORTAL' : teacher ? 'TEACHER' : 'ADMIN';
-    if(source==='ADMIN' && !(await writeGuard('leaves')).allowed) return {error:'অনুমতি নেই।'};
+    if((source==='ADMIN' || source==='TEACHER') && !(await writeGuard('leaves')).allowed) return {error:'অনুমতি নেই।'};
     const madrasaId=i.tenant;
     const student=source==='PORTAL' ? (await linkedStudents(i,payload.studentId)).child : teacher ? (await teacherStudents(i,teacher.scope)).find(s=>s.id===payload.studentId) : (await i.db.from('students').select('*').eq('madrasa_id',madrasaId).eq('id',payload.studentId).maybeSingle()).data;
     if (!student) return { error: "শিক্ষার্থী পাওয়া যায়নি।" };
@@ -505,12 +552,10 @@ export async function reviewStudentLeaveRequest(payload: {
   endDate?: string;
   adminRemarks?: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
-    const __authz = await writeGuard("leaves");
+    const __authz = await writeGuard("leavesApprove");
     if (!__authz.allowed) return __authz.fallback;
-    if (await webTeacher()) return {error:'প্রশাসনিক অনুমতি প্রয়োজন।'};
+    if (await webTeacher()) return { error: "প্রশাসনিক অনুমতি প্রয়োজন।" };
   }
 
   try {
@@ -656,12 +701,10 @@ export async function reviewTeacherLeaveRequest(payload: {
   endDate?: string;
   adminRemarks?: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
-    const __authz = await writeGuard("leaves");
+    const __authz = await writeGuard("leavesApprove");
     if (!__authz.allowed) return __authz.fallback;
-    if (await webTeacher()) return {error:'প্রশাসনিক অনুমতি প্রয়োজন।'};
+    if (await webTeacher()) return { error: "প্রশাসনিক অনুমতি প্রয়োজন।" };
   }
 
   try {
@@ -800,12 +843,10 @@ export async function reviewTeacherLeaveRequest(payload: {
  * Delete a leave application (verifies existence and cleans up attendance & balance if APPROVED)
  */
 export async function deleteLeaveApplication(requestId: string, type: "STUDENT" | "TEACHER") {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
   {
-    const __authz = await writeGuard("leaves");
+    const __authz = await writeGuard("leavesDelete");
     if (!__authz.allowed) return __authz.fallback;
-    if (await webTeacher()) return {error:'প্রশাসনিক অনুমতি প্রয়োজন।'};
+    if (await webTeacher()) return { error: "প্রশাসনিক অনুমতি প্রয়োজন।" };
   }
 
   try {

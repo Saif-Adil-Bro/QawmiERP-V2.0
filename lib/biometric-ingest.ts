@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMadrasaMetadataUncached } from "@/lib/sessions";
 import { patchTenantJson } from "@/lib/tenant-json-patch";
+import { safeTokenEqual } from "@/lib/biometric-registry";
 import {
   historicalPunch,
   punchKey,
@@ -248,7 +249,7 @@ async function postFallback(
   if (!dev) throw Error("ডিভাইসটি পাওয়া যায়নি।");
   if (credential) {
     if (dev.status !== "active") throw Error("ডিভাইসটি সক্রিয় নয়।");
-    if (credential.token && dev.secret_token !== credential.token)
+    if (credential.token && !safeTokenEqual(dev.secret_token, credential.token))
       throw Error("ডিভাইস টোকেন মেলেনি।");
     if (credential.sn && dev.serial_number !== credential.sn)
       throw Error("ডিভাইস সিরিয়াল মেলেনি।");

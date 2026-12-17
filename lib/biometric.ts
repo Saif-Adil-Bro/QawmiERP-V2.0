@@ -37,6 +37,8 @@ export interface BiometricDevice {
   location?: string; // e.g., "প্রবেশদ্বার", "অফিস কক্ষ"
   status: DeviceStatus;
   secret_token: string; // Secure Token for Webhook / Push API
+  has_secret?: boolean;
+  secret_masked?: string;
   last_sync_at?: string; // ISO datetime
   last_ping_at?: string;
   total_punches_count: number;

@@ -23,10 +23,51 @@ import {
   type BiometricUserMapping as Mapping,
 } from "@/lib/biometric";
 
+const BIOMETRIC_SECRET_ADMIN_ROLES = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+]);
+
+function maskDeviceSecret(token?: string | null): string {
+  const t = String(token || "").trim();
+  if (!t) return "";
+  if (t.length <= 6) return "••••••";
+  return `${t.slice(0, 4)}••••••••${t.slice(-4)}`;
+}
+
+function redactDeviceSecret(
+  d: Device,
+  counts?: { total?: number; unverified?: number },
+): Device {
+  const raw = String(d.secret_token || "").trim();
+  return {
+    ...d,
+    secret_token: "",
+    has_secret: Boolean(raw),
+    secret_masked: raw ? maskDeviceSecret(raw) : "",
+    ...(counts
+      ? {
+          total_punches_count: counts.total ?? d.total_punches_count,
+          unverified_history_count:
+            counts.unverified ?? d.unverified_history_count,
+        }
+      : {}),
+  };
+}
+
+async function readOperator() {
+  const g = await writeGuard("biometricRead");
+  if (!g.allowed || !g.madrasaId)
+    throw Error(g.error || "বায়োমেট্রিক তথ্য দেখার অনুমতি নেই।");
+  return { tenant: g.madrasaId, audit: g.logAudit };
+}
+
 async function operator() {
   const g = await writeGuard("biometric");
   if (!g.allowed || !g.madrasaId)
-    throw Error("বায়োমেট্রিক ব্যবস্থাপনার অনুমতি নেই।");
+    throw Error(g.error || "বায়োমেট্রিক ব্যবস্থাপনার অনুমতি নেই।");
   return { tenant: g.madrasaId, audit: g.logAudit };
 }
 const message = (e: unknown) =>
@@ -53,7 +94,7 @@ export async function getBiometricSnapshot(
   deviceId = "all",
   before?: { time: string; id: string },
 ) {
-  const { tenant } = await operator(),
+  const { tenant } = await readOperator(),
     meta = await getMadrasaMetadata(tenant, true);
   const db = await createAdminClient(),
     today = toDhakaDateString();
@@ -116,11 +157,12 @@ export async function getBiometricSnapshot(
                 l.id < before.id)),
         );
 
-  const devices: Device[] = (meta.biometric_devices || []).map((d: Device) => ({
-    ...d,
-    total_punches_count: deviceCounts.get(d.id) || 0,
-    unverified_history_count: unverifiedCounts.get(d.id) || 0,
-  }));
+  const devices: Device[] = (meta.biometric_devices || []).map((d: Device) =>
+    redactDeviceSecret(d, {
+      total: deviceCounts.get(d.id) || 0,
+      unverified: unverifiedCounts.get(d.id) || 0,
+    }),
+  );
   const mappings: Mapping[] = meta.biometric_mappings || [],
     active = devices.filter((d) => d.status === "active");
   return {
@@ -146,6 +188,65 @@ export async function getBiometricSnapshot(
   };
 }
 
+export async function revealBiometricDeviceSecret(
+  deviceId: string,
+  stepUpToken?: string,
+) {
+  try {
+    const g = await writeGuard("biometric", undefined, {
+      requireStepUp: true,
+      riskLevel: "CRITICAL",
+      actionScope: "biometric.secret.reveal",
+      stepUpToken,
+    });
+    if (!g.allowed || !g.madrasaId) {
+      return {
+        error: g.error || "ডিভাইস সিক্রেট টোকেন দেখার অনুমতি নেই।",
+        ...(g.stepUpRequired
+          ? {
+              stepUpRequired: true,
+              errorCode: g.errorCode,
+              actionScope: g.actionScope,
+            }
+          : {}),
+      };
+    }
+
+    const roles = g.roles || (g.actorRole ? [g.actorRole] : []);
+    const isAdmin = roles.some((r) =>
+      BIOMETRIC_SECRET_ADMIN_ROLES.has(String(r || "").toLowerCase()),
+    );
+    if (!isAdmin) {
+      return { error: "ডিভাইস সিক্রেট টোকেন দেখার অনুমতি কেবল প্রশাসনের আছে।" };
+    }
+
+    const meta = await getMadrasaMetadata(g.madrasaId, true);
+    const devices: Device[] = Array.isArray(meta.biometric_devices)
+      ? meta.biometric_devices
+      : [];
+    const device = devices.find((d) => d.id === deviceId);
+    if (!device) {
+      return { error: "ডিভাইসটি পাওয়া যায়নি।" };
+    }
+
+    await g.logAudit({
+      action: "BIOMETRIC_DEVICE_SECRET_REVEALED",
+      entityType: "biometric_device",
+      entityId: device.id,
+      entityLabel: device.name,
+      summary: `বায়োমেট্রিক ডিভাইসের সিক্রেট টোকেন দেখা হয়েছে: ${device.name}`,
+      severity: "WARNING",
+    });
+
+    return {
+      success: true,
+      secret_token: device.secret_token || "",
+    };
+  } catch (e) {
+    return { error: message(e) };
+  }
+}
+
 export async function saveBiometricDevice(input: Partial<Device>) {
   try {
     const { tenant, audit } = await operator(),
@@ -160,7 +261,7 @@ export async function saveBiometricDevice(input: Partial<Device>) {
     refresh();
     return {
       success: true,
-      device,
+      device: redactDeviceSecret(device),
       warning: logged.success ? "" : "ডিভাইস সেভ হয়েছে, অডিট লগ যাচাই করুন।",
     };
   } catch (e) {
@@ -289,7 +390,7 @@ async function roster(tenant: string) {
 }
 
 export async function getBiometricRoster() {
-  return roster((await operator()).tenant);
+  return roster((await readOperator()).tenant);
 }
 
 export async function autoGenerateUserMappings() {
@@ -542,7 +643,7 @@ export async function previewUnmappedBiometricReplayAction(
   dateFilter?: string,
 ) {
   try {
-    const { tenant } = await operator();
+    const { tenant } = await readOperator();
     const { summary } = await collectReplayableUnmappedPunches(
       tenant,
       dateFilter || undefined,

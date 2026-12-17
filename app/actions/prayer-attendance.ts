@@ -37,8 +37,8 @@ export interface SavePrayerAttendanceInput {
 
 export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
   try {
-    if (!isValidIsoDate(input?.date)) {
-      return { error: "সঠিক তারিখ নির্বাচন করুন (YYYY-MM-DD)।" };
+    if (!isValidIsoDate(input?.date) || input.date > toDhakaDateString()) {
+      return { error: "সঠিক বর্তমান বা পূর্ববর্তী তারিখ নির্বাচন করুন (YYYY-MM-DD)।" };
     }
     if (!isValidWaqt(input?.waqt)) {
       return { error: "সঠিক ওয়াক্ত নির্বাচন করুন (ফজর/যোহর/আসর/মাগরিব/এশা)।" };
@@ -65,6 +65,8 @@ export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
 
     const teacherCtx = await webTeacher(true).catch(() => null);
     if (teacherCtx) {
+      const guard = await writeGuard("attendance");
+      if (!guard.allowed) return guard.fallback;
       madrasaId = teacherCtx.i.tenant;
       actorId = teacherCtx.i.user?.id
         ? String(teacherCtx.i.user.id)
@@ -93,8 +95,8 @@ export async function savePrayerAttendance(input: SavePrayerAttendanceInput) {
       actorId = guard.userId || null;
       actorEmail = guard.actorEmail || null;
       actorName = guard.actorName || null;
-      isAdmin = true;
-      multiBranchAccess = true;
+      isAdmin = isAdminBranchRole(guard.roles || [guard.actorRole]);
+      multiBranchAccess = isAdmin;
       db = await createAdminClient();
     }
 
@@ -288,11 +290,33 @@ export async function getPrayerAttendanceForDate(params: {
     return { schemaReady: true, rows: [] };
   }
 
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { schemaReady: true, rows: [] };
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) return { schemaReady: true, rows: [] };
+  const guard = await writeGuard("attendanceRead");
+  if (!guard.allowed || !guard.madrasaId) {
+    return { schemaReady: true, rows: [] };
+  }
+  const madrasaId = guard.madrasaId;
+
+  const teacherCtx = await webTeacher(true).catch(() => null);
+  const isTeacherAdmin = teacherCtx
+    ? isAdminBranchRole([
+        teacherCtx.i.userRow?.role,
+        teacherCtx.i.perms.profile.primaryRole,
+        ...teacherCtx.i.perms.roles,
+      ])
+    : true;
+  const allowedClassIds =
+    teacherCtx && !isTeacherAdmin
+      ? teacherCtx.scope.classes.map((c) => String(c.id))
+      : null;
+
+  if (allowedClassIds) {
+    if (allowedClassIds.length === 0) {
+      return { schemaReady: true, rows: [] };
+    }
+    if (params.classId && !allowedClassIds.includes(String(params.classId))) {
+      return { schemaReady: true, rows: [] };
+    }
+  }
 
   const admin = await createAdminClient();
   let query = admin
@@ -304,6 +328,8 @@ export async function getPrayerAttendanceForDate(params: {
 
   if (params.classId) {
     query = query.eq("class_id", params.classId);
+  } else if (allowedClassIds) {
+    query = query.in("class_id", allowedClassIds);
   }
 
   const { data, error } = await query;
@@ -322,26 +348,6 @@ export async function getAdminPrayerDashboardData(params?: {
   endDate?: string;
   classId?: string | null;
 }) {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) {
-    return {
-      schemaReady: true,
-      madrasaId: "",
-      today: toDhakaDateString(),
-      startDate: toDhakaDateString(),
-      endDate: toDhakaDateString(),
-      classes: [] as Array<{ id: string; name: string }>,
-      students: [] as any[],
-      rangeRows: [] as PrayerAttendanceRecord[],
-      todayRows: [] as PrayerAttendanceRecord[],
-      studentStats: [] as ReturnType<typeof computeStudentPrayerStats>,
-      classSummary: [] as ReturnType<typeof computeClassPrayerSummary>,
-      missingTodayAlerts: [] as ReturnType<typeof computeMissingPrayerAlerts>,
-    };
-  }
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
   const today = toDhakaDateString();
   const endDate = isValidIsoDate(params?.endDate) ? params!.endDate! : today;
   const defaultStart = (() => {
@@ -351,22 +357,39 @@ export async function getAdminPrayerDashboardData(params?: {
   })();
   const startDate = isValidIsoDate(params?.startDate) ? params!.startDate! : defaultStart;
 
-  if (!madrasaId) {
-    return {
-      schemaReady: true,
-      madrasaId: "",
-      today,
-      startDate,
-      endDate,
-      classes: [],
-      students: [],
-      rangeRows: [],
-      todayRows: [],
-      studentStats: [],
-      classSummary: [],
-      missingTodayAlerts: [],
-    };
+  const emptyDashboard = {
+    schemaReady: true,
+    madrasaId: "",
+    today,
+    startDate,
+    endDate,
+    classes: [] as Array<{ id: string; name: string }>,
+    students: [] as any[],
+    rangeRows: [] as PrayerAttendanceRecord[],
+    todayRows: [] as PrayerAttendanceRecord[],
+    studentStats: [] as ReturnType<typeof computeStudentPrayerStats>,
+    classSummary: [] as ReturnType<typeof computeClassPrayerSummary>,
+    missingTodayAlerts: [] as ReturnType<typeof computeMissingPrayerAlerts>,
+  };
+
+  const guard = await writeGuard("attendanceRead");
+  if (!guard.allowed || !guard.madrasaId) {
+    return emptyDashboard;
   }
+  const madrasaId = guard.madrasaId;
+
+  const teacherCtx = await webTeacher(true).catch(() => null);
+  const isTeacherAdmin = teacherCtx
+    ? isAdminBranchRole([
+        teacherCtx.i.userRow?.role,
+        teacherCtx.i.perms.profile.primaryRole,
+        ...teacherCtx.i.perms.roles,
+      ])
+    : true;
+  const allowedClassIdSet =
+    teacherCtx && !isTeacherAdmin
+      ? new Set(teacherCtx.scope.classes.map((c) => String(c.id)))
+      : null;
 
   const admin = await createAdminClient();
   const [classesRes, studentsRes, rangeRes, todayRes] = await Promise.all([
@@ -396,26 +419,39 @@ export async function getAdminPrayerDashboardData(params?: {
   const schemaReady =
     !isMissingPrayerTableError(rangeRes.error) && !isMissingPrayerTableError(todayRes.error);
 
-  const classes = (classesRes.data || []) as Array<{ id: string; name: string }>;
-  const students = (studentsRes.data || []).map((s: any) => {
-    const cls = Array.isArray(s.classes) ? s.classes[0] : s.classes;
-    return {
-      id: String(s.id),
-      first_name: s.first_name || "",
-      last_name: s.last_name || "",
-      roll_number: s.roll_number,
-      class_id: s.class_id ? String(s.class_id) : null,
-      class_name: s.class_name || cls?.name || "অনির্ধারিত",
-      branch_id: s.branch_id ? String(s.branch_id) : null,
-    };
-  });
+  const allClasses = (classesRes.data || []) as Array<{ id: string; name: string }>;
+  const classes = allowedClassIdSet
+    ? allClasses.filter((c) => allowedClassIdSet.has(String(c.id)))
+    : allClasses;
+  const students = (studentsRes.data || [])
+    .map((s: any) => {
+      const cls = Array.isArray(s.classes) ? s.classes[0] : s.classes;
+      return {
+        id: String(s.id),
+        first_name: s.first_name || "",
+        last_name: s.last_name || "",
+        roll_number: s.roll_number,
+        class_id: s.class_id ? String(s.class_id) : null,
+        class_name: s.class_name || cls?.name || "অনির্ধারিত",
+        branch_id: s.branch_id ? String(s.branch_id) : null,
+      };
+    })
+    .filter((s: any) => !allowedClassIdSet || (s.class_id && allowedClassIdSet.has(s.class_id)));
+
+  const allowedStudentIds = new Set(students.map((s: any) => s.id));
 
   const filteredStudents = params?.classId
     ? students.filter((s) => s.class_id === params.classId)
     : students;
 
-  const rangeRows = (schemaReady ? rangeRes.data || [] : []) as PrayerAttendanceRecord[];
-  const todayRows = (schemaReady ? todayRes.data || [] : []) as PrayerAttendanceRecord[];
+  const rawRangeRows = (schemaReady ? rangeRes.data || [] : []) as PrayerAttendanceRecord[];
+  const rawTodayRows = (schemaReady ? todayRes.data || [] : []) as PrayerAttendanceRecord[];
+  const rangeRows = allowedClassIdSet
+    ? rawRangeRows.filter((r) => allowedStudentIds.has(String(r.student_id)))
+    : rawRangeRows;
+  const todayRows = allowedClassIdSet
+    ? rawTodayRows.filter((r) => allowedStudentIds.has(String(r.student_id)))
+    : rawTodayRows;
 
   return {
     schemaReady,

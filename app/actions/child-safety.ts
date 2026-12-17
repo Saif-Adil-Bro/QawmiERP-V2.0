@@ -26,28 +26,80 @@ import {
   type VisitorEntry,
 } from "@/lib/child-safety-utils";
 
+const GATE_OVERRIDE_ADMIN_ROLES = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+]);
+
+const RESTRICTED_TEACHER_ROLES = new Set([
+  "teacher",
+  "ustad",
+  "hifz_teacher",
+  "hifz_supervisor",
+]);
+
+const NON_RESTRICTED_GATE_ROLES = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "office_staff",
+  "attendance_manager",
+  "exam_manager",
+  "hr_manager",
+]);
+
+async function isRestrictedTeacherBlockedForClass(
+  auth: { actorRole?: string; roles?: string[] },
+  classId: string | null | undefined,
+): Promise<boolean> {
+  const actorRoles = [
+    ...(Array.isArray(auth.roles) ? auth.roles : []),
+    ...(auth.actorRole ? [auth.actorRole] : []),
+  ]
+    .map((r) => String(r || "").toLowerCase())
+    .filter(Boolean);
+
+  if (actorRoles.length === 0) return false;
+  const isRestrictedTeacher =
+    actorRoles.some((r) => RESTRICTED_TEACHER_ROLES.has(r)) &&
+    !actorRoles.some((r) => NON_RESTRICTED_GATE_ROLES.has(r));
+  if (!isRestrictedTeacher) return false;
+
+  const t = await webTeacher(false);
+  const allowedClassIds = new Set(
+    (Array.isArray(t?.scope?.classes) ? t.scope.classes : [])
+      .map((c: any) => String(c?.id || "").trim())
+      .filter(Boolean),
+  );
+  return !classId || !allowedClassIds.has(String(classId));
+}
+
 async function verifyStudentInTenant(
   madrasaId: string,
   studentId: string
-): Promise<{ exists: boolean; parentPhone: string | null }> {
+): Promise<{ exists: boolean; parentPhone: string | null; classId: string | null }> {
   const cleanStudentId = String(studentId || "").trim();
   if (!madrasaId || !cleanStudentId) {
-    return { exists: false, parentPhone: null };
+    return { exists: false, parentPhone: null, classId: null };
   }
   const admin = await createAdminClient();
   const { data: studentRow, error } = await admin
     .from("students")
-    .select("id, parent_phone")
+    .select("id, parent_phone, class_id")
     .eq("id", cleanStudentId)
     .eq("madrasa_id", madrasaId)
     .maybeSingle();
 
   if (error || !studentRow) {
-    return { exists: false, parentPhone: null };
+    return { exists: false, parentPhone: null, classId: null };
   }
   return {
     exists: true,
     parentPhone: studentRow.parent_phone ? String(studentRow.parent_phone).trim() : null,
+    classId: studentRow.class_id ? String(studentRow.class_id) : null,
   };
 }
 
@@ -63,7 +115,7 @@ export async function getStudentSafetyAndHealth(studentId: string): Promise<{
     dietaryRestrictions: "",
   };
 
-  const auth = await writeGuard("attendance");
+  const auth = await writeGuard("attendanceRead");
   if (!auth.allowed || !auth.madrasaId) {
     return { authorizedPickups: [], healthProfile: defaultHealth };
   }
@@ -72,6 +124,9 @@ export async function getStudentSafetyAndHealth(studentId: string): Promise<{
   try {
     const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
     if (!studentCheck.exists) {
+      return { authorizedPickups: [], healthProfile: defaultHealth };
+    }
+    if (await isRestrictedTeacherBlockedForClass(auth, studentCheck.classId)) {
       return { authorizedPickups: [], healthProfile: defaultHealth };
     }
 
@@ -106,6 +161,9 @@ export async function saveStudentHealthProfile(
     const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
     if (!studentCheck.exists) {
       return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+    if (await isRestrictedTeacherBlockedForClass(auth, studentCheck.classId)) {
+      return { success: false, error: "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর স্বাস্থ্য তথ্য সম্পাদনা করা যাবে না।" };
     }
 
     const meta = await getMadrasaMetadata(madrasaId);
@@ -157,6 +215,9 @@ export async function saveAuthorizedPickups(
     if (!studentCheck.exists) {
       return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
     }
+    if (await isRestrictedTeacherBlockedForClass(auth, studentCheck.classId)) {
+      return { success: false, error: "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর পিক-আপ তালিকা সম্পাদনা করা যাবে না।" };
+    }
 
     const meta = await getMadrasaMetadata(madrasaId);
     if (!(meta as any).authorized_pickups) {
@@ -193,7 +254,15 @@ export async function generateDailyGatePass(data: {
     allowUnauthorized: boolean;
     reason: string;
   };
-}): Promise<{ success: boolean; data?: StudentGatePassRecord; error?: string }> {
+  stepUpToken?: string;
+}): Promise<{
+  success: boolean;
+  data?: StudentGatePassRecord;
+  error?: string;
+  stepUpRequired?: boolean;
+  errorCode?: string;
+  actionScope?: string;
+}> {
   const auth = await writeGuard("attendance");
   if (!auth.allowed) {
     return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
@@ -205,6 +274,12 @@ export async function generateDailyGatePass(data: {
     const studentCheck = await verifyStudentInTenant(madrasaId, data.studentId);
     if (!studentCheck.exists) {
       return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+    if (await isRestrictedTeacherBlockedForClass(auth, studentCheck.classId)) {
+      return {
+        success: false,
+        error: "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর জন্য গেট পাস তৈরি করা যাবে না।",
+      };
     }
 
     const meta = await getMadrasaMetadata(madrasaId);
@@ -222,12 +297,52 @@ export async function generateDailyGatePass(data: {
     const overrideReason = String(data.override?.reason || "").trim();
     const isExplicitOverride = Boolean(data.override?.allowUnauthorized && overrideReason);
 
-    if (!isAuthorized && !isExplicitOverride) {
-      return {
-        success: false,
-        error:
-          "এই গ্রহণকারী শিক্ষার্থীর অনুমোদিত পিক-আপ তালিকায় নেই। অনুমোদিত তালিকায় যুক্ত করুন অথবা কারণসহ ওভাররাইড দিন।",
-      };
+    if (!isAuthorized) {
+      if (!isExplicitOverride) {
+        return {
+          success: false,
+          error:
+            "এই গ্রহণকারী শিক্ষার্থীর অনুমোদিত পিক-আপ তালিকায় নেই। অনুমোদিত তালিকায় যুক্ত করুন অথবা কারণসহ ওভাররাইড দিন।",
+        };
+      }
+
+      const overrideAuth = await writeGuard("attendanceApprove", undefined, {
+        requireStepUp: true,
+        riskLevel: "CRITICAL",
+        actionScope: "gate_pass.override",
+        stepUpToken: data.stepUpToken,
+      });
+      if (!overrideAuth.allowed) {
+        return {
+          success: false,
+          error:
+            overrideAuth.error ||
+            "অনুমোদিত তালিকার বাইরের গ্রহণকারীর জন্য ওভাররাইড দিতে প্রশাসন ও Step-Up যাচাইকরণ প্রয়োজন।",
+          ...(overrideAuth.stepUpRequired
+            ? {
+                stepUpRequired: true,
+                errorCode: overrideAuth.errorCode,
+                actionScope: overrideAuth.actionScope,
+              }
+            : {}),
+        };
+      }
+
+      const overrideRoles = [
+        ...(Array.isArray(overrideAuth.roles) ? overrideAuth.roles : []),
+        ...(overrideAuth.actorRole ? [overrideAuth.actorRole] : []),
+      ]
+        .map((r) => String(r || "").toLowerCase())
+        .filter(Boolean);
+      if (
+        overrideRoles.length > 0 &&
+        !overrideRoles.some((r) => GATE_OVERRIDE_ADMIN_ROLES.has(r))
+      ) {
+        return {
+          success: false,
+          error: "অনুমোদিত তালিকার বাইরে গেট-পাস ওভাররাইডের অনুমতি কেবল প্রশাসনের আছে।",
+        };
+      }
     }
 
     const today = toDhakaDateString();
@@ -445,7 +560,47 @@ export async function getTeacherTodayGatePasses(): Promise<StudentGatePassRecord
     const meta = await getMadrasaMetadata(t.i.tenant);
     const passes: StudentGatePassRecord[] = (meta as any).gate_passes || [];
     const today = toDhakaDateString();
-    return passes.filter((p) => p.date === today);
+    const todayPasses = passes.filter((p) => p.date === today);
+
+    const roleSet = new Set(
+      [
+        t.i.userRow?.role,
+        t.i.perms?.profile?.primaryRole,
+        ...(Array.isArray(t.i.perms?.roles) ? t.i.perms.roles : []),
+      ]
+        .map((r) => String(r || "").toLowerCase())
+        .filter(Boolean),
+    );
+    const isRestrictedTeacher =
+      Array.from(roleSet).some((r) => RESTRICTED_TEACHER_ROLES.has(r)) &&
+      !Array.from(roleSet).some((r) => NON_RESTRICTED_GATE_ROLES.has(r));
+
+    if (isRestrictedTeacher && Array.isArray((t.scope as any)?.classes)) {
+      const allowedClassIds = new Set(
+        ((t.scope as any).classes as any[])
+          .map((c) => String(c?.id || "").trim())
+          .filter(Boolean),
+      );
+      if (allowedClassIds.size === 0 || todayPasses.length === 0) return [];
+      const studentIds = Array.from(
+        new Set(todayPasses.map((p) => p.studentId).filter(Boolean)),
+      );
+      if (studentIds.length === 0) return [];
+      const admin = await createAdminClient();
+      const { data: studentRows } = await admin
+        .from("students")
+        .select("id, class_id")
+        .eq("madrasa_id", t.i.tenant)
+        .in("id", studentIds);
+      const allowedStudentIds = new Set(
+        (studentRows || [])
+          .filter((s: any) => s.class_id && allowedClassIds.has(String(s.class_id)))
+          .map((s: any) => String(s.id)),
+      );
+      return todayPasses.filter((p) => allowedStudentIds.has(String(p.studentId)));
+    }
+
+    return todayPasses;
   } catch (err) {
     console.error("getTeacherTodayGatePasses error:", err);
     return [];
@@ -453,7 +608,7 @@ export async function getTeacherTodayGatePasses(): Promise<StudentGatePassRecord
 }
 
 export async function getTodayGatePasses(): Promise<StudentGatePassRecord[]> {
-  const auth = await writeGuard("attendance");
+  const auth = await writeGuard("attendanceRead");
   if (!auth.allowed || !auth.madrasaId) return [];
   const madrasaId = auth.madrasaId;
 
@@ -498,6 +653,12 @@ export async function registerVisitorCheckIn(input: {
   }
 
   try {
+    if (studentId) {
+      const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
+      if (!studentCheck.exists) {
+        return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+      }
+    }
     const meta = await getMadrasaMetadata(madrasaId);
     const existing: VisitorEntry[] = Array.isArray((meta as any).visitor_entries)
       ? (meta as any).visitor_entries
@@ -625,7 +786,7 @@ export async function getVisitors(filters?: {
   date?: string;
   query?: string;
 }): Promise<VisitorEntry[]> {
-  const auth = await writeGuard("attendance");
+  const auth = await writeGuard("attendanceRead");
   if (!auth.allowed || !auth.madrasaId) return [];
   const madrasaId = auth.madrasaId;
 

@@ -18,11 +18,13 @@ import {
   saveBiometricDevice,
   deleteBiometricDevice,
   testBiometricDeviceConnection,
+  revealBiometricDeviceSecret,
   saveBiometricUserMapping,
   deleteBiometricUserMapping,
   autoGenerateUserMappings,
   importBiometricLogsFromFile,
 } from "@/app/actions/biometric";
+import { useStepUpAction } from "@/components/security/useStepUpAction";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import {
   Fingerprint,
@@ -55,6 +57,8 @@ import {
   Settings2,
   QrCode,
   Sparkles,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import Link from "next/link";
 import { toDhakaDateString } from "@/lib/date-utils";
@@ -114,6 +118,8 @@ export default function BiometricDevicesClient() {
     text: string;
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
+  const { runWithStepUp, stepUpModal } = useStepUpAction();
 
   // Load all data
   const loadAllData = async () => {
@@ -155,6 +161,29 @@ export default function BiometricDevicesClient() {
     navigator.clipboard.writeText(text);
     setCopiedKey(keyName);
     setTimeout(() => setCopiedKey(null), 2500);
+  };
+
+  const handleRevealSecret = async (deviceId: string) => {
+    if (revealedSecrets[deviceId]) {
+      setRevealedSecrets((prev) => {
+        const next = { ...prev };
+        delete next[deviceId];
+        return next;
+      });
+      return;
+    }
+    const res: any = await runWithStepUp(
+      () => revealBiometricDeviceSecret(deviceId),
+      {
+        actionLabel: "বায়োমেট্রিক ডিভাইস সিক্রেট টোকেন দেখা",
+        actionScope: "biometric.secret.reveal",
+      },
+    );
+    if (res?.success && typeof res.secret_token === "string") {
+      setRevealedSecrets((prev) => ({ ...prev, [deviceId]: res.secret_token }));
+    } else if (res?.error) {
+      showToast("error", res.error);
+    }
   };
 
   // Device Actions
@@ -350,6 +379,7 @@ export default function BiometricDevicesClient() {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {stepUpModal}
       {confirmation && (
         <div
           className="fixed inset-0 z-[100] grid place-items-center bg-slate-950/50 p-4"
@@ -1455,9 +1485,29 @@ export default function BiometricDevicesClient() {
                   <input
                     type="text"
                     readOnly
-                    value={editingDevice.secret_token || ""}
+                    value={
+                      editingDevice.secret_token ||
+                      (editingDevice.id && revealedSecrets[editingDevice.id]) ||
+                      editingDevice.secret_masked ||
+                      ""
+                    }
+                    placeholder="নিরাপদ কারণে লুকানো — অপরিবর্তিত থাকবে"
                     className="w-full px-3 py-1.5 font-mono text-xs bg-white border border-slate-300 rounded-lg select-all"
                   />
+                  {editingDevice.id && !editingDevice.secret_token && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevealSecret(editingDevice.id!)}
+                      className="p-1.5 bg-slate-200 hover:bg-slate-300 rounded-lg text-slate-700 transition"
+                      title={revealedSecrets[editingDevice.id] ? "টোকেন লুকান" : "টোকেন দেখুন (Step-Up)"}
+                    >
+                      {revealedSecrets[editingDevice.id] ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -1541,21 +1591,47 @@ export default function BiometricDevicesClient() {
 
               {/* Secret Token */}
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-slate-800 text-xs">Device Secret Token:</span>
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard(configDevice.secret_token, "token")}
-                    className="text-blue-700 font-bold flex items-center gap-1 text-[11px] hover:underline"
-                  >
-                    {copiedKey === "token" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedKey === "token" ? "কপি হয়েছে" : "কপি করুন"}</span>
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleRevealSecret(configDevice.id)}
+                      className="text-slate-700 font-bold flex items-center gap-1 text-[11px] hover:underline"
+                    >
+                      {revealedSecrets[configDevice.id] ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                      <span>{revealedSecrets[configDevice.id] ? "লুকান" : "দেখুন"}</span>
+                    </button>
+                    {revealedSecrets[configDevice.id] && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyToClipboard(revealedSecrets[configDevice.id], "token")
+                        }
+                        className="text-blue-700 font-bold flex items-center gap-1 text-[11px] hover:underline"
+                      >
+                        {copiedKey === "token" ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedKey === "token" ? "কপি হয়েছে" : "কপি করুন"}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <input
                   type="text"
                   readOnly
-                  value={configDevice.secret_token}
+                  value={
+                    revealedSecrets[configDevice.id] ||
+                    configDevice.secret_masked ||
+                    "নিরাপদ কারণে লুকানো (দেখতে 'দেখুন' ক্লিক করুন)"
+                  }
                   className="w-full px-3 py-1.5 font-mono text-xs bg-white border border-slate-200 rounded-lg text-slate-800 select-all"
                 />
               </div>

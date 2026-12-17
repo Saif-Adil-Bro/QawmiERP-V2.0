@@ -406,14 +406,20 @@ export async function authenticateMobileRequest(
             hasReadPerm = permissions.some((p) => readPerms.has(p));
           }
 
-          // Honor explicit deniedPermissions even when caller matched via role path
           const checkedPerms = options.requireWrite
             ? opPerms
             : options.requiredPermissions && options.requiredPermissions.length > 0
               ? options.requiredPermissions
               : readPermsForDenyCheck;
+          const anyMatchedPermAllowed = options.requireWrite
+            ? hasWritePerm
+            : options.requiredPermissions && options.requiredPermissions.length > 0
+              ? opPerms.some((p) => permissions.includes(p))
+              : hasWritePerm || hasReadPerm;
           const allExplicitlyDenied =
-            checkedPerms.length > 0 && checkedPerms.every((p) => deniedPermSet.has(p));
+            checkedPerms.length > 0 &&
+            (checkedPerms.every((p) => deniedPermSet.has(p)) ||
+              (!anyMatchedPermAllowed && checkedPerms.some((p) => deniedPermSet.has(p))));
 
           const hasExplicitOpPerms = Boolean(
             options.requiredPermissions && options.requiredPermissions.length > 0
