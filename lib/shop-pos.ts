@@ -4,6 +4,14 @@
  */
 
 import { computeNextSerial, formatSequentialNo } from "./document-serials";
+import { isRestrictedFund } from "./fund-utils";
+
+export const VALID_SHOP_PAYMENT_METHODS = new Set([
+  "Cash",
+  "bKash",
+  "Nagad",
+  "Bank",
+]);
 
 export const SHOP_PRODUCT_UNITS = [
   "টি",
@@ -64,11 +72,12 @@ export function normalizeShopPosSettings(raw: unknown): ShopPosSettings {
 }
 
 /**
- * Resolves the destination fund for a Shop / Canteen POS sale:
- * 1. If `configuredFundId` is set (and not "fund-general"), attempts `postingFundFn(madrasaId, configuredFundId, "deposit")`.
- * 2. If absent, missing, archived, or disallowed, falls back to `postingFundFn(madrasaId, "fund-general", "deposit")`.
- * 3. If that also throws (e.g. legacy test environment), falls back to canonical `DEFAULT_SHOP_FUND`.
- * Guarantees a sale is NEVER blocked by fund configuration.
+ * Resolves the destination fund for a Shop / Canteen POS sale.
+ * Strict rules (no silent fallback on invalid/archived/restricted configured fund):
+ * 1. Rejects restricted funds (Zakat / Fitra / Lillah / Goraba) with a clear error.
+ * 2. If `configuredFundId` is explicitly set and missing, archived, disallowed, or restricted,
+ *    throws a clear error blocking the sale so money is never silently rerouted.
+ * 3. When unset (`null`/blank), resolves `fund-general` via `postingFundFn`.
  */
 export async function resolveShopSaleFund(
   madrasaId: string,
@@ -77,42 +86,44 @@ export async function resolveShopSaleFund(
     tenant: string,
     id: unknown,
     use: "deposit"
-  ) => Promise<{ id: string; name: string }>
+  ) => Promise<{ id: string; name: string; type?: string | null; is_restricted?: boolean | null }>
 ): Promise<{ id: string; name: string }> {
   const cleanId =
     typeof configuredFundId === "string" ? configuredFundId.trim() : "";
 
-  if (cleanId && cleanId !== DEFAULT_SHOP_FUND.id) {
-    try {
-      const resolved = await postingFundFn(madrasaId, cleanId, "deposit");
-      if (resolved?.id) {
-        return {
-          id: resolved.id,
-          name: resolved.name || resolved.id,
-        };
-      }
-    } catch {
-      // Configured fund missing, archived, or disallowed -> fall back to fund-general
-    }
-  }
-
-  try {
-    const fallback = await postingFundFn(
-      madrasaId,
-      DEFAULT_SHOP_FUND.id,
-      "deposit"
+  const targetId = cleanId || DEFAULT_SHOP_FUND.id;
+  if (isRestrictedFund({ id: targetId, name: targetId })) {
+    throw new Error(
+      "যাকাত, ফিতরা, লিল্লাহ বা গোরাবা ফান্ডে দোকান বিক্রয়ের আয় জমা করা যাবে না। অনুগ্রহ করে সেটিংস থেকে বৈধ ফান্ড নির্বাচন করুন।"
     );
-    if (fallback?.id) {
-      return {
-        id: fallback.id,
-        name: fallback.name || DEFAULT_SHOP_FUND.name,
-      };
-    }
-  } catch {
-    // Fallback to canonical General fund id/name
   }
 
-  return { id: DEFAULT_SHOP_FUND.id, name: DEFAULT_SHOP_FUND.name };
+  let resolved: { id: string; name: string; type?: string | null; is_restricted?: boolean | null };
+  try {
+    resolved = await postingFundFn(madrasaId, targetId, "deposit");
+  } catch (err: any) {
+    throw new Error(
+      err?.message ||
+        "নির্বাচিত দোকান বিক্রয় ফান্ডটি সক্রিয় নয় বা অনুমোদিত নয়। অনুগ্রহ করে সেটিংস থেকে বৈধ ফান্ড নির্বাচন করুন।"
+    );
+  }
+
+  if (!resolved?.id) {
+    throw new Error(
+      "নির্বাচিত দোকান বিক্রয় ফান্ডটি খুঁজে পাওয়া যায়নি। অনুগ্রহ করে সেটিংস থেকে বৈধ ফান্ড নির্বাচন করুন।"
+    );
+  }
+
+  if (isRestrictedFund(resolved)) {
+    throw new Error(
+      "যাকাত, ফিতরা, লিল্লাহ বা গোরাবা ফান্ডে দোকান বিক্রয়ের আয় জমা করা যাবে না। অনুগ্রহ করে সেটিংস থেকে বৈধ ফান্ড নির্বাচন করুন।"
+    );
+  }
+
+  return {
+    id: resolved.id,
+    name: resolved.name || (resolved.id === DEFAULT_SHOP_FUND.id ? DEFAULT_SHOP_FUND.name : resolved.id),
+  };
 }
 
 export interface ShopSale {

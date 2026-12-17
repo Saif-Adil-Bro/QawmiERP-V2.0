@@ -345,7 +345,7 @@ export function buildTransportFeeReport(params: {
         hasTransportLine: false,
         billedAmount: 0,
         paidAmount: 0,
-        dueAmount: assignedFare,
+        dueAmount: 0,
         paymentStatus: "NOT_BILLED",
         paymentStatusLabel: TRANSPORT_PAYMENT_STATUS_LABELS.NOT_BILLED,
       };

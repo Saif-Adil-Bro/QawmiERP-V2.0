@@ -457,8 +457,59 @@ export function exactFundLabel(funds: FundItem[], label?: string | null) {
   );
   return matches.length === 1 ? matches[0] : undefined;
 }
-export function isRestrictedFund(f?: Pick<FundItem, "id" | "category" | "name" | "code">) {
-  return !!f && /\bzkt\b|zakat|zakah|g[hou]+r[ao]ba|যাকাত|জাকাত|যাকাহ|গোরাবা|গুরাবা|গরাবা|গোরবা|গুরবা/i.test([f.id,f.name,f.code,f.category].join(" "));
+export type RestrictedFundCandidate = Partial<
+  Pick<FundItem, "id" | "category" | "name" | "code">
+> & {
+  type?: string | null;
+  is_restricted?: boolean | null;
+};
+
+export function isRestrictedFund(f?: RestrictedFundCandidate | null) {
+  if (!f) return false;
+  if (f.is_restricted === true) return true;
+  return /\bzkt\b|\blil\b|zakat|zakah|fitra|fitrah|lillah|g[hou]+r[ao]ba|যাকাত|জাকাত|যাকাহ|ফিতরা|ফিত্রা|ফেতরা|লিল্লাহ|গোরাবা|গুরাবা|গরাবা|গোরবা|গুরবা/i.test(
+    [f.id, f.name, f.code, f.category, f.type].filter(Boolean).join(" ")
+  );
+}
+
+const RESTRICTED_FUND_BLOCKED_FEE_CODES = new Set(["HOSTEL", "FOOD", "TRANSPORT"]);
+const RESTRICTED_FUND_BLOCKED_FEE_NAME_RE = /খাবার|খোরাকি|বোর্ডিং|পরিবহন/i;
+
+export function isRestrictedFundDisallowedForFeeType(
+  feeType?: {
+    category?: string | null;
+    code?: string | null;
+    name?: string | null;
+  } | null
+): boolean {
+  if (!feeType) return false;
+  const category = String(feeType.category || "").trim().toUpperCase();
+  if (category === "BOARDING") return true;
+  const code = String(feeType.code || "").trim().toUpperCase();
+  if (RESTRICTED_FUND_BLOCKED_FEE_CODES.has(code)) return true;
+  const name = String(feeType.name || "").trim();
+  if (name && RESTRICTED_FUND_BLOCKED_FEE_NAME_RE.test(name)) return true;
+  return false;
+}
+
+export function isFeeTypeRestrictedFundBlocked(
+  existing:
+    | { category?: string | null; code?: string | null; name?: string | null }
+    | null
+    | undefined,
+  incoming:
+    | { category?: string | null; code?: string | null; name?: string | null }
+    | null
+    | undefined,
+  fund?: RestrictedFundCandidate | null
+): boolean {
+  if (!isRestrictedFund(fund)) return false;
+  if (isRestrictedFundDisallowedForFeeType(existing)) return true;
+  return isRestrictedFundDisallowedForFeeType({
+    category: incoming?.category ?? existing?.category,
+    code: incoming?.code ?? existing?.code,
+    name: incoming?.name ?? existing?.name,
+  });
 }
 export const REVIEW_FUND = {id: "__review__", name: "ফান্ড যাচাই প্রয়োজন", code: "—", category: "Other", is_active: false} satisfies FundItem;
 export interface StoredFundFields {

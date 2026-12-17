@@ -7,6 +7,8 @@ import {readBooks} from "@/lib/finance/read-books";
 import {getFeeMetadata} from "@/lib/fee-store";
 import { readJsonStore } from "@/lib/madrasa-store";
 import { computeRosterAttendanceTruth } from "@/lib/attendance-truth";
+import { computeDashboardExamPassRates } from "@/lib/exam-grading";
+import { getStructuredExamGradingConfig } from "@/lib/structured-config";
 
 export const dynamic = "force-dynamic";
 
@@ -29,15 +31,29 @@ export async function GET(req: NextRequest) {
       finance,
       { data: attendance30Data },
       { data: examResultsData },
+      { data: examSubjectsData },
+      { data: examSettingsData },
+      examGradingConfig,
       metaStore,
     ] = await Promise.all([
-      auth.adminClient.from("students").select("id").eq("madrasa_id", madrasaId),
+      auth.adminClient.from("students").select("id, class_id").eq("madrasa_id", madrasaId),
       auth.adminClient.from("teachers").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       auth.adminClient.from("classes").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).eq("date", today),
       canReadSchoolFinance([auth.ctx.role,...auth.ctx.roles],auth.ctx.permissions) ? readBooks(madrasaId,getFeeMetadata).then(b=>dashboardFinance(b,today)) : null,
       auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).gte("date", thirtyDaysAgo).lte("date", today),
-      auth.adminClient.from("exam_results").select("marks_obtained, total_marks, exams(title)").eq("madrasa_id", madrasaId),
+      auth.adminClient.from("exam_results").select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title)").eq("madrasa_id", madrasaId),
+      auth.adminClient
+        .from("exam_subjects")
+        .select("exam_id, class_id, subject_name, total_marks, pass_marks")
+        .eq("madrasa_id", madrasaId)
+        .then((r: any) => r, () => ({ data: [] })),
+      auth.adminClient
+        .from("exam_settings")
+        .select("scope_key, setting_key, setting_value")
+        .eq("madrasa_id", madrasaId)
+        .then((r: any) => r, () => ({ data: [] })),
+      getStructuredExamGradingConfig(madrasaId).catch(() => undefined),
       readJsonStore(madrasaId, "meta"),
     ]);
 
@@ -66,20 +82,40 @@ export async function GET(req: NextRequest) {
       if (a.status in attCounts) (attCounts as any)[a.status]++;
     });
 
-    // Exam pass rate
-    const examStats: Record<string, { total: number; passed: number }> = {};
-    (examResultsData || []).forEach((r: any) => {
-      const title = r.exams?.title || "পরীক্ষা";
-      if (!examStats[title]) examStats[title] = { total: 0, passed: 0 };
-      examStats[title].total++;
-      if ((Number(r.marks_obtained) / Math.max(1, Number(r.total_marks))) * 100 >= 33) {
-        examStats[title].passed++;
+    // Exam pass rate (per-student, matching tabulation computeStudentExamSummary)
+    const examSubjectsByExam: Record<string, any[]> = {};
+    for (const s of examSubjectsData || []) {
+      if (!s?.exam_id) continue;
+      if (!examSubjectsByExam[s.exam_id]) examSubjectsByExam[s.exam_id] = [];
+      examSubjectsByExam[s.exam_id].push(s);
+    }
+    const compulsorySubjectsByExam: Record<string, Record<string, boolean>> = {
+      ...(metaStore.exam_compulsory_subjects || {}),
+    };
+    const failPolicyByExam: Record<string, string> = {};
+    for (const [eid, rule] of Object.entries((metaStore.exam_evaluation_rules || {}) as Record<string, any>)) {
+      if (rule?.fail_policy) failPolicyByExam[eid] = String(rule.fail_policy);
+    }
+    for (const row of examSettingsData || []) {
+      if (!row?.scope_key) continue;
+      if (row.setting_key === "compulsory_subjects" && row.setting_value && typeof row.setting_value === "object") {
+        compulsorySubjectsByExam[row.scope_key] = row.setting_value;
+      } else if (row.setting_key === "evaluation_rules" && row.setting_value?.fail_policy) {
+        failPolicyByExam[row.scope_key] = String(row.setting_value.fail_policy);
       }
-    });
-    const exam_pass_rate = Object.keys(examStats).map((exam) => ({
-      exam,
-      passRate: Number(((examStats[exam].passed / examStats[exam].total) * 100).toFixed(1)),
-    }));
+    }
+    const studentClassById: Record<string, string | null> = {};
+    for (const s of activeRoster) {
+      studentClassById[String(s.id)] = s.class_id ? String(s.class_id) : null;
+    }
+    const exam_pass_rate = computeDashboardExamPassRates(examResultsData || [], {
+      gradingConfig: examGradingConfig,
+      examSubjectsByExam,
+      compulsorySubjectsByExam,
+      failPolicyByExam,
+      studentClassById,
+      unknownExamLabel: "পরীক্ষা",
+    }).map(({ exam, passRate }) => ({ exam, passRate }));
 
     return mobileSuccess(
       {

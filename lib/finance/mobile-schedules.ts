@@ -3,7 +3,7 @@ import { mobileError, mobileSuccess, parsePagination } from "@/lib/mobile-api";
 import { requirePermission } from "@/lib/permissions-server";
 import { getFeeMetadata } from "@/lib/fee-store";
 import { BOARDING_RESTRICTED_FUND_NOTE_BN } from "@/lib/fee-type-ui";
-import { isRestrictedFund } from "@/lib/fund-utils";
+import { isFeeTypeRestrictedFundBlocked, isRestrictedFund } from "@/lib/fund-utils";
 import { billingSession } from "./billing-session";
 import { postingFund } from "./funds";
 
@@ -172,9 +172,10 @@ export function mobileSchedule(
             "",
             after.fund_name,
           );
-          if (after.category === "BOARDING" && isRestrictedFund(f)) {
+          if (isFeeTypeRestrictedFundBlocked(before as any, after, f)) {
             throw Error(BOARDING_RESTRICTED_FUND_NOTE_BN);
           }
+          after.fund_id = f.id;
           after.fund_name = f.name;
         }
       }

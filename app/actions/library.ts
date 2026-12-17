@@ -44,17 +44,14 @@ function isMissingRound16ColumnError(error: unknown): boolean {
 }
 
 export async function getBooks() {
+  const __authz = await writeGuard("library");
+  if (!__authz.allowed || !__authz.madrasaId) return [];
+
   const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return [];
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) return [];
-
   const { data, error } = await supabase
     .from("books")
     .select("*")
-    .eq("madrasa_id", madrasaId)
+    .eq("madrasa_id", __authz.madrasaId)
     .order("created_at", { ascending: false });
 
   if (error) {
@@ -65,32 +62,29 @@ export async function getBooks() {
 }
 
 export async function createBook(prevState: any, formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("library");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("library");
+  if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { error: "অননুমোদিত অ্যাক্সেস (Unauthorized)" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const madrasaId = __authz.madrasaId;
   if (!madrasaId) return { error: "কোনো মাদ্রাসা পাওয়া যায়নি।" };
 
   const title = (formData.get("title") as string)?.trim();
   const author = (formData.get("author") as string)?.trim();
   const category = (formData.get("category") as string)?.trim();
-  const totalCopiesStr = formData.get("total_copies") as string;
+  const totalCopiesStr = String(formData.get("total_copies") ?? "1").trim();
 
   if (!title) {
     return { error: "কিতাবের নাম আবশ্যক।" };
   }
 
-  const totalCopies = Math.max(1, parseInt(totalCopiesStr, 10) || 1);
+  const parsedTotal = Number(totalCopiesStr);
+  if (!Number.isInteger(parsedTotal) || parsedTotal < 0) {
+    return { error: "মোট কপি সংখ্যা ০ বা তার বেশি পূর্ণসংখ্যা হতে হবে।" };
+  }
+  const totalCopies = parsedTotal;
 
-  // Generate unique per-tenant accession barcode (LIB-0001, LIB-0002, ...)
+  // Generate unique per-tenant accession barcode (LIB-00001, LIB-00002, ...)
   let barcode: string | null = null;
   try {
     const { data: existingRows, error: codeErr } = await supabase
@@ -117,7 +111,6 @@ export async function createBook(prevState: any, formData: FormData) {
   if (barcode) {
     const res = await supabase.from("books").insert({ ...basePayload, barcode });
     insertError = res.error;
-    // Pre-migration safety: if Round 16 `barcode` column is not yet added, retry without it
     if (insertError && isMissingRound16ColumnError(insertError)) {
       const retry = await supabase.from("books").insert(basePayload);
       insertError = retry.error;
@@ -143,10 +136,7 @@ export async function backfillBookBarcodes() {
   if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { error: "অননুমোদিত অ্যাক্সেস" };
-
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const madrasaId = __authz.madrasaId;
   if (!madrasaId) return { error: "কোনো মাদ্রাসা পাওয়া যায়নি।" };
 
   const { data: rows, error } = await supabase
@@ -206,42 +196,50 @@ export async function backfillBookBarcodes() {
 }
 
 export async function updateBook(id: string, prevState: any, formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("library");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("library");
+  if (!__authz.allowed) return __authz.fallback;
 
+  const madrasaId = __authz.madrasaId;
+  if (!madrasaId) return { error: "কোনো মাদ্রাসা পাওয়া যায়নি।" };
   const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { error: "অননুমোদিত অ্যাক্সেস" };
 
-  const title = formData.get("title") as string;
-  const author = formData.get("author") as string;
-  const category = formData.get("category") as string;
-  const totalCopiesStr = formData.get("total_copies") as string;
+  const title = String(formData.get("title") || "").trim();
+  const author = String(formData.get("author") || "").trim();
+  const category = String(formData.get("category") || "").trim();
+  const totalCopiesRaw = String(formData.get("total_copies") ?? "").trim();
 
   if (!title) {
     return { error: "কিতাবের নাম আবশ্যক।" };
   }
 
-  // Get current book to adjust available copies
+  const newTotalCopies = Number(totalCopiesRaw);
+  if (!totalCopiesRaw || !Number.isInteger(newTotalCopies) || newTotalCopies < 0) {
+    return { error: "মোট কপি সংখ্যা ০ বা তার বেশি পূর্ণসংখ্যা হতে হবে।" };
+  }
+
   const { data: book, error: getError } = await supabase
     .from("books")
     .select("*")
     .eq("id", id)
-    .single();
+    .eq("madrasa_id", madrasaId)
+    .maybeSingle();
 
   if (getError || !book) {
     return { error: "কিতাবটি খুঁজে পাওয়া যায়নি।" };
   }
 
-  const newTotalCopies = parseInt(totalCopiesStr, 10) || 1;
-  const difference = newTotalCopies - book.total_copies;
-  const newAvailableCopies = Math.max(0, book.available_copies + difference);
+  const issuedCount = Math.max(
+    0,
+    Number(book.total_copies || 0) - Number(book.available_copies || 0)
+  );
+  if (newTotalCopies < issuedCount) {
+    return {
+      error: `মোট কপি (${newTotalCopies}) বর্তমানে ইস্যুকৃত কপির (${issuedCount}) চেয়ে কম হতে পারবে না।`,
+    };
+  }
+  const newAvailableCopies = newTotalCopies - issuedCount;
 
-  const { error } = await supabase
+  const { data: updatedRows, error } = await supabase
     .from("books")
     .update({
       title,
@@ -250,11 +248,16 @@ export async function updateBook(id: string, prevState: any, formData: FormData)
       total_copies: newTotalCopies,
       available_copies: newAvailableCopies,
     })
-    .eq("id", id);
+    .eq("id", id)
+    .eq("madrasa_id", madrasaId)
+    .select("id");
 
   if (error) {
     console.error("Error updating book:", error);
     return { error: `আপডেট করতে ত্রুটি: ${error.message}` };
+  }
+  if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+    return { error: "কিতাবটি হালনাগাদ করা যায়নি (রেকর্ড পাওয়া যায়নি)।" };
   }
 
   revalidatePath("/dashboard/library");
@@ -263,19 +266,49 @@ export async function updateBook(id: string, prevState: any, formData: FormData)
 }
 
 export async function deleteBook(id: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("library");
-    if (!__authz.allowed) return __authz.fallback;
+  const __authz = await writeGuard("library");
+  if (!__authz.allowed) return __authz.fallback;
+
+  const madrasaId = __authz.madrasaId;
+  if (!madrasaId) return { error: "কোনো মাদ্রাসা পাওয়া যায়নি।" };
+  const supabase = await createClient();
+
+  // Block delete if any active "Issued" loan or "DUE" fine exists for this book
+  const { data: relatedIssues, error: issueCheckErr } = await supabase
+    .from("book_issues")
+    .select("id, status, fine_status")
+    .eq("book_id", id)
+    .eq("madrasa_id", madrasaId);
+
+  if (issueCheckErr && !isMissingRound16ColumnError(issueCheckErr)) {
+    return { error: `কিতাবের ইস্যু যাচাই করা যায়নি: ${issueCheckErr.message}` };
   }
 
-  const supabase = await createClient();
-  const { error } = await supabase.from("books").delete().eq("id", id);
+  const issueList = Array.isArray(relatedIssues) ? relatedIssues : [];
+  if (issueList.some((r: any) => r.status === "Issued")) {
+    return {
+      error: "এই কিতাবের ইস্যুকৃত কপি ফেরত না আসা পর্যন্ত কিতাবটি মুছে ফেলা যাবে না।",
+    };
+  }
+  if (issueList.some((r: any) => String(r.fine_status || "").toUpperCase() === "DUE")) {
+    return {
+      error: "এই কিতাবের বকেয়া জরিমানা নিষ্পত্তি না হওয়া পর্যন্ত মুছে ফেলা যাবে না।",
+    };
+  }
+
+  const { data: deletedRows, error } = await supabase
+    .from("books")
+    .delete()
+    .eq("id", id)
+    .eq("madrasa_id", madrasaId)
+    .select("id");
 
   if (error) {
     console.error("Error deleting book:", error);
     return { error: error.message };
+  }
+  if (!Array.isArray(deletedRows) || deletedRows.length === 0) {
+    return { error: "কিতাবটি খুঁজে পাওয়া যায়নি।" };
   }
 
   revalidatePath("/dashboard/library");
@@ -284,12 +317,11 @@ export async function deleteBook(id: string) {
 }
 
 export async function getBookIssues() {
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return [];
+  const __authz = await writeGuard("library");
+  if (!__authz.allowed || !__authz.madrasaId) return [];
 
-  const madrasaId = await getAuthMadrasaId(supabase, user);
-  if (!madrasaId) return [];
+  const supabase = await createClient();
+  const madrasaId = __authz.madrasaId;
 
   const { data, error } = await supabase
     .from("book_issues")
@@ -302,7 +334,6 @@ export async function getBookIssues() {
     .order("created_at", { ascending: false });
 
   if (error) {
-    // Pre-migration fallback if Round 16 `books.barcode` column is not yet present
     if (isMissingRound16ColumnError(error)) {
       const retry = await supabase
         .from("book_issues")
@@ -394,69 +425,140 @@ export async function saveLibraryFinePolicy(payload: {
   return { success: true, policy: sanitized };
 }
 
-export async function issueBook(prevState: any, formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("library");
-    if (!__authz.allowed) return __authz.fallback;
+/**
+ * Shared atomic book issue execution (used by both Web Server Action and Mobile API):
+ *   - Serialized per `(madrasaId, bookId)` via `withTenantSerialLock`
+ *   - Validates book & student belong to the same tenant
+ *   - CAS decrements `books.available_copies` (only when `available_copies === current && > 0`)
+ *   - Compensates stock if `book_issues` insert fails
+ */
+export async function issueLibraryBookAtomic(params: {
+  db: any;
+  madrasaId: string;
+  bookId: string;
+  studentId: string;
+  issueDate?: string | null;
+  dueDate?: string | null;
+  actorId?: string | null;
+  actorEmail?: string | null;
+}): Promise<{ success?: boolean; issue?: any; error?: string; status?: number }> {
+  const { db, madrasaId, bookId, studentId } = params;
+  if (!bookId || !studentId) {
+    return { error: "কিতাব এবং শিক্ষার্থী নির্বাচন করা আবশ্যক।", status: 400 };
   }
 
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  if (!user) return { error: "অননুমোদিত অ্যাক্সেস" };
+  return withTenantSerialLock(`library-book:${madrasaId}:${bookId}`, async () => {
+    // 1. Validate student belongs to the same tenant
+    const { data: student, error: studentErr } = await db
+      .from("students")
+      .select("id")
+      .eq("id", studentId)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
 
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+    if (studentErr || !student) {
+      return { error: "শিক্ষার্থী এই মাদরাসায় খুঁজে পাওয়া যায়নি।", status: 400 };
+    }
+
+    // 2. Load book scoped to tenant
+    const { data: book, error: bookError } = await db
+      .from("books")
+      .select("id, available_copies, total_copies, title")
+      .eq("id", bookId)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
+
+    if (bookError || !book) {
+      return { error: "কিতাবের তথ্য পাওয়া যায়নি।", status: 404 };
+    }
+
+    const currentAvailable = Number(book.available_copies ?? 0);
+    if (!Number.isFinite(currentAvailable) || currentAvailable <= 0) {
+      return {
+        error: `"${book.title}" এই কিতাবটি এখন স্টকে নেই (সবগুলো কপি ইস্যু করা আছে)।`,
+        status: 409,
+      };
+    }
+
+    // 3. Atomic CAS decrement on books.available_copies BEFORE inserting issue
+    const nextAvailable = currentAvailable - 1;
+    const { data: decRows, error: decError } = await db
+      .from("books")
+      .update({ available_copies: nextAvailable })
+      .eq("id", bookId)
+      .eq("madrasa_id", madrasaId)
+      .eq("available_copies", currentAvailable)
+      .select("id, available_copies");
+
+    if (decError) {
+      console.error("Error decrementing book available copies:", decError);
+      return { error: `স্টক হালনাগাদ ব্যর্থ: ${decError.message}`, status: 500 };
+    }
+    if (!Array.isArray(decRows) || decRows.length === 0) {
+      return {
+        error: `"${book.title}" কিতাবটির স্টক পরিবর্তন হয়েছে বা আর কপি অবশিষ্ট নেই। অনুগ্রহ করে আবার চেষ্টা করুন।`,
+        status: 409,
+      };
+    }
+
+    // 4. Insert book_issues record; compensate stock on failure
+    const { data: insertedIssue, error: issueError } = await db
+      .from("book_issues")
+      .insert({
+        madrasa_id: madrasaId,
+        book_id: bookId,
+        student_id: studentId,
+        issue_date: params.issueDate || toDhakaDateString(),
+        due_date: params.dueDate || null,
+        status: "Issued",
+      })
+      .select("*")
+      .maybeSingle();
+
+    if (issueError) {
+      console.error("Error issuing book, compensating stock:", issueError);
+      const restoreAvailable = Math.min(
+        Number(book.total_copies ?? currentAvailable),
+        currentAvailable
+      );
+      await db
+        .from("books")
+        .update({ available_copies: restoreAvailable })
+        .eq("id", bookId)
+        .eq("madrasa_id", madrasaId)
+        .eq("available_copies", nextAvailable);
+      return { error: `কিতাব ইস্যু করতে ত্রুটি: ${issueError.message}`, status: 500 };
+    }
+
+    return { success: true, issue: insertedIssue };
+  });
+}
+
+export async function issueBook(prevState: any, formData: FormData) {
+  const __authz = await writeGuard("library");
+  if (!__authz.allowed) return __authz.fallback;
+
+  const madrasaId = __authz.madrasaId;
   if (!madrasaId) return { error: "কোনো মাদ্রাসা পাওয়া যায়নি।" };
 
-  const bookId = formData.get("book_id") as string;
-  const studentId = formData.get("student_id") as string;
-  const dueDateStr = formData.get("due_date") as string;
-  const issueDateStr = formData.get("issue_date") as string;
+  const supabase = await createClient();
+  const bookId = String(formData.get("book_id") || "").trim();
+  const studentId = String(formData.get("student_id") || "").trim();
+  const dueDateStr = String(formData.get("due_date") || "").trim();
+  const issueDateStr = String(formData.get("issue_date") || "").trim();
 
-  if (!bookId || !studentId) {
-    return { error: "কিতাব এবং শিক্ষার্থী নির্বাচন করা আবশ্যক।" };
-  }
-
-  // Check if book has available copies
-  const { data: book, error: bookError } = await supabase
-    .from("books")
-    .select("available_copies, title")
-    .eq("id", bookId)
-    .single();
-
-  if (bookError || !book) {
-    return { error: "কিতাবের তথ্য পাওয়া যায়নি।" };
-  }
-
-  if (book.available_copies <= 0) {
-    return { error: `"${book.title}" এই কিতাবটি এখন স্টকে নেই (সবগুলো কপি ইস্যু করা আছে)।` };
-  }
-
-  // Issue the book
-  const { error: issueError } = await supabase.from("book_issues").insert({
-    madrasa_id: madrasaId,
-    book_id: bookId,
-    student_id: studentId,
-    issue_date: issueDateStr || toDhakaDateString(),
-    due_date: dueDateStr || null,
-    status: "Issued",
+  const res = await issueLibraryBookAtomic({
+    db: supabase,
+    madrasaId,
+    bookId,
+    studentId,
+    issueDate: issueDateStr || undefined,
+    dueDate: dueDateStr || undefined,
+    actorId: __authz.userId || null,
+    actorEmail: __authz.actorEmail || null,
   });
 
-  if (issueError) {
-    console.error("Error issuing book:", issueError);
-    return { error: `কিতাব ইস্যু করতে ত্রুটি: ${issueError.message}` };
-  }
-
-  // Decrease available copies by 1
-  const { error: updateError } = await supabase
-    .from("books")
-    .update({ available_copies: book.available_copies - 1 })
-    .eq("id", bookId);
-
-  if (updateError) {
-    console.error("Error updating book available copies:", updateError);
-  }
+  if (res.error) return { error: res.error };
 
   revalidatePath("/dashboard/library");
   revalidatePath("/dashboard/library/issue");
@@ -464,14 +566,6 @@ export async function issueBook(prevState: any, formData: FormData) {
   return { success: true };
 }
 
-/**
- * Internal helper that posts a collected library fine ONCE into:
- *   1. General fund books via `finance_receive_donation` RPC (same standalone cash income seam as `addDonation`)
- *   2. Double-entry GL via `postGlForLibraryFine` (`Dr Cash—General / Cr Library Fine Income 4210`,
- *      `source_type = LIBRARY_FINE`, `source_id = issueId`, idempotency-guarded)
- *   3. Updates `book_issues.fine_status = 'PAID'` + `fine_paid_at`
- *   4. Writes `LIBRARY_FINE_COLLECTED` audit log
- */
 async function nextLibraryFineReceiptNo(
   adminClient: any,
   madrasaId: string,
@@ -533,168 +627,224 @@ async function collectFineInternal(params: {
   paymentMethod: string;
 }) {
   return withTenantSerialLock(`library-fine:${params.madrasaId}`, async () => {
-  const adminClient = await createAdminClient();
+    const adminClient = await createAdminClient();
 
-  const { data: issue, error: issueErr } = await adminClient
-    .from("book_issues")
-    .select(
-      "id, madrasa_id, book_id, student_id, due_date, return_date, status, fine_amount, fine_status, fine_paid_at, books(title), students(first_name, last_name)"
-    )
-    .eq("id", params.issueId)
-    .eq("madrasa_id", params.madrasaId)
-    .single();
+    const { data: issue, error: issueErr } = await adminClient
+      .from("book_issues")
+      .select(
+        "id, madrasa_id, book_id, student_id, due_date, return_date, status, fine_amount, fine_status, fine_paid_at, books(title), students(first_name, last_name)"
+      )
+      .eq("id", params.issueId)
+      .eq("madrasa_id", params.madrasaId)
+      .single();
 
-  if (issueErr) {
-    if (isMissingRound16ColumnError(issueErr)) {
+    if (issueErr) {
+      if (isMissingRound16ColumnError(issueErr)) {
+        return {
+          error:
+            "জরিমানা কলাম তৈরি হয়নি। প্রথমে Round 16 মাইগ্রেশন (supabase_round16_library_barcodes_fines_migration.sql) প্রয়োগ করুন।",
+        };
+      }
+      return { error: "ইস্যু রেকর্ড খুঁজে পাওয়া যায়নি।" };
+    }
+    if (!issue) return { error: "ইস্যু রেকর্ড খুঁজে পাওয়া যায়নি।" };
+
+    const bookObj: any = Array.isArray(issue.books) ? issue.books[0] : issue.books;
+    const studentObj: any = Array.isArray(issue.students) ? issue.students[0] : issue.students;
+    const bookTitle = String(bookObj?.title || "কিতাব");
+    const studentName =
+      `${studentObj?.first_name || ""} ${studentObj?.last_name || ""}`.trim() || "শিক্ষার্থী";
+    const fineAmount = Math.round(Number(issue.fine_amount || 0) * 100) / 100;
+    const today = toDhakaDateString();
+
+    const currentStatus = String(issue.fine_status || "NONE").toUpperCase() as LibraryFineStatus;
+    if (currentStatus === "PAID") {
+      // Retry-safe GL completion: if a previous attempt marked PAID + posted fund RPC
+      // but failed during GL posting, complete GL ONCE without re-posting the donation RPC.
+      try {
+        const { data: existingGl, error: glLookupErr } = await adminClient
+          .from("gl_journal_entries")
+          .select("id")
+          .eq("madrasa_id", params.madrasaId)
+          .eq("source_type", "LIBRARY_FINE")
+          .eq("source_id", String(issue.id))
+          .limit(1)
+          .maybeSingle();
+
+        if (!glLookupErr && !existingGl && Number.isFinite(fineAmount) && fineAmount > 0) {
+          const { postGlForLibraryFine } = await import("@/lib/finance/double-entry-server");
+          const retryGl = await postGlForLibraryFine(
+            {
+              madrasaId: params.madrasaId,
+              date: String(issue.fine_paid_at || today).slice(0, 10),
+              issueId: String(issue.id),
+              amount: fineAmount,
+              bookTitle,
+              studentName,
+              receiptNo: `LF-RETRY-${String(issue.id).slice(0, 8)}`,
+              actorId: params.actorId,
+            },
+            adminClient
+          );
+          if (!retryGl.ok) {
+            return { error: retryGl.error || "জেনারেল লেজার পোস্টিং সম্পন্ন করা যায়নি।" };
+          }
+        }
+      } catch {
+        // Pre-migration / mocked DB without GL table
+      }
+
       return {
-        error:
-          "জরিমানা কলাম তৈরি হয়নি। প্রথমে Round 16 মাইগ্রেশন (supabase_round16_library_barcodes_fines_migration.sql) প্রয়োগ করুন।",
+        success: true,
+        alreadyPaid: true,
+        fineAmount,
+        fineStatus: "PAID" as const,
       };
     }
-    return { error: "ইস্যু রেকর্ড খুঁজে পাওয়া যায়নি।" };
-  }
-  if (!issue) return { error: "ইস্যু রেকর্ড খুঁজে পাওয়া যায়নি।" };
 
-  const currentStatus = String(issue.fine_status || "NONE").toUpperCase() as LibraryFineStatus;
-  if (currentStatus === "PAID") {
+    if (currentStatus !== "DUE") {
+      return { error: "এই রেকর্ডে কোনো বকেয়া জরিমানা নেই।" };
+    }
+
+    if (!Number.isFinite(fineAmount) || fineAmount <= 0) {
+      return { error: "জরিমানার পরিমাণ ০-এর বেশি হতে হবে।" };
+    }
+
+    const paidAtIso = new Date().toISOString();
+    const method = String(params.paymentMethod || "Cash").trim() || "Cash";
+
+    // 1. Atomic CAS claim: DUE -> PAID FIRST so concurrent callers can never double-post
+    const { data: claimedRows, error: claimErr } = await adminClient
+      .from("book_issues")
+      .update({
+        fine_status: "PAID",
+        fine_paid_at: paidAtIso,
+      })
+      .eq("id", issue.id)
+      .eq("madrasa_id", params.madrasaId)
+      .eq("fine_status", "DUE")
+      .select("id");
+
+    if (claimErr) {
+      return { error: `জরিমানা স্ট্যাটাস আপডেট ব্যর্থ: ${claimErr.message}` };
+    }
+    if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+      return {
+        success: true,
+        alreadyPaid: true,
+        fineAmount,
+        fineStatus: "PAID" as const,
+      };
+    }
+
+    const receiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
+
+    // 2. Resolve General fund & post ONCE into fund books via finance_receive_donation RPC
+    let fund = { id: "fund-general", name: "সাধারণ ফান্ড" };
+    try {
+      const resolved = await postingFund(params.madrasaId, "fund-general", "deposit");
+      if (resolved?.id) fund = { id: resolved.id, name: resolved.name };
+    } catch {
+      // Fallback to canonical General fund id/name when legacy RPC is absent in unit tests
+    }
+
+    const notes = `[লাইব্রেরি জরিমানা] কিতাব: ${bookTitle} | শিক্ষার্থী: ${studentName} | ইস্যু: ${issue.id}`;
+    const { data: posted, error: fundErr } = await adminClient.rpc("finance_receive_donation", {
+      t: params.madrasaId,
+      p_operator: params.actorId,
+      p_method: method,
+      p_donor: null,
+      p_receipt: {
+        donor_id: null,
+        member_id: null,
+        amount: fineAmount,
+        fund_id: fund.id,
+        fund_name: fund.name,
+        donation_date: today,
+        receipt_no: receiptNo,
+        notes,
+      },
+    });
+
+    if (fundErr) {
+      // Roll back CAS claim so retry can post cleanly
+      await adminClient
+        .from("book_issues")
+        .update({ fine_status: "DUE", fine_paid_at: null })
+        .eq("id", issue.id)
+        .eq("madrasa_id", params.madrasaId)
+        .eq("fine_status", "PAID");
+      return { error: `ফান্ড খতিয়ানে জরিমানা পোস্টিং ব্যর্থ: ${fundErr.message}` };
+    }
+
+    // 3. Post ONCE into double-entry GL (Dr Cash—General / Cr Library Fine Income 4210)
+    // If GL fails here, fine_status remains PAID so retry finishes GL without double-posting donation!
+    const { postGlForLibraryFine } = await import("@/lib/finance/double-entry-server");
+    const glRes = await postGlForLibraryFine(
+      {
+        madrasaId: params.madrasaId,
+        date: today,
+        issueId: String(issue.id),
+        amount: fineAmount,
+        bookTitle,
+        studentName,
+        receiptNo,
+        actorId: params.actorId,
+      },
+      adminClient
+    );
+    if (!glRes.ok) {
+      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+    }
+
+    // 4. Audit log
+    await logAuditEvent({
+      madrasaId: params.madrasaId,
+      actorId: params.actorId,
+      actorEmail: params.actorEmail,
+      module: "library",
+      action: "LIBRARY_FINE_COLLECTED",
+      entityType: "book_issue",
+      entityId: String(issue.id),
+      entityLabel: `${studentName} — ${bookTitle}`,
+      summary: `লাইব্রেরি বিলম্ব জরিমানা আদায়: ৳${fineAmount} (${studentName}, কিতাব: ${bookTitle}, রসিদ: ${receiptNo})`,
+      oldValue: { fine_status: "DUE", fine_amount: fineAmount },
+      newValue: {
+        fine_status: "PAID",
+        fine_amount: fineAmount,
+        fine_paid_at: paidAtIso,
+        receipt_no: receiptNo,
+        fund_id: fund.id,
+        donation_id: posted?.receipt?.id || null,
+      },
+      metadata: {
+        payment_method: method,
+        gl_entry_id: glRes.entryId || null,
+      },
+    });
+
+    for (const path of [
+      "/dashboard/library",
+      "/dashboard/library/return",
+      "/dashboard/library/fines",
+      "/dashboard/accounting",
+      "/dashboard/accounting/general-ledger",
+      "/dashboard/accounting/trial-balance",
+      "/dashboard/zakat/funds",
+    ]) {
+      try {
+        revalidatePath(path);
+      } catch {}
+    }
+
     return {
       success: true,
-      alreadyPaid: true,
-      fineAmount: Number(issue.fine_amount || 0),
+      alreadyPaid: false,
+      fineAmount,
       fineStatus: "PAID" as const,
-    };
-  }
-  if (currentStatus !== "DUE") {
-    return { error: "এই রেকর্ডে কোনো বকেয়া জরিমানা নেই।" };
-  }
-
-  const fineAmount = Math.round(Number(issue.fine_amount || 0) * 100) / 100;
-  if (!Number.isFinite(fineAmount) || fineAmount <= 0) {
-    return { error: "জরিমানার পরিমাণ ০-এর বেশি হতে হবে।" };
-  }
-
-  const today = toDhakaDateString();
-  const paidAtIso = new Date().toISOString();
-  const bookObj: any = Array.isArray(issue.books) ? issue.books[0] : issue.books;
-  const studentObj: any = Array.isArray(issue.students) ? issue.students[0] : issue.students;
-  const bookTitle = String(bookObj?.title || "কিতাব");
-  const studentName = `${studentObj?.first_name || ""} ${studentObj?.last_name || ""}`.trim() || "শিক্ষার্থী";
-  const receiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
-  const method = String(params.paymentMethod || "Cash").trim() || "Cash";
-
-  // 1. Resolve General fund & post ONCE into fund books via finance_receive_donation RPC
-  let fund = { id: "fund-general", name: "সাধারণ ফান্ড" };
-  try {
-    const resolved = await postingFund(params.madrasaId, "fund-general", "deposit");
-    if (resolved?.id) fund = { id: resolved.id, name: resolved.name };
-  } catch {
-    // Fallback to canonical General fund id/name when legacy RPC is absent in unit tests
-  }
-
-  const notes = `[লাইব্রেরি জরিমানা] কিতাব: ${bookTitle} | শিক্ষার্থী: ${studentName} | ইস্যু: ${issue.id}`;
-  const { data: posted, error: fundErr } = await adminClient.rpc("finance_receive_donation", {
-    t: params.madrasaId,
-    p_operator: params.actorId,
-    p_method: method,
-    p_donor: null,
-    p_receipt: {
-      donor_id: null,
-      member_id: null,
-      amount: fineAmount,
-      fund_id: fund.id,
-      fund_name: fund.name,
-      donation_date: today,
-      receipt_no: receiptNo,
-      notes,
-    },
-  });
-
-  if (fundErr) {
-    return { error: `ফান্ড খতিয়ানে জরিমানা পোস্টিং ব্যর্থ: ${fundErr.message}` };
-  }
-
-  // 2. Mark book_issues fine as PAID with timestamp
-  const { error: updErr } = await adminClient
-    .from("book_issues")
-    .update({
-      fine_status: "PAID",
-      fine_paid_at: paidAtIso,
-    })
-    .eq("id", issue.id)
-    .eq("madrasa_id", params.madrasaId);
-
-  if (updErr) {
-    return { error: `জরিমানা স্ট্যাটাস আপডেট ব্যর্থ: ${updErr.message}` };
-  }
-
-  // 3. Post ONCE into double-entry GL (Dr Cash—General / Cr Library Fine Income 4210)
-  // Pre-migration safe: no-ops cleanly if Round 14 GL tables do not exist.
-  const { postGlForLibraryFine } = await import("@/lib/finance/double-entry-server");
-  const glRes = await postGlForLibraryFine(
-    {
-      madrasaId: params.madrasaId,
-      date: today,
-      issueId: String(issue.id),
-      amount: fineAmount,
-      bookTitle,
-      studentName,
+      finePaidAt: paidAtIso,
       receiptNo,
-      actorId: params.actorId,
-    },
-    adminClient
-  );
-  if (!glRes.ok) {
-    return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
-  }
-
-  // 4. Audit log
-  await logAuditEvent({
-    madrasaId: params.madrasaId,
-    actorId: params.actorId,
-    actorEmail: params.actorEmail,
-    module: "library",
-    action: "LIBRARY_FINE_COLLECTED",
-    entityType: "book_issue",
-    entityId: String(issue.id),
-    entityLabel: `${studentName} — ${bookTitle}`,
-    summary: `লাইব্রেরি বিলম্ব জরিমানা আদায়: ৳${fineAmount} (${studentName}, কিতাব: ${bookTitle}, রসিদ: ${receiptNo})`,
-    oldValue: { fine_status: "DUE", fine_amount: fineAmount },
-    newValue: {
-      fine_status: "PAID",
-      fine_amount: fineAmount,
-      fine_paid_at: paidAtIso,
-      receipt_no: receiptNo,
-      fund_id: fund.id,
-      donation_id: posted?.receipt?.id || null,
-    },
-    metadata: {
-      payment_method: method,
-      gl_entry_id: glRes.entryId || null,
-    },
-  });
-
-  for (const path of [
-    "/dashboard/library",
-    "/dashboard/library/return",
-    "/dashboard/library/fines",
-    "/dashboard/accounting",
-    "/dashboard/accounting/general-ledger",
-    "/dashboard/accounting/trial-balance",
-    "/dashboard/zakat/funds",
-  ]) {
-    try {
-      revalidatePath(path);
-    } catch {}
-  }
-
-  return {
-    success: true,
-    alreadyPaid: false,
-    fineAmount,
-    fineStatus: "PAID" as const,
-    finePaidAt: paidAtIso,
-    receiptNo,
-  };
+    };
   });
 }
 
@@ -702,8 +852,6 @@ export async function returnBook(
   issueId: string,
   options?: { collectFineNow?: boolean; paymentMethod?: string }
 ) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   const __authz = await writeGuard("library");
   if (!__authz.allowed) return __authz.fallback;
 
@@ -714,7 +862,7 @@ export async function returnBook(
   // Get issue details first to find the book
   const { data: issue, error: issueError } = await supabase
     .from("book_issues")
-    .select("*, books(available_copies, title)")
+    .select("*, books(available_copies, total_copies, title)")
     .eq("id", issueId)
     .eq("madrasa_id", madrasaId)
     .single();
@@ -738,8 +886,8 @@ export async function returnBook(
 
   const fineStatus: LibraryFineStatus = fineCalc.fineAmount > 0 ? "DUE" : "NONE";
 
-  // Update issue status to Returned + store computed fine (pre-migration safe)
-  let { error: updateIssueError } = await supabase
+  // Atomic status CAS: Issued -> Returned (0 rows => already returned)
+  let { data: updatedIssueRows, error: updateIssueError } = await supabase
     .from("book_issues")
     .update({
       status: "Returned",
@@ -748,7 +896,9 @@ export async function returnBook(
       fine_status: fineStatus,
     })
     .eq("id", issueId)
-    .eq("madrasa_id", madrasaId);
+    .eq("madrasa_id", madrasaId)
+    .eq("status", "Issued")
+    .select("id");
 
   let fineColumnsMissing = false;
   if (updateIssueError && isMissingRound16ColumnError(updateIssueError)) {
@@ -760,21 +910,34 @@ export async function returnBook(
         return_date: returnDate,
       })
       .eq("id", issueId)
-      .eq("madrasa_id", madrasaId);
+      .eq("madrasa_id", madrasaId)
+      .eq("status", "Issued")
+      .select("id");
     updateIssueError = retry.error;
+    updatedIssueRows = retry.data;
   }
 
   if (updateIssueError) {
     console.error("Error updating issue status:", updateIssueError);
     return { error: `ফেরত নিতে ত্রুটি: ${updateIssueError.message}` };
   }
+  if (!Array.isArray(updatedIssueRows) || updatedIssueRows.length === 0) {
+    return { error: "কিতাবটি ইতিমধ্যে ফেরত নেওয়া হয়েছে।" };
+  }
 
-  // Increase available copies by 1
+  // Increase available copies by 1, capped at total_copies
   if (issue.books) {
     const bookObj: any = Array.isArray(issue.books) ? issue.books[0] : issue.books;
+    const currentAvail = Number(bookObj.available_copies || 0);
+    const totalCopies =
+      bookObj.total_copies !== undefined && bookObj.total_copies !== null
+        ? Number(bookObj.total_copies)
+        : currentAvail + 1;
+    const cappedAvailable = Math.min(totalCopies, currentAvail + 1);
+
     const { error: updateBookError } = await supabase
       .from("books")
-      .update({ available_copies: Number(bookObj.available_copies || 0) + 1 })
+      .update({ available_copies: cappedAvailable })
       .eq("id", issue.book_id)
       .eq("madrasa_id", madrasaId);
 
@@ -878,17 +1041,23 @@ export async function waiveLibraryFine(issueId: string, reason: string) {
     return { error: "শুধুমাত্র বকেয়া (DUE) জরিমানা মওকুফ করা যাবে।" };
   }
 
-  const { error: updErr } = await adminClient
+  // Atomic CAS: DUE -> WAIVED
+  const { data: waivedRows, error: updErr } = await adminClient
     .from("book_issues")
     .update({
       fine_status: "WAIVED",
       fine_waived_reason: cleanReason.slice(0, 500),
     })
     .eq("id", issueId)
-    .eq("madrasa_id", madrasaId);
+    .eq("madrasa_id", madrasaId)
+    .eq("fine_status", "DUE")
+    .select("id");
 
   if (updErr) {
     return { error: `জরিমানা মওকুফ সংরক্ষণ ব্যর্থ: ${updErr.message}` };
+  }
+  if (!Array.isArray(waivedRows) || waivedRows.length === 0) {
+    return { error: "জরিমানা স্ট্যাটাস ইতিমধ্যে পরিবর্তিত হয়েছে।" };
   }
 
   const bookObj: any = Array.isArray(issue.books) ? issue.books[0] : issue.books;

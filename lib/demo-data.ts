@@ -7,7 +7,7 @@ import { toDhakaDateString, toDhakaMonthString } from "./date-utils";
 import type { AcademicSession } from "./sessions";
 import type { StaffMember } from "./staff-management";
 import type { FeeStructure, FeeType, StudentFee, FeePayment } from "./fee-management";
-import { getDefaultInventorySeed } from "./inventory";
+import type { AssetAllocation, AssetItem, MaintenanceRecord } from "./inventory";
 
 export const DEMO_MADRASA_NAME = "মাদ্রাসাতুল মুসলিমিন";
 export const DEMO_MADRASA_PREFIX = "MM";
@@ -1485,8 +1485,141 @@ export function getFullDemoDataset(madrasaId: string, adminUserId: string) {
     { id: makeDemoUuid(20, 2), location_name: "কেন্দ্রীয় জামে মসজিদ বারান্দা", custodian_name: "মাওলানা মুশতাক আহমদ", total_collection: 28000 },
   ];
 
-  // 19. Inventory Data
-  const inventoryData = getDefaultInventorySeed(madrasaId);
+  // 19. Inventory Data (demo-only seed; maintenance records are historical notes, not unposted expense vouchers)
+  const demoInventoryItems: AssetItem[] = [
+    {
+      id: `ast_${madrasaId.substring(0, 6)}_01`,
+      asset_code: "AST-BDG-001",
+      name: "লোহার দোতলা বাংক বেড (Double Decker Bed)",
+      category: "BOARDING",
+      category_name: "বোর্ডিং ও ছাত্রাবাস (খাট-তোশক)",
+      total_qty: 40,
+      allocated_qty: 36,
+      in_stock_qty: 4,
+      damaged_qty: 0,
+      condition: "GOOD",
+      purchase_date: "2024-03-15",
+      purchase_price_per_unit: 8500,
+      total_value: 340000,
+      vendor_or_donor: "আল-আমিন স্টিল ওয়ার্কশপ",
+      voucher_no: "VR-2024-102",
+      room_location: "দারুল ইক্বামাহ বোর্ডিং ভবন",
+      description: "মজবুত লোহার অ্যাঙ্গেল দিয়ে তৈরি দোতলা খাট",
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: `ast_${madrasaId.substring(0, 6)}_02`,
+      asset_code: "AST-BDG-002",
+      name: "তুলা ও ফোমের আরামদায়ক তোশক (Mattress)",
+      category: "BOARDING",
+      category_name: "বোর্ডিং ও ছাত্রাবাস (খাট-তোশক)",
+      total_qty: 80,
+      allocated_qty: 72,
+      in_stock_qty: 6,
+      damaged_qty: 2,
+      condition: "GOOD",
+      purchase_date: "2024-03-20",
+      purchase_price_per_unit: 1600,
+      total_value: 128000,
+      vendor_or_donor: "হাফেজ স্টোর বেডিং",
+      voucher_no: "VR-2024-118",
+      room_location: "বোর্ডিং স্টোর রুম",
+      description: "ছাত্রাবাসের খাট সাইজের স্ট্যান্ডার্ড তোশক",
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: `ast_${madrasaId.substring(0, 6)}_03`,
+      asset_code: "AST-ELE-001",
+      name: "পাকপাখা ৫৬ ইঞ্চি সিলিং ফ্যান (Ceiling Fan)",
+      category: "ELECTRICAL",
+      category_name: "বৈদ্যুতিক ও ফ্যান-লাইট",
+      total_qty: 35,
+      allocated_qty: 32,
+      in_stock_qty: 2,
+      damaged_qty: 1,
+      condition: "EXCELLENT",
+      purchase_date: "2023-05-10",
+      purchase_price_per_unit: 3400,
+      total_value: 119000,
+      vendor_or_donor: "মদিনা ইলেকট্রিক অ্যান্ড ফ্যান",
+      voucher_no: "VR-2023-45",
+      room_location: "বিভিন্ন ক্লাসরুম ও বোর্ডিং",
+      description: "১০০% কপার তারের এনার্জি সেভিং ফ্যান",
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: `ast_${madrasaId.substring(0, 6)}_04`,
+      asset_code: "AST-FRN-001",
+      name: "হিফজখানা কাঠের রেহাল (Quran Stand/Rehal)",
+      category: "FURNITURE",
+      category_name: "আসবাবপত্র (বেঞ্চ, রেহাল, টেবিল)",
+      total_qty: 70,
+      allocated_qty: 65,
+      in_stock_qty: 5,
+      damaged_qty: 0,
+      condition: "EXCELLENT",
+      purchase_date: "2024-08-01",
+      purchase_price_per_unit: 550,
+      total_value: 38500,
+      vendor_or_donor: "হাজী শামসুল হক (দাতা অনুদান)",
+      voucher_no: "DON-FRN-04",
+      room_location: "হিফজুল কুরআন বিভাগ",
+      description: "মেহগনি কাঠের তৈরি মজবুত রেহাল",
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+  const demoInventoryAllocations: AssetAllocation[] = [
+    {
+      id: `alc_${madrasaId.substring(0, 6)}_01`,
+      asset_id: demoInventoryItems[0].id,
+      asset_name: demoInventoryItems[0].name,
+      asset_code: demoInventoryItems[0].asset_code,
+      location_or_room: "বোর্ডিং রুম ১০১ (দারুল ইক্বামাহ)",
+      assigned_to_person: "মাওলানা নুরুল হক (হোস্টেল সুপার)",
+      quantity: 10,
+      allocation_date: "2024-04-01",
+      status: "ACTIVE",
+      remarks: "১০টি খাট বরাদ্দ, ২০ জন ছাত্রের আবাসন",
+    },
+    {
+      id: `alc_${madrasaId.substring(0, 6)}_02`,
+      asset_id: demoInventoryItems[2].id,
+      asset_name: demoInventoryItems[2].name,
+      asset_code: demoInventoryItems[2].asset_code,
+      location_or_room: "হেফজখানা প্রধান হলরুম",
+      assigned_to_person: "হাফেজ ক্বারী ইলিয়াস",
+      quantity: 6,
+      allocation_date: "2024-04-05",
+      status: "ACTIVE",
+      remarks: "হলরুমে ৬টি সিলিং ফ্যান সচল",
+    },
+  ];
+  const demoInventoryMaintenance: MaintenanceRecord[] = [
+    {
+      id: `mnt_${madrasaId.substring(0, 6)}_01`,
+      asset_id: demoInventoryItems[2].id,
+      asset_name: demoInventoryItems[2].name,
+      asset_code: demoInventoryItems[2].asset_code,
+      maintenance_date: "2025-05-12",
+      issue_description: "বোর্ডিং রুম ১০২ এর ফ্যানের কয়েল পুড়ে যাওয়া ও বিয়ারিং জ্যাম",
+      work_done: "নতুন তামা দিয়ে কয়েল রিওয়াইন্ডিং ও নতুন বিয়ারিং লাগানো",
+      cost: 850,
+      technician_or_shop: "ভাই ভাই ইলেকট্রিক ওয়ার্কস",
+      voucher_no: "MNT-2025-03",
+      fund_name: "সাধারণ ফান্ড",
+      auto_add_to_expense: false,
+      created_at: now,
+    },
+  ];
+  const inventoryData = {
+    items: demoInventoryItems,
+    allocations: demoInventoryAllocations,
+    maintenance: demoInventoryMaintenance,
+  };
 
   // 20. Library Books
   const library_books = [

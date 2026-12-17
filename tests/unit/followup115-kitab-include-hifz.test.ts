@@ -274,8 +274,13 @@ describe("FOLLOWUP115 — Per-tenant Kitab Hifz inclusion setting (kitab_include
       expect(kitabPage).toContain("canEditKitabSettings={kitabScope.canEdit}");
 
       expect(kitabClient).toContain("KITAB_INCLUDE_HIFZ_LABEL_BN");
+      expect(kitabClient).toContain("@/lib/kitab-labels");
+      expect(kitabClient).not.toContain("@/lib/module-scope");
       expect(kitabClient).toContain("canEditKitabSettings");
       expect(kitabClient).toContain("saveKitabIncludeHifzAction");
+
+      const moduleScopeSrc = readRepoFile("lib/module-scope.ts");
+      expect(moduleScopeSrc).not.toContain("KITAB_INCLUDE_HIFZ_LABEL_BN");
 
       // Single source of truth: app/actions/kitab.ts delegates to filterKitabStudents
       expect(kitabActions).toContain("filterKitabStudents");

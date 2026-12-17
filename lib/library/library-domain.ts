@@ -39,11 +39,11 @@ export function sanitizeLibraryFinePolicy(raw: unknown): LibraryFinePolicy {
 
 /**
  * Formats a positive integer sequence into the short human-readable accession
- * code scheme: `LIB-0001`, `LIB-0002`, ... (expanding naturally beyond 9999).
+ * code scheme: `LIB-00001`, `LIB-00002`, ... (expanding naturally beyond 99999).
  */
 export function formatLibraryBarcode(sequence: number): string {
   const n = Math.max(1, Math.floor(sequence));
-  return `LIB-${String(n).padStart(4, "0")}`;
+  return `LIB-${String(n).padStart(5, "0")}`;
 }
 
 /**

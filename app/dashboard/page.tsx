@@ -42,6 +42,8 @@ import {
   DEFAULT_PRAYER_TIMES_CONFIG,
 } from "@/lib/prayer-times";
 import { autoMarkHolidayAttendanceForDate } from "@/lib/automation/attendance-cron-service";
+import { computeDashboardExamPassRates } from "@/lib/exam-grading";
+import { getStructuredExamGradingConfig } from "@/lib/structured-config";
 
 async function DashboardEarlyWarningSection({
   promise,
@@ -392,8 +394,28 @@ export default async function DashboardPage() {
           branchStatsPromise,
           financeAllowed ? readBooks(identity.tenant,getFeeMetadata).then(b=>dashboardFinance(b,today)).catch(()=>null) : Promise.resolve(null),
           widgetAccess.examsChart
-            ? supabase.from("exam_results").select("marks_obtained, total_marks, exams(title)").eq("madrasa_id", profile.madrasa_id)
-            : Promise.resolve({ data: [] as any[] }),
+            ? Promise.all([
+                supabase
+                  .from("exam_results")
+                  .select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title), students(class_id)")
+                  .eq("madrasa_id", profile.madrasa_id),
+                supabase
+                  .from("exam_subjects")
+                  .select("exam_id, class_id, subject_name, total_marks, pass_marks")
+                  .eq("madrasa_id", profile.madrasa_id),
+                getStructuredExamGradingConfig(profile.madrasa_id).catch(() => undefined),
+                supabase
+                  .from("exam_settings")
+                  .select("scope_key, setting_key, setting_value")
+                  .eq("madrasa_id", profile.madrasa_id)
+                  .in("setting_key", ["compulsory_subjects", "evaluation_rules"]),
+              ])
+            : Promise.resolve([
+                { data: [] as any[] },
+                { data: [] as any[] },
+                undefined,
+                { data: [] as any[] },
+              ] as const),
           widgetAccess.staffCard ? getStaffRoster().catch(()=>[]) : Promise.resolve([]),
         ]).then(data => ({ ok: true as const, data }), error => ({ ok: false as const, error })),
       ]);
@@ -407,9 +429,15 @@ export default async function DashboardPage() {
       const [
         branchStats,
         finance,
-        { data: examResultsData },
+        examChartBundle,
         staffFullData,
       ] = stats.data;
+      const [
+        { data: examResultsData },
+        { data: examSubjectsData },
+        examGradingConfig,
+        { data: examSettingsData },
+      ] = examChartBundle;
       branchScope = branchStats.resolvedBranchScope;
       const {
         isSingleBranchFilter,
@@ -475,18 +503,24 @@ export default async function DashboardPage() {
         else if (a.status === 'Late') lateTotal++;
       });
 
-      // Process Exam Pass Rate
-      const examStats: Record<string, { total: number; passed: number }> = {};
-      (examResultsData || []).forEach((r: any) => {
-        const examName = r.exams?.title || 'অজানা পরীক্ষা';
-        if (!examStats[examName]) examStats[examName] = { total: 0, passed: 0 };
-        examStats[examName].total++;
-        const percent = (Number(r.marks_obtained) / Number(r.total_marks)) * 100;
-        if (percent >= 33) {
-          examStats[examName].passed++;
+      // Process Exam Pass Rate (per-student, matching tabulation computeStudentExamSummary)
+      const examSubjectsByExam: Record<string, any[]> = {};
+      for (const s of examSubjectsData || []) {
+        if (!s?.exam_id) continue;
+        if (!examSubjectsByExam[s.exam_id]) examSubjectsByExam[s.exam_id] = [];
+        examSubjectsByExam[s.exam_id].push(s);
+      }
+      const compulsorySubjectsByExam: Record<string, Record<string, boolean>> = {};
+      const failPolicyByExam: Record<string, string> = {};
+      for (const row of examSettingsData || []) {
+        if (!row?.scope_key) continue;
+        if (row.setting_key === "compulsory_subjects" && row.setting_value && typeof row.setting_value === "object") {
+          compulsorySubjectsByExam[row.scope_key] = row.setting_value;
+        } else if (row.setting_key === "evaluation_rules" && row.setting_value?.fail_policy) {
+          failPolicyByExam[row.scope_key] = String(row.setting_value.fail_policy);
         }
-      });
-      
+      }
+
       incomeExpenseData = Object.keys(monthlyData).sort().map(month => ({
         month,
         income: monthlyData[month].income,
@@ -508,10 +542,13 @@ export default async function DashboardPage() {
         { name: 'অনুপস্থিত', value: absentTotal },
       ].filter(d => d.value > 0);
 
-      examPassRateData = Object.keys(examStats).map(exam => ({
-        exam,
-        passRate: (examStats[exam].passed / examStats[exam].total) * 100
-      }));
+      examPassRateData = computeDashboardExamPassRates(examResultsData || [], {
+        gradingConfig: examGradingConfig,
+        examSubjectsByExam,
+        compulsorySubjectsByExam,
+        failPolicyByExam,
+        unknownExamLabel: "অজানা পরীক্ষা",
+      }).map(({ exam, passRate }) => ({ exam, passRate }));
     } else {
       [dashboardWidgets, prayerConfig] = await Promise.all([
         widgetsPromise,

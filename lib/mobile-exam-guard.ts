@@ -1,37 +1,501 @@
 import { assertExamUnlocked } from "@/lib/lock-guards";
-import { mobileError, type MobileWriteCheck } from "@/lib/mobile-api";
+import { logAuditEvent } from "@/lib/audit-log";
+import { mobileError, type MobileAuthContext, type MobileWriteCheck } from "@/lib/mobile-api";
+import { getMadrasaMetadata } from "@/lib/sessions";
+import { publicationFlags } from "@/lib/portal/exams";
+import { published } from "@/lib/portal/rules";
+import { examCohort } from "@/lib/portal/cohort";
+import { rows } from "@/lib/portal/queries";
 
-async function check(tenant: string, examId: unknown) {
-  if (typeof examId !== "string" || !examId)
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const EXAM_LOCK_FIELDS = [
+  "is_locked",
+  "locked_by",
+  "locked_by_name",
+  "locked_at",
+  "lock_reason",
+];
+const EXAM_PUBLISH_FIELDS = [
+  "status",
+  "is_published",
+  "published_at",
+  "published_by",
+  "publish_note",
+];
+const EXAM_ALLOWED_FIELDS = new Set([
+  "madrasa_id",
+  "title",
+  "year",
+  "start_date",
+  "end_date",
+]);
+const RESULT_ALLOWED_FIELDS = new Set([
+  "madrasa_id",
+  "exam_id",
+  "student_id",
+  "subject_name",
+  "marks_obtained",
+  "total_marks",
+  "written_marks",
+  "oral_marks",
+  "tutorial_marks",
+  "attendance_marks",
+  "remarks",
+]);
+const ROUTINE_ALLOWED_FIELDS = new Set([
+  "madrasa_id",
+  "exam_id",
+  "class_id",
+  "subject_id",
+  "exam_date",
+  "start_time",
+  "end_time",
+  "room_number",
+]);
+
+function isValidIsoDate(val: unknown): val is string {
+  if (typeof val !== "string" || !ISO_DATE_RE.test(val.trim())) return false;
+  const d = new Date(`${val.trim()}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(val.trim());
+}
+
+function normalizeComparableTime(val: unknown): string | null {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  const m = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  const sec = m[3] ? Number(m[3]) : 0;
+  if (h < 0 || h > 23 || min < 0 || min > 59 || sec < 0 || sec > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+async function checkExamUnlocked(tenant: string, examId: unknown) {
+  if (typeof examId !== "string" || !examId.trim()) {
     return mobileError("পরীক্ষা নির্বাচন করুন।", 400, "INVALID_EXAM");
+  }
   const lock = await assertExamUnlocked(tenant, examId);
   return lock.locked
     ? mobileError(lock.error, lock.code === "EXAM_LOCKED" ? 409 : 503, lock.code)
     : undefined;
 }
 
-export const guardMobileExam: MobileWriteCheck = async ({ tenant, id, payload }) => {
+export const guardMobileExam: MobileWriteCheck = async ({ db, tenant, id, operation, payload }) => {
+  if (operation === "delete") {
+    if (!id) return mobileError("পরীক্ষা আইডি আবশ্যক।", 400, "INVALID_EXAM");
+    const { data: examRow, error } = await db
+      .from("exams")
+      .select("id, title, year, status")
+      .eq("madrasa_id", tenant)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) return mobileError("পরীক্ষার তথ্য যাচাই করা যায়নি।", 503, "EXAM_LOOKUP_FAILED");
+    if (!examRow) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+
+    const locked = await checkExamUnlocked(tenant, id);
+    if (locked) return locked;
+
+    const meta = await getMadrasaMetadata(tenant, true);
+    const flags = await publicationFlags(db, tenant, meta);
+    if (published(flags, examRow)) {
+      return mobileError(
+        "প্রকাশিত পরীক্ষা মুছে ফেলা যাবে না। আগে প্রকাশনা স্থগিত করুন।",
+        409,
+        "EXAM_PUBLISHED",
+      );
+    }
+    return undefined;
+  }
+
   // Lock changes belong to the privileged, audited lock action, not generic staff CRUD.
-  if (["is_locked", "locked_by", "locked_by_name", "locked_at", "lock_reason"].some((k) => k in payload))
+  if (EXAM_LOCK_FIELDS.some((k) => k in payload)) {
     return mobileError(
       "লক পরিবর্তনের জন্য পরীক্ষা ফ্রিজ প্যানেল ব্যবহার করুন।",
       403,
       "LOCK_ACTION_REQUIRED",
     );
-  if (id) return check(tenant, id);
+  }
+
+  // Publication/status changes belong exclusively to the audited publish action.
+  if (EXAM_PUBLISH_FIELDS.some((k) => k in payload)) {
+    return mobileError(
+      "পরীক্ষা প্রকাশ বা স্ট্যাটাস পরিবর্তনের জন্য ফলাফল প্রকাশ প্যানেল ব্যবহার করুন।",
+      403,
+      "PUBLISH_ACTION_REQUIRED",
+    );
+  }
+
+  const forbiddenField = Object.keys(payload).find((k) => !EXAM_ALLOWED_FIELDS.has(k));
+  if (forbiddenField) {
+    return mobileError(
+      `অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbiddenField}`,
+      400,
+      "FORBIDDEN_FIELD",
+    );
+  }
+
+  if ("title" in payload) {
+    const title = String(payload.title ?? "").trim();
+    if (!title) return mobileError("পরীক্ষার নাম আবশ্যক।", 400, "VALIDATION_ERROR");
+    payload.title = title;
+  }
+  if ("year" in payload && payload.year !== null && payload.year !== undefined) {
+    const year = String(payload.year).trim();
+    if (!year) return mobileError("পরীক্ষার বছর সঠিক নয়।", 400, "VALIDATION_ERROR");
+    payload.year = year;
+  }
+
+  const startDate = payload.start_date;
+  const endDate = payload.end_date;
+  if (startDate !== undefined && startDate !== null && String(startDate).trim() !== "") {
+    if (!isValidIsoDate(startDate)) {
+      return mobileError("শুরুর তারিখ সঠিক নয় (YYYY-MM-DD)।", 400, "VALIDATION_ERROR");
+    }
+    payload.start_date = String(startDate).trim();
+  }
+  if (endDate !== undefined && endDate !== null && String(endDate).trim() !== "") {
+    if (!isValidIsoDate(endDate)) {
+      return mobileError("শেষের তারিখ সঠিক নয় (YYYY-MM-DD)।", 400, "VALIDATION_ERROR");
+    }
+    payload.end_date = String(endDate).trim();
+  }
+  if (
+    typeof payload.start_date === "string" &&
+    typeof payload.end_date === "string" &&
+    payload.start_date > payload.end_date
+  ) {
+    return mobileError("শেষের তারিখ শুরুর তারিখের আগে হতে পারবে না।", 400, "VALIDATION_ERROR");
+  }
+
+  if (id) return checkExamUnlocked(tenant, id);
+  return undefined;
 };
 
-export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, payload }) => {
-  if (!id) return check(tenant, payload.exam_id);
-  const { data, error } = await db
+export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, operation, payload }) => {
+  if (operation === "delete") {
+    if (!id) return mobileError("রেকর্ড আইডি আবশ্যক।", 400, "INVALID_ID");
+    const { data, error } = await db
+      .from("exam_results")
+      .select("id, exam_id")
+      .eq("madrasa_id", tenant)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) return mobileError("পরীক্ষার রেকর্ড যাচাই করা যায়নি।", 503, "EXAM_LOCK_UNAVAILABLE");
+    if (!data) return mobileError("রেকর্ড পাওয়া যায়নি।", 404, "NOT_FOUND");
+    return checkExamUnlocked(tenant, data.exam_id);
+  }
+
+  const forbiddenField = Object.keys(payload).find((k) => !RESULT_ALLOWED_FIELDS.has(k));
+  if (forbiddenField) {
+    return mobileError(
+      `অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbiddenField}`,
+      400,
+      "FORBIDDEN_FIELD",
+    );
+  }
+
+  let existing: any = null;
+  if (id) {
+    const { data, error } = await db
+      .from("exam_results")
+      .select("id, exam_id, student_id, subject_name, marks_obtained, total_marks")
+      .eq("madrasa_id", tenant)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) return mobileError("পরীক্ষার রেকর্ড যাচাই করা যায়নি।", 503, "EXAM_LOCK_UNAVAILABLE");
+    if (!data) return mobileError("রেকর্ড পাওয়া যায়নি।", 404, "NOT_FOUND");
+    existing = data;
+    const blocked = await checkExamUnlocked(tenant, data.exam_id);
+    if (blocked) return blocked;
+  }
+
+  const examId = String(payload.exam_id ?? existing?.exam_id ?? "").trim();
+  const studentId = String(payload.student_id ?? existing?.student_id ?? "").trim();
+  const subjectName = String(payload.subject_name ?? existing?.subject_name ?? "").trim();
+
+  if (!examId || !studentId || !subjectName) {
+    return mobileError("পরীক্ষা, শিক্ষার্থী এবং বিষয়ের নাম আবশ্যক।", 400, "VALIDATION_ERROR");
+  }
+  if ("subject_name" in payload) payload.subject_name = subjectName;
+
+  if (!existing || examId !== existing.exam_id) {
+    const blocked = await checkExamUnlocked(tenant, examId);
+    if (blocked) return blocked;
+  }
+
+  const rawObtained = "marks_obtained" in payload ? payload.marks_obtained : existing?.marks_obtained;
+  const rawTotal = "total_marks" in payload ? payload.total_marks : existing?.total_marks;
+  const marksObtained = typeof rawObtained === "number" ? rawObtained : Number(rawObtained);
+  const totalMarks = typeof rawTotal === "number" ? rawTotal : Number(rawTotal);
+
+  if (
+    rawObtained === null ||
+    rawObtained === undefined ||
+    rawObtained === "" ||
+    rawTotal === null ||
+    rawTotal === undefined ||
+    rawTotal === "" ||
+    !Number.isFinite(marksObtained) ||
+    !Number.isFinite(totalMarks) ||
+    totalMarks <= 0 ||
+    marksObtained < 0 ||
+    marksObtained > totalMarks
+  ) {
+    return mobileError("প্রাপ্ত নম্বর ও পূর্ণমান সঠিক নয়।", 400, "INVALID_MARKS_RANGE");
+  }
+  if ("marks_obtained" in payload) payload.marks_obtained = marksObtained;
+  if ("total_marks" in payload) payload.total_marks = totalMarks;
+
+  const compFields = ["written_marks", "oral_marks", "tutorial_marks", "attendance_marks"] as const;
+  const providedParts: number[] = [];
+  for (const field of compFields) {
+    if (field in payload && payload[field] !== null && payload[field] !== undefined && payload[field] !== "") {
+      const v = Number(payload[field]);
+      if (!Number.isFinite(v) || v < 0) {
+        return mobileError("বিভাগভিত্তিক নম্বর সঠিক নয়।", 400, "INVALID_MARKS_RANGE");
+      }
+      payload[field] = v;
+      providedParts.push(v);
+    }
+  }
+  if (providedParts.length > 0 && Math.abs(providedParts.reduce((a, b) => a + b, 0) - marksObtained) > 0.000001) {
+    return mobileError("বিভাগভিত্তিক নম্বরের যোগফল মোট প্রাপ্ত নম্বরের সমান হতে হবে।", 400, "INVALID_MARKS_RANGE");
+  }
+
+  // Validate exam & student belong to the same tenant
+  const [{ data: examRow, error: examErr }, { data: studentRow, error: studentErr }] = await Promise.all([
+    db.from("exams").select("*").eq("madrasa_id", tenant).eq("id", examId).maybeSingle(),
+    db.from("students").select("id, class_id").eq("madrasa_id", tenant).eq("id", studentId).maybeSingle(),
+  ]);
+  if (examErr || !examRow) {
+    return mobileError("পরীক্ষাটি এই মাদ্রাসায় পাওয়া যায়নি।", 404, "INVALID_EXAM");
+  }
+  if (studentErr || !studentRow) {
+    return mobileError("শিক্ষার্থী এই মাদ্রাসায় পাওয়া যায়নি।", 404, "INVALID_STUDENT");
+  }
+
+  // Validate subject & total_marks against configured exam_subjects for the student's exam cohort class
+  const meta = await getMadrasaMetadata(tenant, true);
+  const cohort = await examCohort(db, tenant, examRow, meta);
+  const studentClassId = cohort(studentRow).class_id;
+  if (studentClassId) {
+    const defs = await rows(
+      () =>
+        db
+          .from("exam_subjects")
+          .select("subject_name, total_marks")
+          .eq("madrasa_id", tenant)
+          .eq("exam_id", examId)
+          .eq("class_id", studentClassId),
+      true,
+    );
+    if (
+      defs.length > 0 &&
+      !defs.some((d: any) => d.subject_name === subjectName && Number(d.total_marks) === totalMarks)
+    ) {
+      return mobileError("পরীক্ষার জামাত, বিষয় বা পূর্ণমান কনফিগারেশনের সাথে মিলছে না।", 400, "EXAM_SUBJECT_MISMATCH");
+    }
+  }
+
+  // Duplicate check on (exam_id, student_id, subject_name)
+  const { data: dupRows, error: dupErr } = await db
     .from("exam_results")
-    .select("exam_id")
+    .select("id")
     .eq("madrasa_id", tenant)
-    .eq("id", id)
-    .maybeSingle();
-  if (error) return mobileError("পরীক্ষার রেকর্ড যাচাই করা যায়নি।", 503, "EXAM_LOCK_UNAVAILABLE");
-  if (!data) return mobileError("রেকর্ড পাওয়া যায়নি।", 404, "NOT_FOUND");
-  const blocked = await check(tenant, data.exam_id);
-  if (blocked) return blocked;
-  if ("exam_id" in payload && payload.exam_id !== data.exam_id) return check(tenant, payload.exam_id);
+    .eq("exam_id", examId)
+    .eq("student_id", studentId)
+    .eq("subject_name", subjectName);
+  if (dupErr) return mobileError("নম্বরের ডুপ্লিকেট যাচাই করা যায়নি।", 503, "DUPLICATE_CHECK_FAILED");
+  if ((dupRows || []).some((r: any) => r.id !== id)) {
+    return mobileError("এই শিক্ষার্থীর এই বিষয়ের নম্বর ইতিমধ্যে সংরক্ষিত আছে।", 409, "DUPLICATE_EXAM_RESULT");
+  }
+
+  return undefined;
 };
+
+export const guardMobileExamRoutine: MobileWriteCheck = async ({ db, tenant, id, operation, payload }) => {
+  if (operation === "delete") {
+    if (!id) return mobileError("রুটিন আইডি আবশ্যক।", 400, "INVALID_ID");
+    const { data, error } = await db
+      .from("exam_routines")
+      .select("id, exam_id")
+      .eq("madrasa_id", tenant)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) return mobileError("রুটিন যাচাই করা যায়নি।", 503, "ROUTINE_LOOKUP_FAILED");
+    if (!data) return mobileError("রুটিনটি খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+    return checkExamUnlocked(tenant, data.exam_id);
+  }
+
+  const forbiddenField = Object.keys(payload).find((k) => !ROUTINE_ALLOWED_FIELDS.has(k));
+  if (forbiddenField) {
+    return mobileError(`অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbiddenField}`, 400, "FORBIDDEN_FIELD");
+  }
+
+  let existing: any = null;
+  if (id) {
+    const { data, error } = await db
+      .from("exam_routines")
+      .select("id, exam_id, class_id, subject_id, exam_date, start_time, end_time")
+      .eq("madrasa_id", tenant)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) return mobileError("রুটিন যাচাই করা যায়নি।", 503, "ROUTINE_LOOKUP_FAILED");
+    if (!data) return mobileError("রুটিনটি খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+    existing = data;
+    const blocked = await checkExamUnlocked(tenant, data.exam_id);
+    if (blocked) return blocked;
+  }
+
+  const examId = String(payload.exam_id ?? existing?.exam_id ?? "").trim();
+  const classId = String(payload.class_id ?? existing?.class_id ?? "").trim();
+  const subjectId =
+    payload.subject_id !== undefined ? String(payload.subject_id ?? "").trim() : String(existing?.subject_id ?? "").trim();
+  const examDate = String(payload.exam_date ?? existing?.exam_date ?? "").trim();
+  const startTime = String(payload.start_time ?? existing?.start_time ?? "").trim();
+  const endTime = String(payload.end_time ?? existing?.end_time ?? "").trim();
+
+  if (!examId || !classId || !examDate) {
+    return mobileError("পরীক্ষা, জামাত এবং পরীক্ষার তারিখ আবশ্যক।", 400, "VALIDATION_ERROR");
+  }
+  if (!isValidIsoDate(examDate)) {
+    return mobileError("পরীক্ষার তারিখ সঠিক নয় (YYYY-MM-DD)।", 400, "VALIDATION_ERROR");
+  }
+  if ("exam_date" in payload) payload.exam_date = examDate;
+
+  if (!startTime || !endTime) {
+    return mobileError("শুরুর সময় ও শেষের সময় আবশ্যক।", 400, "VALIDATION_ERROR");
+  }
+  const normStart = normalizeComparableTime(startTime);
+  const normEnd = normalizeComparableTime(endTime);
+  if (normStart && normEnd && normStart >= normEnd) {
+    return mobileError("শেষের সময় শুরুর সময়ের পরে হতে হবে।", 400, "VALIDATION_ERROR");
+  }
+
+  if (!existing || examId !== existing.exam_id) {
+    const blocked = await checkExamUnlocked(tenant, examId);
+    if (blocked) return blocked;
+  }
+
+  const [{ data: examRow }, { data: classRow }] = await Promise.all([
+    db.from("exams").select("id").eq("madrasa_id", tenant).eq("id", examId).maybeSingle(),
+    db.from("classes").select("id").eq("madrasa_id", tenant).eq("id", classId).maybeSingle(),
+  ]);
+  if (!examRow || !classRow) {
+    return mobileError("পরীক্ষা বা জামাত এই মাদ্রাসায় পাওয়া যায়নি।", 404, "INVALID_REFERENCE");
+  }
+
+  if (subjectId && UUID_RE.test(subjectId)) {
+    const { data: subRow } = await db
+      .from("subjects")
+      .select("id")
+      .eq("madrasa_id", tenant)
+      .eq("id", subjectId)
+      .maybeSingle();
+    if (!subRow) {
+      return mobileError("নির্বাচিত বিষয় এই মাদ্রাসায় পাওয়া যায়নি।", 404, "INVALID_REFERENCE");
+    }
+  }
+
+  let dupQuery = db
+    .from("exam_routines")
+    .select("id, subject_id")
+    .eq("madrasa_id", tenant)
+    .eq("exam_id", examId)
+    .eq("class_id", classId)
+    .eq("exam_date", examDate);
+  if (subjectId) {
+    dupQuery = dupQuery.eq("subject_id", subjectId);
+  }
+  const { data: dupRows, error: dupErr } = await dupQuery;
+  if (dupErr) return mobileError("রুটিন ডুপ্লিকেট যাচাই করা যায়নি।", 503, "DUPLICATE_CHECK_FAILED");
+  if ((dupRows || []).some((r: any) => r.id !== id)) {
+    return mobileError("একই পরীক্ষা, জামাত, বিষয় ও তারিখে রুটিন ইতিমধ্যে রয়েছে।", 409, "DUPLICATE_EXAM_ROUTINE");
+  }
+
+  return undefined;
+};
+
+function actorMeta(ctx: MobileAuthContext) {
+  return {
+    madrasaId: ctx.madrasaId,
+    actorId: ctx.userId,
+    actorName: ctx.permCtx?.profile?.fullName || ctx.email || "স্টাফ",
+    actorEmail: ctx.email || null,
+    actorRole: ctx.role || null,
+    module: "exams" as const,
+  };
+}
+
+export async function auditMobileExamEvent(
+  action: "EXAM_CREATED" | "EXAM_UPDATED" | "EXAM_DELETED",
+  entityId: string,
+  ctx: MobileAuthContext,
+  row?: any,
+) {
+  await logAuditEvent({
+    ...actorMeta(ctx),
+    action,
+    entityType: "exam",
+    entityId,
+    entityLabel: row?.title ? `${row.title}${row.year ? ` (${row.year})` : ""}` : entityId,
+    summary:
+      action === "EXAM_CREATED"
+        ? `মোবাইল API থেকে পরীক্ষা তৈরি হয়েছে: ${row?.title || entityId}`
+        : action === "EXAM_UPDATED"
+          ? `মোবাইল API থেকে পরীক্ষা হালনাগাদ হয়েছে: ${row?.title || entityId}`
+          : `মোবাইল API থেকে পরীক্ষা মুছে ফেলা হয়েছে (${entityId})।`,
+    newValue: row || null,
+    severity: action === "EXAM_DELETED" ? "CRITICAL" : "INFO",
+  });
+}
+
+export async function auditMobileExamResultEvent(
+  action: "EXAM_MARKS_ENTERED" | "EXAM_MARKS_UPDATED" | "EXAM_MARKS_DELETED",
+  entityId: string,
+  ctx: MobileAuthContext,
+  row?: any,
+) {
+  await logAuditEvent({
+    ...actorMeta(ctx),
+    action,
+    entityType: "exam_marks",
+    entityId,
+    entityLabel: row?.subject_name || entityId,
+    summary:
+      action === "EXAM_MARKS_ENTERED"
+        ? `মোবাইল API থেকে পরীক্ষার নম্বর এন্ট্রি হয়েছে (${row?.subject_name || entityId})।`
+        : action === "EXAM_MARKS_UPDATED"
+          ? `মোবাইল API থেকে পরীক্ষার নম্বর সংশোধন হয়েছে (${row?.subject_name || entityId})।`
+          : `মোবাইল API থেকে পরীক্ষার নম্বর মুছে ফেলা হয়েছে (${entityId})।`,
+    newValue: row || null,
+    severity: action === "EXAM_MARKS_ENTERED" ? "INFO" : "WARNING",
+  });
+}
+
+export async function auditMobileExamRoutineEvent(
+  action: "EXAM_ROUTINE_CREATED" | "EXAM_ROUTINE_UPDATED" | "EXAM_ROUTINE_DELETED",
+  entityId: string,
+  ctx: MobileAuthContext,
+  row?: any,
+) {
+  await logAuditEvent({
+    ...actorMeta(ctx),
+    action,
+    entityType: "exam_routine",
+    entityId,
+    entityLabel: row?.exam_date ? `${row.exam_date} (${row.start_time || ""})` : entityId,
+    summary:
+      action === "EXAM_ROUTINE_CREATED"
+        ? `মোবাইল API থেকে পরীক্ষার রুটিন যুক্ত হয়েছে।`
+        : action === "EXAM_ROUTINE_UPDATED"
+          ? `মোবাইল API থেকে পরীক্ষার রুটিন হালনাগাদ হয়েছে।`
+          : `মোবাইল API থেকে পরীক্ষার রুটিন মুছে ফেলা হয়েছে (${entityId})।`,
+    newValue: row || null,
+    severity: action === "EXAM_ROUTINE_DELETED" ? "WARNING" : "INFO",
+  });
+}

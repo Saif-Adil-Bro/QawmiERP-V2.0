@@ -1,11 +1,36 @@
 "use server";
 
 import { writeGuard } from "@/lib/action-authorization";
+import { assertExamUnlocked } from "@/lib/lock-guards";
+import { hasRole, webIdentity } from "@/lib/portal/identity";
+import { studentRoles } from "@/lib/portal/rules";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidIsoDate(val: string): boolean {
+  if (!ISO_DATE_RE.test(val)) return false;
+  const d = new Date(`${val}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(val);
+}
+
+function normalizeComparableTime(val: string): string | null {
+  const m = val.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  const sec = m[3] ? Number(m[3]) : 0;
+  if (h < 0 || h > 23 || min < 0 || min > 59 || sec < 0 || sec > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
 export async function getExamRoutines(examId: string, classId?: string) {
+  const identity = await webIdentity();
+  if (!identity || hasRole(identity, studentRoles)) return [];
+
   const supabase = await createClient();
   let query = supabase
     .from("exam_routines")
@@ -14,13 +39,16 @@ export async function getExamRoutines(examId: string, classId?: string) {
       subject:subjects(name),
       class:classes(name)
     `)
+    .eq("madrasa_id", identity.tenant)
     .eq("exam_id", examId);
 
   if (classId) {
     query = query.eq("class_id", classId);
   }
 
-  const { data, error } = await query.order("exam_date", { ascending: true }).order("start_time", { ascending: true });
+  const { data, error } = await query
+    .order("exam_date", { ascending: true })
+    .order("start_time", { ascending: true });
 
   if (error) {
     console.error("Error fetching exam routines:", error);
@@ -39,29 +67,67 @@ export async function saveExamRoutine(data: {
   end_time: string;
   room_number: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("exams");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("examsAdmin");
+  if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
-  
   const user = await getAuthUser(supabase);
   if (!user) return { error: "Unauthorized" };
   const madrasaId = await getAuthMadrasaId(supabase, user);
+  if (!madrasaId) return { error: "মাদরাসার তথ্য পাওয়া যায়নি।" };
 
-  let finalSubjectId = data.subject_id;
-  const isUUID = !!finalSubjectId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(finalSubjectId);
+  const examId = String(data.exam_id || "").trim();
+  const classId = String(data.class_id || "").trim();
+  const examDate = String(data.exam_date || "").trim();
+  const startTime = String(data.start_time || "").trim();
+  const endTime = String(data.end_time || "").trim();
+  const roomNumber = String(data.room_number || "").trim();
 
-  if (!isUUID) {
+  if (!examId || !classId) {
+    return { error: "পরীক্ষা এবং জামাত নির্বাচন আবশ্যক।" };
+  }
+  if (!isValidIsoDate(examDate)) {
+    return { error: "পরীক্ষার তারিখ সঠিক নয় (YYYY-MM-DD)।" };
+  }
+  if (!startTime || !endTime) {
+    return { error: "শুরুর সময় এবং শেষের সময় আবশ্যক।" };
+  }
+  const normStart = normalizeComparableTime(startTime);
+  const normEnd = normalizeComparableTime(endTime);
+  if (normStart && normEnd && normStart >= normEnd) {
+    return { error: "শেষের সময় শুরুর সময়ের পরে হতে হবে।" };
+  }
+
+  const lockCheck = await assertExamUnlocked(madrasaId, examId, "পরীক্ষার রুটিন সংরক্ষণ");
+  if (lockCheck.locked) return { error: lockCheck.error, code: lockCheck.code };
+
+  const [{ data: examRow }, { data: classRow }] = await Promise.all([
+    supabase.from("exams").select("id").eq("madrasa_id", madrasaId).eq("id", examId).maybeSingle(),
+    supabase.from("classes").select("id").eq("madrasa_id", madrasaId).eq("id", classId).maybeSingle(),
+  ]);
+  if (!examRow || !classRow) {
+    return { error: "পরীক্ষা বা জামাত আপনার মাদ্রাসায় পাওয়া যায়নি।" };
+  }
+
+  let finalSubjectId = data.subject_id?.trim();
+  const isUUID = !!finalSubjectId && UUID_RE.test(finalSubjectId);
+
+  if (isUUID && finalSubjectId) {
+    const { data: existingSub } = await supabase
+      .from("subjects")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", finalSubjectId)
+      .maybeSingle();
+    if (!existingSub) {
+      return { error: "নির্বাচিত বিষয়টি আপনার মাদ্রাসায় পাওয়া যায়নি।" };
+    }
+  } else {
     const searchName = (data.subject_name || finalSubjectId || "").trim();
     if (!searchName) {
       return { error: "বিষয় নির্বাচন আবশ্যক" };
     }
 
-    // Try finding in subjects table by name
     const { data: existingSub } = await supabase
       .from("subjects")
       .select("id")
@@ -73,9 +139,8 @@ export async function saveExamRoutine(data: {
     if (existingSub?.id) {
       finalSubjectId = existingSub.id;
     } else {
-      // Auto create subject in madrasa subjects table
       const adminClient = await createAdminClient();
-      const { data: newSub } = await adminClient
+      const { data: newSub, error: subErr } = await adminClient
         .from("subjects")
         .insert({
           madrasa_id: madrasaId,
@@ -84,40 +149,76 @@ export async function saveExamRoutine(data: {
         .select("id")
         .single();
 
-      if (newSub?.id) {
-        finalSubjectId = newSub.id;
+      if (subErr || !newSub?.id) {
+        return { error: subErr?.message || "বিষয় তৈরি করা যায়নি।" };
       }
+      finalSubjectId = newSub.id;
     }
   }
 
-  const { error } = await supabase.from("exam_routines").insert({
-    exam_id: data.exam_id,
-    class_id: data.class_id,
-    subject_id: finalSubjectId,
-    exam_date: data.exam_date,
-    start_time: data.start_time,
-    end_time: data.end_time,
-    room_number: data.room_number,
-    madrasa_id: madrasaId,
-  });
+  let dupQuery = supabase
+    .from("exam_routines")
+    .select("id")
+    .eq("madrasa_id", madrasaId)
+    .eq("exam_id", examId)
+    .eq("class_id", classId)
+    .eq("exam_date", examDate);
+  if (finalSubjectId) {
+    dupQuery = dupQuery.eq("subject_id", finalSubjectId);
+  }
+  const { data: dupRows, error: dupErr } = await dupQuery;
+  if (dupErr) return { error: dupErr.message };
+  if (dupRows && dupRows.length > 0) {
+    return { error: "একই পরীক্ষা, জামাত, বিষয় ও তারিখে রুটিন ইতিমধ্যে সংরক্ষিত আছে।" };
+  }
+
+  const { data: inserted, error } = await supabase
+    .from("exam_routines")
+    .insert({
+      exam_id: examId,
+      class_id: classId,
+      subject_id: finalSubjectId,
+      exam_date: examDate,
+      start_time: startTime,
+      end_time: endTime,
+      room_number: roomNumber,
+      madrasa_id: madrasaId,
+    })
+    .select("id")
+    .single();
 
   if (error) {
     console.error("Error saving exam routine:", error);
     return { error: error.message };
   }
+
+  await __authz.logAudit({
+    action: "EXAM_ROUTINE_CREATED",
+    entityType: "exam_routine",
+    entityId: inserted?.id || examId,
+    entityLabel: `${examDate} (${startTime} - ${endTime})`,
+    summary: `পরীক্ষার রুটিন যুক্ত করা হয়েছে (${examDate}, ${startTime}-${endTime})।`,
+    newValue: {
+      exam_id: examId,
+      class_id: classId,
+      subject_id: finalSubjectId,
+      exam_date: examDate,
+      start_time: startTime,
+      end_time: endTime,
+      room_number: roomNumber,
+    },
+    severity: "INFO",
+  });
+
   revalidatePath("/dashboard/exams");
-  revalidatePath(`/dashboard/exams/${data.exam_id}`);
-  revalidatePath(`/dashboard/exams/${data.exam_id}/routine`);
+  revalidatePath(`/dashboard/exams/${examId}`);
+  revalidatePath(`/dashboard/exams/${examId}/routine`);
   return { success: true };
 }
 
 export async function deleteExamRoutine(id: string, examId: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("exams");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("examsAdmin");
+  if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
@@ -126,19 +227,48 @@ export async function deleteExamRoutine(id: string, examId: string) {
   const madrasaId = await getAuthMadrasaId(supabase, user);
   if (!madrasaId) return { error: "Madrasa not found" };
 
-  const { error } = await supabase
+  const { data: existing, error: fetchErr } = await supabase
+    .from("exam_routines")
+    .select("id, exam_id, exam_date, start_time, end_time")
+    .eq("id", id)
+    .eq("madrasa_id", madrasaId)
+    .maybeSingle();
+
+  if (fetchErr) return { error: fetchErr.message };
+  if (!existing) return { error: "রুটিনটি খুঁজে পাওয়া যায়নি।" };
+
+  const targetExamId = existing.exam_id || examId;
+  const lockCheck = await assertExamUnlocked(madrasaId, targetExamId, "পরীক্ষার রুটিন মুছে ফেলা");
+  if (lockCheck.locked) return { error: lockCheck.error, code: lockCheck.code };
+
+  const { data: deletedRows, error } = await supabase
     .from("exam_routines")
     .delete()
     .eq("id", id)
-    .eq("madrasa_id", madrasaId);
+    .eq("madrasa_id", madrasaId)
+    .select("id");
 
   if (error) {
     console.error("Error deleting exam routine:", error);
     return { error: error.message };
   }
+  if (!deletedRows || deletedRows.length === 0) {
+    return { error: "রুটিনটি মুছে ফেলা যায়নি (রেকর্ড পাওয়া যায়নি)।" };
+  }
+
+  await __authz.logAudit({
+    action: "EXAM_ROUTINE_DELETED",
+    entityType: "exam_routine",
+    entityId: id,
+    entityLabel: existing.exam_date || id,
+    summary: `পরীক্ষার রুটিন (${existing.exam_date || id}) মুছে ফেলা হয়েছে।`,
+    oldValue: existing,
+    severity: "WARNING",
+  });
+
   revalidatePath("/dashboard/exams");
-  revalidatePath(`/dashboard/exams/${examId}`);
-  revalidatePath(`/dashboard/exams/${examId}/routine`);
+  revalidatePath(`/dashboard/exams/${targetExamId}`);
+  revalidatePath(`/dashboard/exams/${targetExamId}/routine`);
   return { success: true };
 }
 
@@ -146,12 +276,8 @@ export async function publishExamRoutineNotice(
   examId: string,
   options?: { target_audience?: string; custom_note?: string; custom_title?: string }
 ) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("exams");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("examsAdmin");
+  if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
@@ -160,11 +286,12 @@ export async function publishExamRoutineNotice(
   const madrasaId = await getAuthMadrasaId(supabase, user);
   if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি" };
 
-  // Fetch exam info
+  // Fetch exam info scoped to tenant
   const { data: exam, error: examError } = await supabase
     .from("exams")
     .select("title, year")
     .eq("id", examId)
+    .eq("madrasa_id", madrasaId)
     .single();
 
   if (examError || !exam) {
@@ -224,6 +351,16 @@ export async function publishExamRoutineNotice(
     return { error: insertError.message };
   }
 
+  await __authz.logAudit({
+    action: "EXAM_ROUTINE_NOTICE_PUBLISHED",
+    entityType: "exam_routine",
+    entityId: examId,
+    entityLabel: title,
+    summary: `পরীক্ষার রুটিন নোটিশ বোর্ডে প্রকাশ করা হয়েছে: "${title}"।`,
+    metadata: { target_audience: targetAudience, routine_count: routines.length },
+    severity: "INFO",
+  });
+
   revalidatePath("/dashboard/communication/notices");
   revalidatePath("/portal/notices");
   revalidatePath("/teacher-portal/notices");
@@ -231,4 +368,3 @@ export async function publishExamRoutineNotice(
 
   return { success: true, message: "পরীক্ষার রুটিন সফলভাবে নোটিশ বোর্ডে প্রকাশ করা হয়েছে!" };
 }
-

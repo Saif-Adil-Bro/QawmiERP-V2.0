@@ -132,6 +132,10 @@ function computeExamStatus(
 }
 
 async function readExamList() {
+  const identity = await webIdentity();
+  if (!identity) return { ok: false, reason: "unavailable" } as const;
+  if (hasRole(identity, studentRoles)) return { ok: false, reason: "forbidden" } as const;
+
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   if (!user) return { ok: false, reason: "unavailable" } as const;
@@ -233,6 +237,9 @@ export async function readExamLocked(examId: string): Promise<boolean | null> {
 }
 
 export async function getExamById(id: string) {
+  const identity = await webIdentity();
+  if (!identity || hasRole(identity, studentRoles)) return null;
+
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   const finalMadrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
@@ -452,8 +459,8 @@ export async function getExamPublishStatus(examId: string) {
 
 export async function createExam(prevState: any, formData: FormData) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("exams");
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
+  const __authz = await writeGuard("examsAdmin");
   if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
@@ -512,13 +519,12 @@ export async function createExam(prevState: any, formData: FormData) {
 
   // Always store end_date in madrasa metadata to ensure 100% persistence
   if (newExamId && end_date) {
-    try {
-      const meta = await getMadrasaMetadata(finalMadrasaId);
-      meta.exam_end_dates = meta.exam_end_dates || {};
-      meta.exam_end_dates[newExamId] = end_date;
-      await saveMadrasaMetadata(finalMadrasaId, meta);
-    } catch (metaErr) {
-      console.error("Error persisting exam end_date in metadata:", metaErr);
+    const meta = await getMadrasaMetadata(finalMadrasaId);
+    meta.exam_end_dates = meta.exam_end_dates || {};
+    meta.exam_end_dates[newExamId] = end_date;
+    const saved = await saveMadrasaMetadata(finalMadrasaId, meta);
+    if (!saved) {
+      return { error: "পরীক্ষার শেষের তারিখ সংরক্ষণ করা যায়নি।" };
     }
   }
 
@@ -538,8 +544,8 @@ export async function createExam(prevState: any, formData: FormData) {
 
 export async function updateExamDetails(examId: string, data: { title?: string; year?: string; start_date?: string | null; end_date?: string | null }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("exams");
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
+  const __authz = await writeGuard("examsAdmin");
   if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
@@ -555,7 +561,12 @@ export async function updateExamDetails(examId: string, data: { title?: string; 
     .from("exams")
     .select("title, year, start_date, end_date")
     .eq("id", examId)
+    .eq("madrasa_id", finalMadrasaId)
     .maybeSingle();
+
+  if (!oldExam) {
+    return { error: "পরীক্ষাটি পাওয়া যায়নি বা আপনার মাদ্রাসার নয়।" };
+  }
 
   const computed = computeExamStatus(data.start_date, null, undefined, data.end_date);
 
@@ -567,11 +578,22 @@ export async function updateExamDetails(examId: string, data: { title?: string; 
     status: computed.status
   };
 
-  let { error } = await supabase.from("exams").update(updatePayload).eq("id", examId);
+  let { data: updatedRows, error } = await supabase
+    .from("exams")
+    .update(updatePayload)
+    .eq("id", examId)
+    .eq("madrasa_id", finalMadrasaId)
+    .select("id");
 
   if (error && (error.message?.includes("end_date") || error.code === "PGRST204")) {
     delete updatePayload.end_date;
-    const retry = await supabase.from("exams").update(updatePayload).eq("id", examId);
+    const retry = await supabase
+      .from("exams")
+      .update(updatePayload)
+      .eq("id", examId)
+      .eq("madrasa_id", finalMadrasaId)
+      .select("id");
+    updatedRows = retry.data;
     error = retry.error;
   }
 
@@ -579,20 +601,22 @@ export async function updateExamDetails(examId: string, data: { title?: string; 
     console.error("Error updating exam:", error);
     return { error: error.message };
   }
+  if (!updatedRows || updatedRows.length === 0) {
+    return { error: "পরীক্ষাটি হালনাগাদ করা যায়নি (রেকর্ড পাওয়া যায়নি)।" };
+  }
 
   // Update in madrasa metadata
   if (finalMadrasaId && data.end_date !== undefined) {
-    try {
-      const meta = await getMadrasaMetadata(finalMadrasaId);
-      meta.exam_end_dates = meta.exam_end_dates || {};
-      if (data.end_date) {
-        meta.exam_end_dates[examId] = data.end_date;
-      } else {
-        delete meta.exam_end_dates[examId];
-      }
-      await saveMadrasaMetadata(finalMadrasaId, meta);
-    } catch (metaErr) {
-      console.error("Error updating exam end_date in metadata:", metaErr);
+    const meta = await getMadrasaMetadata(finalMadrasaId);
+    meta.exam_end_dates = meta.exam_end_dates || {};
+    if (data.end_date) {
+      meta.exam_end_dates[examId] = data.end_date;
+    } else {
+      delete meta.exam_end_dates[examId];
+    }
+    const saved = await saveMadrasaMetadata(finalMadrasaId, meta);
+    if (!saved) {
+      return { error: "পরীক্ষার শেষের তারিখ সংরক্ষণ করা যায়নি।" };
     }
   }
 
@@ -614,8 +638,8 @@ export async function updateExamDetails(examId: string, data: { title?: string; 
 
 export async function deleteExam(examId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("exams");
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
+  const __authz = await writeGuard("examsAdmin");
   if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
@@ -630,24 +654,42 @@ export async function deleteExam(examId: string) {
     .from("exams")
     .select("id, title, year, start_date, status")
     .eq("id", examId)
+    .eq("madrasa_id", finalMadrasaId)
     .maybeSingle();
 
-  const { error } = await supabase.from("exams").delete().eq("id", examId);
+  if (!oldExam) {
+    return { error: "পরীক্ষাটি পাওয়া যায়নি বা আপনার মাদ্রাসার নয়।" };
+  }
+
+  const metaForPub = await getMadrasaMetadata(finalMadrasaId, true);
+  const pubFlags = await publicationFlags(supabase, finalMadrasaId, metaForPub);
+  if (published(pubFlags, oldExam)) {
+    return { error: "প্রকাশিত পরীক্ষা মুছে ফেলা যাবে না। আগে প্রকাশনা স্থগিত করুন।" };
+  }
+
+  const { data: deletedRows, error } = await supabase
+    .from("exams")
+    .delete()
+    .eq("id", examId)
+    .eq("madrasa_id", finalMadrasaId)
+    .select("id");
 
   if (error) {
     console.error("Error deleting exam:", error);
     return { error: error.message };
   }
+  if (!deletedRows || deletedRows.length === 0) {
+    return { error: "পরীক্ষাটি মুছে ফেলা যায়নি (রেকর্ড পাওয়া যায়নি)।" };
+  }
 
   if (finalMadrasaId) {
-    try {
-      const meta = await getMadrasaMetadata(finalMadrasaId);
-      if (meta.exam_end_dates && meta.exam_end_dates[examId]) {
-        delete meta.exam_end_dates[examId];
-        await saveMadrasaMetadata(finalMadrasaId, meta);
+    const meta = await getMadrasaMetadata(finalMadrasaId);
+    if (meta.exam_end_dates && meta.exam_end_dates[examId]) {
+      delete meta.exam_end_dates[examId];
+      const saved = await saveMadrasaMetadata(finalMadrasaId, meta);
+      if (!saved) {
+        return { error: "পরীক্ষার মেটাডেটা পরিষ্কার করা যায়নি।" };
       }
-    } catch (metaErr) {
-      console.error("Error cleaning exam metadata:", metaErr);
     }
   }
 
@@ -902,13 +944,16 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
     }
 
     if (subMarksMutated) {
-      await saveStructuredExamSetting(
+      const subSaveRes = await saveStructuredExamSetting(
         finalMadrasaId,
         examId,
         "result_sub_part_marks",
         mergedSubMarks,
         identity.user.id
       );
+      if (!subSaveRes.ok) {
+        return { error: "উপবিভাগের নম্বর সংরক্ষণ করা যায়নি। অনুগ্রহ করে পুনরায় চেষ্টা করুন।" };
+      }
     }
 
     // Best-effort sync to SQL sub_part_marks column if migrated
@@ -1019,7 +1064,7 @@ export async function saveExamGradingConfig(config: ExamGradingConfig): Promise<
   config?: ExamGradingConfig;
   error?: string;
 }> {
-  const __authz = await writeGuard("exams");
+  const __authz = await writeGuard("examsAdmin");
   if (!__authz.allowed) return __authz.fallback as any;
 
   try {
@@ -1087,10 +1132,14 @@ export async function saveExamGradeScale(rules: GradeRule[]): Promise<{
 }
 
 export async function getAllExamSubjects(examId: string) {
+  const identity = await webIdentity();
+  if (!identity || hasRole(identity, studentRoles)) return [];
+
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("exam_subjects")
     .select("*")
+    .eq("madrasa_id", identity.tenant)
     .eq("exam_id", examId)
     .order("created_at", { ascending: true });
 
@@ -1102,24 +1151,23 @@ export async function getAllExamSubjects(examId: string) {
 }
 
 export async function getExamSubjects(examId: string, classId: string) {
+  const identity = await webIdentity();
+  if (!identity || hasRole(identity, studentRoles)) return [];
+
   const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const finalMadrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+  const finalMadrasaId = identity.tenant;
 
   const [{ data, error }, compSetting, subPartsSetting, madrasaMeta] = await Promise.all([
     supabase
       .from("exam_subjects")
       .select("*")
+      .eq("madrasa_id", finalMadrasaId)
       .eq("exam_id", examId)
       .eq("class_id", classId)
       .order("created_at", { ascending: true }),
-    finalMadrasaId
-      ? getStructuredExamSetting<Record<string, boolean>>(finalMadrasaId, examId, "compulsory_subjects")
-      : Promise.resolve({ found: false, value: null, source: "fallback" as const }),
-    finalMadrasaId
-      ? getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(finalMadrasaId, examId, "subject_sub_parts")
-      : Promise.resolve({ found: false, value: null, source: "fallback" as const }),
-    finalMadrasaId ? getMadrasaMetadata(finalMadrasaId) : Promise.resolve({} as MadrasaMetaWithSessions)
+    getStructuredExamSetting<Record<string, boolean>>(finalMadrasaId, examId, "compulsory_subjects"),
+    getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(finalMadrasaId, examId, "subject_sub_parts"),
+    getMadrasaMetadata(finalMadrasaId),
   ]);
 
   if (error) {
@@ -1172,8 +1220,8 @@ export async function getExamEvaluationSettings(examId: string) {
 
 export async function saveExamEvaluationSettings(examId: string, settings: { fail_policy: string }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("exams");
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
+  const __authz = await writeGuard("examsAdmin");
   if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
@@ -1232,8 +1280,8 @@ export async function saveExamEvaluationSettings(examId: string, settings: { fai
 
 export async function saveExamSubjects(examId: string, classId: string, subjectsData: any[], failPolicy?: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("exams");
+  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই।
+  const __authz = await writeGuard("examsAdmin");
   if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
@@ -1247,28 +1295,69 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
 
   if (!(await supabase.from('exams').select('id').eq('madrasa_id',finalMadrasaId).eq('id',examId).maybeSingle()).data || !(await supabase.from('classes').select('id').eq('madrasa_id',finalMadrasaId).eq('id',classId).maybeSingle()).data) return {error:'পরীক্ষা বা জামাত পাওয়া যায়নি।'};
 
+  if (!Array.isArray(subjectsData)) {
+    return { error: "বিষয়ের তালিকা সঠিক নয়।" };
+  }
+
   const normalizedSubjects = subjectsData.map((s) => {
     const subParts = sanitizeSubParts(s.sub_parts);
     const totalMarks = subParts.length > 0 ? sumSubPartMaxMarks(subParts) : Number(s.total_marks);
+    const passMarks = s.pass_marks === undefined || s.pass_marks === null || s.pass_marks === "" ? 33 : Number(s.pass_marks);
     return {
       ...s,
       subject_name: String(s.subject_name || "").trim(),
       total_marks: totalMarks,
-      pass_marks: Number(s.pass_marks ?? 33),
+      pass_marks: passMarks,
       sub_parts: subParts,
     };
   });
 
-  if (normalizedSubjects.some(s=>!s.subject_name || !(Number(s.total_marks)>0) || Number(s.pass_marks)<0 || Number(s.pass_marks)>Number(s.total_marks))) return {error:'পূর্ণমান ও পাস নম্বর যাচাই করুন।'};
-  const deletion=await supabase.from('exam_subjects').delete().eq('madrasa_id',finalMadrasaId).eq('exam_id',examId).eq('class_id',classId);
-  if (deletion.error) return {error:deletion.error.message};
+  if (
+    normalizedSubjects.some(
+      (s) =>
+        !s.subject_name ||
+        !Number.isFinite(s.total_marks) ||
+        s.total_marks <= 0 ||
+        !Number.isFinite(s.pass_marks) ||
+        s.pass_marks < 0 ||
+        s.pass_marks > s.total_marks
+    )
+  ) {
+    return { error: "পূর্ণমান ও পাস নম্বর যাচাই করুন।" };
+  }
+
+  const seenSubjectKeys = new Set<string>();
+  for (const s of normalizedSubjects) {
+    const key = s.subject_name.toLowerCase();
+    if (seenSubjectKeys.has(key)) {
+      return { error: `একই জামাতে "${s.subject_name}" বিষয়টি একাধিকবার যুক্ত করা হয়েছে।` };
+    }
+    seenSubjectKeys.add(key);
+  }
+
+  const { data: previousSubjects, error: snapshotError } = await supabase
+    .from("exam_subjects")
+    .select("madrasa_id, exam_id, class_id, subject_name, total_marks, pass_marks, exam_type")
+    .eq("madrasa_id", finalMadrasaId)
+    .eq("exam_id", examId)
+    .eq("class_id", classId);
+  if (snapshotError) return { error: snapshotError.message };
+
+  const deletion = await supabase
+    .from("exam_subjects")
+    .delete()
+    .eq("madrasa_id", finalMadrasaId)
+    .eq("exam_id", examId)
+    .eq("class_id", classId);
+  if (deletion.error) return { error: deletion.error.message };
+
   const recordsToInsert = normalizedSubjects.map(record => ({
     madrasa_id: finalMadrasaId,
     exam_id: examId,
     class_id: classId,
     subject_name: record.subject_name,
-    total_marks: Number(record.total_marks) || 100,
-    pass_marks: Number(record.pass_marks ?? 33),
+    total_marks: record.total_marks,
+    pass_marks: record.pass_marks,
     exam_type: record.exam_type || "Written"
   }));
 
@@ -1279,6 +1368,10 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
 
     if (error) {
       console.error("Error saving exam subjects:", error);
+      // Restore previous subjects so a failed insert does not wipe existing configuration
+      if (previousSubjects && previousSubjects.length > 0) {
+        await supabase.from("exam_subjects").insert(previousSubjects);
+      }
       return { error: error.message };
     }
   }
@@ -1318,7 +1411,7 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
     }
   });
 
-  const [compSqlRes] = await Promise.all([
+  const [compSqlRes, subPartsSqlRes] = await Promise.all([
     saveStructuredExamSetting(
       finalMadrasaId,
       examId,
@@ -1378,11 +1471,17 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
         updated_at: new Date().toISOString(),
       };
     }
-    await saveMadrasaMetadata(finalMadrasaId, {
+    const metaSaved = await saveMadrasaMetadata(finalMadrasaId, {
       ...madrasaMeta,
       exam_compulsory_subjects: compulsoryMeta,
       exam_evaluation_rules: examRules,
     });
+    if (!metaSaved) {
+      return { error: "পরীক্ষার বিষয়ের সেটিংস সংরক্ষণ করা যায়নি।" };
+    }
+  }
+  if (!subPartsSqlRes.ok && normalizedSubjects.some((s) => s.sub_parts.length > 0)) {
+    return { error: "বিষয়ের উপবিভাগ (sub-parts) সংরক্ষণ করা যায়নি।" };
   }
 
   await __authz.logAudit({

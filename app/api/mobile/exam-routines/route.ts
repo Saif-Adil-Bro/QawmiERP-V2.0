@@ -1,13 +1,21 @@
-import { createMobileMetadataHandlers } from "@/lib/mobile-api";
+import { auditMobileExamRoutineEvent, guardMobileExamRoutine } from "@/lib/mobile-exam-guard";
+import { createMobileTableHandlers } from "@/lib/mobile-api";
 
 export const dynamic = "force-dynamic";
 
-const { GET, POST } = createMobileMetadataHandlers({
-  storeKey: "exam_routines",
+const { GET, POST } = createMobileTableHandlers({
+  table: "exam_routines",
   module: "exams",
-  idPrefix: "exr",
-  searchFields: ["exam_title", "class_name", "subject_name"],
-  requiredFields: ["exam_id"],
+  writeModule: "examsAdmin",
+  allowPortalRead: false,
+  beforeWrite: guardMobileExamRoutine,
+  afterCreate: async (row, ctx) => {
+    await auditMobileExamRoutineEvent("EXAM_ROUTINE_CREATED", row.id, ctx, row);
+  },
+  select: "*, subject:subjects(id, name), class:classes(id, name), exam:exams(id, title, year)",
+  filterColumns: ["exam_id", "class_id", "subject_id", "exam_date"],
+  defaultSort: "exam_date",
+  requiredFields: ["exam_id", "class_id", "exam_date", "start_time", "end_time"],
 });
 
 export { GET, POST };

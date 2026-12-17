@@ -273,9 +273,9 @@ describe("FOLLOWUP33 — Library Barcodes, Scan Issue/Return & Overdue Fines", (
   });
 
   it("2. barcode generation is unique per tenant, Code128-B renders bars, and backfill fills ONLY NULLs idempotently", async () => {
-    expect(generateNextLibraryBarcode([])).toBe("LIB-0001");
-    expect(generateNextLibraryBarcode(["LIB-0001", "LIB-0004"])).toBe("LIB-0005");
-    expect(encodeCode128B("LIB-0001").bars.length).toBeGreaterThan(20);
+    expect(generateNextLibraryBarcode([])).toBe("LIB-00001");
+    expect(generateNextLibraryBarcode(["LIB-0001", "LIB-0004"])).toBe("LIB-00005");
+    expect(encodeCode128B("LIB-00001").bars.length).toBeGreaterThan(20);
 
     stHolder.current.books = [
       { id: "b1", madrasa_id: "m-lib", title: "বুখারী শরীফ", barcode: "LIB-0002", created_at: "2026-12-01T00:00:00Z" },
@@ -287,10 +287,10 @@ describe("FOLLOWUP33 — Library Barcodes, Scan Issue/Return & Overdue Fines", (
     const first = await backfillBookBarcodes();
     expect(first).toMatchObject({ success: true, updatedCount: 2, totalBooks: 3 });
 
-    // Existing barcode preserved; NULLs filled with unique codes
+    // Existing barcode preserved; NULLs filled with unique 5-digit codes
     expect(stHolder.current.books[0].barcode).toBe("LIB-0002");
-    expect(stHolder.current.books[1].barcode).toBe("LIB-0003");
-    expect(stHolder.current.books[2].barcode).toBe("LIB-0004");
+    expect(stHolder.current.books[1].barcode).toBe("LIB-00003");
+    expect(stHolder.current.books[2].barcode).toBe("LIB-00004");
 
     // Second run is idempotent -> 0 updates
     const second = await backfillBookBarcodes();

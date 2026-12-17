@@ -14,6 +14,7 @@ import {
   saveStructuredMadrasaSetting,
 } from "@/lib/structured-config";
 import { getFundChoices } from "@/app/actions/zakat";
+import { isRestrictedFund } from "@/lib/fund-utils";
 import {
   applySaleStockDecrement,
   applySaleStockRestock,
@@ -26,6 +27,7 @@ import {
   roundShopMoney,
   SHOP_POS_SETTINGS_KEY,
   SHOP_POS_SETTINGS_NAMESPACE,
+  VALID_SHOP_PAYMENT_METHODS,
   validateAndBuildSaleLines,
   type ShopCartItemInput,
   type ShopPosSettings,
@@ -112,7 +114,7 @@ export async function getShopPosData(): Promise<ShopPosWorkspaceData> {
 
     const settings = normalizeShopPosSettings(settingRes?.value);
     const fundsList = (Array.isArray(activeFunds) ? activeFunds : [])
-      .filter((f) => f && f.id && f.name && f.is_active !== false)
+      .filter((f) => f && f.id && f.name && f.is_active !== false && !isRestrictedFund(f))
       .map((f) => ({ id: String(f.id), name: String(f.name) }));
 
     if (!fundsList.some((f) => f.id === DEFAULT_SHOP_FUND.id)) {
@@ -169,12 +171,22 @@ export async function saveShopPosSettings(input: {
   let resolvedFundName: string = DEFAULT_SHOP_FUND.name;
 
   if (normalized.income_fund_id) {
+    if (isRestrictedFund({ id: normalized.income_fund_id, name: normalized.income_fund_id })) {
+      return {
+        error: "যাকাত, ফিতরা, লিল্লাহ বা গোরাবা ফান্ড দোকান বিক্রয়ের আয় ফান্ড হিসেবে নির্ধারণ করা যাবে না।",
+      };
+    }
     try {
       const checked = await postingFund(
         guard.madrasaId,
         normalized.income_fund_id,
         "deposit"
       );
+      if (isRestrictedFund(checked)) {
+        return {
+          error: "যাকাত, ফিতরা, লিল্লাহ বা গোরাবা ফান্ড দোকান বিক্রয়ের আয় ফান্ড হিসেবে নির্ধারণ করা যাবে না।",
+        };
+      }
       resolvedFundName = checked.name || normalized.income_fund_id;
     } catch (err: any) {
       return {
@@ -270,7 +282,10 @@ export async function createShopProduct(input: {
     };
 
     meta.inventory.shop_products = [product, ...products];
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "পণ্য সংরক্ষণ ব্যর্থ হয়েছে।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -348,7 +363,10 @@ export async function updateShopProduct(
 
     products[idx] = updated;
     meta.inventory.shop_products = products;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "পণ্য আপডেট সংরক্ষণ ব্যর্থ হয়েছে।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -405,7 +423,10 @@ export async function restockShopProduct(
 
     products[idx] = updated;
     meta.inventory.shop_products = products;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    if (!saved) {
+      return { error: "রিস্টক সংরক্ষণ ব্যর্থ হয়েছে।" };
+    }
 
     await logAuditEvent({
       madrasaId: guard.madrasaId,
@@ -446,6 +467,7 @@ async function collectShopSaleInternal(params: {
   lines: ShopSaleLine[];
   paymentMethod: string;
   actorId: string | null;
+  fund: { id: string; name: string };
 }): Promise<
   | {
       ok: true;
@@ -457,20 +479,7 @@ async function collectShopSaleInternal(params: {
   | { ok: false; error: string }
 > {
   const adminClient = await createAdminClient();
-
-  // 1. Resolve configured shop income fund (falling back to fund-general if unset/missing/archived)
-  const settingRes = await getStructuredMadrasaSetting<ShopPosSettings>(
-    params.madrasaId,
-    SHOP_POS_SETTINGS_NAMESPACE,
-    SHOP_POS_SETTINGS_KEY
-  ).catch(() => ({ found: false, value: null, source: "fallback" as const }));
-  const shopSettings = normalizeShopPosSettings(settingRes?.value);
-
-  const fund = await resolveShopSaleFund(
-    params.madrasaId,
-    shopSettings.income_fund_id,
-    (tenant, id, use) => postingFund(tenant, id, use)
-  );
+  const { fund } = params;
 
   const itemSummary = params.lines
     .map((l) => `${l.name} ×${l.qty}`)
@@ -528,6 +537,17 @@ async function collectShopSaleInternal(params: {
   );
 
   if (!glRes.ok) {
+    // Compensate: void the fund receipt so no orphan money remains in fund books
+    if (fundReceiptId) {
+      await changeVoucherStatus(
+        params.madrasaId,
+        params.actorId || "",
+        fundReceiptId,
+        true,
+        `[দোকান বিক্রয় GL ব্যর্থতায় স্বয়ংক্রিয় বাতিল: ${params.receiptNo}]`,
+        true
+      ).catch(() => {});
+    }
     return {
       ok: false,
       error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।",
@@ -546,10 +566,10 @@ async function collectShopSaleInternal(params: {
 /**
  * Records a Shop / Canteen POS sale.
  * Strict posting order:
- *   1. Validate ALL cart lines (active, qty >= 1, stock sufficient) — refuse whole sale on any failure.
- *   2. Post to resolved fund via `finance_receive_donation` RPC (no custom `donation_type`).
- *   3. Post to GL via `postGlForShopSale` (`Dr Cash—<fund> / Cr 4220`, `SHOP_SALE`).
- *   4. ONLY after BOTH postings succeed: decrement stock and append sale record in ONE metadata save.
+ *   1. Validate paymentMethod, cart lines, saleId (rejecting voided saleId reuse), and sale fund (no restricted/invalid fund).
+ *   2. Allocate receipt serial only after all pre-flight checks succeed (no burned serial on validation/fund error).
+ *   3. Post to resolved fund via `finance_receive_donation` RPC (no custom `donation_type`) and GL via `postGlForShopSale`.
+ *   4. ONLY after BOTH postings succeed: decrement stock and append sale record in ONE metadata save (compensating fund+GL if metadata save fails).
  *   5. Emit `SHOP_SALE_RECORDED` audit log and revalidate paths.
  */
 export async function recordShopSale(input: {
@@ -564,6 +584,11 @@ export async function recordShopSale(input: {
   const madrasaId = guard.madrasaId;
   const actorId = guard.userId ? String(guard.userId) : "";
   const paymentMethod = String(input?.paymentMethod || "Cash").trim() || "Cash";
+  if (!VALID_SHOP_PAYMENT_METHODS.has(paymentMethod)) {
+    return {
+      error: "অবৈধ পেমেন্ট মাধ্যম। অনুমোদিত মাধ্যম: Cash, bKash, Nagad, Bank।",
+    };
+  }
 
   try {
     return await withTenantSerialLock(`${madrasaId}:POS`, async () => {
@@ -581,10 +606,38 @@ export async function recordShopSale(input: {
       const saleId =
         String(input?.saleId || "").trim() || crypto.randomUUID();
 
-      // Prevent duplicate recording if the same saleId was already persisted
+      // Prevent duplicate recording or reusing a voided saleId
       const existing = existingSales.find((s) => s.id === saleId);
       if (existing) {
+        if (existing.voided) {
+          return {
+            error: "বাতিলকৃত বিক্রয়ের আইডি পুনরায় ব্যবহার করা যাবে না। নতুন বিক্রয় হিসেবে এন্ট্রি করুন।",
+          };
+        }
         return { success: true, sale: existing };
+      }
+
+      // Resolve & validate destination fund BEFORE allocating receipt serial
+      const settingRes = await getStructuredMadrasaSetting<ShopPosSettings>(
+        madrasaId,
+        SHOP_POS_SETTINGS_NAMESPACE,
+        SHOP_POS_SETTINGS_KEY
+      ).catch(() => ({ found: false, value: null, source: "fallback" as const }));
+      const shopSettings = normalizeShopPosSettings(settingRes?.value);
+
+      let resolvedFund: { id: string; name: string };
+      try {
+        resolvedFund = await resolveShopSaleFund(
+          madrasaId,
+          shopSettings.income_fund_id,
+          (tenant, id, use) => postingFund(tenant, id, use)
+        );
+      } catch (fundErr: any) {
+        return {
+          error:
+            fundErr?.message ||
+            "নির্বাচিত দোকান বিক্রয় ফান্ডটি বৈধ নয়। সেটিংস থেকে বৈধ ফান্ড নির্বাচন করুন।",
+        };
       }
 
       const adminClient = await createAdminClient();
@@ -615,6 +668,7 @@ export async function recordShopSale(input: {
         lines: validated.lines,
         paymentMethod,
         actorId: actorId || null,
+        fund: resolvedFund,
       });
 
       if (!posted.ok) {
@@ -655,7 +709,34 @@ export async function recordShopSale(input: {
         ...(meta.document_counters || {}),
         POS: Math.max(Number(meta.document_counters?.POS || 0), allocated.nextCounter),
       };
-      await saveMadrasaMetadata(madrasaId, meta);
+      const saved = await saveMadrasaMetadata(madrasaId, meta);
+      if (!saved) {
+        // Compensate both fund receipt & GL entry so no orphan money remains
+        if (posted.fundReceiptId) {
+          await changeVoucherStatus(
+            madrasaId,
+            actorId,
+            posted.fundReceiptId,
+            true,
+            `[দোকান বিক্রয় মেটাডেটা সংরক্ষণ ব্যর্থতায় স্বয়ংক্রিয় বাতিল: ${receiptNo}]`,
+            true
+          ).catch(() => {});
+        }
+        const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+        await reverseGlForSource(
+          {
+            madrasaId,
+            sourceType: "SHOP_SALE",
+            sourceId: saleId,
+            reason: `দোকান বিক্রয় মেটাডেটা সংরক্ষণ ব্যর্থতায় স্বয়ংক্রিয় রিভার্সাল (${receiptNo})`,
+            actorId: actorId || null,
+          },
+          adminClient
+        ).catch(() => {});
+        return {
+          error: "বিক্রয় রেকর্ড সংরক্ষণ ব্যর্থ হওয়ায় ফান্ড ও লেজার পোস্টিং স্বয়ংক্রিয়ভাবে বাতিল করা হয়েছে।",
+        };
+      }
 
       // 5. Audit log
       await logAuditEvent({
@@ -707,100 +788,118 @@ export async function voidShopSale(
   if (!id) return { error: "বিক্রয় আইডি আবশ্যক।" };
   if (!cleanReason) return { error: "বাতিলের কারণ উল্লেখ করুন।" };
 
+  const madrasaId = guard.madrasaId;
+  const actorId = String(guard.userId);
+
   try {
-    const meta = await getMadrasaMetadata(guard.madrasaId);
-    ensureInventoryBucket(meta);
-    const products = normalizeShopProducts(meta.inventory.shop_products);
-    const sales = normalizeShopSales(meta.inventory.shop_sales);
+    return await withTenantSerialLock(`${madrasaId}:POS`, async () => {
+      const meta = await getMadrasaMetadata(madrasaId);
+      ensureInventoryBucket(meta);
+      const products = normalizeShopProducts(meta.inventory.shop_products);
+      const sales = normalizeShopSales(meta.inventory.shop_sales);
 
-    const idx = sales.findIndex((s) => s.id === id);
-    if (idx === -1) return { error: "বিক্রয় রেকর্ড খুঁজে পাওয়া যায়নি।" };
+      const idx = sales.findIndex((s) => s.id === id);
+      if (idx === -1) return { error: "বিক্রয় রেকর্ড খুঁজে পাওয়া যায়নি।" };
 
-    const sale = sales[idx];
-    if (sale.voided) {
-      return { error: "এই বিক্রয় রসিদটি ইতিমধ্যেই বাতিল করা হয়েছে।" };
-    }
-    if (!sale.fund_receipt_id) {
-      return {
-        error:
-          "মূল ফান্ড রসিদ আইডি না থাকায় এই বিক্রয় স্বয়ংক্রিয়ভাবে বাতিল করা যাচ্ছে না।",
-      };
-    }
+      const sale = sales[idx];
+      if (sale.voided) {
+        return { error: "এই বিক্রয় রসিদটি ইতিমধ্যেই বাতিল করা হয়েছে।" };
+      }
+      if (!sale.fund_receipt_id) {
+        return {
+          error:
+            "মূল ফান্ড রসিদ আইডি না থাকায় এই বিক্রয় স্বয়ংক্রিয়ভাবে বাতিল করা যাচ্ছে না।",
+        };
+      }
 
-    const actorId = String(guard.userId);
-
-    // 1. Void the fund receipt in SQL & roll back General fund balance
-    const voucherVoided = await changeVoucherStatus(
-      guard.madrasaId,
-      actorId,
-      sale.fund_receipt_id,
-      true,
-      `[দোকান বিক্রয় বাতিল: ${sale.receipt_no}] ${cleanReason}`,
-      true
-    );
-    if (!voucherVoided) {
-      return { error: "ফান্ড খতিয়ানে মূল বিক্রয় রসিদ খুঁজে পাওয়া যায়নি।" };
-    }
-
-    // 2. Reverse the GL journal entry for SHOP_SALE
-    const adminClient = await createAdminClient();
-    const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
-    const glRev = await reverseGlForSource(
-      {
-        madrasaId: guard.madrasaId,
-        sourceType: "SHOP_SALE",
-        sourceId: sale.id,
-        reason: `দোকান বিক্রয় বাতিল (${sale.receipt_no}): ${cleanReason}`,
+      // 1. Void the fund receipt in SQL & roll back fund balance
+      const voucherVoided = await changeVoucherStatus(
+        madrasaId,
         actorId,
-      },
-      adminClient
-    );
-    if (!glRev.ok) {
-      return {
-        error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।",
+        sale.fund_receipt_id,
+        true,
+        `[দোকান বিক্রয় বাতিল: ${sale.receipt_no}] ${cleanReason}`,
+        true
+      );
+      if (!voucherVoided) {
+        return { error: "ফান্ড খতিয়ানে মূল বিক্রয় রসিদ খুঁজে পাওয়া যায়নি।" };
+      }
+
+      // 2. Reverse the GL journal entry for SHOP_SALE
+      const adminClient = await createAdminClient();
+      const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+      const glRev = await reverseGlForSource(
+        {
+          madrasaId,
+          sourceType: "SHOP_SALE",
+          sourceId: sale.id,
+          reason: `দোকান বিক্রয় বাতিল (${sale.receipt_no}): ${cleanReason}`,
+          actorId,
+        },
+        adminClient
+      );
+      if (!glRev.ok) {
+        // Restore voucher status if GL reversal failed so books stay consistent
+        await changeVoucherStatus(
+          madrasaId,
+          actorId,
+          sale.fund_receipt_id,
+          true,
+          `[GL রিভার্সাল ব্যর্থতায় রসিদ পুনর্বহাল: ${sale.receipt_no}]`,
+          false
+        ).catch(() => {});
+        return {
+          error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।",
+        };
+      }
+
+      // 3. Only after BOTH succeed: restock lines & mark sale voided in ONE metadata save
+      const nowIso = new Date().toISOString();
+      const restockedProducts = applySaleStockRestock(products, sale.lines, nowIso);
+      const updatedSale: ShopSale = {
+        ...sale,
+        voided: {
+          at: nowIso,
+          by: actorId,
+          reason: cleanReason,
+        },
       };
-    }
 
-    // 3. Only after BOTH succeed: restock lines & mark sale voided in ONE metadata save
-    const nowIso = new Date().toISOString();
-    const restockedProducts = applySaleStockRestock(products, sale.lines, nowIso);
-    const updatedSale: ShopSale = {
-      ...sale,
-      voided: {
-        at: nowIso,
-        by: actorId,
-        reason: cleanReason,
-      },
-    };
+      sales[idx] = updatedSale;
+      meta.inventory.shop_products = restockedProducts;
+      meta.inventory.shop_sales = sales;
+      const saved = await saveMadrasaMetadata(madrasaId, meta);
+      if (!saved) {
+        return {
+          error:
+            "ফান্ড ও লেজার বাতিল হয়েছে, তবে দোকান মেটাডেটা সংরক্ষণ ব্যর্থ হয়েছে। অনুগ্রহ করে অ্যাডমিন প্যানেল যাচাই করে পুনরায় চেষ্টা করুন।",
+        };
+      }
 
-    sales[idx] = updatedSale;
-    meta.inventory.shop_products = restockedProducts;
-    meta.inventory.shop_sales = sales;
-    await saveMadrasaMetadata(guard.madrasaId, meta);
+      // 4. Audit log
+      await logAuditEvent({
+        madrasaId,
+        actorId,
+        actorEmail: guard.actorEmail || null,
+        module: "inventory",
+        action: "SHOP_SALE_VOIDED",
+        entityType: "shop_sale",
+        entityId: updatedSale.id,
+        entityLabel: updatedSale.receipt_no,
+        summary: `দোকান বিক্রয় বাতিল ও স্টক ফেরত: রসিদ ${updatedSale.receipt_no}, মোট ৳${updatedSale.total} — কারণ: ${cleanReason}`,
+        oldValue: { total: sale.total, voided: null },
+        newValue: {
+          receipt_no: updatedSale.receipt_no,
+          total: updatedSale.total,
+          voided: updatedSale.voided,
+          fund_receipt_id: updatedSale.fund_receipt_id,
+        },
+        severity: "WARNING",
+      });
 
-    // 4. Audit log
-    await logAuditEvent({
-      madrasaId: guard.madrasaId,
-      actorId,
-      actorEmail: guard.actorEmail || null,
-      module: "inventory",
-      action: "SHOP_SALE_VOIDED",
-      entityType: "shop_sale",
-      entityId: updatedSale.id,
-      entityLabel: updatedSale.receipt_no,
-      summary: `দোকান বিক্রয় বাতিল ও স্টক ফেরত: রসিদ ${updatedSale.receipt_no}, মোট ৳${updatedSale.total} — কারণ: ${cleanReason}`,
-      oldValue: { total: sale.total, voided: null },
-      newValue: {
-        receipt_no: updatedSale.receipt_no,
-        total: updatedSale.total,
-        voided: updatedSale.voided,
-        fund_receipt_id: updatedSale.fund_receipt_id,
-      },
-      severity: "WARNING",
+      revalidateShopPaths();
+      return { success: true, sale: updatedSale };
     });
-
-    revalidateShopPaths();
-    return { success: true, sale: updatedSale };
   } catch (error: any) {
     return { error: error?.message || "বিক্রয় বাতিল ব্যর্থ হয়েছে।" };
   }

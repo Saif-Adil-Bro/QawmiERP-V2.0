@@ -467,3 +467,129 @@ export function rankSummaries(candidates: {id:string; summary:StudentExamSummary
   });
   return {ranks, totalCandidates:entered.length};
 }
+
+export interface DashboardExamPassRateEntry {
+  exam: string;
+  passRate: number;
+  evaluatedStudents: number;
+  passedStudents: number;
+}
+
+export interface DashboardPassRateOptions {
+  gradingConfig?: ExamGradingConfig | GradeRule[] | null;
+  examSubjectsByExam?: Record<
+    string,
+    Array<{
+      class_id?: string | null;
+      subject_name: string;
+      total_marks?: number | null;
+      pass_marks?: number | null;
+      is_compulsory?: boolean | null;
+    }>
+  >;
+  compulsorySubjectsByExam?: Record<string, Record<string, boolean>>;
+  failPolicyByExam?: Record<string, string>;
+  studentClassById?: Record<string, string | null | undefined>;
+  unknownExamLabel?: string;
+}
+
+/**
+ * Computes per-exam pass rates on a per-student basis using the exact same
+ * `computeStudentExamSummary` rules as Admin tabulation and Student/Portal reports.
+ * Invalid rows (non-finite, negative marks, or total_marks <= 0) are excluded.
+ */
+export function computeDashboardExamPassRates(
+  examResults: Array<Record<string, any>>,
+  options?: DashboardPassRateOptions
+): DashboardExamPassRateEntry[] {
+  const unknownLabel = options?.unknownExamLabel || "অজানা পরীক্ষা";
+  const byExam = new Map<
+    string,
+    {
+      examId: string;
+      title: string;
+      students: Map<string, { classId: string | null; rows: Array<Record<string, any>> }>;
+    }
+  >();
+
+  for (const raw of examResults || []) {
+    if (!raw || typeof raw !== "object") continue;
+    const total = Number(raw.total_marks);
+    const obtained = Number(raw.marks_obtained);
+    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(obtained) || obtained < 0) {
+      continue;
+    }
+
+    const joinedExam = Array.isArray(raw.exams) ? raw.exams[0] : raw.exams;
+    const examId = String(raw.exam_id || joinedExam?.id || "").trim();
+    const title = String(joinedExam?.title || raw.exam_title || unknownLabel).trim() || unknownLabel;
+    const examKey = examId || title;
+
+    const studentId = String(raw.student_id || "").trim();
+    if (!studentId) continue;
+
+    const joinedStudent = Array.isArray(raw.students) ? raw.students[0] : raw.students;
+    const classId =
+      (raw.class_id ? String(raw.class_id) : null) ||
+      (joinedStudent?.class_id ? String(joinedStudent.class_id) : null) ||
+      (options?.studentClassById?.[studentId] ? String(options.studentClassById[studentId]) : null) ||
+      null;
+
+    let examGroup = byExam.get(examKey);
+    if (!examGroup) {
+      examGroup = { examId, title, students: new Map() };
+      byExam.set(examKey, examGroup);
+    }
+
+    let stuGroup = examGroup.students.get(studentId);
+    if (!stuGroup) {
+      stuGroup = { classId, rows: [] };
+      examGroup.students.set(studentId, stuGroup);
+    } else if (!stuGroup.classId && classId) {
+      stuGroup.classId = classId;
+    }
+
+    stuGroup.rows.push({
+      ...raw,
+      subject_name: String(raw.subject_name || `subject_${stuGroup.rows.length + 1}`).trim(),
+      marks_obtained: Math.min(obtained, total),
+      total_marks: total,
+    });
+  }
+
+  const out: DashboardExamPassRateEntry[] = [];
+  for (const group of byExam.values()) {
+    const examSubjects = group.examId ? options?.examSubjectsByExam?.[group.examId] : undefined;
+    const compulsorySubjects = group.examId
+      ? options?.compulsorySubjectsByExam?.[group.examId]
+      : undefined;
+    const failPolicy = group.examId ? options?.failPolicyByExam?.[group.examId] : undefined;
+
+    let evaluatedStudents = 0;
+    let passedStudents = 0;
+
+    for (const stu of group.students.values()) {
+      const summary = computeStudentExamSummary(stu.rows, options?.gradingConfig, {
+        examSubjects,
+        compulsorySubjects,
+        failPolicy,
+        classId: stu.classId,
+      });
+      if (!summary.hasMarks) continue;
+      evaluatedStudents += 1;
+      if (summary.isPassed) passedStudents += 1;
+    }
+
+    if (evaluatedStudents > 0) {
+      out.push({
+        exam: group.title,
+        passRate: Number(((passedStudents / evaluatedStudents) * 100).toFixed(1)),
+        evaluatedStudents,
+        passedStudents,
+      });
+    }
+  }
+
+  return out;
+}
+

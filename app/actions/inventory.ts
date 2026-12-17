@@ -1,6 +1,7 @@
 "use server";
 import { postingFund, postingError } from "@/lib/finance/funds";
-
+import { isRestrictedFund } from "@/lib/fund-utils";
+import { changeVoucherStatus } from "@/lib/finance/voucher-status";
 import { toDhakaDateString, toDhakaDateStringFrom } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
 import { revalidatePath } from "next/cache";
@@ -11,9 +12,12 @@ import {
   AssetItem,
   AssetAllocation,
   MaintenanceRecord,
-  getDefaultInventorySeed,
-  generateAssetCode,
   AssetCategory,
+  AssetCondition,
+  VALID_ASSET_CATEGORIES,
+  VALID_ASSET_CONDITIONS,
+  generateNextAssetCode,
+  getAssetCategoryName,
 } from "@/lib/inventory";
 
 export interface InventoryMetadata {
@@ -34,12 +38,8 @@ async function getAuthenticatedMadrasaId(): Promise<string | null> {
 }
 
 export async function getInventoryData(): Promise<InventoryMetadata> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return { items: [], allocations: [], maintenance: [] };
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) {
@@ -48,21 +48,11 @@ export async function getInventoryData(): Promise<InventoryMetadata> {
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory || !meta.inventory.items || meta.inventory.items.length === 0) {
-      // Seed default Madrasa inventory items while preserving any existing shop POS data
-      const seed = getDefaultInventorySeed(madrasaId);
-      meta.inventory = {
-        ...(meta.inventory || {}),
-        ...seed,
-      };
-      await saveMadrasaMetadata(madrasaId, meta);
-      return seed;
-    }
-
+    const inv = meta.inventory || {};
     return {
-      items: meta.inventory.items || [],
-      allocations: meta.inventory.allocations || [],
-      maintenance: meta.inventory.maintenance || [],
+      items: Array.isArray(inv.items) ? inv.items : [],
+      allocations: Array.isArray(inv.allocations) ? inv.allocations : [],
+      maintenance: Array.isArray(inv.maintenance) ? inv.maintenance : [],
     };
   } catch (error) {
     console.error("Error fetching inventory data:", error);
@@ -75,7 +65,7 @@ export async function createAssetItem(data: {
   category: AssetCategory;
   category_name?: string;
   total_qty: number;
-  condition?: "EXCELLENT" | "GOOD" | "NEEDS_REPAIR" | "DAMAGED";
+  condition?: AssetCondition;
   purchase_date?: string;
   purchase_price_per_unit?: number;
   vendor_or_donor?: string;
@@ -83,40 +73,55 @@ export async function createAssetItem(data: {
   room_location?: string;
   description?: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
-  if (!data.name || !data.category || data.total_qty <= 0) {
-    return { error: "নাম, ক্যাটাগরি এবং সঠিক সংখ্যা আবশ্যক" };
+  const cleanName = String(data?.name || "").trim();
+  const totalQty = Number(data?.total_qty);
+  const unitPrice =
+    data?.purchase_price_per_unit !== undefined && data?.purchase_price_per_unit !== null
+      ? Number(data.purchase_price_per_unit)
+      : 0;
+  const condition: AssetCondition = data?.condition || "GOOD";
+
+  if (!cleanName) {
+    return { error: "সম্পদের নাম আবশ্যক।" };
+  }
+  if (!VALID_ASSET_CATEGORIES.has(data?.category)) {
+    return { error: "বৈধ ক্যাটাগরি নির্বাচন করুন।" };
+  }
+  if (!Number.isFinite(totalQty) || !Number.isInteger(totalQty) || totalQty < 1) {
+    return { error: "মোট সংখ্যা কমপক্ষে ১ (পূর্ণ সংখ্যা) হতে হবে।" };
+  }
+  if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+    return { error: "একক মূল্য ০ বা তার বেশি হতে হবে।" };
+  }
+  if (!VALID_ASSET_CONDITIONS.has(condition)) {
+    return { error: "সম্পদের অবস্থা (condition) সঠিক নয়।" };
   }
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
     meta.inventory = meta.inventory || { items: [], allocations: [], maintenance: [] };
+    if (!Array.isArray(meta.inventory.items)) meta.inventory.items = [];
 
-    const assetCode = generateAssetCode(data.category, meta.inventory.items.length + 1);
+    const assetCode = generateNextAssetCode(meta.inventory.items, data.category);
     const now = new Date().toISOString();
-    const totalQty = Number(data.total_qty) || 1;
-    const unitPrice = Number(data.purchase_price_per_unit) || 0;
 
     const newItem: AssetItem = {
-      id: `ast_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+      id: `ast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       asset_code: assetCode,
-      name: data.name.trim(),
+      name: cleanName,
       category: data.category,
-      category_name: data.category_name || "মাদরাসা সম্পদ",
+      category_name: data.category_name?.trim() || getAssetCategoryName(data.category),
       total_qty: totalQty,
       allocated_qty: 0,
       in_stock_qty: totalQty,
       damaged_qty: 0,
-      condition: data.condition || "GOOD",
+      condition,
       purchase_date: data.purchase_date || toDhakaDateStringFrom(now),
       purchase_price_per_unit: unitPrice,
       total_value: totalQty * unitPrice,
@@ -130,7 +135,19 @@ export async function createAssetItem(data: {
     };
 
     meta.inventory.items.unshift(newItem);
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "সম্পদ সংরক্ষণ করতে ব্যর্থ হয়েছে।" };
+    }
+
+    await __authz.logAudit({
+      action: "ASSET_CREATED",
+      entityType: "inventory_asset",
+      entityId: newItem.id,
+      entityLabel: `${newItem.asset_code} — ${newItem.name}`,
+      summary: `নতুন স্থায়ী সম্পদ যুক্ত করা হয়েছে: ${newItem.name} (${newItem.asset_code}, সংখ্যা: ${newItem.total_qty})।`,
+      newValue: newItem as unknown as Record<string, unknown>,
+    });
 
     revalidatePath("/dashboard/inventory");
     return { success: true, item: newItem };
@@ -143,71 +160,166 @@ export async function updateAssetItem(
   id: string,
   data: Partial<AssetItem>
 ) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory?.items) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
     const index = meta.inventory.items.findIndex((i: AssetItem) => i.id === id);
     if (index === -1) return { error: "সম্পদ পাওয়া যায়নি" };
 
-    const existing = meta.inventory.items[index];
-    const totalQty = data.total_qty !== undefined ? Number(data.total_qty) : existing.total_qty;
-    const allocatedQty = existing.allocated_qty || 0;
+    const existing: AssetItem = meta.inventory.items[index];
+    const allocatedQty = Number(existing.allocated_qty || 0);
+    const damagedQty = Number(existing.damaged_qty || 0);
 
-    if (totalQty < allocatedQty) {
+    const nextName =
+      data.name !== undefined ? String(data.name).trim() : existing.name;
+    if (!nextName) return { error: "সম্পদের নাম খালি রাখা যাবে না।" };
+
+    const nextCategory =
+      data.category !== undefined ? data.category : existing.category;
+    if (!VALID_ASSET_CATEGORIES.has(nextCategory)) {
+      return { error: "বৈধ ক্যাটাগরি নির্বাচন করুন।" };
+    }
+
+    const nextCondition =
+      data.condition !== undefined ? data.condition : existing.condition;
+    if (!VALID_ASSET_CONDITIONS.has(nextCondition)) {
+      return { error: "সম্পদের অবস্থা (condition) সঠিক নয়।" };
+    }
+
+    const totalQty =
+      data.total_qty !== undefined ? Number(data.total_qty) : existing.total_qty;
+    if (!Number.isFinite(totalQty) || !Number.isInteger(totalQty) || totalQty < 0) {
+      return { error: "মোট সংখ্যা অবশ্যই ০ বা তার বেশি পূর্ণ সংখ্যা হতে হবে।" };
+    }
+    if (totalQty < allocatedQty + damagedQty) {
       return {
-        error: `মোট সংখ্যা ইতিমধ্যে বরাদ্দকৃত (${allocatedQty} টি) সংখ্যার চেয়ে কম হতে পারবে না`,
+        error: `মোট সংখ্যা ইতিমধ্যে বরাদ্দকৃত ও নষ্ট (${allocatedQty + damagedQty} টি) সংখ্যার চেয়ে কম হতে পারবে না`,
       };
     }
 
-    meta.inventory.items[index] = {
+    const unitPrice =
+      data.purchase_price_per_unit !== undefined
+        ? Number(data.purchase_price_per_unit)
+        : Number(existing.purchase_price_per_unit || 0);
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      return { error: "একক মূল্য ০ বা তার বেশি হতে হবে।" };
+    }
+
+    // Strict field whitelist — never allow client overwrite of id, asset_code, allocated_qty, damaged_qty, created_at
+    const updated: AssetItem = {
       ...existing,
-      ...data,
+      name: nextName,
+      category: nextCategory,
+      category_name:
+        data.category_name !== undefined
+          ? String(data.category_name).trim() || getAssetCategoryName(nextCategory)
+          : data.category !== undefined
+            ? getAssetCategoryName(nextCategory)
+            : existing.category_name,
       total_qty: totalQty,
-      in_stock_qty: totalQty - allocatedQty,
+      in_stock_qty: totalQty - allocatedQty - damagedQty,
+      allocated_qty: allocatedQty,
+      damaged_qty: damagedQty,
+      condition: nextCondition,
+      purchase_date:
+        data.purchase_date !== undefined
+          ? String(data.purchase_date || existing.purchase_date)
+          : existing.purchase_date,
+      purchase_price_per_unit: unitPrice,
+      total_value: totalQty * unitPrice,
+      vendor_or_donor:
+        data.vendor_or_donor !== undefined
+          ? String(data.vendor_or_donor || "").trim()
+          : existing.vendor_or_donor,
+      voucher_no:
+        data.voucher_no !== undefined
+          ? String(data.voucher_no || "").trim()
+          : existing.voucher_no,
+      room_location:
+        data.room_location !== undefined
+          ? String(data.room_location || "").trim()
+          : existing.room_location,
+      description:
+        data.description !== undefined
+          ? String(data.description || "").trim()
+          : existing.description,
       updated_at: new Date().toISOString(),
     };
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    meta.inventory.items[index] = updated;
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "সম্পদের তথ্য সংরক্ষণ করতে ব্যর্থ হয়েছে।" };
+    }
+
+    await __authz.logAudit({
+      action: "ASSET_UPDATED",
+      entityType: "inventory_asset",
+      entityId: updated.id,
+      entityLabel: `${updated.asset_code} — ${updated.name}`,
+      summary: `সম্পদ হালনাগাদ করা হয়েছে: ${updated.name} (মোট: ${updated.total_qty}, স্টক: ${updated.in_stock_qty})।`,
+      oldValue: existing as unknown as Record<string, unknown>,
+      newValue: updated as unknown as Record<string, unknown>,
+    });
+
     revalidatePath("/dashboard/inventory");
-    return { success: true, item: meta.inventory.items[index] };
+    return { success: true, item: updated };
   } catch (error: any) {
     return { error: error.message || "আপডেট করতে ব্যর্থ হয়েছে" };
   }
 }
 
 export async function deleteAssetItem(id: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory?.items) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
-    meta.inventory.items = meta.inventory.items.filter((i: AssetItem) => i.id !== id);
-    // Also remove allocations for this asset
-    if (meta.inventory.allocations) {
-      meta.inventory.allocations = meta.inventory.allocations.filter((a: AssetAllocation) => a.asset_id !== id);
+    const target = meta.inventory.items.find((i: AssetItem) => i.id === id);
+    if (!target) return { error: "সম্পদ পাওয়া যায়নি।" };
+
+    const allocations: AssetAllocation[] = Array.isArray(meta.inventory.allocations)
+      ? meta.inventory.allocations
+      : [];
+    const hasActiveAllocation = allocations.some(
+      (a) => a.asset_id === id && a.status === "ACTIVE",
+    );
+    if (hasActiveAllocation || Number(target.allocated_qty || 0) > 0) {
+      return {
+        error: "সক্রিয় বরাদ্দ থাকা অবস্থায় সম্পদটি মুছে ফেলা যাবে না। আগে সকল বরাদ্দ ফেরত নিন।",
+      };
     }
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    meta.inventory.items = meta.inventory.items.filter((i: AssetItem) => i.id !== id);
+    meta.inventory.allocations = allocations.filter((a) => a.asset_id !== id);
+
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "সম্পদ মুছে ফেলার পরিবর্তন সংরক্ষণ করা যায়নি।" };
+    }
+
+    await __authz.logAudit({
+      action: "ASSET_DELETED",
+      entityType: "inventory_asset",
+      entityId: target.id,
+      entityLabel: `${target.asset_code} — ${target.name}`,
+      summary: `সম্পদ মুছে ফেলা হয়েছে: ${target.name} (${target.asset_code})।`,
+      oldValue: target as unknown as Record<string, unknown>,
+      severity: "WARNING",
+    });
+
     revalidatePath("/dashboard/inventory");
     return { success: true };
   } catch (error: any) {
@@ -216,19 +328,15 @@ export async function deleteAssetItem(id: string) {
 }
 
 export async function archiveAssetItem(id: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory?.items) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
     const item = meta.inventory.items.find((i: AssetItem) => i.id === id);
     if (!item) return { error: "সম্পদ পাওয়া যায়নি" };
@@ -236,7 +344,21 @@ export async function archiveAssetItem(id: string) {
     item.is_archived = !item.is_archived;
     item.updated_at = new Date().toISOString();
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "আর্কাইভ স্ট্যাটাস সংরক্ষণ করা যায়নি।" };
+    }
+
+    await __authz.logAudit({
+      action: item.is_archived ? "ASSET_ARCHIVED" : "ASSET_UNARCHIVED",
+      entityType: "inventory_asset",
+      entityId: item.id,
+      entityLabel: `${item.asset_code} — ${item.name}`,
+      summary: item.is_archived
+        ? `সম্পদ আর্কাইভ করা হয়েছে: ${item.name}।`
+        : `সম্পদ পুনরায় সক্রিয় করা হয়েছে: ${item.name}।`,
+    });
+
     revalidatePath("/dashboard/inventory");
     return { success: true, is_archived: item.is_archived };
   } catch (error: any) {
@@ -251,36 +373,39 @@ export async function allocateAsset(data: {
   quantity: number;
   remarks?: string;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
+  const location = String(data?.location_or_room || "").trim();
+  if (!location) return { error: "বরাদ্দের স্থান বা কক্ষ উল্লেখ করুন।" };
+
+  const reqQty = Number(data?.quantity);
+  if (!Number.isFinite(reqQty) || !Number.isInteger(reqQty) || reqQty < 1) {
+    return { error: "বরাদ্দ সংখ্যা অবশ্যই ১ বা তার বেশি পূর্ণ সংখ্যা হতে হবে" };
+  }
+
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory?.items) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
     const item = meta.inventory.items.find((i: AssetItem) => i.id === data.asset_id);
     if (!item) return { error: "সম্পদ নির্বাচন সঠিক নয়" };
+    if (item.is_archived) return { error: "আর্কাইভকৃত সম্পদ বরাদ্দ দেওয়া যাবে না।" };
 
-    const reqQty = Number(data.quantity) || 1;
-    if (reqQty <= 0) return { error: "বরাদ্দ সংখ্যা অবশ্যই ১ বা তার বেশি হতে হবে" };
     if (item.in_stock_qty < reqQty) {
       return { error: `স্টকে পর্যাপ্ত পরিমাণ নেই! বর্তমানে স্টকে আছে: ${item.in_stock_qty} টি` };
     }
 
     const now = new Date().toISOString();
     const newAllocation: AssetAllocation = {
-      id: `alc_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+      id: `alc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       asset_id: item.id,
       asset_name: item.name,
       asset_code: item.asset_code,
-      location_or_room: data.location_or_room.trim(),
+      location_or_room: location,
       assigned_to_person: data.assigned_to_person?.trim() || "",
       quantity: reqQty,
       allocation_date: toDhakaDateStringFrom(now),
@@ -288,7 +413,6 @@ export async function allocateAsset(data: {
       remarks: data.remarks?.trim() || "",
     };
 
-    // Update stock in asset item
     item.allocated_qty += reqQty;
     item.in_stock_qty -= reqQty;
     item.updated_at = now;
@@ -296,7 +420,20 @@ export async function allocateAsset(data: {
     meta.inventory.allocations = meta.inventory.allocations || [];
     meta.inventory.allocations.unshift(newAllocation);
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "বরাদ্দ সংরক্ষণ করতে ব্যর্থ হয়েছে।" };
+    }
+
+    await __authz.logAudit({
+      action: "ASSET_ALLOCATED",
+      entityType: "inventory_allocation",
+      entityId: newAllocation.id,
+      entityLabel: `${item.asset_code} → ${location}`,
+      summary: `${item.name} (${reqQty} টি) "${location}"-এ বরাদ্দ দেওয়া হয়েছে।`,
+      newValue: newAllocation as unknown as Record<string, unknown>,
+    });
+
     revalidatePath("/dashboard/inventory");
     return { success: true, allocation: newAllocation };
   } catch (error: any) {
@@ -305,39 +442,72 @@ export async function allocateAsset(data: {
 }
 
 export async function returnAssetAllocation(allocationId: string, returnQty?: number) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory?.allocations) return { error: "বরাদ্দ তথ্য পাওয়া যায়নি" };
+    if (!Array.isArray(meta.inventory?.allocations)) return { error: "বরাদ্দ তথ্য পাওয়া যায়নি" };
 
     const alloc = meta.inventory.allocations.find((a: AssetAllocation) => a.id === allocationId);
     if (!alloc) return { error: "বরাদ্দ রেকর্ড পাওয়া যায়নি" };
     if (alloc.status === "RETURNED") return { error: "এই বরাদ্দ আগেই ফেরত নেওয়া হয়েছে" };
+    if (alloc.status !== "ACTIVE") return { error: "কেবল সক্রিয় বরাদ্দ ফেরত নেওয়া যাবে।" };
 
-    const item = meta.inventory.items?.find((i: AssetItem) => i.id === alloc.asset_id);
-    const qtyToReturn = returnQty !== undefined ? Math.min(alloc.quantity, Number(returnQty)) : alloc.quantity;
-
-    if (item) {
-      item.allocated_qty = Math.max(0, item.allocated_qty - qtyToReturn);
-      item.in_stock_qty += qtyToReturn;
-      item.updated_at = new Date().toISOString();
+    let qtyToReturn = alloc.quantity;
+    if (returnQty !== undefined) {
+      const parsed = Number(returnQty);
+      if (
+        !Number.isFinite(parsed) ||
+        !Number.isInteger(parsed) ||
+        parsed < 1 ||
+        parsed > alloc.quantity
+      ) {
+        return {
+          error: `ফেরত সংখ্যা ১ থেকে ${alloc.quantity}-এর মধ্যে পূর্ণ সংখ্যা হতে হবে।`,
+        };
+      }
+      qtyToReturn = parsed;
     }
 
-    alloc.status = "RETURNED";
-    alloc.return_date = toDhakaDateString();
+    const item = meta.inventory.items?.find((i: AssetItem) => i.id === alloc.asset_id);
+    const now = new Date().toISOString();
 
-    await saveMadrasaMetadata(madrasaId, meta);
+    if (item) {
+      item.allocated_qty = Math.max(0, Number(item.allocated_qty || 0) - qtyToReturn);
+      const maxInStock = Math.max(0, Number(item.total_qty || 0) - Number(item.damaged_qty || 0));
+      item.in_stock_qty = Math.min(maxInStock, Number(item.in_stock_qty || 0) + qtyToReturn);
+      item.updated_at = now;
+    }
+
+    if (qtyToReturn < alloc.quantity) {
+      // Partial return: keep allocation ACTIVE with remaining unreturned quantity
+      alloc.quantity = alloc.quantity - qtyToReturn;
+      alloc.status = "ACTIVE";
+    } else {
+      alloc.status = "RETURNED";
+      alloc.return_date = toDhakaDateString();
+    }
+
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "বরাদ্দ ফেরতের তথ্য সংরক্ষণ করা যায়নি।" };
+    }
+
+    await __authz.logAudit({
+      action: "ASSET_RETURNED",
+      entityType: "inventory_allocation",
+      entityId: alloc.id,
+      entityLabel: `${alloc.asset_code} (${qtyToReturn} টি ফেরত)`,
+      summary: `${alloc.asset_name}-এর ${qtyToReturn} টি ফেরত নেওয়া হয়েছে (অবস্থা: ${alloc.status}, অবশিষ্ট বরাদ্দ: ${alloc.status === "ACTIVE" ? alloc.quantity : 0})।`,
+      newValue: { returned_qty: qtyToReturn, remaining_qty: alloc.status === "ACTIVE" ? alloc.quantity : 0, status: alloc.status },
+    });
+
     revalidatePath("/dashboard/inventory");
-    return { success: true };
+    return { success: true, allocation: alloc };
   } catch (error: any) {
     return { error: error.message || "বরাদ্দ ফেরত নিতে ব্যর্থ হয়েছে" };
   }
@@ -352,48 +522,72 @@ export async function recordMaintenance(data: {
   technician_or_shop: string;
   voucher_no?: string;
   fund_id: string;
-  payment_method?:string;
+  payment_method?: string;
   auto_add_to_expense?: boolean;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   const __authz = await writeGuard("inventory");
   if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
+  const cost = Number(data?.cost);
+  if (!Number.isFinite(cost) || cost <= 0) {
+    return { error: "রক্ষণাবেক্ষণ খরচ অবশ্যই ০-এর বেশি হতে হবে।" };
+  }
+  const issueDesc = String(data?.issue_description || "").trim();
+  const workDone = String(data?.work_done || "").trim();
+  const technician = String(data?.technician_or_shop || "").trim();
+  if (!issueDesc || !workDone || !technician) {
+    return { error: "সমস্যার বিবরণ, সম্পাদিত কাজ এবং টেকনিশিয়ান/দোকানের নাম আবশ্যক।" };
+  }
+
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory?.items) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
+    if (!Array.isArray(meta.inventory?.items)) return { error: "ইনভেন্টরি ডেটা পাওয়া যায়নি" };
 
     const item = meta.inventory.items.find((i: AssetItem) => i.id === data.asset_id);
     if (!item) return { error: "সম্পদ পাওয়া যায়নি" };
 
     const now = new Date().toISOString();
-    const cost = Number(data.cost);
+    const posting = !!data.auto_add_to_expense && cost > 0;
+    // Fund use is ALWAYS "expense" — never "deposit" — and restricted funds are blocked server-side.
+    const fund =
+      posting || data.fund_id
+        ? await postingFund(madrasaId, data.fund_id, "expense", "Maintenance")
+        : null;
+    if (fund && isRestrictedFund(fund)) {
+      return {
+        error: "যাকাত, ফিতরা, লিল্লাহ বা গোরাবা ফান্ড থেকে রক্ষণাবেক্ষণ খরচ করা যাবে না।",
+      };
+    }
 
-    const posting=!!data.auto_add_to_expense && cost>0;
-    const fund = posting || data.fund_id ? await postingFund(madrasaId,data.fund_id,posting?"expense":"deposit","Maintenance") : null;
     const newRecord: MaintenanceRecord = {
-      id: `mnt_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+      id: `mnt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       asset_id: item.id,
       asset_name: item.name,
       asset_code: item.asset_code,
       maintenance_date: data.maintenance_date || toDhakaDateStringFrom(now),
-      issue_description: data.issue_description.trim(),
-      work_done: data.work_done.trim(),
+      issue_description: issueDesc,
+      work_done: workDone,
       cost,
-      technician_or_shop: data.technician_or_shop.trim(),
+      technician_or_shop: technician,
       voucher_no: data.voucher_no?.trim() || "",
-      fund_name: fund?.name || "", fund_id: fund?.id,
+      fund_name: fund?.name || "",
+      fund_id: fund?.id,
       auto_add_to_expense: !!data.auto_add_to_expense,
       created_at: now,
     };
 
-    const db=await createAdminClient();
-    const {data:record,error}=await db.rpc("finance_record_maintenance",{p_tenant:madrasaId,p_record:newRecord,p_operator:__authz.userId,p_method:data.payment_method||"Unknown"});
-    if (error) return {error:postingError(error)};
+    const db = await createAdminClient();
+    const { data: record, error } = await db.rpc("finance_record_maintenance", {
+      p_tenant: madrasaId,
+      p_record: newRecord,
+      p_operator: __authz.userId,
+      p_method: data.payment_method || "Unknown",
+    });
+    if (error) return { error: postingError(error) };
+
     if (posting && record?.expense_id) {
       const { postGlForExpense } = await import("@/lib/finance/double-entry-server");
       const glRes = await postGlForExpense(
@@ -408,41 +602,87 @@ export async function recordMaintenance(data: {
           amount: cost,
           actorId: __authz.userId || null,
         },
-        db
+        db,
       );
       if (!glRes.ok) {
-        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+        // Compensate: void the posted expense voucher & remove the maintenance entry so no orphan money remains
+        await changeVoucherStatus(
+          madrasaId,
+          __authz.userId || "",
+          String(record.expense_id),
+          false,
+          `[Maintenance GL posting failed compensation] ${glRes.error || ""}`.trim(),
+          true,
+        ).catch(() => {});
+        try {
+          const rollbackMeta = await getMadrasaMetadata(madrasaId);
+          if (Array.isArray(rollbackMeta.inventory?.maintenance)) {
+            rollbackMeta.inventory.maintenance = rollbackMeta.inventory.maintenance.filter(
+              (m: MaintenanceRecord) => m.id !== newRecord.id,
+            );
+            await saveMadrasaMetadata(madrasaId, rollbackMeta);
+          }
+        } catch {
+          // Best-effort cleanup of maintenance note
+        }
+        return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হওয়ায় ব্যয় ভাউচার বাতিল করা হয়েছে।" };
       }
     }
+
+    await __authz.logAudit({
+      action: "ASSET_MAINTENANCE_RECORDED",
+      entityType: "inventory_maintenance",
+      entityId: newRecord.id,
+      entityLabel: `${item.asset_code} — ৳${cost}`,
+      summary: `সম্পদ রক্ষণাবেক্ষণ রেকর্ড করা হয়েছে: ${item.name} (৳${cost}, ফান্ড: ${fund?.name || "—"})।`,
+      newValue: newRecord as unknown as Record<string, unknown>,
+    });
+
     revalidatePath("/dashboard/inventory");
     revalidatePath("/dashboard/accounting/expenses");
     revalidatePath("/dashboard/accounting/chart-of-accounts");
     revalidatePath("/dashboard/accounting/general-ledger");
     revalidatePath("/dashboard/accounting/trial-balance");
-    return {success:true,record:record as MaintenanceRecord};
+    return { success: true, record: record as MaintenanceRecord };
   } catch (error: any) {
     return { error: error.message || "রক্ষণাবেক্ষণ খরচ রেকর্ড করতে ব্যর্থ হয়েছে" };
   }
 }
 
 export async function deleteMaintenance(id: string) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("inventory");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("inventory");
+  if (!__authz.allowed) return __authz.fallback;
 
   const madrasaId = await getAuthenticatedMadrasaId();
   if (!madrasaId) return { error: "অননুমোদিত অ্যাক্সেস" };
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
-    if (!meta.inventory?.maintenance) return { error: "রেকর্ড পাওয়া যায়নি" };
+    if (!Array.isArray(meta.inventory?.maintenance)) return { error: "রেকর্ড পাওয়া যায়নি" };
 
-    if (meta.inventory.maintenance.some((r:MaintenanceRecord)=>r.id===id && r.auto_add_to_expense && r.cost>0)) return {error:"ব্যয় ভাউচারযুক্ত মেরামত রেকর্ড মোছা যাবে না।"};
-    meta.inventory.maintenance = meta.inventory.maintenance.filter((m: MaintenanceRecord) => m.id !== id);
-    await saveMadrasaMetadata(madrasaId, meta);
+    const target = meta.inventory.maintenance.find((r: MaintenanceRecord) => r.id === id);
+    if (!target) return { error: "রক্ষণাবেক্ষণ রেকর্ড পাওয়া যায়নি।" };
+    if (target.auto_add_to_expense && target.cost > 0) {
+      return { error: "ব্যয় ভাউচারযুক্ত মেরামত রেকর্ড মোছা যাবে না।" };
+    }
+
+    meta.inventory.maintenance = meta.inventory.maintenance.filter(
+      (m: MaintenanceRecord) => m.id !== id,
+    );
+    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    if (!saved) {
+      return { error: "রক্ষণাবেক্ষণ রেকর্ড মুছে ফেলার পরিবর্তন সংরক্ষণ করা যায়নি।" };
+    }
+
+    await __authz.logAudit({
+      action: "ASSET_MAINTENANCE_DELETED",
+      entityType: "inventory_maintenance",
+      entityId: target.id,
+      entityLabel: `${target.asset_code} — ৳${target.cost}`,
+      summary: `রক্ষণাবেক্ষণ রেকর্ড মুছে ফেলা হয়েছে: ${target.asset_name} (৳${target.cost})।`,
+      oldValue: target as unknown as Record<string, unknown>,
+      severity: "WARNING",
+    });
 
     revalidatePath("/dashboard/inventory");
     return { success: true };

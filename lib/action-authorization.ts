@@ -43,12 +43,14 @@ export type ModuleKey =
   | "teachers"
   | "attendance"
   | "exams"
+  | "examsAdmin"
   | "hifz"
   | "routine"
   | "classes"
   | "subjects"
   | "library"
   | "inventory"
+  | "transport"
   | "communication"
   | "boarding"
   | "staffRead"
@@ -168,6 +170,21 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: [...ACADEMIC_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
   },
+  examsAdmin: {
+    permissions: ["exam.result.publish", "exam.result.approve"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "exam_manager"],
+    denyRoles: [
+      ...PORTAL_ROLES,
+      "teacher",
+      "ustad",
+      "hifz_teacher",
+      "hifz_supervisor",
+      "attendance_manager",
+      "office_staff",
+    ],
+    errorMessage:
+      "পরীক্ষা পরিচালনা, বিষয়, গ্রেডিং, রুটিন বা বোর্ড সেটিংস পরিবর্তনের অনুমতি কেবল পরীক্ষা নিয়ন্ত্রক বা প্রশাসনের আছে।",
+  },
   hifz: {
     permissions: ["hifz.create", "hifz.edit", "hifz.approve"],
     roles: [...ACADEMIC_ROLES, "office_staff"],
@@ -207,6 +224,12 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     permissions: ["inventory.create", "inventory.edit", "inventory.delete"],
     roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff", "accountant"],
     denyRoles: PORTAL_ROLES,
+  },
+  transport: {
+    permissions: ["transport.view", "transport.edit", "transport.manage"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "পরিবহন ব্যবস্থাপনা করার বা তথ্য দেখার অনুমতি আপনার নেই।",
   },
   kitab: {
     permissions: ["kitab.create", "kitab.edit", "kitab.delete"],

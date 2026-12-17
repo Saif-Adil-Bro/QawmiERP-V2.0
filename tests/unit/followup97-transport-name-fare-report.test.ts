@@ -343,12 +343,12 @@ describe("FOLLOWUP97 Part C — Transport Fare Collection Report aggregation", (
       hasTransportLine: false,
       billedAmount: 0,
       paidAmount: 0,
-      dueAmount: 500,
+      dueAmount: 0,
       paymentStatus: "NOT_BILLED",
       paymentStatusLabel: "বিল হয়নি",
     });
 
-    // Totals: assigned = 800+1000+700+500 = 3000; collected = 800+400 = 1200; due = 0+600+700+500 = 1800; rate = 40%
+    // Totals: assigned = 800+1000+700+500 = 3000; collected = 800+400 = 1200; billed due = 0+600+700 = 1300; rate = 40%
     expect(report.summary).toMatchObject({
       totalAssignedStudents: 4,
       billedStudentsCount: 3,
@@ -359,7 +359,7 @@ describe("FOLLOWUP97 Part C — Transport Fare Collection Report aggregation", (
       totalAssignedFare: 3000,
       totalBilledAmount: 2500,
       totalCollected: 1200,
-      totalDue: 1800,
+      totalDue: 1300,
       collectionRate: 40,
     });
   });

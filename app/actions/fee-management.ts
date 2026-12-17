@@ -28,6 +28,7 @@ import {
   validateStructureItems,
 } from "@/lib/fee-type-ui";
 import {
+  isFeeTypeRestrictedFundBlocked,
   isRestrictedFund,
   PRESET_EMPTY_ERROR_BN,
   resolveTenantPresetsState,
@@ -111,11 +112,10 @@ export async function saveFeeType(feeType: Partial<FeeType>) {
     const beforeFeeTypes = meta.fee_types || [];
     const feeTypes = [...beforeFeeTypes];
     const fund=await postingFund(madrasaId,feeType.fund_id,'deposit','','',feeType.fund_name);
-    const resolvedCategory =
-      feeType.category ||
-      (feeType.id ? feeTypes.find((f) => f.id === feeType.id)?.category : undefined) ||
-      "OTHER";
-    if (resolvedCategory === "BOARDING" && isRestrictedFund(fund)) {
+    const existingFeeType = feeType.id
+      ? feeTypes.find((f) => f.id === feeType.id)
+      : undefined;
+    if (isFeeTypeRestrictedFundBlocked(existingFeeType, feeType, fund)) {
       return { error: BOARDING_RESTRICTED_FUND_NOTE_BN };
     }
     const defaultFundId=fund.id,defaultFundName=fund.name;

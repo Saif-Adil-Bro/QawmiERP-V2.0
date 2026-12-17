@@ -462,17 +462,19 @@ export function parsePagination(req: NextRequest) {
 }
 
 export type MobileWriteCheck = (input: {
-  db: Awaited<ReturnType<typeof createAdminClient>>; tenant: string; actor:string; id?: string; operation?: "delete"; payload: Record<string, unknown>;
+  db: Awaited<ReturnType<typeof createAdminClient>>; tenant: string; actor:string; id?: string; operation?: "create" | "update" | "delete"; payload: Record<string, unknown>;
 }) => Promise<NextResponse | undefined>;
 
 export interface TableCrudConfig {
   afterCreate?: (row:any,ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
   afterUpdate?: (row:any,ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
+  afterDelete?: (deleted:{id:string},ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
   beforeRead?: (input:{req:NextRequest; db:Awaited<ReturnType<typeof createAdminClient>>;tenant:string;id?:string;config:TableCrudConfig})=>Promise<NextResponse|undefined>;
   beforeWrite?: MobileWriteCheck;
   presentRow?: (row:any,ctx:MobileAuthContext)=>any;
   table: string;
   module: ModuleKey;
+  writeModule?: ModuleKey;
   select?: string;
   detailSelect?: string;
   searchColumns?: string[];
@@ -561,7 +563,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
 
   async function POST(req: NextRequest) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.module,
+      module: config.writeModule ?? config.module,
       requireWrite: true,
     });
     if (!auth.ok) return auth.response;
@@ -594,7 +596,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
         insertPayload[tenantCol] = auth.ctx.madrasaId;
       }
 
-      const blocked = await config.beforeWrite?.({db: auth.adminClient, tenant: auth.ctx.madrasaId, actor:auth.ctx.userId, payload: insertPayload});
+      const blocked = await config.beforeWrite?.({db: auth.adminClient, tenant: auth.ctx.madrasaId, actor:auth.ctx.userId, operation: "create", payload: insertPayload});
       if (blocked) return blocked;
       const { data, error } = await auth.adminClient
         .from(config.table)
@@ -660,7 +662,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     context: { params: Promise<{ id: string }> }
   ) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.module,
+      module: config.writeModule ?? config.module,
       requireWrite: true,
     });
     if (!auth.ok) return auth.response;
@@ -676,7 +678,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       delete updatePayload.id;
       if (tenantCol) delete updatePayload[tenantCol];
 
-      const blocked = await config.beforeWrite?.({db: auth.adminClient, tenant: auth.ctx.madrasaId, actor:auth.ctx.userId, id, payload: updatePayload});
+      const blocked = await config.beforeWrite?.({db: auth.adminClient, tenant: auth.ctx.madrasaId, actor:auth.ctx.userId, id, operation: "update", payload: updatePayload});
       if (blocked) return blocked;
       let query = auth.adminClient
         .from(config.table)
@@ -706,7 +708,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     context: { params: Promise<{ id: string }> }
   ) {
     const auth = await authenticateMobileRequest(req, {
-      module: config.module,
+      module: config.writeModule ?? config.module,
       requireWrite: true,
     });
     if (!auth.ok) return auth.response;
@@ -726,6 +728,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       if (error) return mobileError(error.message, 400, "DB_DELETE_ERROR");
       if (!data) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
+      await config.afterDelete?.({ id: data.id }, auth.ctx, auth.adminClient);
       return mobileSuccess({ id: data.id, deleted: true }, "Deleted successfully");
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
@@ -826,13 +829,12 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
         ? store[config.storeKey]
         : [];
 
+      const { id: _ignoredId, madrasa_id: _ignoredMadrasaId, ...safeBody } = body;
       const newItem = {
-        id:
-          body.id ||
-          `${config.idPrefix || config.storeKey}_${Date.now()}_${Math.random()
-            .toString(36)
-            .slice(2, 7)}`,
-        ...body,
+        ...safeBody,
+        id: `${config.idPrefix || config.storeKey}_${Date.now()}_${Math.random()
+          .toString(36)
+          .slice(2, 7)}`,
         madrasa_id: auth.ctx.madrasaId,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),

@@ -142,7 +142,7 @@ describe("FOLLOWUP96 Part B — Shop sale fund choice & fallback resolution", ()
     expect(postingFundMock).toHaveBeenCalledWith("madrasa-1", "fund-canteen", "deposit");
   });
 
-  it("missing or archived configured fund falls back to fund-general without blocking the sale", async () => {
+  it("missing or archived configured fund rejects the sale cleanly instead of silently rerouting to fund-general", async () => {
     const postingFundMock = vi.fn(async (_t: string, id: unknown) => {
       if (id === "fund-archived") {
         throw new Error("আর্কাইভ করা ফান্ডে জমা নেওয়া যাবে না।");
@@ -150,38 +150,32 @@ describe("FOLLOWUP96 Part B — Shop sale fund choice & fallback resolution", ()
       return { id: "fund-general", name: "সাধারণ ফান্ড" };
     });
 
-    const resolved = await resolveShopSaleFund(
+    await expect(
+      resolveShopSaleFund("madrasa-1", "fund-archived", postingFundMock)
+    ).rejects.toThrow("আর্কাইভ করা ফান্ডে জমা নেওয়া যাবে না।");
+    expect(postingFundMock).toHaveBeenCalledTimes(1);
+    expect(postingFundMock).toHaveBeenCalledWith(
       "madrasa-1",
       "fund-archived",
-      postingFundMock
-    );
-    expect(resolved).toEqual({ id: "fund-general", name: "সাধারণ ফান্ড" });
-    expect(postingFundMock).toHaveBeenCalledTimes(2);
-    expect(postingFundMock).toHaveBeenNthCalledWith(
-      1,
-      "madrasa-1",
-      "fund-archived",
-      "deposit"
-    );
-    expect(postingFundMock).toHaveBeenNthCalledWith(
-      2,
-      "madrasa-1",
-      "fund-general",
       "deposit"
     );
   });
 
-  it("falls back to canonical DEFAULT_SHOP_FUND even if postingFund throws on both attempts", async () => {
-    const postingFundMock = vi.fn(async () => {
+  it("rejects restricted (zakat/lillah) or unavailable funds instead of silently falling back", async () => {
+    const postingFundMock = vi.fn(async (_t: string, id: unknown) => {
+      if (id === "fund-custom-lillah") {
+        return { id: "fund-custom-lillah", name: "লিল্লাহ তহবিল" };
+      }
       throw new Error("RPC unavailable");
     });
 
-    const resolved = await resolveShopSaleFund(
-      "madrasa-1",
-      "fund-missing",
-      postingFundMock
-    );
-    expect(resolved).toEqual(DEFAULT_SHOP_FUND);
+    await expect(
+      resolveShopSaleFund("madrasa-1", "fund-custom-lillah", postingFundMock)
+    ).rejects.toThrow(/লিল্লাহ|যাকাত/);
+
+    await expect(
+      resolveShopSaleFund("madrasa-1", "fund-missing", postingFundMock)
+    ).rejects.toThrow("RPC unavailable");
   });
 
   it("normalizeShopSales preserves fund_id and fund_name while keeping historical sales compatible", () => {
