@@ -1,5 +1,17 @@
-import {financeReadPermissions,financeDeniedRoles,financeRoles as FINANCE_ROLE_NAMES,financeWritePermissions as FINANCE_PERMS} from './finance/access';
-export {canReadSchoolFinance} from './finance/access';
+import {
+  financeReadPermissions,
+  financeDeniedRoles,
+  financeRoles as FINANCE_ROLE_NAMES,
+  financeWritePermissions as FINANCE_PERMS,
+  financeOnlyCreatePermissions,
+  financeOnlyEditPermissions,
+  financeDeletePermissions,
+  financeManagePermissions,
+  financeManageRoles,
+  financeRestoreRoles,
+  financeAdminDeleteRoles,
+} from './finance/access';
+export { canReadSchoolFinance, canManageFinance, canRestoreVoidedFinance } from './finance/access';
 import { HEALTH_ROLES } from "@/lib/student-health/model";
 import { cache } from "react";
 import { createAdminClient, getWebAppSession } from "@/lib/supabase/server";
@@ -34,6 +46,15 @@ export { logAuditEvent };
 export type ModuleKey =
   | "financeRead"
   | "finance"
+  | "financeCreate"
+  | "financeEdit"
+  | "financeDelete"
+  | "financeRestore"
+  | "financeManage"
+  | "cashbookClose"
+  | "feeCreate"
+  | "feeEdit"
+  | "feeDelete"
   | "zakat"
   | "fundraising"
   | "users"
@@ -145,14 +166,68 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: FINANCE_ROLE_NAMES,
     errorMessage: "আর্থিক লেনদেন করার অনুমতি আপনার নেই।",
   },
+  financeCreate: {
+    permissions: financeOnlyCreatePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "নতুন আর্থিক লেনদেন বা ভাউচার তৈরির অনুমতি আপনার নেই।",
+  },
+  financeEdit: {
+    permissions: financeOnlyEditPermissions,
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "আর্থিক লেনদেন সংশোধনের অনুমতি আপনার নেই।",
+  },
+  financeDelete: {
+    permissions: financeDeletePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeAdminDeleteRoles,
+    errorMessage: "আর্থিক ভাউচার বা লেনদেন বাতিল/মুছে ফেলার অনুমতি আপনার নেই।",
+  },
+  financeRestore: {
+    permissions: financeDeletePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeRestoreRoles,
+    errorMessage: "বাতিলকৃত রশিদ বা ভাউচার পুনরুদ্ধারের অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  financeManage: {
+    permissions: financeManagePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeManageRoles,
+    errorMessage: "ফান্ড, খাত, ট্রেজারি বা জিএল পরিচালনার অনুমতি কেবল উচ্চতর প্রশাসনের আছে।",
+  },
+  cashbookClose: {
+    permissions: ["finance.manage", "finance.approve", "finance.delete"],
+    denyRoles: financeDeniedRoles,
+    roles: financeAdminDeleteRoles,
+    errorMessage: "ক্যাশবুক ক্লোজ বা বাতিল করার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  feeCreate: {
+    permissions: ["fee.create", "fee.edit", "finance.manage"],
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "ফি আদায় বা বিল তৈরির অনুমতি আপনার নেই।",
+  },
+  feeEdit: {
+    permissions: ["fee.edit", "finance.manage"],
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "ফি বা বিল সংশোধনের অনুমতি আপনার নেই।",
+  },
+  feeDelete: {
+    permissions: ["finance.delete", "fee.edit", "finance.manage"],
+    denyRoles: financeDeniedRoles,
+    roles: financeAdminDeleteRoles,
+    errorMessage: "ফি রশিদ বা বিল বাতিল/মুছে ফেলার অনুমতি আপনার নেই।",
+  },
   zakat: {
-    permissions: FINANCE_PERMS,
+    permissions: financeOnlyCreatePermissions,
     denyRoles: financeDeniedRoles,
     roles: FINANCE_ROLE_NAMES,
     errorMessage: "যাকাত/অনুদান সংক্রান্ত কাজের অনুমতি আপনার নেই।",
   },
   fundraising: {
-    permissions: FINANCE_PERMS,
+    permissions: financeOnlyCreatePermissions,
     denyRoles: financeDeniedRoles,
     roles: FINANCE_ROLE_NAMES,
     errorMessage: "ফান্ডরেইজিং/ফান্ড পরিচালনার অনুমতি আপনার নেই।",
@@ -622,13 +697,13 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
   anomalyRead: {
     permissions: ["anomaly.view", "anomaly.manage", "finance.view", "audit.view"],
     roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "accountant"],
-    denyRoles: PORTAL_ROLES,
+    denyRoles: financeDeniedRoles,
     errorMessage: "আর্থিক ও বোর্ডিং অসঙ্গতি দেখার অনুমতি আপনার নেই।",
   },
   anomaly: {
     permissions: ["anomaly.manage"],
     roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "accountant"],
-    denyRoles: PORTAL_ROLES,
+    denyRoles: financeDeniedRoles,
     errorMessage: "আর্থিক ও বোর্ডিং অসঙ্গতি পরিচালনার অনুমতি আপনার নেই।",
   },
   bi: {
@@ -667,6 +742,7 @@ export type ActionGuardAllowed = {
   actorRole?: string;
   roles?: string[];
   permissions?: string[];
+  deniedPermissions?: string[];
   /** বাউন্ড অডিট লগার — `writeGuard` থেকেই সরাসরি অপরিবর্তনীয় `system_audit_logs`-এ লগ করার জন্য */
   logAudit: (payload: BoundAuditPayload) => Promise<{
     success: boolean;
@@ -871,7 +947,8 @@ async function resolveGuardUncached(
       actorEmail,
       actorRole,
       roles: result.context?.roles || (actorRole ? [actorRole] : []),
-      permissions:result.context?.summary.effectivePermissions || [],
+      permissions: result.context?.summary.effectivePermissions || [],
+      deniedPermissions: result.context?.summary.deniedPermissions || [],
       logAudit: boundLogAudit,
     };
   } catch (err) {

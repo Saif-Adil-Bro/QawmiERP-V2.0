@@ -7,7 +7,7 @@ import {
 } from "@/lib/anomaly-detection-service";
 
 export async function GET(req: Request) {
-  const auth = await authorizeApi("anomaly");
+  const auth = await authorizeApi("anomalyRead");
   if (!auth.ok) return auth.response;
 
   try {

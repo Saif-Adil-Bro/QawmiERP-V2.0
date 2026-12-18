@@ -11,6 +11,10 @@ const { GET, PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   beforeWrite: validateMobilePosting("deposit"),
   afterUpdate: syncMobilePostingGl("deposit", "update"),
   module: "zakat",
+  writeModule: "financeEdit",
+  deleteModule: "financeDelete",
+  updatePermissions: ["finance.edit"],
+  deletePermissions: ["finance.delete"],
   detailSelect: "id,madrasa_id,donor_id,member_id,receipt_no,amount,donation_type,donation_date,fund_id,fund_name,status,voided_at,created_at,notes,donors(id,name,madrasa_id)",
 });
 

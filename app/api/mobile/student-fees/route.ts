@@ -10,6 +10,8 @@ const { GET, POST } = createMobileTableHandlers({
   beforeRead:legacyFeeRead,
   table: "student_fees",
   module: "finance",
+  writeModule: "feeCreate",
+  createPermissions: ["fee.create", "finance.create"],
   select: "*, students(id, first_name, last_name, roll_number), fee_types(id, name)",
   filterColumns: ["student_id", "fee_type_id", "status", "billing_period", "year"],
   defaultSort: "due_date",

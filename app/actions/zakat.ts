@@ -2,6 +2,7 @@
 
 import { toDhakaDateStringFrom, toDhakaDateString, getDhakaYear } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
+import { canRestoreVoidedFinance } from "@/lib/finance/access";
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
@@ -147,7 +148,7 @@ export async function createFund(formData: FormData): Promise<{
   let guardActorId: string | undefined;
   let guardMadrasaId: string | undefined;
   {
-    const __authz = await writeGuard("zakat");
+    const __authz = await writeGuard("financeManage");
     if (!__authz.allowed) return __authz.fallback;
     guardActorId = __authz.userId;
     guardMadrasaId = __authz.madrasaId;
@@ -336,7 +337,7 @@ export async function loadFundPresets(): Promise<{
   let guardActorId: string | undefined;
   let guardMadrasaId: string | undefined;
   {
-    const __authz = await writeGuard("zakat");
+    const __authz = await writeGuard("financeManage");
     if (!__authz.allowed) return __authz.fallback;
     guardActorId = __authz.userId;
     guardMadrasaId = __authz.madrasaId;
@@ -400,7 +401,7 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
-    const __authz = await writeGuard("zakat");
+    const __authz = await writeGuard("financeManage");
     if (!__authz.allowed) return __authz.fallback;
   }
 
@@ -421,6 +422,12 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
     const adminClient = await createAdminClient();
     const original = await postingFund(finalMadrasaId,fundId,"deposit");
     if (original.is_default || !name || (isRestrictedFund(original) && !isRestrictedFund({...original,name,code,category:category as FundItem["category"]}))) return {error:"সুরক্ষিত ফান্ডের পরিচয় বা বিধিনিষেধ বদলানো যাবে না।"};
+    if (
+      String(original.category || "General").trim().toUpperCase() !==
+      String(category || "General").trim().toUpperCase()
+    ) {
+      return { error: "বিদ্যমান ফান্ডের ক্যাটাগরি পরিবর্তন করা যাবে না।" };
+    }
 
     const existingCatalog = await fundCatalog(finalMadrasaId, true).catch(() => [] as FundItem[]);
     const duplicateCodeExists = existingCatalog.some(
@@ -482,7 +489,7 @@ export async function deleteFund(fundId: string): Promise<{ success?: boolean; e
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
-    const __authz = await writeGuard("zakat");
+    const __authz = await writeGuard("financeManage");
     if (!__authz.allowed) return __authz.fallback;
   }
 
@@ -729,9 +736,24 @@ export async function getFundLedgerData(fundIdentifier: string): Promise<{
 /**
  * Void a specific transaction from Fund Ledger (Soft-Cancel with Reason & Audit Log)
  */
-async function changeFundTransaction(id:string,type:string,reason:string,voiding:boolean) {
-  const guard = await writeGuard("zakat");
+async function changeFundTransaction(
+  id: string,
+  type: string,
+  reason: string,
+  voiding: boolean
+): Promise<{ success?: boolean; message?: string; error?: string; auditWarning?: string }> {
+  const guard = await writeGuard(voiding ? "financeDelete" : "financeRestore");
   if (!guard.allowed) return guard.fallback;
+  if (
+    !voiding &&
+    !canRestoreVoidedFinance(
+      guard.roles || [],
+      guard.permissions || [],
+      guard.deniedPermissions || []
+    )
+  ) {
+    return { error: "বাতিলকৃত ভাউচার পুনরুদ্ধারের অনুমতি কেবল প্রশাসনের আছে (হিসাবরক্ষক রিস্টোর করতে পারবেন না)।" };
+  }
   try {
     if (!guard.madrasaId || !guard.userId) throw new Error("অনুমতি নেই।");
     if (!id || !reason?.trim()) throw new Error("ভাউচার ও কারণ উল্লেখ করুন।");
@@ -750,26 +772,45 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
       if (result.error) return {error:result.error};
     } else {
       if (!await changeVoucherStatus(guard.madrasaId,guard.userId,id,type==='INCOME',reason,voiding)) return {error:'সুনির্দিষ্ট মূল ভাউচার পাওয়া যায়নি।'};
+      const db = await createAdminClient();
+      const {
+        postGlForBazarExpense,
+        postGlForDonation,
+        postGlForExpense,
+        postGlForSalaryPayment,
+        reverseGlForSource,
+        recordGlPendingSync,
+        clearGlPendingSync,
+      } = await import("@/lib/finance/double-entry-server");
+      const isBazar = type === "EXPENSE" && id.startsWith("bazar_");
+      const sourceType = type === "INCOME" ? "DONATION" : isBazar ? "BAZAR" : "EXPENSE";
+      const sourceId = isBazar ? id.slice(6) : id;
       if (voiding) {
-        const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
-        const isBazar = type === "EXPENSE" && id.startsWith("bazar_");
-        const glRev = await reverseGlForSource({
-          madrasaId: guard.madrasaId,
-          sourceType: type === "INCOME" ? "DONATION" : isBazar ? "BAZAR" : "EXPENSE",
-          sourceId: isBazar ? id.slice(6) : id,
-          reason: reason.trim(),
-          actorId: guard.userId,
-        });
-        if (!glRev.ok) return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+        const glRev = await reverseGlForSource(
+          {
+            madrasaId: guard.madrasaId,
+            sourceType,
+            sourceId,
+            reason: reason.trim(),
+            actorId: guard.userId,
+          },
+          db
+        );
+        if (!glRev.ok) {
+          await recordGlPendingSync(
+            {
+              madrasaId: guard.madrasaId,
+              sourceType,
+              sourceId,
+              operation: "REVERSE",
+              reason: glRev.error || "VOUCHER_VOID_GL_REVERSE_FAILED",
+            },
+            db
+          );
+          return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+        }
+        await clearGlPendingSync(guard.madrasaId, sourceType, sourceId, db);
       } else {
-        const db = await createAdminClient();
-        const {
-          postGlForBazarExpense,
-          postGlForDonation,
-          postGlForExpense,
-          postGlForSalaryPayment,
-        } = await import("@/lib/finance/double-entry-server");
-        const isBazar = type === "EXPENSE" && id.startsWith("bazar_");
         if (type === "INCOME") {
           const { data: donRow } = await db
             .from("donations")
@@ -777,22 +818,88 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
             .eq("madrasa_id", guard.madrasaId)
             .eq("id", id)
             .maybeSingle();
-          if (donRow && Number(donRow.amount || 0) > 0) {
+          let glTarget: {
+            donationId: string;
+            amount: number;
+            date: string;
+            fundId: string;
+            fundName?: string;
+            receiptNo?: string;
+            donorLabel: string;
+          } | null =
+            donRow && Number(donRow.amount || 0) > 0
+              ? {
+                  donationId: String(donRow.id),
+                  amount: Number(donRow.amount),
+                  date: donRow.donation_date || toDhakaDateString(),
+                  fundId: donRow.fund_id || "fund-general",
+                  fundName: donRow.fund_name || undefined,
+                  receiptNo: donRow.receipt_no || undefined,
+                  donorLabel: donRow.notes ? String(donRow.notes).slice(0, 120) : "সম্মানিত দাতা",
+                }
+              : null;
+
+          // FOLLOWUP152: Metadata-backed income records (online donations, donation boxes,
+          // donor subscriptions, leather records) must also re-post GL on restore.
+          if (!glTarget) {
+            const meta = await getMadrasaMetadata(guard.madrasaId, true);
+            const metaBuckets = [
+              ...(Array.isArray(meta?.online_donations) ? meta.online_donations : []),
+              ...(Array.isArray(meta?.donation_box_logs) ? meta.donation_box_logs : []),
+              ...(Array.isArray(meta?.donor_subscription_payments) ? meta.donor_subscription_payments : []),
+              ...(Array.isArray(meta?.qurbani_leather_records) ? meta.qurbani_leather_records : []),
+            ];
+            const metaRow = metaBuckets.find((r: any) => String(r?.id || "") === id);
+            const metaAmount = Number(metaRow?.amount ?? metaRow?.received_amount ?? 0);
+            if (metaRow && metaAmount > 0) {
+              glTarget = {
+                donationId: id,
+                amount: metaAmount,
+                date:
+                  metaRow.payment_date ||
+                  metaRow.donation_date ||
+                  metaRow.collection_date ||
+                  metaRow.date ||
+                  toDhakaDateString(),
+                fundId: String(metaRow.fund_id || "fund-general"),
+                fundName: metaRow.fund_name || undefined,
+                receiptNo: metaRow.receipt_no || metaRow.voucher_no || undefined,
+                donorLabel: String(
+                  metaRow.donor_name || metaRow.box_name || metaRow.notes || "মেটাডাটা অনুদান"
+                ).slice(0, 120),
+              };
+            }
+          }
+
+          if (glTarget) {
             const glPost = await postGlForDonation(
               {
                 madrasaId: guard.madrasaId,
-                date: donRow.donation_date || toDhakaDateString(),
-                donationId: String(donRow.id),
-                receiptNo: donRow.receipt_no || undefined,
-                fundId: donRow.fund_id || "fund-general",
-                fundName: donRow.fund_name || undefined,
-                amount: Number(donRow.amount),
-                donorLabel: donRow.notes ? String(donRow.notes).slice(0, 120) : "সম্মানিত দাতা",
+                date: glTarget.date,
+                donationId: glTarget.donationId,
+                receiptNo: glTarget.receiptNo,
+                fundId: glTarget.fundId,
+                fundName: glTarget.fundName,
+                amount: glTarget.amount,
+                donorLabel: glTarget.donorLabel,
                 actorId: guard.userId,
               },
               db
             );
-            if (!glPost.ok) return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+            if (!glPost.ok) {
+              await recordGlPendingSync(
+                {
+                  madrasaId: guard.madrasaId,
+                  sourceType: "DONATION",
+                  sourceId: glTarget.donationId,
+                  operation: "POST",
+                  reason: glPost.error || "DONATION_RESTORE_GL_POST_FAILED",
+                },
+                db
+              );
+              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+            }
+            await clearGlPendingSync(guard.madrasaId, "DONATION", glTarget.donationId, db);
           }
         } else if (isBazar) {
           const bazarId = id.slice(6);
@@ -816,7 +923,20 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
               },
               db
             );
-            if (!glPost.ok) return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+            if (!glPost.ok) {
+              await recordGlPendingSync(
+                {
+                  madrasaId: guard.madrasaId,
+                  sourceType: "BAZAR",
+                  sourceId: bazarId,
+                  operation: "POST",
+                  reason: glPost.error || "BAZAR_RESTORE_GL_POST_FAILED",
+                },
+                db
+              );
+              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+            }
+            await clearGlPendingSync(guard.madrasaId, "BAZAR", bazarId, db);
           }
         } else {
           const { data: expRow } = await db
@@ -855,12 +975,25 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
                   },
                   db
                 );
-            if (!glPost.ok) return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+            if (!glPost.ok) {
+              await recordGlPendingSync(
+                {
+                  madrasaId: guard.madrasaId,
+                  sourceType: "EXPENSE",
+                  sourceId: id,
+                  operation: "POST",
+                  reason: glPost.error || "EXPENSE_RESTORE_GL_POST_FAILED",
+                },
+                db
+              );
+              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+            }
+            await clearGlPendingSync(guard.madrasaId, "EXPENSE", id, db);
           }
         }
       }
     }
-    await logAuditEvent({
+    const auditRes = await logAuditEvent({
       madrasaId: guard.madrasaId,
       actorId: guard.userId,
       module: "finance",
@@ -872,7 +1005,13 @@ async function changeFundTransaction(id:string,type:string,reason:string,voiding
       severity: voiding ? "WARNING" : "INFO",
     });
     for (const path of ['zakat','zakat/funds','zakat/collection','zakat/reports','accounting','accounting/income','accounting/reports','accounting/expenses','accounting/chart-of-accounts','accounting/general-ledger','accounting/trial-balance','fundraising/collections','fundraising/online-donations']) revalidatePath(`/dashboard/${path}`);
-    return {success:true,message:voiding ? "ভাউচার বাতিল হয়েছে।" : "ভাউচার পুনরায় সক্রিয় হয়েছে।"};
+    return {
+      success:true,
+      message:voiding ? "ভাউচার বাতিল হয়েছে।" : "ভাউচার পুনরায় সক্রিয় হয়েছে।",
+      ...(auditRes && !auditRes.success
+        ? { auditWarning: "ভাউচার হালনাগাদ হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+        : {}),
+    };
   } catch (err:any) {return {error:err.message || "ভাউচার পরিবর্তন হয়নি।"};}
 }
 export async function voidFundTransaction(id:string,type:string,reason:string,_voucherNo?:string) {

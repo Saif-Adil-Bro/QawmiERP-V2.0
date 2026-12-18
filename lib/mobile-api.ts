@@ -25,6 +25,7 @@ export interface MobileAuthContext {
   role: string;
   roles: string[];
   permissions: string[];
+  deniedPermissions?: string[];
   isPortalUser: boolean;
   user: any;
   userRow: any;
@@ -329,6 +330,8 @@ export async function authenticateMobileRequest(
         response: mobileError("সিঙ্ক অ্যাকাউন্ট বদলেছে।", 409, "OWNER_CHANGED"),
       };
     const permissions = permCtx?.summary?.effectivePermissions || [];
+    const deniedPermissions = permCtx?.summary?.deniedPermissions || [];
+    const deniedPermSet = new Set(deniedPermissions);
 
     // Generic finance tables are school-wide. Guardians and teachers use the linked-portal
     // routes; an unrelated staff role cannot read the school's receipts or donor directory.
@@ -338,11 +341,16 @@ export async function authenticateMobileRequest(
     const isSuperAdmin =
       primaryRole === "super_admin" || allUserRoles.includes("super_admin");
     const isFinanceModule = Boolean(
-      options.module && ["finance", "zakat", "fundraising"].includes(options.module)
+      options.module &&
+        (options.module.startsWith("finance") ||
+          options.module.startsWith("fee") ||
+          options.module === "cashbookClose" ||
+          options.module === "zakat" ||
+          options.module === "fundraising")
     );
 
     if (isFinanceModule) {
-      if (isPortalUser || !canReadSchoolFinance(allUserRoles, permissions))
+      if (isPortalUser || !canReadSchoolFinance(allUserRoles, permissions, deniedPermissions))
         return {ok:false,response:mobileError('হিসাব দেখার অনুমতি নেই।',403,'PERMISSION_DENIED')};
     }
 
@@ -357,9 +365,6 @@ export async function authenticateMobileRequest(
         ),
       };
     }
-
-    const deniedPermissions = permCtx?.summary?.deniedPermissions || [];
-    const deniedPermSet = new Set(deniedPermissions);
 
     if (options.module) {
       const policy = MODULE_POLICIES[options.module];
@@ -463,6 +468,7 @@ export async function authenticateMobileRequest(
         role: primaryRole,
         roles,
         permissions,
+        deniedPermissions,
         isPortalUser,
         user,
         userRow,

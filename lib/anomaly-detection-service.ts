@@ -1102,7 +1102,7 @@ export async function updateFinancialAnomalyStatus(params: {
     return { ok: false, error: err?.message || "অ্যানোমালি আপডেট ব্যর্থ হয়েছে।" };
   }
 
-  await logAuditEvent({
+  const auditRes = await logAuditEvent({
     madrasaId,
     actorId,
     actorName: actorName || null,
@@ -1121,5 +1121,11 @@ export async function updateFinancialAnomalyStatus(params: {
     severity: "INFO",
   });
 
-  return { ok: true, record: updatedRecord };
+  return {
+    ok: true,
+    record: updatedRecord,
+    ...(auditRes && !auditRes.success
+      ? { auditWarning: "অ্যানোমালি আপডেট হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+      : {}),
+  };
 }

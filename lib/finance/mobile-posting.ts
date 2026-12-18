@@ -1,4 +1,6 @@
 import { postExpenseForActor } from "./expense";
+import { parseVoucherLines } from "./expense-lines";
+import { isSalaryVoucher, salaryAccess } from "./staff-access";
 import { bdtPoisha } from "@/lib/payment-gateway-engine";
 import { nextVoucherNumber } from "./voucher-numbers";
 import { toDhakaDateString } from "@/lib/date-utils";
@@ -25,6 +27,34 @@ const ALLOWED_BAZAR_KEYS = new Set([
   "operator_id",
 ]);
 
+const ALLOWED_EXPENSE_PATCH_KEYS = new Set([
+  "category",
+  "amount",
+  "expense_date",
+  "fund_id",
+  "fund_name",
+  "payment_method",
+  "restricted_beneficiary",
+  "line_items",
+]);
+
+const FORBIDDEN_EXPENSE_PATCH_KEYS = new Set([
+  "description",
+  "voucher_no",
+  "created_at",
+  "head_id",
+  "student_id",
+  "staff_id",
+  "operator_id",
+  "payroll_record_id",
+  "status",
+  "voided_at",
+  "void_reason",
+  "head_name",
+  "madrasa_id",
+  "id",
+]);
+
 function isValidIsoDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return false;
@@ -33,10 +63,52 @@ function isValidIsoDate(value: unknown): value is string {
   return Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === value;
 }
 
+function canWriteSalary(ctx?: MobileAuthContext): boolean {
+  if (!ctx) return true;
+  return salaryAccess(
+    {
+      allowed: true,
+      roles: [ctx.role, ...(ctx.roles || [])],
+      permissions: ctx.permissions || [],
+    },
+    "write",
+  );
+}
+
 export function validateMobilePosting(use: FundUse): MobileWriteCheck {
-  return async ({ db, tenant, actor, id, payload, operation }) => {
+  return async ({ db, tenant, actor, ctx, id, payload, operation }) => {
     try {
       if (operation === "delete" && id) {
+        const sourceType =
+          use === "deposit" ? "DONATION" : use === "bazar" ? "BAZAR" : "EXPENSE";
+        const table =
+          use === "expense"
+            ? "expenses"
+            : use === "bazar"
+              ? "bazar_expenses"
+              : "donations";
+
+        if (use === "expense" && ctx) {
+          if (ctx.deniedPermissions?.includes("finance.delete")) {
+            return mobileError("খরচ বাতিলের অনুমতি আপনার নেই।", 403, "PERMISSION_DENIED");
+          }
+          if (typeof db?.from === "function") {
+            const { data: existingRow } = await db
+              .from("expenses")
+              .select("id, category, payroll_record_id, status, description")
+              .eq("madrasa_id", tenant)
+              .eq("id", id)
+              .maybeSingle();
+            if (existingRow && isSalaryVoucher(existingRow) && !canWriteSalary(ctx)) {
+              return mobileError(
+                "বেতন/সম্মানী ভাউচার বাতিলের অনুমতি আপনার নেই।",
+                403,
+                "SALARY_ACCESS_DENIED",
+              );
+            }
+          }
+        }
+
         const done = await changeVoucherStatus(
           tenant,
           actor,
@@ -45,13 +117,36 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
           String(payload.reason || ""),
           true,
         );
-        if (!done) return mobileError("Posting not found", 404, "NOT_FOUND");
-        const { reverseGlForSource } = await import("./double-entry-server");
+        let alreadyVoided = false;
+        if (!done) {
+          if (typeof db?.from === "function") {
+            const { data: rowCheck } = await db
+              .from(table)
+              .select("id, status, description")
+              .eq("madrasa_id", tenant)
+              .eq("id", id)
+              .maybeSingle();
+            if (
+              rowCheck &&
+              (String(rowCheck.status || "").toUpperCase() === "VOID" ||
+                String(rowCheck.description || "").includes("[VOID:"))
+            ) {
+              alreadyVoided = true;
+            }
+          }
+          if (!alreadyVoided) {
+            return mobileError("Posting not found", 404, "NOT_FOUND");
+          }
+        }
+        const {
+          reverseGlForSource,
+          recordGlPendingSync,
+          clearGlPendingSync,
+        } = await import("./double-entry-server");
         const glRev = await reverseGlForSource(
           {
             madrasaId: tenant,
-            sourceType:
-              use === "deposit" ? "DONATION" : use === "bazar" ? "BAZAR" : "EXPENSE",
+            sourceType,
             sourceId: id,
             reason: String(payload.reason || "মোবাইল থেকে বাতিল"),
             actorId: actor,
@@ -59,21 +154,55 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
           db,
         );
         if (!glRev.ok) {
+          await recordGlPendingSync(
+            {
+              madrasaId: tenant,
+              sourceType,
+              sourceId: id,
+              operation: "REVERSE",
+              error: glRev.error || "GL reversal failed",
+              actorId: actor,
+            },
+            db,
+          );
           return mobileError(
             glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।",
             500,
             "GL_REVERSAL_ERROR",
           );
         }
+        await clearGlPendingSync({ madrasaId: tenant, sourceType, sourceId: id }, db);
         return mobileSuccess(
-          { id, status: "VOID", deleted: false },
+          { id, status: "VOID", deleted: false, ...(alreadyVoided ? { healed: true } : {}) },
           "Posting voided",
         );
       }
-      if ('operator_id' in payload || 'head_name' in payload) throw Error('Operator and head label are server assigned');
-      if(!id && use!=='expense') {payload.operator_id=actor;payload.payment_method=payload.payment_method||'Unknown';}
-      if (payload.amount != null && (!bdtPoisha(payload.amount) || Number(payload.amount) <= 0))
+
+      if (id && use === "expense") {
+        for (const k of Object.keys(payload)) {
+          if (FORBIDDEN_EXPENSE_PATCH_KEYS.has(k) || !ALLOWED_EXPENSE_PATCH_KEYS.has(k)) {
+            return mobileError(
+              `অগ্রহণযোগ্য বা সুরক্ষিত ফিল্ড আপডেট করা যাবে না: ${k}`,
+              400,
+              "INVALID_EXPENSE_PATCH",
+            );
+          }
+        }
+      }
+
+      if ("operator_id" in payload || "head_name" in payload) {
+        throw Error("Operator and head label are server assigned");
+      }
+      if (!id && use !== "expense") {
+        payload.operator_id = actor;
+        payload.payment_method = payload.payment_method || "Unknown";
+      }
+      if (
+        payload.amount != null &&
+        (!bdtPoisha(payload.amount) || Number(payload.amount) <= 0)
+      ) {
         throw Error("Invalid posting amount");
+      }
       if (use === "bazar") {
         if (!id) {
           payload.expense_date = String(payload.expense_date || toDhakaDateString());
@@ -91,10 +220,19 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
         }
       }
       if (!id && use === "expense") {
-        if ("status" in payload || "payroll_record_id" in payload)
+        if ("status" in payload || "payroll_record_id" in payload) {
           throw Error("Use the source voucher workflow");
-        if (!payload.amount || !payload.category || !payload.fund_id)
+        }
+        if (isSalaryVoucher(payload as any) && !canWriteSalary(ctx)) {
+          return mobileError(
+            "বেতন/সম্মানী ভাউচার তৈরির অনুমতি আপনার নেই।",
+            403,
+            "SALARY_ACCESS_DENIED",
+          );
+        }
+        if (!payload.amount || !payload.category || !payload.fund_id) {
           throw Error("Amount, category and fund are required");
+        }
         const form = new FormData();
         for (const k of [
           "fund_id",
@@ -102,11 +240,24 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
           "restricted_beneficiary",
           "category",
           "amount",
-          "description", "head_id", "student_id", "staff_id", "payment_method",
+          "description",
+          "head_id",
+          "student_id",
+          "staff_id",
+          "payment_method",
           "voucher_no",
-        ])
+          "idempotency_key",
+        ]) {
           if (payload[k] != null) form.set(k, String(payload[k]));
-        if(payload.line_items!=null) form.set("line_items",JSON.stringify(payload.line_items));
+        }
+        if (payload.line_items != null) {
+          form.set(
+            "line_items",
+            typeof payload.line_items === "string"
+              ? payload.line_items
+              : JSON.stringify(payload.line_items),
+          );
+        }
         form.set(
           "expense_date",
           String(payload.expense_date || toDhakaDateString()),
@@ -126,12 +277,13 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
               r.pendingApproval ? 202 : 201,
             );
       }
-      if (!id && use === "bazar" && !payload.voucher_no)
+      if (!id && use === "bazar" && !payload.voucher_no) {
         payload.voucher_no = await nextVoucherNumber(
           tenant,
           String(payload.expense_date || toDhakaDateString()),
           "bazar",
         );
+      }
       let current: any;
       if (id) {
         const table =
@@ -146,10 +298,78 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
           .eq("madrasa_id", tenant)
           .eq("id", id)
           .single();
-        if (error || !data)
+        if (error || !data) {
           return mobileError("Posting not found", 404, "NOT_FOUND");
+        }
         current = data;
+        if (
+          String(current.status || "").toUpperCase() === "VOID" ||
+          String(current.description || current.items_details || current.notes || "").includes("[VOID:")
+        ) {
+          return mobileError("বাতিলকৃত ভাউচার সম্পাদনা করা যাবে না।", 409, "VOIDED_VOUCHER");
+        }
+        if (use === "expense") {
+          if (
+            (isSalaryVoucher(current) || isSalaryVoucher(payload as any)) &&
+            !canWriteSalary(ctx)
+          ) {
+            return mobileError(
+              "বেতন/সম্মানী ভাউচার সম্পাদনার অনুমতি আপনার নেই।",
+              403,
+              "SALARY_ACCESS_DENIED",
+            );
+          }
+          if (payload.expense_date != null) {
+            const expDate = String(payload.expense_date);
+            if (!isValidIsoDate(expDate) || expDate > toDhakaDateString()) {
+              return mobileError(
+                "সঠিক খরচের তারিখ (YYYY-MM-DD, ভবিষ্যতের নয়) দিন",
+                400,
+                "INVALID_EXPENSE_DATE",
+              );
+            }
+          }
+          const targetAmount = payload.amount ?? current.amount;
+          if ("line_items" in payload) {
+            if (payload.line_items != null) {
+              try {
+                const rawLines =
+                  typeof payload.line_items === "string"
+                    ? payload.line_items
+                    : JSON.stringify(payload.line_items);
+                payload.line_items = parseVoucherLines(rawLines, targetAmount);
+              } catch (lineErr: any) {
+                return mobileError(
+                  lineErr?.message || "আইটেমগুলোর যোগফল ও ভাউচারের অঙ্ক মেলেনি।",
+                  400,
+                  "LINE_ITEMS_AMOUNT_MISMATCH",
+                );
+              }
+            }
+          } else if (
+            payload.amount != null &&
+            Array.isArray(current.line_items) &&
+            current.line_items.length > 0
+          ) {
+            try {
+              parseVoucherLines(JSON.stringify(current.line_items), targetAmount);
+            } catch (lineErr: any) {
+              return mobileError(
+                lineErr?.message || "আইটেমগুলোর যোগফল ও ভাউচারের অঙ্ক মেলেনি।",
+                400,
+                "LINE_ITEMS_AMOUNT_MISMATCH",
+              );
+            }
+          }
+        }
         if (use === "deposit") {
+          if ("receipt_no" in payload || "created_at" in payload) {
+            return mobileError(
+              "রসিদ নম্বর বা তৈরির তারিখ পরিবর্তন করা যাবে না।",
+              400,
+              "IMMUTABLE_RECEIPT_FIELD",
+            );
+          }
           const meta = await getMadrasaMetadata(tenant, true);
           if (
             [
@@ -167,20 +387,22 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
                     [r.receipt_no, r.trx_id].includes(data.receipt_no)),
               ),
             )
-          )
+          ) {
             return mobileError(
               "Change a linked posting in its source workflow",
               409,
               "SOURCE_VOUCHER",
             );
+          }
         }
       }
       if (
         "status" in payload ||
         "voided_at" in payload ||
         "void_reason" in payload
-      )
+      ) {
         throw new Error("Use the voucher cancellation or restoration workflow");
+      }
       const fund = await postingFund(
         tenant,
         payload.fund_id ?? current?.fund_id,
@@ -198,12 +420,14 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
           payload.donation_type &&
           payload.donation_type !== fund.name &&
           payload.donation_type !== fund.code)
-      )
+      ) {
         throw new Error("Fund label does not match the selected fund");
+      }
       payload.fund_name = fund.name;
       if (use === "deposit") payload.donation_type = fund.name;
-      if ("payroll_record_id" in payload)
+      if ("payroll_record_id" in payload) {
         throw new Error("Use the payroll payment action");
+      }
     } catch (e: any) {
       return mobileError(e.message, 400, "INVALID_FUND");
     }
@@ -228,19 +452,22 @@ export function syncMobilePostingGl(
       String(row.description || row.items_details || row.notes || "").includes("[VOID:");
     if (isVoid) return true;
 
+    const sourceType =
+      use === "deposit" ? "DONATION" : use === "bazar" ? "BAZAR" : "EXPENSE";
     const {
       postGlForBazarExpense,
       postGlForDonation,
       postGlForExpense,
       reverseGlForSource,
+      recordGlPendingSync,
+      clearGlPendingSync,
     } = await import("./double-entry-server");
 
     if (mode === "update") {
       const rev = await reverseGlForSource(
         {
           madrasaId: ctx.madrasaId,
-          sourceType:
-            use === "deposit" ? "DONATION" : use === "bazar" ? "BAZAR" : "EXPENSE",
+          sourceType,
           sourceId: String(row.id),
           reason:
             use === "deposit"
@@ -252,11 +479,25 @@ export function syncMobilePostingGl(
         },
         db,
       );
-      if (!rev.ok) return false;
+      if (!rev.ok) {
+        await recordGlPendingSync(
+          {
+            madrasaId: ctx.madrasaId,
+            sourceType,
+            sourceId: String(row.id),
+            operation: "REVERSE",
+            error: rev.error || "GL reversal failed during mobile update",
+            actorId: ctx.userId,
+          },
+          db,
+        );
+        return false;
+      }
     }
 
+    let res: { ok: boolean; error?: string };
     if (use === "deposit") {
-      const res = await postGlForDonation(
+      res = await postGlForDonation(
         {
           madrasaId: ctx.madrasaId,
           date: row.donation_date || toDhakaDateString(),
@@ -270,11 +511,8 @@ export function syncMobilePostingGl(
         },
         db,
       );
-      return res.ok;
-    }
-
-    if (use === "bazar") {
-      const res = await postGlForBazarExpense(
+    } else if (use === "bazar") {
+      res = await postGlForBazarExpense(
         {
           madrasaId: ctx.madrasaId,
           date: row.expense_date || toDhakaDateString(),
@@ -287,23 +525,42 @@ export function syncMobilePostingGl(
         },
         db,
       );
-      return res.ok;
+    } else {
+      res = await postGlForExpense(
+        {
+          madrasaId: ctx.madrasaId,
+          date: row.expense_date || toDhakaDateString(),
+          expenseId: String(row.id),
+          voucherNo: row.voucher_no || undefined,
+          category: row.category || "সাধারণ ব্যয়",
+          fundId: row.fund_id || "fund-general",
+          fundName: row.fund_name || undefined,
+          amount: Number(row.amount || 0),
+          actorId: ctx.userId,
+        },
+        db,
+      );
     }
 
-    const res = await postGlForExpense(
-      {
-        madrasaId: ctx.madrasaId,
-        date: row.expense_date || toDhakaDateString(),
-        expenseId: String(row.id),
-        voucherNo: row.voucher_no || undefined,
-        category: row.category || "সাধারণ ব্যয়",
-        fundId: row.fund_id || "fund-general",
-        fundName: row.fund_name || undefined,
-        amount: Number(row.amount || 0),
-        actorId: ctx.userId,
-      },
+    if (!res.ok) {
+      await recordGlPendingSync(
+        {
+          madrasaId: ctx.madrasaId,
+          sourceType,
+          sourceId: String(row.id),
+          operation: "POST",
+          error: res.error || "GL post failed during mobile sync",
+          actorId: ctx.userId,
+        },
+        db,
+      );
+      return false;
+    }
+
+    await clearGlPendingSync(
+      { madrasaId: ctx.madrasaId, sourceType, sourceId: String(row.id) },
       db,
     );
-    return res.ok;
+    return true;
   };
 }

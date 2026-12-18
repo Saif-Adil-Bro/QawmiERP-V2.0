@@ -60,9 +60,12 @@ export async function recordCash(
   fd: FormData,
 ): Promise<ActionResult> {
   try {
-    const { db, tenant, actor } = await treasuryAccess(true),
-      op = field(fd, "op"),
+    const op = field(fd, "op"),
       d = date(field(fd, "date"));
+    const isCloseOrCancel = ["CLOSE", "CANCEL"].includes(op);
+    const { db, tenant, actor, gate } = await treasuryAccess(
+      isCloseOrCancel ? "cashbookClose" : true,
+    );
     const n = ["ACCEPT", "CANCEL"].includes(op)
       ? null
       : amount(field(fd, "amount"), ["OPEN", "CLOSE"].includes(op));
@@ -79,8 +82,25 @@ export async function recordCash(
         seen: op === "CLOSE" ? field(fd, "expected") : null,
       }),
     );
+    const auditRes = gate.logAudit
+      ? await gate.logAudit({
+          module: "finance",
+          action: `CASHBOOK_${op || "ACTION"}`,
+          entityType: "cashbook",
+          entityId: `${tenant}:${d}`,
+          summary: `ক্যাশবুক অ্যাকশন (${op}) সম্পন্ন হয়েছে (${d})।`,
+          newValue: { op, date: d, amount: n },
+          severity: isCloseOrCancel ? "WARNING" : "INFO",
+        })
+      : { success: true };
     revalidatePath(base + "/cashbook");
-    return { ok: true, message: "ক্যাশবই হালনাগাদ হয়েছে।" };
+    return {
+      ok: true,
+      message:
+        auditRes && !auditRes.success
+          ? "ক্যাশবই হালনাগাদ হয়েছে (সতর্কতা: অডিট লগ লেখা যায়নি)।"
+          : "ক্যাশবই হালনাগাদ হয়েছে।",
+    };
   } catch (e) {
     return failure(e);
   }
@@ -96,7 +116,7 @@ export async function recordJournal(
   fd: FormData,
 ): Promise<ActionResult> {
   try {
-    const { db, tenant, actor } = await treasuryAccess("manage"),
+    const { db, tenant, actor, gate } = await treasuryAccess("manage"),
       kind = field(fd, "kind"),
       d = date(field(fd, "date"));
     if (
@@ -107,6 +127,15 @@ export async function recordJournal(
     const src = field(fd, "src") || null,
       dst = field(fd, "dst") || null,
       n = amount(field(fd, "amount"));
+    if (kind === "TRANSFER" && (!src || !dst || src === dst)) {
+      throw Error("ফান্ড ট্রান্সফারের জন্য দুটি ভিন্ন উৎস (src) ও গন্তব্য (dst) ফান্ড আবশ্যক।");
+    }
+    if ((kind === "OPENING" || kind === "ADJUST_IN") && (!dst || src)) {
+      throw Error("প্রারম্ভিক স্থিতি বা সমন্বয় জমার জন্য কেবল গন্তব্য (dst) ফান্ড দিতে হবে।");
+    }
+    if (kind === "ADJUST_OUT" && (!src || dst)) {
+      throw Error("সমন্বয় কর্তনের জন্য কেবল উৎস (src) ফান্ড দিতে হবে।");
+    }
     let rev = null,
       available = null;
     if (src) {
@@ -166,7 +195,7 @@ export async function recordJournal(
     const voucherNo = formatJournalVoucherNo(String(key), jvSeq);
 
     if (kind === "TRANSFER" && src && dst) {
-      const { postGlForFundTransfer } = await import(
+      const { postGlForFundTransfer, recordGlPendingSync, clearGlPendingSync } = await import(
         "@/lib/finance/double-entry-server"
       );
       const glRes = await postGlForFundTransfer(
@@ -184,10 +213,21 @@ export async function recordJournal(
         db,
       );
       if (!glRes.ok) {
+        await recordGlPendingSync(
+          {
+            madrasaId: tenant,
+            sourceType: "FUND_TRANSFER",
+            sourceId: String(key),
+            operation: "POST",
+            reason: glRes.error || "TRANSFER_GL_POST_FAILED",
+          },
+          db,
+        );
         throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
       }
+      await clearGlPendingSync(tenant, "FUND_TRANSFER", String(key), db);
     } else if ((kind === "ADJUST_IN" && dst) || (kind === "ADJUST_OUT" && src)) {
-      const { postGlForJournalAdjustment } = await import(
+      const { postGlForJournalAdjustment, recordGlPendingSync, clearGlPendingSync } = await import(
         "@/lib/finance/double-entry-server"
       );
       const glRes = await postGlForJournalAdjustment(
@@ -205,12 +245,41 @@ export async function recordJournal(
         db,
       );
       if (!glRes.ok) {
+        await recordGlPendingSync(
+          {
+            madrasaId: tenant,
+            sourceType: kind,
+            sourceId: String(key),
+            operation: "POST",
+            reason: glRes.error || "JOURNAL_ADJUST_GL_POST_FAILED",
+          },
+          db,
+        );
         throw Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
       }
+      await clearGlPendingSync(tenant, kind, String(key), db);
     }
+    const auditRes = gate.logAudit
+      ? await gate.logAudit({
+          module: "finance",
+          action: `TREASURY_JOURNAL_${kind}`,
+          entityType: "treasury_journal",
+          entityId: String(key),
+          entityLabel: voucherNo,
+          summary: `ট্রেজারি জার্নাল (${kind}) পোস্ট হয়েছে: ${voucherNo}, ৳${n}`,
+          newValue: { kind, src, dst, amount: n, date: d, voucherNo },
+          severity: "WARNING",
+        })
+      : { success: true };
     revalidatePath(base, "layout");
     revalidatePath("/dashboard/zakat", "layout");
-    return { ok: true, message: `ভাউচার সংরক্ষিত: ${voucherNo}` };
+    return {
+      ok: true,
+      message:
+        auditRes && !auditRes.success
+          ? `ভাউচার সংরক্ষিত: ${voucherNo} (সতর্কতা: অডিট লগ লেখা যায়নি)`
+          : `ভাউচার সংরক্ষিত: ${voucherNo}`,
+    };
   } catch (e) {
     return failure(e);
   }

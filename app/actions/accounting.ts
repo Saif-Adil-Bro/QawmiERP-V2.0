@@ -1,6 +1,6 @@
 "use server";
-import {expenseForView,salaryAccess} from '@/lib/finance/staff-access';
-import {financeDeniedRoles} from '@/lib/finance/access';
+import {expenseForView,isSalaryVoucher,salaryAccess} from '@/lib/finance/staff-access';
+import {financeAdminDeleteRoles,financeDeniedRoles} from '@/lib/finance/access';
 import {writeGuard} from '@/lib/action-authorization';
 import {receiptFunds} from '@/lib/finance/fee-portions';
 import {bdtPoisha} from "@/lib/payment-gateway-engine";
@@ -249,13 +249,29 @@ export type ExpenseActionState = {
  */
 export async function getNextExpenseVoucherNo(expenseDate?:string) {
   const tenant=await getAuthMadrasaId();if (!tenant) throw new Error('প্রতিষ্ঠান মেলেনি।');
+  const gate=await writeGuard('financeRead');
+  if(!gate.allowed || !gate.madrasaId || gate.madrasaId!==tenant)throw Error('হিসাব দেখার অনুমতি নেই।');
   return nextExpenseNumber(tenant,expenseDate || toDhakaDateString());
 }
 export async function createExpense(_prevState:ExpenseActionState,formData:FormData) {
   return postExpense(formData);
 }
 
-export async function updateExpense(formData: FormData) {
+export async function updateExpense(formData: FormData): Promise<{
+  success?: boolean;
+  expense?: {
+    id: string;
+    category: string;
+    amount: number;
+    expense_date: string;
+    description: string;
+    restricted_beneficiary: string;
+    fund_id: string;
+    fund_name: string;
+  };
+  error?: string;
+  auditWarning?: string;
+}> {
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   if (!user) return { error: "Unauthorized" };
@@ -263,11 +279,11 @@ export async function updateExpense(formData: FormData) {
   const finalMadrasaId = await getAuthMadrasaId(supabase, user);
   if (!finalMadrasaId) return { error: "Madrasa not found" };
 
-  // CR-2 ফিক্স: সার্ভার-সাইড অনুমতি যাচাই
+  // CR-2 + FOLLOWUP152: সার্ভার-সাইড অনুমতি যাচাই (cross-module fee.edit অপসারিত; finance.edit/finance.manage আবশ্যক)
   const guard = await requirePermission({denyRoles:financeDeniedRoles,
     userId: user.id,
     madrasaId: finalMadrasaId,
-    permissions: ["finance.edit", "fee.edit"],
+    permissions: ["finance.edit", "finance.manage"],
     roles: ["super_admin", "admin", "muhtamim", "accountant"],
   });
   if (!guard.allowed) return { error: guard.error || "খরচ সংশোধনের অনুমতি আপনার নেই।" };
@@ -303,6 +319,19 @@ export async function updateExpense(formData: FormData) {
 
   const [catalog, meta] = await Promise.all([fundCatalog(finalMadrasaId), getMadrasaMetadata(finalMadrasaId, true)]);
   if (!existingExp || storedFund(catalog,existingExp)?.id !== fund.id) return {error:"মূল ভাউচারের ফান্ড মিলছে না। ম্যানুয়াল যাচাই প্রয়োজন।"};
+  if (
+    (isSalaryVoucher(existingExp) || isSalaryVoucher({ category })) &&
+    !salaryAccess(
+      {
+        allowed: true,
+        roles: guard.context?.roles || (guard.context?.role ? [guard.context.role] : []),
+        permissions: guard.context?.summary?.effectivePermissions || [],
+      },
+      "write"
+    )
+  ) {
+    return { error: "বেতন/সম্মানী ভাউচার সংশোধনের অনুমতি আপনার নেই।" };
+  }
   const links = settlementIndex(meta.mahfils, catalog);
   if (links.has(existingExp.id) || unmatchedMahfil(existingExp, links)) return {error:"মাহফিলের মূল সমন্বয় ভাউচার যাচাই করুন।"};
   // 1.3 Granular Accounting Period Lock Guard (check BOTH existing date and new target date)
@@ -321,7 +350,8 @@ export async function updateExpense(formData: FormData) {
   );
   if (newPeriodLock.locked) return { error: newPeriodLock.error };
 
-  let voucherNo = (formData.get("voucher_no") as string) || "";
+  // FOLLOWUP152: বিদ্যমান ভাউচার নম্বর অপরিবর্তনীয় — ক্লায়েন্টের ইচ্ছামতো voucher_no ওভাররাইট গ্রহণ করা হয় না
+  let voucherNo = String(existingExp?.voucher_no || "").trim();
   if (!voucherNo && existingExp?.description) {
     const vMatch = existingExp.description.match(/\[VOUCHER:\s*([^\]]+)\]/i);
     if (vMatch && vMatch[1]) {
@@ -424,7 +454,7 @@ export async function updateExpense(formData: FormData) {
     }
   }
 
-  await logAuditEvent({
+  const auditRes = await logAuditEvent({
     madrasaId: finalMadrasaId,
     actorId: user.id,
     actorName: guard.context?.profile?.fullName || user.email || "হিসাবরক্ষক",
@@ -462,6 +492,9 @@ export async function updateExpense(formData: FormData) {
 
   return {
     success: true,
+    ...(auditRes && !auditRes.success
+      ? { auditWarning: "খরচ সংশোধিত হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+      : {}),
     expense: {
       id,
       category,
@@ -483,7 +516,16 @@ export async function updateExpense(formData: FormData) {
  * অডিট লগ দিয়ে করা হয়)। এখন `status = 'VOID'` করে রাখা হয় এবং কারণ, সময় ও সঞ্চালনকারী
  * সংরক্ষণ করা হয় — ডেটা হারায় না, অডিট সম্ভব হয়।
  */
-export async function deleteExpense(expenseId: string, reason?: string) {
+export async function deleteExpense(
+  expenseId: string,
+  reason?: string
+): Promise<{
+  success?: boolean;
+  message?: string;
+  error?: string;
+  pendingSync?: boolean;
+  auditWarning?: string;
+}> {
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
   if (!user) return { error: "অনুমতি নেই বা মাদ্রাসা পাওয়া যায়নি" };
@@ -491,21 +533,57 @@ export async function deleteExpense(expenseId: string, reason?: string) {
   const finalMadrasaId = await getAuthMadrasaId(supabase, user);
   if (!finalMadrasaId) return { error: "অনুমতি নেই বা মাদ্রাসা পাওয়া যায়নি" };
 
-  // CR-2 ফিক্স: সার্ভার-সাইড অনুমতি যাচাই (updateExpense ও voidFeePayment-এর সাথে সামঞ্জস্যপূর্ণ)
+  // CR-2 + FOLLOWUP152: সার্ভার-সাইড অনুমতি যাচাই (Step-Up wall এড়াতে fee.edit তালিকা রাখা হলেও
+  // নিচে cross-module fee.edit-only ও explicit finance.delete deny কঠোরভাবে ব্লক করা হয়)
   const guard = await requirePermission({denyRoles:financeDeniedRoles,
     userId: user.id,
     madrasaId: finalMadrasaId,
     permissions: ["finance.delete", "fee.edit"],
-    roles: ["super_admin", "admin", "muhtamim", "accountant"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim"],
   });
   if (!guard.allowed) return { error: guard.error || "খরচ বাতিলের অনুমতি আপনার নেই।" };
 
-  const voidReason = (reason || "ভুল এন্ট্রি বাতিল").trim();
-  try {
-    if (!await changeVoucherStatus(finalMadrasaId,user.id,expenseId,false,voidReason,true)) return {error:'মূল ভাউচার পাওয়া যায়নি।'};
-  } catch (e:any) {return {error:e.message};}
+  const actorRoles = (guard.context?.roles || (guard.context?.role ? [guard.context.role] : []))
+    .map((r) => String(r).toLowerCase());
+  const isSuperAdmin = actorRoles.includes("super_admin");
+  const effectivePerms = guard.context?.summary?.effectivePermissions || [];
+  const deniedPerms = guard.context?.summary?.deniedPermissions || [];
+  if (!isSuperAdmin && deniedPerms.includes("finance.delete")) {
+    return { error: "খরচ বাতিলের (finance.delete) অনুমতি আপনার জন্য বন্ধ করা আছে।" };
+  }
+  const hasExpenseVoidTier =
+    isSuperAdmin ||
+    effectivePerms.includes("finance.delete") ||
+    effectivePerms.includes("finance.manage") ||
+    actorRoles.some((r) => financeAdminDeleteRoles.includes(r));
+  if (!hasExpenseVoidTier) {
+    return { error: "খরচ বাতিল করতে finance.delete বা প্রশাসনিক অনুমতি আবশ্যক।" };
+  }
 
-  const { reverseGlForSource } = await import("@/lib/finance/double-entry-server");
+  const db = await createAdminClient();
+  const { data: targetExp } = await db
+    .from("expenses")
+    .select("id, category, description, payroll_record_id, status, voucher_no, amount")
+    .eq("id", expenseId)
+    .eq("madrasa_id", finalMadrasaId)
+    .maybeSingle();
+  if (
+    targetExp &&
+    isSalaryVoucher(targetExp) &&
+    !salaryAccess({ allowed: true, roles: actorRoles, permissions: effectivePerms }, "write")
+  ) {
+    return { error: "বেতন/সম্মানী ভাউচার বাতিলের অনুমতি আপনার নেই।" };
+  }
+
+  const voidReason = (reason || "ভুল এন্ট্রি বাতিল").trim();
+  const alreadyVoided = Boolean(targetExp && isVoidedExpense(targetExp));
+  if (!alreadyVoided) {
+    try {
+      if (!await changeVoucherStatus(finalMadrasaId,user.id,expenseId,false,voidReason,true)) return {error:'মূল ভাউচার পাওয়া যায়নি।'};
+    } catch (e:any) {return {error:e.message};}
+  }
+
+  const { reverseGlForSource, recordGlPendingSync, clearGlPendingSync } = await import("@/lib/finance/double-entry-server");
   const glRev = await reverseGlForSource({
     madrasaId: finalMadrasaId,
     sourceType: "EXPENSE",
@@ -514,8 +592,38 @@ export async function deleteExpense(expenseId: string, reason?: string) {
     actorId: user.id,
   });
   if (!glRev.ok) {
-    return { error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+    await recordGlPendingSync(
+      {
+        madrasaId: finalMadrasaId,
+        sourceType: "EXPENSE",
+        sourceId: expenseId,
+        operation: "REVERSE",
+        reason: glRev.error || "EXPENSE_VOID_GL_REVERSE_FAILED",
+      },
+      db
+    );
+    return {
+      error: glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে। পুনরায় চেষ্টা করলে পেন্ডিং GL সিঙ্ক ঠিক হয়ে যাবে।",
+      pendingSync: true,
+    };
   }
+  await clearGlPendingSync(finalMadrasaId, "EXPENSE", expenseId, db);
+
+  const auditRes = await logAuditEvent({
+    madrasaId: finalMadrasaId,
+    actorId: user.id,
+    actorName: guard.context?.profile?.fullName || user.email || "প্রশাসন",
+    actorEmail: user.email || null,
+    actorRole: guard.context?.role || null,
+    module: "finance",
+    action: "EXPENSE_VOIDED",
+    entityType: "expense",
+    entityId: expenseId,
+    entityLabel: `${targetExp?.voucher_no || expenseId} · ${targetExp?.category || ""}`,
+    summary: `খরচের ভাউচার (${targetExp?.voucher_no || expenseId}) বাতিল (VOID) করা হয়েছে। কারণ: ${voidReason}`,
+    metadata: { alreadyVoided, glEntryId: glRev.entryId || null },
+    severity: "WARNING",
+  });
 
   revalidatePath("/dashboard/accounting/expenses");
   revalidatePath("/dashboard/accounting/reports");
@@ -523,7 +631,13 @@ export async function deleteExpense(expenseId: string, reason?: string) {
   revalidatePath("/dashboard/accounting/chart-of-accounts");
   revalidatePath("/dashboard/accounting/general-ledger");
   revalidatePath("/dashboard/accounting/trial-balance");
-  return { success: true, message: "খরচ সফলভাবে বাতিল (VOID) করা হয়েছে — রেকর্ড সংরক্ষিত আছে।" };
+  return {
+    success: true,
+    message: "খরচ সফলভাবে বাতিল (VOID) করা হয়েছে — রেকর্ড সংরক্ষিত আছে।",
+    ...(auditRes && !auditRes.success
+      ? { auditWarning: "খরচ বাতিল হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+      : {}),
+  };
 }
 
 
@@ -609,8 +723,13 @@ export interface UnifiedIncomeOverview {
 }
 
 export async function getUnifiedIncomeHistory(): Promise<UnifiedIncomeOverview> {
+  const tenant = await getAuthMadrasaId();
+  if (!tenant) throw new Error("প্রতিষ্ঠান মেলেনি।");
+  const gate = await writeGuard("financeRead");
+  if (!gate.allowed || !gate.madrasaId || gate.madrasaId !== tenant) {
+    throw new Error("হিসাব দেখার অনুমতি নেই।");
+  }
   try {
-    const tenant=await getAuthMadrasaId();
     const books=await readBooks(tenant,getFeeMetadata,true),funds=books.funds;
     const breakdown={fee:['studentFees','STUDENT_FEE','শিক্ষার্থী ফি'],donation:['donations','DONATION','অনুদান ও যাকাত'],
       mahfil:['mahfils','MAHFIL','মাহফিল উদ্বৃত্ত'],online_donations:['onlineDonations','ONLINE','অনলাইন অনুদান'],

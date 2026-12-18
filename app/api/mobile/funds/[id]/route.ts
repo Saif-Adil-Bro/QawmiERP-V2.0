@@ -7,6 +7,10 @@ export const dynamic = "force-dynamic";
 const { PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   table: "zakat_funds",
   module: "zakat",
+  writeModule: "financeManage",
+  deleteModule: "financeManage",
+  updatePermissions: ["finance.manage"],
+  deletePermissions: ["finance.manage"],
   beforeWrite:validateFundChange,
 });
 

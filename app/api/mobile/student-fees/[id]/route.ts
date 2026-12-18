@@ -10,6 +10,10 @@ const { GET, PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   beforeRead:legacyFeeRead,
   table: "student_fees",
   module: "finance",
+  writeModule: "feeEdit",
+  deleteModule: "feeDelete",
+  updatePermissions: ["fee.edit", "finance.edit"],
+  deletePermissions: ["finance.delete", "fee.edit"],
   detailSelect: "*, students(id, first_name, last_name, roll_number), fee_types(id, name)",
 });
 

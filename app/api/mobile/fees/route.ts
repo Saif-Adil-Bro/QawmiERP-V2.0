@@ -8,6 +8,8 @@ const { GET, POST } = createMobileTableHandlers({
   allowPortalRead:false,
   table: "fees",
   module: "finance",
+  writeModule: "feeCreate",
+  createPermissions: ["fee.create", "finance.create"],
   select: "*, students(id, first_name, last_name, roll_number)",
   filterColumns: ["student_id", "fee_month", "fee_year", "status"],
   defaultSort: "payment_date",

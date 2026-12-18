@@ -467,13 +467,34 @@ export type RestrictedFundCandidate = Partial<
 export function isRestrictedFund(f?: RestrictedFundCandidate | null) {
   if (!f) return false;
   if (f.is_restricted === true) return true;
-  return /\bzkt\b|\blil\b|zakat|zakah|fitra|fitrah|lillah|g[hou]+r[ao]ba|যাকাত|জাকাত|যাকাহ|ফিতরা|ফিত্রা|ফেতরা|লিল্লাহ|গোরাবা|গুরাবা|গরাবা|গোরবা|গুরবা/i.test(
+  return /\bzkt\b|\blil\b|\bftr\b|zakat|zakah|fitra|fitrah|lillah|kaffara|sadqah_wajib|g[hou]+r[ao]ba|যাকাত|জাকাত|যাকাহ|ফিতরা|ফিত্রা|ফেতরা|লিল্লাহ|কাফফারা|গোরাবা|গুরাবা|গরাবা|গোরবা|গুরবা/i.test(
     [f.id, f.name, f.code, f.category, f.type].filter(Boolean).join(" ")
   );
 }
 
-const RESTRICTED_FUND_BLOCKED_FEE_CODES = new Set(["HOSTEL", "FOOD", "TRANSPORT"]);
-const RESTRICTED_FUND_BLOCKED_FEE_NAME_RE = /খাবার|খোরাকি|বোর্ডিং|পরিবহন/i;
+const RESTRICTED_FUND_BLOCKED_FEE_CODES = new Set([
+  "HOSTEL",
+  "FOOD",
+  "TRANSPORT",
+  "BOARDING",
+  "MEAL",
+  "MESS",
+  "DINING",
+  "BUS",
+  "KHORAKI",
+  "CANTEEN",
+  "LODGING",
+  "CONVEYANCE",
+  "VAN",
+  "FINE",
+  "LATE_FEE",
+  "PENALTY",
+  "ADVANCE",
+]);
+const RESTRICTED_FUND_BLOCKED_FEE_NAME_RE =
+  /খাবার|খোরাকি|বোর্ডিং|আবাসিক|হোস্টেল|পরিবহন|বাস|ভ্যান|যানবাহন|ক্যান্টিন|মেস|boarding|hostel|food|meal|mess|khoraki|transport|bus|van|conveyance|canteen|dining|lodging|residential/i;
+const RESTRICTED_FUND_BLOCKED_FINE_ADVANCE_RE =
+  /জরিমানা|বিলম্ব|অগ্রিম|\bfine\b|\bpenalty\b|late[\s_-]*fee|\badvance\b/i;
 
 export function isRestrictedFundDisallowedForFeeType(
   feeType?: {
@@ -484,11 +505,33 @@ export function isRestrictedFundDisallowedForFeeType(
 ): boolean {
   if (!feeType) return false;
   const category = String(feeType.category || "").trim().toUpperCase();
-  if (category === "BOARDING") return true;
+  if (
+    category === "BOARDING" ||
+    category === "TRANSPORT" ||
+    category === "FOOD" ||
+    category === "HOSTEL" ||
+    category === "FINE" ||
+    category === "ADVANCE"
+  ) {
+    return true;
+  }
   const code = String(feeType.code || "").trim().toUpperCase();
-  if (RESTRICTED_FUND_BLOCKED_FEE_CODES.has(code)) return true;
+  if (
+    code &&
+    (RESTRICTED_FUND_BLOCKED_FEE_CODES.has(code) ||
+      RESTRICTED_FUND_BLOCKED_FEE_NAME_RE.test(code) ||
+      RESTRICTED_FUND_BLOCKED_FINE_ADVANCE_RE.test(code))
+  ) {
+    return true;
+  }
   const name = String(feeType.name || "").trim();
-  if (name && RESTRICTED_FUND_BLOCKED_FEE_NAME_RE.test(name)) return true;
+  if (
+    name &&
+    (RESTRICTED_FUND_BLOCKED_FEE_NAME_RE.test(name) ||
+      RESTRICTED_FUND_BLOCKED_FINE_ADVANCE_RE.test(name))
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -510,6 +553,64 @@ export function isFeeTypeRestrictedFundBlocked(
     code: incoming?.code ?? existing?.code,
     name: incoming?.name ?? existing?.name,
   });
+}
+
+/**
+ * Blocks two-step reclassify-then-redirect bypass: an existing boarding/food/transport
+ * fee type cannot be reclassified into an unrestricted generic category/name.
+ */
+export function isRestrictedFeeTypeReclassifyBlocked(
+  existing:
+    | { category?: string | null; code?: string | null; name?: string | null }
+    | null
+    | undefined,
+  incoming:
+    | { category?: string | null; code?: string | null; name?: string | null }
+    | null
+    | undefined
+): boolean {
+  if (!existing || !isRestrictedFundDisallowedForFeeType(existing)) return false;
+  const merged = {
+    category: incoming?.category ?? existing.category,
+    code: incoming?.code ?? existing.code,
+    name: incoming?.name ?? existing.name,
+  };
+  return !isRestrictedFundDisallowedForFeeType(merged);
+}
+
+export function isFeePaymentItemRestrictedFundBlocked(
+  item: {
+    fee_type_name?: string | null;
+    fee_type_code?: string | null;
+    category?: string | null;
+    billing_period?: string | null;
+    isFine?: boolean;
+    isAdvance?: boolean;
+  },
+  fund?: RestrictedFundCandidate | null,
+  catalogFeeType?: {
+    category?: string | null;
+    code?: string | null;
+    name?: string | null;
+  } | null
+): boolean {
+  if (!isRestrictedFund(fund)) return false;
+  if (item.isFine || item.isAdvance) return true;
+  if (isRestrictedFundDisallowedForFeeType(catalogFeeType)) return true;
+  if (
+    isRestrictedFundDisallowedForFeeType({
+      category: item.category,
+      code: item.fee_type_code,
+      name: item.fee_type_name,
+    })
+  ) {
+    return true;
+  }
+  const period = String(item.billing_period || "").trim();
+  if (period && RESTRICTED_FUND_BLOCKED_FINE_ADVANCE_RE.test(period)) {
+    return true;
+  }
+  return false;
 }
 export const REVIEW_FUND = {id: "__review__", name: "ফান্ড যাচাই প্রয়োজন", code: "—", category: "Other", is_active: false} satisfies FundItem;
 export interface StoredFundFields {

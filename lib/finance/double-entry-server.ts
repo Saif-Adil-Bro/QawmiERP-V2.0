@@ -1,5 +1,9 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logAuditEvent, type AuditEventInput } from "@/lib/audit-log";
+import {
+  getStructuredMadrasaSetting,
+  saveStructuredMadrasaSetting,
+} from "@/lib/structured-config";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { DEFAULT_FUNDS, type FundItem } from "@/lib/fund-utils";
 import type { FeeType } from "@/lib/fee-management";
@@ -41,7 +45,141 @@ export interface PostJournalEntryResult {
   entryId?: string;
   skippedPreMigration?: boolean;
   alreadyPosted?: boolean;
+  glSyncStatus?: "POSTED" | "ALREADY_POSTED" | "SKIPPED_PRE_MIGRATION" | "FAILED";
+  pendingSync?: boolean;
+  warning?: string;
+  linkedSource?: { sourceType: string; sourceId: string | null } | null;
+  divergenceWarning?: string;
+  reversedEntryIds?: string[];
   error?: string;
+}
+
+export interface GlPendingSyncEntry {
+  key: string;
+  madrasaId: string;
+  sourceType: string;
+  sourceId: string;
+  operation: "POST" | "REVERSE";
+  reason: string;
+  actorId?: string | null;
+  recordedAt: string;
+  attempts: number;
+}
+
+const GL_PENDING_SYNC_NAMESPACE = "finance";
+const GL_PENDING_SYNC_KEY = "gl_pending_sync";
+
+function skippedPreMigrationResult(): PostJournalEntryResult {
+  return {
+    ok: true,
+    skippedPreMigration: true,
+    glSyncStatus: "SKIPPED_PRE_MIGRATION",
+    pendingSync: true,
+    warning:
+      "ডাবল-এন্ট্রি GL টেবিল এখনো মাইগ্রেট হয়নি; মাইগ্রেশনের পর রিকনসাইল/সিঙ্ক প্রয়োজন।",
+  };
+}
+
+export async function getGlPendingSyncEntries(
+  madrasaId: string
+): Promise<GlPendingSyncEntry[]> {
+  if (!madrasaId) return [];
+  try {
+    const res = await getStructuredMadrasaSetting<GlPendingSyncEntry[]>(
+      madrasaId,
+      GL_PENDING_SYNC_NAMESPACE,
+      GL_PENDING_SYNC_KEY
+    );
+    return Array.isArray(res?.value) ? res.value : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function recordGlPendingSync(
+  params: {
+    madrasaId: string;
+    sourceType: string;
+    sourceId: string;
+    operation: "POST" | "REVERSE";
+    reason?: string;
+    error?: string;
+    actorId?: string | null;
+  },
+  _dbClient?: any
+): Promise<{ recorded: boolean }> {
+  if (!params.madrasaId || !params.sourceType || !params.sourceId) {
+    return { recorded: false };
+  }
+  const key = `${params.sourceType}:${params.sourceId}`;
+  const reason = String(params.reason || params.error || "GL_SYNC_FAILED").slice(0, 400);
+  try {
+    const existing = await getGlPendingSyncEntries(params.madrasaId);
+    const nowIso = new Date().toISOString();
+    const idx = existing.findIndex((e) => e.key === key);
+    const nextEntry: GlPendingSyncEntry = {
+      key,
+      madrasaId: params.madrasaId,
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      operation: params.operation,
+      reason,
+      actorId: params.actorId || null,
+      recordedAt: nowIso,
+      attempts: idx >= 0 ? Number(existing[idx].attempts || 1) + 1 : 1,
+    };
+    const nextList =
+      idx >= 0
+        ? existing.map((e, i) => (i === idx ? nextEntry : e))
+        : [nextEntry, ...existing].slice(0, 500);
+    await saveStructuredMadrasaSetting(
+      params.madrasaId,
+      GL_PENDING_SYNC_NAMESPACE,
+      GL_PENDING_SYNC_KEY,
+      nextList
+    );
+    return { recorded: true };
+  } catch {
+    // Fail-soft in test doubles or pre-migration environments without settings table
+    return { recorded: false };
+  }
+}
+
+export async function clearGlPendingSync(
+  madrasaId: string,
+  sourceType: string,
+  sourceId: string,
+  dbClient?: any
+): Promise<{ cleared: boolean }>;
+export async function clearGlPendingSync(
+  params: { madrasaId: string; sourceType: string; sourceId: string },
+  dbClient?: any
+): Promise<{ cleared: boolean }>;
+export async function clearGlPendingSync(
+  first: string | { madrasaId: string; sourceType: string; sourceId: string },
+  second?: string | any,
+  third?: string,
+  _fourth?: any
+): Promise<{ cleared: boolean }> {
+  const madrasaId = typeof first === "string" ? first : first?.madrasaId;
+  const sourceType = typeof first === "string" ? String(second || "") : first?.sourceType;
+  const sourceId = typeof first === "string" ? String(third || "") : first?.sourceId;
+  if (!madrasaId || !sourceType || !sourceId) return { cleared: false };
+  const key = `${sourceType}:${sourceId}`;
+  try {
+    const existing = await getGlPendingSyncEntries(madrasaId);
+    const filtered = existing.filter((e) => e.key !== key);
+    if (filtered.length === existing.length) return { cleared: true };
+    await saveStructuredMadrasaSetting(
+      madrasaId,
+      GL_PENDING_SYNC_NAMESPACE,
+      GL_PENDING_SYNC_KEY,
+      filtered
+    );
+    return { cleared: true };
+  } catch {
+    return { cleared: false };
+  }
 }
 
 const UUID_FUND_ID_RE = /^fund-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -471,16 +609,17 @@ export async function postJournalEntry(
 
   if (headerError) {
     if (isMissingGlSchemaError(headerError)) {
-      return { ok: true, skippedPreMigration: true };
+      return skippedPreMigrationResult();
     }
     return {
       ok: false,
+      glSyncStatus: "FAILED",
       error: `জেনারেল লেজার এন্ট্রি সংরক্ষণ ব্যর্থ: ${headerError.message}`,
     };
   }
 
   if (!header?.id) {
-    return { ok: false, error: "জেনারেল লেজার এন্ট্রি আইডি পাওয়া যায়নি।" };
+    return { ok: false, glSyncStatus: "FAILED", error: "জেনারেল লেজার এন্ট্রি আইডি পাওয়া যায়নি।" };
   }
 
   const entryId = String(header.id);
@@ -495,19 +634,40 @@ export async function postJournalEntry(
 
   const { error: linesError } = await db.from("gl_journal_lines").insert(lineRows);
   if (linesError) {
-    // Rollback header so we never leave an orphan/half-posted entry
-    await db
+    // Rollback header so we never leave an orphan/half-posted entry, and verify rollback succeeded
+    const rollbackRes = await db
       .from("gl_journal_entries")
       .delete()
       .eq("id", entryId)
       .eq("madrasa_id", input.madrasaId);
+    const rollbackError = rollbackRes?.error;
+    if (rollbackError) {
+      await recordGlPendingSync(
+        {
+          madrasaId: input.madrasaId,
+          sourceType: input.sourceType,
+          sourceId: input.sourceId || entryId,
+          operation: "POST",
+          reason: `GL_ROLLBACK_FAILED:${entryId}:${rollbackError.message || "unknown"}`,
+          actorId: input.createdBy || null,
+        },
+        db
+      );
+      return {
+        ok: false,
+        glSyncStatus: "FAILED",
+        pendingSync: true,
+        error: `জেনারেল লেজার লাইন সংরক্ষণ ব্যর্থ (${linesError.message}) এবং হেডার রোলব্যাকও ব্যর্থ হয়েছে (${rollbackError.message}) — অরফ্যান হেডার ${entryId} যাচাই প্রয়োজন।`,
+      };
+    }
     return {
       ok: false,
+      glSyncStatus: "FAILED",
       error: `জেনারেল লেজার লাইন সংরক্ষণ ব্যর্থ: ${linesError.message}`,
     };
   }
 
-  return { ok: true, entryId };
+  return { ok: true, entryId, glSyncStatus: "POSTED" };
 }
 
 /**
@@ -536,7 +696,7 @@ export async function reverseJournalEntry(
 
   if (origErr) {
     if (isMissingGlSchemaError(origErr)) {
-      return { ok: true, skippedPreMigration: true };
+      return skippedPreMigrationResult();
     }
     return { ok: false, error: `মূল জার্নাল পড়া যায়নি: ${origErr.message}` };
   }
@@ -544,13 +704,32 @@ export async function reverseJournalEntry(
     return { ok: false, error: "মূল জার্নাল এন্ট্রি খুঁজে পাওয়া যায়নি।" };
   }
 
-  // Prevent reversing an already-reversed entry
-  const { data: existingRev } = await db
+  // Block reversing a REVERSAL entry
+  if (
+    String(original.source_type || "").toUpperCase() === "REVERSAL" ||
+    original.reversal_of != null
+  ) {
+    return {
+      ok: false,
+      error:
+        "রিভার্সাল এন্ট্রি পুনরায় রিভার্স করা যাবে না। প্রয়োজনে নতুন সঠিক ভাউচার বা জার্নাল পোস্ট করুন।",
+    };
+  }
+
+  // Prevent reversing an already-reversed entry (fail-closed on DB errors)
+  const { data: existingRev, error: existingRevErr } = await db
     .from("gl_journal_entries")
     .select("id")
     .eq("madrasa_id", params.madrasaId)
     .eq("reversal_of", original.id)
     .maybeSingle();
+
+  if (existingRevErr && !isMissingGlSchemaError(existingRevErr)) {
+    return {
+      ok: false,
+      error: `রিভার্সাল অবস্থা যাচাই ব্যর্থ: ${existingRevErr.message}`,
+    };
+  }
 
   if (existingRev?.id) {
     return { ok: false, error: "এই জার্নাল এন্ট্রি ইতিমধ্যেই রিভার্স করা হয়েছে।" };
@@ -572,7 +751,7 @@ export async function reverseJournalEntry(
     ? `রিভার্সাল (${original.narration}) — কারণ: ${cleanReason}`
     : `রিভার্সাল: ${original.narration}`;
 
-  return postJournalEntry(
+  const posted = await postJournalEntry(
     {
       madrasaId: params.madrasaId,
       entryDate: params.reversalDate || toDhakaDateString(),
@@ -585,15 +764,35 @@ export async function reverseJournalEntry(
     },
     db
   );
+
+  if (!posted.ok) return posted;
+
+  const origSourceType = String(original.source_type || "").toUpperCase();
+  const origSourceId = original.source_id ? String(original.source_id) : null;
+  const isLinkedOperationalSource =
+    origSourceType !== "" &&
+    origSourceType !== "MANUAL" &&
+    origSourceType !== "REVERSAL" &&
+    Boolean(origSourceId);
+
+  const linkedSource = isLinkedOperationalSource
+    ? { sourceType: origSourceType, sourceId: origSourceId }
+    : null;
+  const divergenceWarning = linkedSource
+    ? `সতর্কতা: এই GL এন্ট্রিটি অপারেশনাল সোর্স (${linkedSource.sourceType}:${linkedSource.sourceId}) এর সাথে যুক্ত। মূল ভাউচার/রসিদ বাতিল না করলে সিঙ্গেল-এন্ট্রি ও ডাবল-এন্ট্রি বইয়ের মধ্যে গরমিল (divergence) তৈরি হতে পারে।`
+    : undefined;
+
+  return {
+    ...posted,
+    ...(linkedSource ? { linkedSource } : {}),
+    ...(divergenceWarning ? { divergenceWarning } : {}),
+  };
 }
 
 /**
  * Idempotent, pre-migration-safe GL auto-reversal for voided source records
- * (EXPENSE, BAZAR, DONATION, FEE_PAYMENT).
- *   - If Round 14 GL tables do not exist -> `{ ok: true, skippedPreMigration: true }`
- *   - If no GL entry was posted for `(sourceType, sourceId)` -> `{ ok: true, noOriginalEntry: true }`
- *   - If the GL entry was ALREADY reversed (e.g. manually in GL view) -> `{ ok: true, alreadyReversed: true }`
- *   - Otherwise posts exactly one balanced reversal entry via `reverseJournalEntry`.
+ * (EXPENSE, BAZAR, DONATION, FEE_PAYMENT, etc.).
+ * Reverses ALL unreversed GL entries linked to `(madrasaId, sourceType, sourceId)`.
  */
 export async function reverseGlForSource(
   params: {
@@ -616,7 +815,7 @@ export async function reverseGlForSource(
   }
   const db = dbClient || (await createAdminClient());
   if (typeof db?.from !== "function") {
-    return { ok: true, skippedPreMigration: true };
+    return skippedPreMigrationResult();
   }
 
   const baseQuery = db
@@ -626,17 +825,16 @@ export async function reverseGlForSource(
     ?.eq?.("source_type", params.sourceType)
     ?.eq?.("source_id", params.sourceId);
   if (typeof baseQuery?.order !== "function") {
-    return { ok: true, skippedPreMigration: true };
+    return skippedPreMigrationResult();
   }
 
-  const { data: original, error: origErr } = await baseQuery
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const { data: originals, error: origErr } = await baseQuery.order("created_at", {
+    ascending: false,
+  });
 
   if (origErr) {
     if (isMissingGlSchemaError(origErr)) {
-      return { ok: true, skippedPreMigration: true };
+      return skippedPreMigrationResult();
     }
     return {
       ok: false,
@@ -644,53 +842,84 @@ export async function reverseGlForSource(
     };
   }
 
-  if (!original?.id) {
+  const matchingEntries: Array<{ id: string }> = Array.isArray(originals)
+    ? originals.filter((r: any) => Boolean(r?.id))
+    : (originals as any)?.id
+      ? [originals as any]
+      : [];
+
+  if (matchingEntries.length === 0) {
     return { ok: true, noOriginalEntry: true };
   }
 
-  // Idempotency: if already reversed (manually or earlier), skip without error
-  const { data: existingRev, error: revCheckErr } = await db
-    .from("gl_journal_entries")
-    .select("id")
-    .eq("madrasa_id", params.madrasaId)
-    .eq("reversal_of", original.id)
-    .maybeSingle();
+  const unreversedIds: string[] = [];
+  let lastExistingRevId: string | undefined;
 
-  if (revCheckErr && !isMissingGlSchemaError(revCheckErr)) {
-    return {
-      ok: false,
-      error: `রিভার্সাল অবস্থা যাচাই ব্যর্থ: ${revCheckErr.message}`,
-    };
+  for (const row of matchingEntries) {
+    const { data: existingRev, error: revCheckErr } = await db
+      .from("gl_journal_entries")
+      .select("id")
+      .eq("madrasa_id", params.madrasaId)
+      .eq("reversal_of", row.id)
+      .maybeSingle();
+
+    if (revCheckErr && !isMissingGlSchemaError(revCheckErr)) {
+      return {
+        ok: false,
+        error: `রিভার্সাল অবস্থা যাচাই ব্যর্থ: ${revCheckErr.message}`,
+      };
+    }
+
+    if (existingRev?.id) {
+      lastExistingRevId = String(existingRev.id);
+    } else {
+      unreversedIds.push(String(row.id));
+    }
   }
 
-  if (existingRev?.id) {
+  if (unreversedIds.length === 0) {
     return {
       ok: true,
-      entryId: String(existingRev.id),
+      entryId: lastExistingRevId,
       alreadyReversed: true,
     };
   }
 
-  return reverseJournalEntry(
-    {
-      madrasaId: params.madrasaId,
-      originalEntryId: String(original.id),
-      reason: params.reason,
-      actorId: params.actorId,
-      reversalDate: params.reversalDate,
-    },
-    db
-  );
+  const createdReversalIds: string[] = [];
+  for (const originalId of unreversedIds) {
+    const revRes = await reverseJournalEntry(
+      {
+        madrasaId: params.madrasaId,
+        originalEntryId: originalId,
+        reason: params.reason,
+        actorId: params.actorId,
+        reversalDate: params.reversalDate,
+      },
+      db
+    );
+    if (!revRes.ok) {
+      return {
+        ...revRes,
+        reversedEntryIds: createdReversalIds,
+      };
+    }
+    if (revRes.entryId) createdReversalIds.push(revRes.entryId);
+  }
+
+  return {
+    ok: true,
+    entryId: createdReversalIds[createdReversalIds.length - 1],
+    reversedEntryIds: createdReversalIds,
+    glSyncStatus: "POSTED",
+  };
 }
 
 /**
  * Checks whether an active (unreversed) GL journal entry already exists for
- * `(madrasaId, sourceType, sourceId)`. Used as a structural idempotency guard
- * against double-posting (e.g. origin+mirror fundraising flows, SSLCommerz
- * success+IPN retries, or replayed journal IDs) and to check whether a payroll
- * record was accrued before disbursement.
+ * `(madrasaId, sourceType, sourceId)`. Fails closed (throws) on non-missing-schema
+ * DB errors so callers never silently double-post on transient query failures.
  */
-async function findUnreversedGlEntryId(
+export async function findUnreversedGlEntryId(
   madrasaId: string,
   sourceType: GlSourceType,
   sourceId: string | null | undefined,
@@ -708,22 +937,48 @@ async function findUnreversedGlEntryId(
 
   const { data: candidates, error } = await baseQuery
     .order("created_at", { ascending: false })
-    .limit(5);
+    .limit(20);
 
-  if (error || !Array.isArray(candidates) || candidates.length === 0) return null;
+  if (error) {
+    if (isMissingGlSchemaError(error)) return null;
+    throw new Error(`জেনারেল লেজার আইডেম্পটেন্সি যাচাই ব্যর্থ: ${error.message}`);
+  }
+
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
 
   for (const row of candidates) {
     if (!row?.id) continue;
-    const { data: rev } = await db
+    const { data: rev, error: revErr } = await db
       .from("gl_journal_entries")
       .select("id")
       .eq("madrasa_id", madrasaId)
       .eq("reversal_of", row.id)
       .maybeSingle();
+    if (revErr) {
+      if (isMissingGlSchemaError(revErr)) return null;
+      throw new Error(`জেনারেল লেজার রিভার্সাল যাচাই ব্যর্থ: ${revErr.message}`);
+    }
     if (!rev?.id) return String(row.id);
   }
 
   return null;
+}
+
+async function lookupUnreversedGlEntry(
+  madrasaId: string,
+  sourceType: GlSourceType,
+  sourceId: string | null | undefined,
+  db: any
+): Promise<{ ok: true; entryId: string | null } | { ok: false; error: string }> {
+  try {
+    const entryId = await findUnreversedGlEntryId(madrasaId, sourceType, sourceId, db);
+    return { ok: true, entryId };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || "জেনারেল লেজার আইডেম্পটেন্সি যাচাই ব্যর্থ হয়েছে।",
+    };
+  }
 }
 
 /**
@@ -815,7 +1070,7 @@ export async function postGlForFeeCharges(
 ): Promise<PostJournalEntryResult> {
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
   const accounts = [...seeded.accounts];
   const arAcc = accounts.find((a) => a.ref_key === GL_REF_KEYS.FEE_RECEIVABLES);
@@ -911,7 +1166,7 @@ export async function postGlForFeePayment(
     totalAmount: number;
     fallbackFundId?: string;
     fallbackFundName?: string;
-    allocations?: Array<{ fund_id?: string; fund_name?: string; allocated_amount?: number }>;
+    allocations?: Array<{ fund_id?: string | null; fund_name?: string | null; allocated_amount?: number | null }>;
     actorId?: string | null;
   },
   dbClient?: any
@@ -921,15 +1176,18 @@ export async function postGlForFeePayment(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "FEE_PAYMENT",
     params.paymentId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const arAcc = accounts.find((a) => a.ref_key === GL_REF_KEYS.FEE_RECEIVABLES);
@@ -1034,15 +1292,18 @@ export async function postGlForExpense(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "EXPENSE",
     params.expenseId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const slug = slugifyExpenseHead(params.category);
@@ -1126,15 +1387,18 @@ export async function postGlForDonation(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "DONATION",
     params.donationId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
@@ -1214,15 +1478,18 @@ export async function postGlForFundTransfer(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "FUND_TRANSFER",
     params.journalId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const [fromDisplay, toDisplay] = await Promise.all([
@@ -1302,15 +1569,18 @@ export async function postGlForBazarExpense(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "BAZAR",
     params.bazarId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const bazarExp = accounts.find((a) => a.ref_key === GL_REF_KEYS.EXPENSE_BAZAR);
@@ -1380,16 +1650,19 @@ export async function postGlForJournalOpening(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
   const sourceId = `jv:${params.journalId}`;
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "OPENING",
     sourceId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
@@ -1477,15 +1750,18 @@ export async function postGlForJournalAdjustment(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "JOURNAL_ADJUST",
     params.journalId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
@@ -1599,15 +1875,18 @@ export async function postGlForSalaryAccrual(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "SALARY_ACCRUAL",
     params.payrollRecordId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const salaryExpAcc = await resolveAccountByRef(
@@ -1690,15 +1969,18 @@ export async function postGlForSalaryPayment(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "EXPENSE",
     params.expenseId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const fId = params.fundId || "fund-general";
@@ -1720,12 +2002,14 @@ export async function postGlForSalaryPayment(
     return { ok: false, error: "বেতন পরিশোধের ক্যাশ অ্যাকাউন্ট পাওয়া যায়নি।" };
   }
 
-  const accrualEntryId = await findUnreversedGlEntryId(
+  const accrualCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "SALARY_ACCRUAL",
     params.payrollRecordId,
     db
   );
+  if (!accrualCheck.ok) return { ok: false, error: accrualCheck.error };
+  const accrualEntryId = accrualCheck.entryId;
 
   const debitAcc = accrualEntryId
     ? await resolveAccountByRef(
@@ -1812,15 +2096,18 @@ export async function postGlForLibraryFine(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "LIBRARY_FINE",
     params.issueId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const cashDisplay = await resolveFundDisplayInfo(params.madrasaId, "fund-general", undefined, db);
@@ -1910,15 +2197,18 @@ export async function postGlForShopSale(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     "SHOP_SALE",
     params.saleId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const effectiveFundId = params.fundId || "fund-general";
@@ -2016,15 +2306,18 @@ export async function postGlForLoanMovement(
 
   const db = dbClient || (await createAdminClient());
   const seeded = await ensureChartOfAccountsSeeded(params.madrasaId, db);
-  if (!seeded.schemaReady) return { ok: true, skippedPreMigration: true };
+  if (!seeded.schemaReady) return skippedPreMigrationResult();
 
-  const existingId = await findUnreversedGlEntryId(
+  const existingCheck = await lookupUnreversedGlEntry(
     params.madrasaId,
     params.movementType,
     params.sourceId,
     db
   );
-  if (existingId) return { ok: true, entryId: existingId, alreadyPosted: true };
+  if (!existingCheck.ok) return { ok: false, error: existingCheck.error };
+  if (existingCheck.entryId) {
+    return { ok: true, entryId: existingCheck.entryId, alreadyPosted: true, glSyncStatus: "ALREADY_POSTED" };
+  }
 
   const accounts = [...seeded.accounts];
   const fundId = String(params.fundId || "fund-general").trim() || "fund-general";
@@ -2314,9 +2607,26 @@ export async function getGlTrialBalance(
     throw new Error(`ট্রায়াল ব্যালেন্স পড়া যায়নি: ${error.message}`);
   }
 
+  let entriesForReconciliation: Array<Pick<GlJournalEntry, "id">> | undefined;
+  try {
+    const entriesRes = await db
+      .from("gl_journal_entries")
+      .select("id")
+      .eq("madrasa_id", madrasaId);
+    if (!entriesRes?.error && Array.isArray(entriesRes?.data)) {
+      entriesForReconciliation = entriesRes.data;
+    }
+  } catch {
+    // Minimal test doubles may omit gl_journal_entries during trial balance read
+  }
+
   return {
     schemaReady: true,
-    report: computeTrialBalance(seeded.accounts, Array.isArray(lines) ? lines : []),
+    report: computeTrialBalance(
+      seeded.accounts,
+      Array.isArray(lines) ? lines : [],
+      entriesForReconciliation
+    ),
   };
 }
 

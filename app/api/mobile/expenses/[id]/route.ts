@@ -22,6 +22,10 @@ const { GET, PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   beforeWrite: validateMobilePosting("expense"),
   afterUpdate: syncMobilePostingGl("expense", "update"),
   module: "finance",
+  writeModule: "financeEdit",
+  deleteModule: "financeDelete",
+  updatePermissions: ["finance.edit"],
+  deletePermissions: ["finance.delete"],
 });
 
 export { GET, PATCH, PUT, DELETE };

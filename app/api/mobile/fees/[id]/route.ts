@@ -8,6 +8,10 @@ const { GET, PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   allowPortalRead:false,
   table: "fees",
   module: "finance",
+  writeModule: "feeDelete",
+  deleteModule: "feeDelete",
+  updatePermissions: ["finance.delete", "fee.edit"],
+  deletePermissions: ["finance.delete", "fee.edit"],
   detailSelect: "*, students(id, first_name, last_name, roll_number)",
 });
 

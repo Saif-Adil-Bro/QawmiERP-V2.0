@@ -1,6 +1,7 @@
 import * as feeStore from "@/lib/fee-store";
 import type { StudentFee } from "@/lib/fee-management";
-import { PRESET_EMPTY_ERROR_BN } from "@/lib/fund-utils";
+import { BOARDING_RESTRICTED_FUND_NOTE_BN } from "@/lib/fee-type-ui";
+import { isFeeTypeRestrictedFundBlocked, PRESET_EMPTY_ERROR_BN } from "@/lib/fund-utils";
 import type { createAdminClient } from "@/lib/supabase/admin";
 import { postingFund, postingError } from "./funds";
 
@@ -65,6 +66,15 @@ export async function saveUnpaidBill(
     "",
     source.fund_name,
   );
+  if (
+    isFeeTypeRestrictedFundBlocked(
+      prior ? { name: prior.fee_type_name } : null,
+      ft,
+      fund,
+    )
+  ) {
+    throw Error(BOARDING_RESTRICTED_FUND_NOTE_BN);
+  }
   const row = {
     ...prior,
     id: prior?.id || crypto.randomUUID(),

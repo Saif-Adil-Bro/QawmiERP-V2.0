@@ -1,6 +1,8 @@
 import { postingError, postingFund } from "./funds";
 import * as feeStore from "@/lib/fee-store";
 import { toDhakaDateString } from "@/lib/date-utils";
+import { BOARDING_RESTRICTED_FUND_NOTE_BN } from "@/lib/fee-type-ui";
+import { isFeePaymentItemRestrictedFundBlocked } from "@/lib/fund-utils";
 import type { createAdminClient } from "@/lib/supabase/admin";
 
 // Single-line mobile/AI collections use the same transaction as the cashier.
@@ -25,6 +27,13 @@ export async function collectSingleFee(
     student = input.student_id;
   if (typeof student !== "string" || !(amount > 0 && Number.isFinite(amount)))
     throw new Error("শিক্ষার্থী ও আদায়ের অঙ্ক আবশ্যক।");
+  if (
+    input.idempotency_key !== undefined &&
+    input.idempotency_key !== null &&
+    String(input.idempotency_key).trim() === ""
+  ) {
+    throw new Error("বৈধ idempotency_key দিন।");
+  }
   const { data: pupil, error: err } = await db
     .from("students")
     .select("first_name,last_name,roll_number,class_name")
@@ -43,6 +52,13 @@ export async function collectSingleFee(
     }
   };
   let bill: any;
+  let cachedFeeMeta: any = null;
+  const loadFeeMeta = async () => {
+    if (cachedFeeMeta !== null) return cachedFeeMeta;
+    const getMetaFn = getOptionalFeeStoreFn("getFeeMetadata");
+    cachedFeeMeta = getMetaFn ? await getMetaFn(tenant).catch(() => null) : null;
+    return cachedFeeMeta;
+  };
   if (input.student_fee_id) {
     const res = await db
       .from("student_fees")
@@ -64,13 +80,10 @@ export async function collectSingleFee(
       );
     }
     if (!bill) {
-      const getMetaFn = getOptionalFeeStoreFn("getFeeMetadata");
-      if (getMetaFn) {
-        const feeMeta = await getMetaFn(tenant).catch(() => null);
-        bill = feeMeta?.student_fees?.find(
-          (b: any) => b.id === input.student_fee_id && b.student_id === student,
-        );
-      }
+      const feeMeta = await loadFeeMeta();
+      bill = feeMeta?.student_fees?.find(
+        (b: any) => b.id === input.student_fee_id && b.student_id === student,
+      );
     }
     if (!bill) throw Error("শিক্ষার্থীর বিল মেলেনি।");
   }
@@ -82,12 +95,42 @@ export async function collectSingleFee(
     "",
     input.fund_id ? input.fund_name : bill?.fund_name,
   );
-  const id = crypto.randomUUID(),
-    receipt = input.receipt_no;
+  // FOLLOWUP152 Part C: Server-verify fee type/category against restricted funds
+  let catalogFt: any = null;
+  const targetFeeTypeId = bill?.fee_type_id || input.fee_type_id;
+  if (targetFeeTypeId) {
+    const feeMeta = await loadFeeMeta();
+    catalogFt = feeMeta?.fee_types?.find(
+      (ft: any) => String(ft.id) === String(targetFeeTypeId),
+    );
+  }
+  if (
+    isFeePaymentItemRestrictedFundBlocked(
+      {
+        fee_type_name:
+          bill?.fee_type_name || input.fee_type_name || input.fee_type || "",
+        fee_type_code: catalogFt?.code || input.fee_type_code,
+        category: catalogFt?.category || bill?.category || input.category,
+        billing_period: bill?.billing_period || input.billing_period,
+      },
+      f,
+      catalogFt,
+    )
+  ) {
+    throw new Error(BOARDING_RESTRICTED_FUND_NOTE_BN);
+  }
+
+  // FOLLOWUP152 Part D: Never trust client-supplied receipt_no — always let
+  // finance_collect_fee server-allocate the canonical tenant receipt serial.
+  const id = crypto.randomUUID();
+  const idempotencyKey =
+    input.idempotency_key !== undefined && input.idempotency_key !== null
+      ? String(input.idempotency_key).trim()
+      : undefined;
   const payment = {
     id,
     madrasa_id: tenant,
-    receipt_no: receipt,
+    receipt_no: undefined,
     student_id: student,
     session_id: bill?.session_id || "default",
     student_name: [pupil.first_name, pupil.last_name].filter(Boolean).join(" "),
@@ -98,7 +141,7 @@ export async function collectSingleFee(
     total_amount_received: amount,
     fund_id: f.id,
     fund_name: f.name,
-    idempotency_key: input.idempotency_key,
+    idempotency_key: idempotencyKey,
     notes: input.notes,
     allocations: [
       {
@@ -147,7 +190,11 @@ export async function collectSingleFee(
   }
   invalidateFn?.(tenant);
 
-  const { postGlForFeePayment } = await import("./double-entry-server");
+  const {
+    postGlForFeePayment,
+    recordGlPendingSync,
+    clearGlPendingSync,
+  } = await import("./double-entry-server");
   const glRes = await postGlForFeePayment(
     {
       madrasaId: tenant,
@@ -164,8 +211,20 @@ export async function collectSingleFee(
     db,
   );
   if (!glRes.ok) {
+    await recordGlPendingSync(
+      {
+        madrasaId: tenant,
+        sourceType: "FEE_PAYMENT",
+        sourceId: String(data.id),
+        operation: "POST",
+        reason: glRes.error || "MOBILE_FEE_GL_POST_FAILED",
+      },
+      db,
+    );
     throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
   }
+  await clearGlPendingSync(tenant, "FEE_PAYMENT", String(data.id), db);
 
   return data;
 }
+

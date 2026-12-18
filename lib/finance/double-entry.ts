@@ -95,12 +95,24 @@ export interface GlTrialBalanceRow {
   signedBalance: number;
 }
 
+export interface GlTrialBalanceReconciliation {
+  rawDebitTotal: number;
+  rawCreditTotal: number;
+  rawBalanced: boolean;
+  rawDifference: number;
+  orphanLineCount: number;
+  orphanAccountLineCount: number;
+  unbalancedEntryIds: string[];
+  reconciled: boolean;
+}
+
 export interface GlTrialBalanceReport {
   rows: GlTrialBalanceRow[];
   totalDebit: number;
   totalCredit: number;
   isBalanced: boolean;
   difference: number;
+  reconciliation?: GlTrialBalanceReconciliation;
 }
 
 export interface GlAccountLedgerRow {
@@ -701,14 +713,48 @@ export function buildReversalLines(
  */
 export function computeTrialBalance(
   accounts: GlAccount[],
-  lines: GlJournalLine[]
+  lines: GlJournalLine[],
+  entries?: Array<Pick<GlJournalEntry, "id">>
 ): GlTrialBalanceReport {
+  const accountIds = new Set(accounts.map((a) => a.id));
+  const entryIds = entries ? new Set(entries.map((e) => e.id)) : null;
+
   const totals = new Map<string, { debitPoisha: number; creditPoisha: number }>();
+  const entryTotals = new Map<string, { debitPoisha: number; creditPoisha: number }>();
+  let rawDebitPoisha = 0;
+  let rawCreditPoisha = 0;
+  let orphanAccountLineCount = 0;
+  let orphanLineCount = 0;
+
   for (const l of lines) {
+    const dp = toPoisha(Number(l.debit || 0));
+    const cp = toPoisha(Number(l.credit || 0));
+    rawDebitPoisha += dp;
+    rawCreditPoisha += cp;
+
+    const missingAccount = !accountIds.has(l.account_id);
+    const missingEntry = entryIds !== null && (!l.entry_id || !entryIds.has(l.entry_id));
+    if (missingAccount) orphanAccountLineCount += 1;
+    if (missingAccount || missingEntry) orphanLineCount += 1;
+
     const cur = totals.get(l.account_id) || { debitPoisha: 0, creditPoisha: 0 };
-    cur.debitPoisha += toPoisha(Number(l.debit || 0));
-    cur.creditPoisha += toPoisha(Number(l.credit || 0));
+    cur.debitPoisha += dp;
+    cur.creditPoisha += cp;
     totals.set(l.account_id, cur);
+
+    if (l.entry_id) {
+      const eCur = entryTotals.get(l.entry_id) || { debitPoisha: 0, creditPoisha: 0 };
+      eCur.debitPoisha += dp;
+      eCur.creditPoisha += cp;
+      entryTotals.set(l.entry_id, eCur);
+    }
+  }
+
+  const unbalancedEntryIds: string[] = [];
+  for (const [entryId, agg] of entryTotals.entries()) {
+    if (agg.debitPoisha !== agg.creditPoisha) {
+      unbalancedEntryIds.push(entryId);
+    }
   }
 
   let grandDebitPoisha = 0;
@@ -737,12 +783,29 @@ export function computeTrialBalance(
     };
   });
 
+  const rawBalanced = rawDebitPoisha === rawCreditPoisha;
+  const trialBalanced = grandDebitPoisha === grandCreditPoisha;
+
   return {
     rows,
     totalDebit: fromPoisha(grandDebitPoisha),
     totalCredit: fromPoisha(grandCreditPoisha),
-    isBalanced: grandDebitPoisha === grandCreditPoisha,
+    isBalanced: trialBalanced && rawBalanced && orphanLineCount === 0 && unbalancedEntryIds.length === 0,
     difference: fromPoisha(grandDebitPoisha - grandCreditPoisha),
+    reconciliation: {
+      rawDebitTotal: fromPoisha(rawDebitPoisha),
+      rawCreditTotal: fromPoisha(rawCreditPoisha),
+      rawBalanced,
+      rawDifference: fromPoisha(rawDebitPoisha - rawCreditPoisha),
+      orphanLineCount,
+      orphanAccountLineCount,
+      unbalancedEntryIds,
+      reconciled:
+        trialBalanced &&
+        rawBalanced &&
+        orphanLineCount === 0 &&
+        unbalancedEntryIds.length === 0,
+    },
   };
 }
 

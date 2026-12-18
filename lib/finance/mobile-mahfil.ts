@@ -12,10 +12,26 @@ import { collectionSnapshot, replaceSources } from "./funds";
 // replaces entire documents. Only edit event headings here; accounting has its own RPC.
 export async function mobileMahfil(req: NextRequest, id?: string) {
   const method = req.method;
+  const requiredPermissions =
+    method === "POST"
+      ? ["finance.create", "finance.manage"]
+      : method === "PATCH" || method === "PUT"
+        ? ["finance.edit", "finance.manage"]
+        : method === "DELETE"
+          ? ["finance.delete", "finance.manage"]
+          : undefined;
   const auth = await authenticateMobileRequest(req, {
-    module: "fundraising",
+    module:
+      method === "DELETE"
+        ? "financeDelete"
+        : method === "PATCH" || method === "PUT"
+          ? "financeEdit"
+          : method === "POST"
+            ? "financeCreate"
+            : "fundraising",
     requireWrite: method !== "GET",
     allowPortalRoles: false,
+    requiredPermissions,
   });
   if (!auth.ok) return auth.response;
   try {

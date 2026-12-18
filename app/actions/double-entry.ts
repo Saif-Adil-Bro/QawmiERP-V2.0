@@ -130,14 +130,21 @@ export async function activateDoubleEntryOpeningBalancesAction(): Promise<{
 }
 
 /**
- * Immutable reversal action for a posted GL journal entry (tenant admin only).
+ * Immutable reversal action for a posted GL journal entry (tenant admin / finance.manage only).
  */
 export async function reverseGlJournalEntryAction(input: {
   entryId: string;
   reason?: string;
-}): Promise<{ ok: boolean; reversalEntryId?: string; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  reversalEntryId?: string;
+  divergenceWarning?: string;
+  linkedSource?: { sourceType: string; sourceId: string | null } | null;
+  auditWarning?: string;
+  error?: string;
+}> {
   try {
-    const { db, tenant, actor } = await treasuryAccess("manage");
+    const { db, tenant, actor, gate } = await treasuryAccess("manage");
     const res = await reverseJournalEntry(
       {
         madrasaId: tenant,
@@ -151,13 +158,40 @@ export async function reverseGlJournalEntryAction(input: {
       return { ok: false, error: res.error || "জার্নাল রিভার্স করা যায়নি।" };
     }
 
+    const auditRes = gate.logAudit
+      ? await gate.logAudit({
+          module: "finance",
+          action: "GL_JOURNAL_REVERSED",
+          entityType: "gl_journal_entry",
+          entityId: input.entryId,
+          entityLabel: res.entryId || input.entryId,
+          summary: `ম্যানুয়াল GL রিভার্সাল সম্পন্ন (${input.entryId} → ${res.entryId || ""})। কারণ: ${input.reason || "সংশোধন"}`,
+          newValue: {
+            originalEntryId: input.entryId,
+            reversalEntryId: res.entryId || null,
+            linkedSource: res.linkedSource || null,
+            divergenceWarning: res.divergenceWarning || null,
+          },
+          severity: "CRITICAL",
+        })
+      : { success: true };
+
     revalidatePath(ACCOUNTING_BASE, "layout");
     revalidatePath(`${ACCOUNTING_BASE}/chart-of-accounts`);
     revalidatePath(`${ACCOUNTING_BASE}/general-ledger`);
     revalidatePath(`${ACCOUNTING_BASE}/trial-balance`);
 
-    return { ok: true, reversalEntryId: res.entryId };
+    return {
+      ok: true,
+      reversalEntryId: res.entryId,
+      ...(res.divergenceWarning ? { divergenceWarning: res.divergenceWarning } : {}),
+      ...(res.linkedSource ? { linkedSource: res.linkedSource } : {}),
+      ...(auditRes && !auditRes.success
+        ? { auditWarning: "জার্নাল রিভার্স হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+        : {}),
+    };
   } catch (err: any) {
     return { ok: false, error: err?.message || "জার্নাল রিভার্স করা যায়নি।" };
   }
 }
+

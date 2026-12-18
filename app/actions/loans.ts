@@ -7,7 +7,7 @@ import { toDhakaDateString } from "@/lib/date-utils";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { createAdminClient } from "@/lib/supabase/server";
 import { fundCatalog, postingError, postingFund } from "@/lib/finance/funds";
-import { usesVirtualDefaults } from "@/lib/fund-utils";
+import { isRestrictedFund, usesVirtualDefaults } from "@/lib/fund-utils";
 import { readBooks } from "@/lib/finance/read-books";
 import { spendable } from "@/lib/finance/daybook";
 import { getFeeMetadata } from "@/lib/fee-store";
@@ -65,23 +65,52 @@ function revalidateLoanPaths() {
 
 /**
  * Resolves a fund for loan movements (defaults to General fund).
+ * FOLLOWUP152: Fail-closed — rejects restricted (Zakat/Lillah/Fitrah/Kaffara) funds
+ * and unknown funds instead of silently falling back on postingFund errors.
  */
 async function resolveLoanFund(
   madrasaId: string,
   fundIdRaw?: string | null
 ): Promise<{ id: string; name: string }> {
   const targetId = String(fundIdRaw || "fund-general").trim() || "fund-general";
-  let fund = {
-    id: targetId,
-    name: targetId === "fund-general" ? "সাধারণ ফান্ড" : targetId,
-  };
-  try {
-    const resolved = await postingFund(madrasaId, targetId, "deposit");
-    if (resolved?.id) fund = { id: resolved.id, name: resolved.name };
-  } catch {
-    // Fallback to canonical General fund id/name when legacy RPC is absent in unit tests
+  if (
+    /^fund-(zakat|lillah|fitrah|kaffara|sadqah)/i.test(targetId) ||
+    /(zakat|lillah|fitrah|fitra|kaffara|যাকাত|লিল্লাহ|ফিতরা|কাফফারা)/i.test(targetId)
+  ) {
+    throw new Error("যাকাত, লিল্লাহ বা শরিয়াহ-নির্দিষ্ট ফান্ডে ঋণ (কর্জে হাসানা) লেনদেন করা যাবে না।");
   }
-  return fund;
+
+  let resolved: any = null;
+  let postingErr: any = null;
+  try {
+    resolved = await postingFund(madrasaId, targetId, "deposit");
+  } catch (err) {
+    postingErr = err;
+  }
+
+  if (resolved) {
+    if (isRestrictedFund(resolved)) {
+      throw new Error("যাকাত, লিল্লাহ বা শরিয়াহ-নির্দিষ্ট ফান্ডে ঋণ (কর্জে হাসানা) লেনদেন করা যাবে না।");
+    }
+    return { id: String(resolved.id), name: String(resolved.name || resolved.id) };
+  }
+
+  // Only allow canonical default General fund fallback if targetId is explicitly "fund-general"
+  // (e.g. minimal unit-test mocks without full catalog); any other failure is fail-closed.
+  if (targetId === "fund-general") {
+    const catalog = await fundCatalog(madrasaId, true).catch(() => []);
+    const gen = catalog.find((f) => f.id === "fund-general");
+    if (gen && isRestrictedFund(gen)) {
+      throw new Error("যাকাত, লিল্লাহ বা শরিয়াহ-নির্দিষ্ট ফান্ডে ঋণ (কর্জে হাসানা) লেনদেন করা যাবে না।");
+    }
+    return { id: "fund-general", name: gen?.name || "সাধারণ ফান্ড" };
+  }
+
+  throw new Error(
+    postingErr instanceof Error && postingErr.message
+      ? postingErr.message
+      : "নির্বাচিত ফান্ডটি যাচাই করা যায়নি। সঠিক সাধারণ ফান্ড নির্বাচন করুন।"
+  );
 }
 
 /**
@@ -384,8 +413,8 @@ export async function createLoan(input: {
   instalment_day?: number | null;
   notes?: string;
   payment_method?: string;
-}): Promise<{ success?: boolean; loan?: LoanRecord; error?: string }> {
-  const guard = await writeGuard("finance");
+}): Promise<{ success?: boolean; loan?: LoanRecord; auditWarning?: string; error?: string }> {
+  const guard = await writeGuard("financeCreate");
   if (!guard.allowed) return guard.fallback as { error: string };
   if (!guard.madrasaId || !guard.userId) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
@@ -578,7 +607,7 @@ export async function createLoan(input: {
       }
 
       // 4. Audit log
-      await logAuditEvent({
+      const auditRes = await logAuditEvent({
         madrasaId,
         actorId,
         actorEmail: guard.actorEmail || null,
@@ -602,7 +631,13 @@ export async function createLoan(input: {
       });
 
       revalidateLoanPaths();
-      return { success: true, loan };
+      return {
+        success: true,
+        loan,
+        ...(auditRes && !auditRes.success
+          ? { auditWarning: "ঋণ সংরক্ষিত হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+          : {}),
+      };
     });
   } catch (error: any) {
     return { error: error?.message || "ঋণ সংরক্ষণ ব্যর্থ হয়েছে।" };
@@ -629,8 +664,8 @@ export async function recordLoanPayment(input: {
   date?: string;
   notes?: string;
   payment_method?: string;
-}): Promise<{ success?: boolean; payment?: LoanPaymentRecord; error?: string }> {
-  const guard = await writeGuard("finance");
+}): Promise<{ success?: boolean; payment?: LoanPaymentRecord; auditWarning?: string; error?: string }> {
+  const guard = await writeGuard("financeCreate");
   if (!guard.allowed) return guard.fallback as { error: string };
   if (!guard.madrasaId || !guard.userId) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
@@ -824,7 +859,7 @@ export async function recordLoanPayment(input: {
       }
 
       // 4. Audit log
-      await logAuditEvent({
+      const auditRes = await logAuditEvent({
         madrasaId,
         actorId,
         actorEmail: guard.actorEmail || null,
@@ -847,7 +882,13 @@ export async function recordLoanPayment(input: {
       });
 
       revalidateLoanPaths();
-      return { success: true, payment };
+      return {
+        success: true,
+        payment,
+        ...(auditRes && !auditRes.success
+          ? { auditWarning: "ঋণ পরিশোধ সংরক্ষিত হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+          : {}),
+      };
     });
   } catch (error: any) {
     return { error: error?.message || "পরিশোধ সংরক্ষণ ব্যর্থ হয়েছে।" };
@@ -867,8 +908,8 @@ export async function recordLoanPayment(input: {
 export async function voidLoan(
   loanId: string,
   reason: string
-): Promise<{ success?: boolean; loan?: LoanRecord; error?: string }> {
-  const guard = await writeGuard("finance");
+): Promise<{ success?: boolean; loan?: LoanRecord; auditWarning?: string; error?: string }> {
+  const guard = await writeGuard("financeDelete");
   if (!guard.allowed) return guard.fallback as { error: string };
   if (!guard.madrasaId || !guard.userId) return { error: "অননুমোদিত অ্যাক্সেস।" };
 
@@ -991,7 +1032,7 @@ export async function voidLoan(
       await saveMadrasaMetadata(madrasaId, meta);
 
       // 4. Audit log
-      await logAuditEvent({
+      const auditRes = await logAuditEvent({
         madrasaId,
         actorId,
         actorEmail: guard.actorEmail || null,
@@ -1010,7 +1051,13 @@ export async function voidLoan(
       });
 
       revalidateLoanPaths();
-      return { success: true, loan: updatedLoan };
+      return {
+        success: true,
+        loan: updatedLoan,
+        ...(auditRes && !auditRes.success
+          ? { auditWarning: "ঋণ বাতিল হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+          : {}),
+      };
     });
   } catch (error: any) {
     return { error: error?.message || "ঋণ বাতিল ব্যর্থ হয়েছে।" };

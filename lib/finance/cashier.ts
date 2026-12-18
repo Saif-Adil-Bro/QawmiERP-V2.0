@@ -13,9 +13,15 @@ import { submitWorkflowHookApproval } from "@/lib/approval-workflow";
 import { logAuditEvent } from "@/lib/audit-log";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
-import { postingError } from "./funds";
+import * as fundsMod from "./funds";
 import { planReceipt, type CashierInput } from "./fee-plan";
 import { toDhakaDateString } from "@/lib/date-utils";
+import { BOARDING_RESTRICTED_FUND_NOTE_BN } from "@/lib/fee-type-ui";
+import {
+  DEFAULT_FUNDS,
+  isFeePaymentItemRestrictedFundBlocked,
+  isRestrictedFund,
+} from "@/lib/fund-utils";
 export async function cashierPayment(
   paymentData: CashierInput,
   approvedTenant?: string,
@@ -111,6 +117,77 @@ export async function cashierPayment(
       ? await targetedReader(madrasaId, paymentData.student_id)
       : await feeStore.getFeeMetadata(madrasaId);
     const plan = planReceipt(paymentData, meta.student_fees || []);
+
+    // FOLLOWUP152 Part C: Server-side restricted-fund verification on every allocation,
+    // fine, and advance item (never trust client labels alone).
+    const readFundCatalog = (() => {
+      try {
+        return typeof fundsMod.fundCatalog === "function" ? fundsMod.fundCatalog : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    const catalogFunds = readFundCatalog
+      ? await readFundCatalog(madrasaId, true).catch(() => DEFAULT_FUNDS)
+      : DEFAULT_FUNDS;
+    const fundById = new Map(catalogFunds.map((f) => [f.id, f]));
+    const feeTypeById = new Map(
+      (meta.fee_types || []).map((ft: any) => [String(ft.id), ft]),
+    );
+    const studentBillById = new Map(
+      (meta.student_fees || []).map((b: any) => [String(b.id), b]),
+    );
+    for (const alloc of plan.allocations) {
+      const targetFund =
+        fundById.get(String(alloc.fund_id || "")) || {
+          id: alloc.fund_id,
+          name: alloc.fund_name,
+        };
+      const billRow = alloc.student_fee_id
+        ? studentBillById.get(String(alloc.student_fee_id))
+        : undefined;
+      const resolvedFeeTypeId = billRow?.fee_type_id || alloc.fee_type_id;
+      const catalogFt = resolvedFeeTypeId
+        ? feeTypeById.get(String(resolvedFeeTypeId))
+        : undefined;
+      const isFineItem =
+        alloc.fee_type_name === "জরিমানা" && !alloc.student_fee_id;
+      const isAdvanceItem =
+        alloc.billing_period === "অগ্রিম" && !alloc.student_fee_id;
+      if (
+        isFeePaymentItemRestrictedFundBlocked(
+          {
+            fee_type_name: billRow?.fee_type_name || alloc.fee_type_name,
+            billing_period: alloc.billing_period,
+            isFine: isFineItem,
+            isAdvance: isAdvanceItem,
+          },
+          targetFund,
+          catalogFt,
+        )
+      ) {
+        return {
+          error:
+            isFineItem || isAdvanceItem
+              ? "জরিমানা বা অগ্রিম ফি যাকাত, ফিতরা বা লিল্লাহ ফান্ডে জমা করা যাবে না।"
+              : BOARDING_RESTRICTED_FUND_NOTE_BN,
+        };
+      }
+    }
+    if (plan.fine_total > 0 || plan.advance_amount > 0) {
+      const topFundId = paymentData.fund_id || plan.allocations[0]?.fund_id;
+      const topFund =
+        (topFundId ? fundById.get(String(topFundId)) : null) || {
+          id: topFundId,
+          name: paymentData.fund_name || plan.allocations[0]?.fund_name,
+        };
+      if (isRestrictedFund(topFund)) {
+        return {
+          error:
+            "জরিমানা বা অগ্রিম ফি যাকাত, ফিতরা বা লিল্লাহ ফান্ডে জমা করা যাবে না।",
+        };
+      }
+    }
     if (approvedTenant) {
       // JSONB object key order is not stable: compare normalized line terms, not raw JSON strings.
       const terms = (p: typeof plan) =>
@@ -278,15 +355,74 @@ export async function cashierPayment(
       }
       return {
         error: error
-          ? postingError(error)
+          ? fundsMod.postingError(error)
           : "মূল রসিদ নিশ্চিত হয়নি। তালিকা যাচাই করুন।",
       };
     }
     const receiptNo = newPayment.receipt_no,
       legacyFeeId = newPayment.db_fee_id;
+    const deMod = await import("./double-entry-server");
+    const postGlForFeePayment = deMod.postGlForFeePayment;
+    const getOptionalDeFn = <K extends keyof typeof deMod>(
+      key: K,
+    ): (typeof deMod)[K] | undefined => {
+      try {
+        const fn = deMod[key];
+        return typeof fn === "function" ? fn : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const recordGlPendingSync = getOptionalDeFn("recordGlPendingSync");
+    const clearGlPendingSync = getOptionalDeFn("clearGlPendingSync");
     if (newPayment.already_posted) {
       if (promo.promotedIds.length > 0 && rollbackFn) {
         await rollbackFn(madrasaId, promo.promotedIds, adminClient);
+      }
+      // FOLLOWUP152 Part F: Retry healing — if the original commit succeeded in SQL
+      // but failed during GL posting, idempotent postGlForFeePayment heals the missing GL entry.
+      const healRes = await postGlForFeePayment(
+        {
+          madrasaId,
+          date: newPayment.payment_date || paymentDate,
+          paymentId: String(newPayment.id),
+          receiptNo,
+          studentName: newPayment.student_name || studentFullName,
+          totalAmount: Number(
+            newPayment.total_amount_received ?? totals.total_amount_received ?? 0,
+          ),
+          fallbackFundId: newPayment.fund_id || candidate.fund_id,
+          fallbackFundName: newPayment.fund_name || candidate.fund_name,
+          allocations:
+            Array.isArray(newPayment.allocations) && newPayment.allocations.length > 0
+              ? newPayment.allocations
+              : plan.allocations,
+          actorId: user.id,
+        },
+        adminClient,
+      );
+      if (!healRes.ok) {
+        if (recordGlPendingSync) {
+          await recordGlPendingSync(
+            {
+              madrasaId,
+              sourceType: "FEE_PAYMENT",
+              sourceId: String(newPayment.id),
+              operation: "POST",
+              reason: healRes.error || "FEE_ALREADY_POSTED_GL_HEAL_FAILED",
+            },
+            adminClient,
+          );
+        }
+        return {
+          error:
+            healRes.error ||
+            "রসিদ সংরক্ষিত আছে কিন্তু জেনারেল লেজার সিঙ্ক ব্যর্থ হয়েছে। আবার চেষ্টা করুন।",
+          pendingSync: true,
+        };
+      }
+      if (clearGlPendingSync) {
+        await clearGlPendingSync(madrasaId, "FEE_PAYMENT", String(newPayment.id), adminClient);
       }
       return {
         success: true,
@@ -300,7 +436,6 @@ export async function cashierPayment(
     }
     invalidateFn?.(madrasaId);
 
-    const { postGlForFeePayment } = await import("./double-entry-server");
     const glRes = await postGlForFeePayment(
       {
         madrasaId,
@@ -317,10 +452,28 @@ export async function cashierPayment(
       adminClient
     );
     if (!glRes.ok) {
-      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      if (recordGlPendingSync) {
+        await recordGlPendingSync(
+          {
+            madrasaId,
+            sourceType: "FEE_PAYMENT",
+            sourceId: String(newPayment.id),
+            operation: "POST",
+            reason: glRes.error || "FEE_GL_POST_FAILED",
+          },
+          adminClient,
+        );
+      }
+      return {
+        error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।",
+        pendingSync: true,
+      };
+    }
+    if (clearGlPendingSync) {
+      await clearGlPendingSync(madrasaId, "FEE_PAYMENT", String(newPayment.id), adminClient);
     }
 
-    await logAuditEvent({
+    const auditRes = await logAuditEvent({
       madrasaId,
       actorId: user.id,
       actorName:
@@ -387,6 +540,9 @@ export async function cashierPayment(
       payment: newPayment,
       fee_id: legacyFeeId || newPayment.id,
       receipt_no: receiptNo,
+      ...(auditRes && !auditRes.success
+        ? { auditWarning: "ফি আদায় হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+        : {}),
     };
   } catch (err: any) {
     console.error("Error in collectFeePayment:", err);

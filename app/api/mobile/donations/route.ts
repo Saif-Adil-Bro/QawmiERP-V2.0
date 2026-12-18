@@ -18,6 +18,8 @@ const { GET, POST } = createMobileTableHandlers({
   presentRow:mobileDonation,
   beforeWrite: validateMobilePosting("deposit"),
   module: "zakat",
+  writeModule: "financeCreate",
+  createPermissions: ["finance.create"],
   select: "id,madrasa_id,donor_id,member_id,receipt_no,amount,donation_type,donation_date,fund_id,fund_name,status,voided_at,created_at,notes,donors(id,name,madrasa_id)",
   searchColumns: ["receipt_no"],
   filterColumns: ["donor_id","member_id", "fund_id", "donation_date"],

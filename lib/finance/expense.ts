@@ -1,4 +1,5 @@
 import { financeDeniedRoles } from "@/lib/finance/access";
+import { isSalaryVoucher, salaryAccess } from "@/lib/finance/staff-access";
 import {
   createClient,
   getAuthUser,
@@ -13,7 +14,11 @@ import { submitWorkflowHookApproval } from "@/lib/approval-workflow";
 import { logAuditEvent } from "@/lib/audit-log";
 import { revalidatePath } from "next/cache";
 import { bdtPoisha } from "@/lib/payment-gateway-engine";
-import { nextVoucherNumber } from "./voucher-numbers";
+import {
+  bumpExpenseVoucherNo,
+  nextVoucherNumber,
+  validateExpenseVoucherNo,
+} from "./voucher-numbers";
 import { voucherTerms } from "./approval-terms";
 import { parseVoucherLines, type ExpenseLine } from "./expense-lines";
 import { postingFund } from "./funds";
@@ -50,7 +55,7 @@ export async function postExpenseForActor(
     denyRoles: financeDeniedRoles,
     userId: actor,
     madrasaId: finalMadrasaId,
-    permissions: ["finance.create", "fee.create"],
+    permissions: ["finance.create", "finance.edit", "finance.manage"],
     roles: ["super_admin", "admin", "muhtamim", "accountant"],
   });
   if (!guard.allowed)
@@ -60,6 +65,23 @@ export async function postExpenseForActor(
   const amount = formData.get("amount") as string;
   const expenseDate = formData.get("expense_date") as string;
   const description = formData.get("description") as string;
+  const idempotencyKey = String(formData.get("idempotency_key") || "").trim();
+  if (
+    isSalaryVoucher({
+      category,
+      payroll_record_id: String(formData.get("payroll_record_id") || "").trim() || null,
+    }) &&
+    !salaryAccess(
+      {
+        allowed: true,
+        roles: guard.context?.roles || (guard.context?.role ? [guard.context.role] : []),
+        permissions: guard.context?.summary?.effectivePermissions || [],
+      },
+      "write",
+    )
+  ) {
+    return { error: "বেতন/সম্মানী ভাউচার তৈরির অনুমতি আপনার নেই।" };
+  }
   const beneficiary = String(
     formData.get("restricted_beneficiary") || "",
   ).trim();
@@ -215,67 +237,189 @@ export async function postExpenseForActor(
     // Non-blocking fallback when ledger tables are unavailable in isolated unit test mocks
   }
 
-  // HI-3 ফিক্স: count()-এর বদলে আসল MAX(voucher_no)+1
-  const voucherNo =
-    String(formData.get("voucher_no") || "").trim() ||
-    (await nextExpenseNumber(finalMadrasaId, expenseDate));
-  // ফান্ড ও ভাউচার মেটাডেটা description-এ রাখা হয় (পুরোনো স্কিমার সাথে সামঞ্জস্যের জন্য)
-  const wrappedDescription =
-    `[FUND: ${fundId} | ${fundName}][VOUCHER: ${voucherNo}]\n${cleanDesc}`.trim();
-
-  // ⛔ HI-4 ফিক্স: আগে "প্রথমে সব কলাম দিয়ে insert → ব্যর্থ হলে কলাম ছাড়া আবার insert"
-  // প্যাটার্ন ছিল। স্কিমায় `fund_id`/`fund_name`/`voucher_no` কলাম না থাকায় **প্রতিবারই**
-  // প্রথম insert ব্যর্থ হতো (২টি round-trip, প্রতি বার error), আর নেটওয়ার্ক টাইমআউটে প্রথমটি
-  // সার্ভারে পৌঁছে গেলে দ্বিতীয়টি আবার insert করে **ডুপ্লিকেট খরচ** তৈরি করতে পারত।
-  // এখন একবারই insert করা হয়; কলাম না থাকলে সেটি স্পষ্টভাবে জানানো হয়।
-  const record: any = {
-    ...(approved ? { id: approved.requestId } : {}),
-    madrasa_id: finalMadrasaId,
-    ...details,
-    head_name,
-    operator_id: approved?.operator || actor,
-    category: category,
-    amount: parsedAmount,
-    expense_date: expenseDate,
-    description: wrappedDescription,
-    restricted_beneficiary: beneficiary || null,
-    fund_id: fundId,
-    fund_name: fundName,
-    voucher_no: voucherNo,
-  };
-
-  let createdId = "";
-  const inserted = await (
-    await createAdminClient()
-  )
-    .from("expenses")
-    .insert(record)
-    .select()
-    .single();
-  if (inserted.error) return { error: inserted.error.message };
-
-  if (!inserted.data?.id)
-    return { error: "মূল ভাউচার নিশ্চিত হয়নি। হিসাব যাচাই করুন।" };
-  createdId = inserted.data.id;
-
-  const { postGlForExpense } = await import("./double-entry-server");
-  const glRes = await postGlForExpense({
-    madrasaId: finalMadrasaId,
-    date: expenseDate,
-    expenseId: String(createdId),
-    voucherNo,
-    category,
-    fundId,
-    fundName,
-    amount: parsedAmount,
-    actorId: actor,
-  });
-  if (!glRes.ok) {
-    return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+  // FOLLOWUP152 Part D & F:
+  // 1) Validate client-supplied voucher_no format + series matching expenseDate (or server-allocate).
+  // 2) Deduplicate via optional idempotency_key (and heal missing GL on replay).
+  // 3) Retry with freshly allocated voucher_no on 23505 unique collision.
+  const adminDb = await createAdminClient();
+  const requestedVoucherNo = String(formData.get("voucher_no") || "").trim().toUpperCase();
+  if (requestedVoucherNo && !validateExpenseVoucherNo(requestedVoucherNo, expenseDate)) {
+    return {
+      error: `ভাউচার নম্বরের ফরম্যাট বা মাসের সিরিজ সঠিক নয় (প্রত্যাশিত: EXP-${expenseDate.slice(2, 4)}${expenseDate.slice(5, 7)}-NNNN)।`,
+    };
   }
 
+  const {
+    postGlForExpense,
+    recordGlPendingSync,
+    clearGlPendingSync,
+  } = await import("./double-entry-server");
+
+  if (idempotencyKey) {
+    try {
+      const { data: existingByKey, error: idemErr } = await adminDb
+        .from("expenses")
+        .select("*")
+        .eq("madrasa_id", finalMadrasaId)
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+      if (!idemErr && existingByKey?.id) {
+        const healGl = await postGlForExpense(
+          {
+            madrasaId: finalMadrasaId,
+            date: existingByKey.expense_date || expenseDate,
+            expenseId: String(existingByKey.id),
+            voucherNo: existingByKey.voucher_no || undefined,
+            category: existingByKey.category || category,
+            fundId: existingByKey.fund_id || fundId,
+            fundName: existingByKey.fund_name || fundName,
+            amount: Number(existingByKey.amount || parsedAmount),
+            actorId: actor,
+          },
+          adminDb,
+        );
+        if (!healGl.ok) {
+          await recordGlPendingSync(
+            {
+              madrasaId: finalMadrasaId,
+              sourceType: "EXPENSE",
+              sourceId: String(existingByKey.id),
+              operation: "POST",
+              reason: healGl.error || "EXPENSE_REPLAY_GL_HEAL_FAILED",
+            },
+            adminDb,
+          );
+          return { error: healGl.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+        }
+        await clearGlPendingSync(finalMadrasaId, "EXPENSE", String(existingByKey.id), adminDb);
+        return {
+          success: true,
+          message: "অনুরোধের খরচের ভাউচার ইতিমধ্যেই সংরক্ষিত আছে।",
+          expense: {
+            line_items: existingByKey.line_items ?? line_items,
+            head_name: existingByKey.head_name ?? head_name ?? undefined,
+            id: String(existingByKey.id),
+            category: existingByKey.category || category,
+            amount: Number(existingByKey.amount || parsedAmount),
+            expense_date: existingByKey.expense_date || expenseDate,
+            description: cleanDesc,
+            restricted_beneficiary: existingByKey.restricted_beneficiary || beneficiary,
+            fund_id: existingByKey.fund_id || fundId,
+            fund_name: existingByKey.fund_name || fundName,
+            voucher_no: existingByKey.voucher_no || requestedVoucherNo || "",
+          },
+        };
+      }
+    } catch {
+      // Fail-soft if idempotency_key column does not yet exist before migration
+    }
+  }
+
+  let voucherNo =
+    requestedVoucherNo || (await nextExpenseNumber(finalMadrasaId, expenseDate));
+
+  let createdId = "";
+  let insertedData: any = null;
+  let lastInsertError: any = null;
+  let includeIdempotencyCol = Boolean(idempotencyKey);
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const wrappedDescription =
+      `[FUND: ${fundId} | ${fundName}][VOUCHER: ${voucherNo}]\n${cleanDesc}`.trim();
+    const record: any = {
+      ...(approved ? { id: approved.requestId } : {}),
+      madrasa_id: finalMadrasaId,
+      ...details,
+      head_name,
+      operator_id: approved?.operator || actor,
+      category: category,
+      amount: parsedAmount,
+      expense_date: expenseDate,
+      description: wrappedDescription,
+      restricted_beneficiary: beneficiary || null,
+      fund_id: fundId,
+      fund_name: fundName,
+      voucher_no: voucherNo,
+      ...(includeIdempotencyCol && idempotencyKey
+        ? { idempotency_key: idempotencyKey }
+        : {}),
+    };
+
+    const inserted = await adminDb
+      .from("expenses")
+      .insert(record)
+      .select()
+      .single();
+
+    if (!inserted.error && inserted.data?.id) {
+      insertedData = inserted.data;
+      createdId = inserted.data.id;
+      lastInsertError = null;
+      break;
+    }
+
+    lastInsertError = inserted.error;
+    const errCode = String(inserted.error?.code || "");
+    const errMsg = String(inserted.error?.message || "");
+
+    // Graceful fallback if idempotency_key column is not yet migrated in live DB
+    if (
+      includeIdempotencyCol &&
+      (errCode === "42703" ||
+        errCode === "PGRST204" ||
+        /idempotency_key/i.test(errMsg))
+    ) {
+      includeIdempotencyCol = false;
+      continue;
+    }
+
+    // Retry with a fresh server-allocated voucher serial on 23505 unique collision
+    if (errCode === "23505" && !/idempotency_key/i.test(errMsg) && attempt < 3) {
+      const fresh = await nextExpenseNumber(finalMadrasaId, expenseDate);
+      voucherNo =
+        fresh !== voucherNo
+          ? fresh
+          : bumpExpenseVoucherNo(voucherNo) || fresh;
+      continue;
+    }
+    break;
+  }
+
+  if (lastInsertError) return { error: lastInsertError.message };
+  if (!createdId)
+    return { error: "মূল ভাউচার নিশ্চিত হয়নি। হিসাব যাচাই করুন।" };
+
+  const glRes = await postGlForExpense(
+    {
+      madrasaId: finalMadrasaId,
+      date: expenseDate,
+      expenseId: String(createdId),
+      voucherNo,
+      category,
+      fundId,
+      fundName,
+      amount: parsedAmount,
+      actorId: actor,
+    },
+    adminDb,
+  );
+  if (!glRes.ok) {
+    await recordGlPendingSync(
+      {
+        madrasaId: finalMadrasaId,
+        sourceType: "EXPENSE",
+        sourceId: String(createdId),
+        operation: "POST",
+        reason: glRes.error || "EXPENSE_GL_POST_FAILED",
+      },
+      adminDb,
+    );
+    return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+  }
+  await clearGlPendingSync(finalMadrasaId, "EXPENSE", String(createdId), adminDb);
+
   const actorDisplayName = guard.context?.profile?.fullName || "হিসাবরক্ষক";
-  await logAuditEvent({
+  const auditRes = await logAuditEvent({
     madrasaId: finalMadrasaId,
     actorId: actor,
     actorName: actorDisplayName,
@@ -326,9 +470,12 @@ export async function postExpenseForActor(
 
   return {
     success: true,
+    ...(auditRes && !auditRes.success
+      ? { message: "খরচ সংরক্ষিত হয়েছে (সতর্কতা: অডিট লগ লেখা যায়নি)।" }
+      : {}),
     expense: {
       line_items,
-      head_name: inserted.data.head_name,
+      head_name: insertedData?.head_name,
       id: createdId,
       category,
       amount: parsedAmount,

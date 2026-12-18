@@ -9,6 +9,8 @@ const { GET, POST } = createMobileTableHandlers({
   beforeRead:legacyFeeRead,
   table: "fee_structures",
   module: "finance",
+  writeModule: "feeCreate",
+  createPermissions: ["fee.create", "finance.create"],
   select: "*, fee_structure_items(*, fee_types(id, name))",
   searchColumns: ["name"],
   filterColumns: ["class_id", "session_id"],

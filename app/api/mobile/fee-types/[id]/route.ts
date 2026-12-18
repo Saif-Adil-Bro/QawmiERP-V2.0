@@ -9,6 +9,10 @@ const { GET, PATCH, PUT, DELETE } = createMobileTableItemHandlers({
   beforeRead:legacyFeeRead,
   table: "fee_types",
   module: "finance",
+  writeModule: "feeEdit",
+  deleteModule: "feeDelete",
+  updatePermissions: ["fee.edit", "finance.edit"],
+  deletePermissions: ["finance.delete", "fee.edit"],
 });
 
 export { GET, PATCH, PUT, DELETE };

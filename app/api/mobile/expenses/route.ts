@@ -21,6 +21,8 @@ const { GET, POST } = createMobileTableHandlers({
     ),
   beforeWrite: validateMobilePosting("expense"),
   module: "finance",
+  writeModule: "financeCreate",
+  createPermissions: ["finance.create"],
   select: "*",
   // Matching a hidden salary description would itself link the worker to an amount.
   readSearchColumns: (ctx) =>

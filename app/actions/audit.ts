@@ -3,6 +3,7 @@ import {reconcilePayments} from "@/lib/portal/ledger";
 
 import { getDhakaYear } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
+import { canManageFinance } from "@/lib/finance/access";
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
@@ -82,10 +83,9 @@ export interface AnnualAuditStatement {
 export async function saveAuditSettings(
   year: string,
   settings: AuditSettings
-): Promise<{ success: boolean; error?: string }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("finance");
+): Promise<{ success: boolean; error?: string; auditWarning?: string }> {
+  // ⛔ CR-2 + FOLLOWUP152: সার্ভার-সাইড authorization guard — অডিট ও ব্যাংক কনফিগ শুধু finance-manage স্তরে
+  const __authz = await writeGuard("financeManage");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
@@ -94,7 +94,9 @@ export async function saveAuditSettings(
     if (!user) return { success: false, error: "অননুমোদিত ব্যবহারকারী" };
 
     const madrasaId = await getAuthMadrasaId(supabase, user);
-    if (!madrasaId) return { success: false, error: "মাদরাসা আইডি পাওয়া যায়নি" };
+    if (!madrasaId || __authz.madrasaId !== madrasaId) {
+      return { success: false, error: "মাদরাসা আইডি পাওয়া যায়নি বা টেন্যান্ট মেলেনি" };
+    }
 
     const prevSetting = await getStructuredMadrasaSetting<AuditSettings>(madrasaId, "audit_settings", year);
     const meta: any = await getMadrasaMetadata(madrasaId);
@@ -122,7 +124,7 @@ export async function saveAuditSettings(
       }
     }
 
-    await __authz.logAudit({
+    const auditRes = await __authz.logAudit({
       module: "settings",
       action: "AUDIT_SETTINGS_UPDATED",
       entityType: "madrasa_settings",
@@ -136,7 +138,12 @@ export async function saveAuditSettings(
     });
 
     revalidatePath("/dashboard/accounting/audit");
-    return { success: true };
+    return {
+      success: true,
+      ...(auditRes && !auditRes.success
+        ? { auditWarning: "সেটিংস সংরক্ষিত হয়েছে, তবে অডিট লগ লেখা যায়নি।" }
+        : {}),
+    };
   } catch (err: any) {
     console.error("Error saving audit settings:", err);
     return { success: false, error: err.message || "ব্যর্থ হয়েছে" };
@@ -155,6 +162,16 @@ export async function getAnnualAuditStatement(
 
   const madrasaId = await getAuthMadrasaId(supabase, user);
   if (!madrasaId) return null;
+
+  const gate = await writeGuard("financeRead");
+  if (!gate.allowed || !gate.madrasaId || gate.madrasaId !== madrasaId) {
+    return null;
+  }
+  const canViewBankAccount = canManageFinance(
+    gate.roles || [],
+    gate.permissions || [],
+    gate.deniedPermissions || []
+  );
 
   const startDate = startDateCustom || `${year}-01-01`;
   const endDate = endDateCustom || `${year}-12-31`;
@@ -230,10 +247,12 @@ export async function getAnnualAuditStatement(
     },
     bankDetails: {
       bankName: auditSettings.bankName || "ব্যাংক হিসাব",
-      accountNumber: auditSettings.accountNumber || "",
+      accountNumber: canViewBankAccount ? auditSettings.accountNumber || "" : "",
       bankBalance,
     },
-    auditConfig: auditSettings,
+    auditConfig: canViewBankAccount
+      ? auditSettings
+      : { ...auditSettings, accountNumber: undefined },
     funds: {generalFund,lillahFund,zakatFund,buildingFund}, fundLines,
     grandTotal: {
       openingBalance: totalOpening,

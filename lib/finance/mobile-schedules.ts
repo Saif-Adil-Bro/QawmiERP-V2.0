@@ -3,7 +3,8 @@ import { mobileError, mobileSuccess, parsePagination } from "@/lib/mobile-api";
 import { requirePermission } from "@/lib/permissions-server";
 import { getFeeMetadata } from "@/lib/fee-store";
 import { BOARDING_RESTRICTED_FUND_NOTE_BN } from "@/lib/fee-type-ui";
-import { isFeeTypeRestrictedFundBlocked, isRestrictedFund } from "@/lib/fund-utils";
+import { financeDeniedRoles } from "./access";
+import { isFeeTypeRestrictedFundBlocked, isRestrictedFeeTypeReclassifyBlocked } from "@/lib/fund-utils";
 import { billingSession } from "./billing-session";
 import { postingFund } from "./funds";
 
@@ -78,10 +79,13 @@ export function mobileSchedule(
       const structure = key === "fee_structures",
         deleting = operation === "delete";
       const guard = await requirePermission({
+        denyRoles: financeDeniedRoles,
         userId: actor,
         madrasaId: tenant,
-        permissions: ["fee.edit"],
-        roles: ["super_admin", "admin", "muhtamim", "accountant"],
+        permissions: deleting ? ["finance.delete", "fee.edit"] : ["fee.edit"],
+        roles: deleting
+          ? ["super_admin", "admin", "muhtamim", "naib_muhtamim"]
+          : ["super_admin", "admin", "muhtamim", "accountant"],
         ...(structure
           ? {
               riskLevel: "CRITICAL" as const,
@@ -174,6 +178,9 @@ export function mobileSchedule(
           );
           if (isFeeTypeRestrictedFundBlocked(before as any, after, f)) {
             throw Error(BOARDING_RESTRICTED_FUND_NOTE_BN);
+          }
+          if (isRestrictedFeeTypeReclassifyBlocked(before as any, after)) {
+            throw Error("বোর্ডিং, খাবার বা পরিবহন ফি খাতের শ্রেণি পরিবর্তন করে বিধিনিষেধ এড়ানো যাবে না।");
           }
           after.fund_id = f.id;
           after.fund_name = f.name;

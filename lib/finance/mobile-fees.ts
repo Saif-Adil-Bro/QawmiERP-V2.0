@@ -3,6 +3,7 @@ import {
   mobileSuccess,
   type MobileWriteCheck,
 } from "@/lib/mobile-api";
+import { canRestoreVoidedFinance, financeAdminDeleteRoles } from "./access";
 import * as feeStore from "@/lib/fee-store";
 import { billingSession } from "./billing-session";
 import { saveUnpaidBill, InvoiceConflict } from "./invoice";
@@ -23,30 +24,64 @@ export const feeReceiptWrite: MobileWriteCheck = async ({
   db,
   tenant,
   actor,
+  ctx,
   id,
   operation,
   payload,
 }) => {
   try {
-    if (!id)
+    if (!id) {
       return mobileSuccess(
         await collectSingleFee(db, tenant, actor, payload),
         "Posted",
         undefined,
         201,
       );
+    }
     const status = operation === "delete" ? "VOID" : payload.status;
     if (
       !["VOID", "COMPLETED"].includes(String(status)) ||
       Object.keys(payload).some((k) => !["reason", "status"].includes(k)) ||
       typeof payload.reason !== "string" ||
       !payload.reason.trim()
-    )
+    ) {
       return mobileError(
         "Only a reasoned void or restoration is allowed",
         400,
         "INVALID_VOUCHER_CHANGE",
       );
+    }
+
+    if (ctx) {
+      const allRoles = [ctx.role, ...(ctx.roles || [])].map((r) => String(r).toLowerCase());
+      const denied = new Set(ctx.deniedPermissions || []);
+      if (status === "COMPLETED") {
+        if (!canRestoreVoidedFinance(allRoles, ctx.permissions || [], ctx.deniedPermissions || [])) {
+          return mobileError(
+            "বাতিল রসিদ পুনরুদ্ধারের অনুমতি আপনার নেই।",
+            403,
+            "RESTORE_FORBIDDEN",
+          );
+        }
+      } else if (status === "VOID") {
+        const hasAdminRole = allRoles.some((r) => financeAdminDeleteRoles.includes(r));
+        const hasFinanceDelete =
+          !denied.has("finance.delete") &&
+          ((ctx.permissions || []).includes("finance.delete") || hasAdminRole);
+        const hasFeeEditAdmin =
+          !denied.has("fee.edit") &&
+          (ctx.permissions || []).includes("fee.edit") &&
+          hasAdminRole;
+        if (denied.has("finance.delete") || (!hasFinanceDelete && !hasFeeEditAdmin)) {
+          return mobileError(
+            "রসিদ বাতিলের অনুমতি আপনার নেই।",
+            403,
+            "PERMISSION_DENIED",
+          );
+        }
+      }
+    }
+
     const { error } = await db.rpc("finance_fee_status", {
       p_tenant: tenant,
       p_actor: actor,
@@ -54,11 +89,23 @@ export const feeReceiptWrite: MobileWriteCheck = async ({
       p_status: status,
       p_reason: payload.reason.trim(),
     });
-    if (error) return mobileError(error.message, 409, "FEE_STATUS_ERROR");
+    const isAlreadyVoidRetry =
+      status === "VOID" &&
+      Boolean(error) &&
+      /already\s+void|already\s+cancelled|ইতিমধ্যে\s+বাতিল/i.test(String(error?.message || ""));
+    if (error && !isAlreadyVoidRetry) {
+      return mobileError(error.message, 409, "FEE_STATUS_ERROR");
+    }
     getOptionalFeeStoreFn("invalidateFeeStoreCache")?.(tenant);
 
+    const {
+      reverseGlForSource,
+      postGlForFeePayment,
+      recordGlPendingSync,
+      clearGlPendingSync,
+    } = await import("./double-entry-server");
+
     if (status === "VOID") {
-      const { reverseGlForSource } = await import("./double-entry-server");
       const glRev = await reverseGlForSource(
         {
           madrasaId: tenant,
@@ -70,12 +117,24 @@ export const feeReceiptWrite: MobileWriteCheck = async ({
         db,
       );
       if (!glRev.ok) {
+        await recordGlPendingSync(
+          {
+            madrasaId: tenant,
+            sourceType: "FEE_PAYMENT",
+            sourceId: id,
+            operation: "REVERSE",
+            error: glRev.error || "GL reversal failed",
+            actorId: actor,
+          },
+          db,
+        );
         return mobileError(
           glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।",
           500,
           "GL_REVERSAL_ERROR",
         );
       }
+      await clearGlPendingSync({ madrasaId: tenant, sourceType: "FEE_PAYMENT", sourceId: id }, db);
     } else if (status === "COMPLETED") {
       const { data: restoredPayment } = await db
         .from("fee_payments")
@@ -83,39 +142,77 @@ export const feeReceiptWrite: MobileWriteCheck = async ({
         .eq("madrasa_id", tenant)
         .eq("id", id)
         .maybeSingle();
-      if (restoredPayment && Number(restoredPayment.total_amount_received || 0) > 0) {
+
+      let paymentToPost: any = restoredPayment;
+      let allocationsToPost: any[] = [];
+
+      if (restoredPayment) {
         const { data: restoredAllocs } = await db
           .from("fee_payment_allocations")
           .select("fund_id, fund_name, allocated_amount")
           .eq("payment_id", id);
-        const { postGlForFeePayment } = await import("./double-entry-server");
+        allocationsToPost = Array.isArray(restoredAllocs) ? restoredAllocs : [];
+      } else {
+        const getMeta = getOptionalFeeStoreFn("getFeeMetadata");
+        if (getMeta) {
+          const meta = await getMeta(tenant);
+          const metaPayment = (meta?.payments || []).find((p: any) => p.id === id);
+          if (metaPayment) {
+            paymentToPost = metaPayment;
+            allocationsToPost = Array.isArray(metaPayment.allocations)
+              ? metaPayment.allocations.map((a: any) => ({
+                  fund_id: a.fund_id,
+                  fund_name: a.fund_name,
+                  allocated_amount: Number(a.allocated_amount ?? a.amount ?? 0),
+                }))
+              : [];
+          }
+        }
+      }
+
+      if (paymentToPost && Number(paymentToPost.total_amount_received || 0) > 0) {
         const { toDhakaDateString } = await import("@/lib/date-utils");
         const glPost = await postGlForFeePayment(
           {
             madrasaId: tenant,
-            date: restoredPayment.payment_date || toDhakaDateString(),
+            date: paymentToPost.payment_date || toDhakaDateString(),
             paymentId: id,
-            receiptNo: restoredPayment.receipt_no || undefined,
-            studentName: restoredPayment.student_name || undefined,
-            totalAmount: Number(restoredPayment.total_amount_received || 0),
-            fallbackFundId: restoredPayment.fund_id || "fund-general",
-            fallbackFundName: restoredPayment.fund_name || undefined,
-            allocations: Array.isArray(restoredAllocs) ? restoredAllocs : [],
+            receiptNo: paymentToPost.receipt_no || undefined,
+            studentName: paymentToPost.student_name || undefined,
+            totalAmount: Number(paymentToPost.total_amount_received || 0),
+            fallbackFundId: paymentToPost.fund_id || "fund-general",
+            fallbackFundName: paymentToPost.fund_name || undefined,
+            allocations: allocationsToPost,
             actorId: actor,
           },
           db,
         );
         if (!glPost.ok) {
+          await recordGlPendingSync(
+            {
+              madrasaId: tenant,
+              sourceType: "FEE_PAYMENT",
+              sourceId: id,
+              operation: "POST",
+              error: glPost.error || "GL post failed on restore",
+              actorId: actor,
+            },
+            db,
+          );
           return mobileError(
             glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।",
             500,
             "GL_POST_ERROR",
           );
         }
+        await clearGlPendingSync({ madrasaId: tenant, sourceType: "FEE_PAYMENT", sourceId: id }, db);
       }
     }
 
-    return mobileSuccess({ id, status }, "Saved");
+    return mobileSuccess(
+      { id, status, ...(isAlreadyVoidRetry ? { healed: true } : {}) },
+      "Saved",
+    );
   } catch (e: any) {
     return mobileError(e.message, 400, "INVALID_FEE_RECEIPT");
   }

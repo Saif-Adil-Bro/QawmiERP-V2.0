@@ -9,6 +9,8 @@ const { GET, POST } = createMobileTableHandlers({
   beforeWrite: validateMobilePosting("bazar"),
   afterCreate: syncMobilePostingGl("bazar", "create"),
   module: "finance",
+  writeModule: "financeCreate",
+  createPermissions: ["finance.create"],
   select: "*",
   searchColumns: ["items_details", "voucher_no", "buyer_name"],
   filterColumns: ["expense_date"],
