@@ -316,8 +316,11 @@ function parseExpenseMetadata(rawDetails: string | null | undefined, fallbackId:
 
 export async function getNextBazarVoucherNo(): Promise<string> {
   const access = await writeGuard("financeRead");
-  if (!access.allowed || !access.madrasaId) {
+  if (!access.allowed) {
     throw Error(access.error || "অনুমতি নেই।");
+  }
+  if (!access.madrasaId) {
+    throw Error("অনুমতি নেই।");
   }
   return nextVoucherNumber(access.madrasaId, toDhakaDateString(), "bazar");
 }

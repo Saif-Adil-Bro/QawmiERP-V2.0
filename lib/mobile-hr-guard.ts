@@ -1688,15 +1688,13 @@ export async function mobileChildSafetyBeforeCreate(input: {
         ),
       };
     }
-    const stepUpRes = await verifyStepUpToken(
-      typeof body.stepUpToken === "string" ? body.stepUpToken : null,
-      {
-        userId: ctx.userId,
-        madrasaId: ctx.madrasaId,
-        requiredRiskLevel: "CRITICAL",
-        actionScope: "gate_pass.override",
-      }
-    );
+    // Override is unconditionally CRITICAL-gated; enforce Step-Up token for gate_pass.override scope.
+    const stepUpRes = await verifyStepUpToken({
+      token: typeof body.stepUpToken === "string" ? body.stepUpToken : null,
+      userId: ctx.userId,
+      madrasaId: ctx.madrasaId,
+      actionScope: "gate_pass.override",
+    });
     if (!stepUpRes.valid) {
       return {
         error: mobileError(

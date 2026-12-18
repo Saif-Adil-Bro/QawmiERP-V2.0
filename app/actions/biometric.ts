@@ -59,15 +59,19 @@ function redactDeviceSecret(
 
 async function readOperator() {
   const g = await writeGuard("biometricRead");
-  if (!g.allowed || !g.madrasaId)
+  if (!g.allowed)
     throw Error(g.error || "বায়োমেট্রিক তথ্য দেখার অনুমতি নেই।");
+  if (!g.madrasaId)
+    throw Error("বায়োমেট্রিক তথ্য দেখার অনুমতি নেই।");
   return { tenant: g.madrasaId, audit: g.logAudit };
 }
 
 async function operator() {
   const g = await writeGuard("biometric");
-  if (!g.allowed || !g.madrasaId)
+  if (!g.allowed)
     throw Error(g.error || "বায়োমেট্রিক ব্যবস্থাপনার অনুমতি নেই।");
+  if (!g.madrasaId)
+    throw Error("বায়োমেট্রিক ব্যবস্থাপনার অনুমতি নেই।");
   return { tenant: g.madrasaId, audit: g.logAudit };
 }
 const message = (e: unknown) =>
@@ -199,7 +203,7 @@ export async function revealBiometricDeviceSecret(
       actionScope: "biometric.secret.reveal",
       stepUpToken,
     });
-    if (!g.allowed || !g.madrasaId) {
+    if (!g.allowed) {
       return {
         error: g.error || "ডিভাইস সিক্রেট টোকেন দেখার অনুমতি নেই।",
         ...(g.stepUpRequired
@@ -209,6 +213,11 @@ export async function revealBiometricDeviceSecret(
               actionScope: g.actionScope,
             }
           : {}),
+      };
+    }
+    if (!g.madrasaId) {
+      return {
+        error: "ডিভাইস সিক্রেট টোকেন দেখার অনুমতি নেই।",
       };
     }
 

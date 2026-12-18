@@ -219,8 +219,8 @@ function makeHarness(): Harness {
         student_id: "stu-2",
         class_id: "cls-2",
         date: today,
-        waqt: "FAJR",
-        status: "JAMAT",
+        waqt: "fajr",
+        status: "Present",
       },
     ],
     meal_entries: [
@@ -704,10 +704,17 @@ vi.mock("@/lib/step-up-auth", () => ({
     enforcedRiskLevels: ["CRITICAL"],
     graceWindowMinutes: 15,
   })),
-  verifyStepUpToken: vi.fn(async (token: string | null) => ({
-    valid: Boolean(token && harness.current.stepUpTokenValid),
-    reason: harness.current.stepUpTokenValid ? undefined : "INVALID_TOKEN",
-  })),
+  verifyStepUpToken: vi.fn(
+    async (params: {
+      token: string | null | undefined;
+      userId: string;
+      madrasaId: string;
+      actionScope?: string;
+    }) => ({
+      valid: Boolean(params?.token && harness.current.stepUpTokenValid),
+      reason: params?.token && harness.current.stepUpTokenValid ? undefined : "INVALID_TOKEN",
+    })
+  ),
 }));
 
 vi.mock("@/lib/madrasa-store", () => ({
@@ -964,7 +971,7 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
 
     // Unauthenticated read denied cleanly (safe empty fallback)
     harness.current.authUser = null;
-    const unauth = await getPrayerAttendanceForDate({ date: toDhakaDateString(), waqt: "FAJR" });
+    const unauth = await getPrayerAttendanceForDate({ date: toDhakaDateString(), waqt: "fajr" });
     expect(unauth.rows).toEqual([]);
     const unauthAdmin = await getAdminPrayerDashboardData();
     expect(unauthAdmin.madrasaId).toBe("");
@@ -974,7 +981,7 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
     harness.current.authUser = { id: "u-teacher", email: "teacher@test.edu" };
     const scopedOut = await getPrayerAttendanceForDate({
       date: toDhakaDateString(),
-      waqt: "FAJR",
+      waqt: "fajr",
       classId: "cls-2",
     });
     expect(scopedOut.rows).toEqual([]);
@@ -985,8 +992,8 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
     // Future date save rejected
     const futureRes = await savePrayerAttendance({
       date: "2099-12-31",
-      waqt: "FAJR",
-      entries: [{ studentId: "stu-1", status: "JAMAT" }],
+      waqt: "fajr",
+      entries: [{ studentId: "stu-1", status: "Present" }],
     });
     expect((futureRes as any).error).toBeTruthy();
   });
@@ -1045,6 +1052,10 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
     } = await import("@/app/actions/leaves");
 
     const listRes = await getAllLeaveData({ includeDirectory: true });
+    expect("studentLeaves" in listRes && Array.isArray(listRes.studentLeaves)).toBe(true);
+    if (!("studentLeaves" in listRes) || !listRes.studentLeaves) {
+      throw new Error("Expected studentLeaves array");
+    }
     expect(listRes.studentLeaves.length).toBeGreaterThan(0);
     expect(listRes.studentLeaves[0].guardian_phone).not.toBe("01711223344");
     expect(listRes.studentLeaves[0].guardian_phone).toContain("*");
@@ -1054,7 +1065,7 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
 
     // office_staff without leave.approve cannot approve student leave
     const revDenied = await reviewStudentLeaveRequest({
-      feedbackId: "fb-1",
+      requestId: "portal_fb_fb-1",
       status: "APPROVED",
     });
     expect((revDenied as any).error).toBeTruthy();
@@ -1079,8 +1090,8 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
     // Step-Up required for revealBiometricDeviceSecret
     harness.current.stepUpTokenValid = false;
     const stepUpBlocked = await revealBiometricDeviceSecret("dev-1");
-    expect(stepUpBlocked.stepUpRequired).toBe(true);
-    expect(stepUpBlocked.secret_token).toBeUndefined();
+    expect("stepUpRequired" in stepUpBlocked && stepUpBlocked.stepUpRequired).toBe(true);
+    expect("secret_token" in stepUpBlocked ? stepUpBlocked.secret_token : undefined).toBeUndefined();
 
     // Valid Step-Up reveals secret for admin & logs audit
     harness.current.stepUpTokenValid = true;
@@ -1374,6 +1385,26 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
       ctx: adminCtx,
     });
     expect(csfOverrideBlocked.error?.status).toBe(403);
+
+    harness.current.stepUpTokenValid = true;
+    const { verifyStepUpToken } = await import("@/lib/step-up-auth");
+    const csfOverrideOk = await mobileChildSafetyBeforeCreate({
+      db: fakeDb as any,
+      body: {
+        title: "Override",
+        is_override: true,
+        override_reason: "guardian phone confirmation",
+        stepUpToken: "valid-stepup",
+      },
+      ctx: adminCtx,
+    });
+    expect(csfOverrideOk.error).toBeUndefined();
+    expect(verifyStepUpToken).toHaveBeenLastCalledWith({
+      token: "valid-stepup",
+      userId: adminCtx.userId,
+      madrasaId: adminCtx.madrasaId,
+      actionScope: "gate_pass.override",
+    });
   });
 
   it("10. authenticateMobileRequest lets deniedPermissions beat admin role fallback, and POST /api/mobile/attendance/bulk enforces tenant, date, backdate, and leave-override rules", async () => {
