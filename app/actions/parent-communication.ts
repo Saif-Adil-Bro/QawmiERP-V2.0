@@ -61,10 +61,17 @@ export async function getParentFeedbacks(filter?: {
     // communication মডিউলে অনুমতি আছে) আগের মতোই মাদ্রাসার সব ফিডব্যাক দেখবেন।
     const staffView = (await writeGuard(filter?.leaveOnly ? "leavesRead" : "communication")).allowed;
 
-    const i = await webIdentity(); if (!i) return [];
+    const i = await webIdentity(true); if (!i) return [];
     const portal = hasRole(i,studentRoles);
     if ((!staffView || hasRole(i,teacherRoles)) && !portal) return [];
-    const portalOwnership = portal ? {userId:i.user.id,studentIds:new Set((await linkedStudents(i)).students.map(s=>s.id))} : null;
+    const isSeniorAdminStaff =
+      staffView &&
+      !hasRole(i, teacherRoles) &&
+      hasRole(i, ["super_admin", "admin", "muhtamim", "naib_muhtamim"]);
+    const portalOwnership =
+      portal && (!isSeniorAdminStaff || !filter?.leaveOnly)
+        ? { userId: i.user.id, studentIds: new Set((await linkedStudents(i)).students.map((s) => s.id)) }
+        : null;
     const allowUnmaskedPhone = portal
       ? true
       : canViewUnmaskedField(i.perms?.summary, "leaves", "phone");
@@ -73,7 +80,7 @@ export async function getParentFeedbacks(filter?: {
       .select("*")
       .eq("madrasa_id", madrasaId)
       .like("action", "PARENT_FEEDBACK%")
-      .order("created_at", { ascending: false }));
+      .order("created_at", { ascending: false }), false, "id", 300);
 
     const items: ParentFeedbackItem[] = [];
 
@@ -142,7 +149,7 @@ export async function getParentFeedbacks(filter?: {
     return items;
   } catch (err) {
     console.error("getParentFeedbacks exception:", err);
-    return [];
+    throw err;
   }
 }
 
@@ -161,6 +168,21 @@ const VALID_FEEDBACK_STATUSES = new Set([
   "RESOLVED",
   "CLOSED",
 ]);
+
+const VALID_FEEDBACK_CATEGORIES = new Set(
+  [
+    "পড়াশোনা ও হিফজ",
+    "পড়াশোনা ও হিফজ",
+    "বোর্ডিং ও খাবার",
+    "স্বাস্থ্য ও আচরণ",
+    "ফি ও হিসাব",
+    "ছুটি ও হাজিরা",
+    "অন্যান্য",
+    "সাধারণ",
+    "শিক্ষা",
+    "অফিস",
+  ].map((c) => c.normalize("NFC"))
+);
 
 export async function createParentFeedback(data: {
   action_type: "COMPLAINT" | "SUGGESTION" | "APPOINTMENT" | "GENERAL";
@@ -209,7 +231,14 @@ export async function createParentFeedback(data: {
       return { error: "আবেদনের বিবরণ সর্বোচ্চ ২০০০ অক্ষরের মধ্যে হতে হবে।" };
     }
 
-    const category = String(data.category || "পড়াশোনা ও হিফজ").trim().slice(0, 80);
+    const rawCategory =
+      data.category === undefined || data.category === null
+        ? "পড়াশোনা ও হিফজ".normalize("NFC")
+        : String(data.category).normalize("NFC").trim();
+    if (!rawCategory || !VALID_FEEDBACK_CATEGORIES.has(rawCategory)) {
+      return { error: "আবেদনের ক্যাটাগরি সঠিক নয়।" };
+    }
+    const category = rawCategory.slice(0, 80);
     const targetPerson = String(data.target_person || "মুহতামিম সাহেব").trim().slice(0, 100);
     const preferredDate = String(data.preferred_date || "").trim();
     if (preferredDate && !validDate(preferredDate)) {

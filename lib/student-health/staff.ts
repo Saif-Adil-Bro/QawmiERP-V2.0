@@ -16,7 +16,7 @@ import {
 } from "./model";
 import { HealthError, readCases } from "./store";
 import { webIdentity, webTeacher, hasRole } from "@/lib/portal/identity";
-import { studentRoles } from "@/lib/portal/rules";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 export const staffContext = cache(async () => {
   const guard = await writeGuard("student_health");
   if (!guard.allowed) throw new HealthError(guard.error);
@@ -120,7 +120,7 @@ export async function healthWidget(expected?: {
       (expected &&
         (i.tenant !== expected.tenant || i.user.id !== expected.actor)) ||
       !hasRole(i, HEALTH_ROLES) ||
-      hasRole(i, studentRoles)
+      (hasRole(i, studentRoles) && !hasRole(i, teacherRoles))
     )
       return null;
     const c = await staffContext(),

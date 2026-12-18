@@ -75,3 +75,38 @@ export async function completeAppLogin(
     return unavailable;
   }
 }
+
+const PASSWORD_CHANGE_WINDOW_MS = 15 * 60 * 1000;
+const PASSWORD_CHANGE_MAX_ATTEMPTS = 5;
+const passwordChangeAttempts = new Map<string, number[]>();
+
+export function checkPasswordChangeRateLimit(
+  userId: string,
+  now = Date.now(),
+): { allowed: boolean; retryAfterSeconds?: number } {
+  const key = String(userId || "").trim();
+  if (!key) return { allowed: false, retryAfterSeconds: 900 };
+  const cutoff = now - PASSWORD_CHANGE_WINDOW_MS;
+  const recent = (passwordChangeAttempts.get(key) || []).filter((ts) => ts > cutoff);
+  if (recent.length >= PASSWORD_CHANGE_MAX_ATTEMPTS) {
+    const oldest = recent[0];
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + PASSWORD_CHANGE_WINDOW_MS - now) / 1000));
+    passwordChangeAttempts.set(key, recent);
+    return { allowed: false, retryAfterSeconds };
+  }
+  recent.push(now);
+  passwordChangeAttempts.set(key, recent);
+  if (passwordChangeAttempts.size > 2000) {
+    for (const [k, list] of passwordChangeAttempts.entries()) {
+      const kept = list.filter((ts) => ts > cutoff);
+      if (kept.length === 0) passwordChangeAttempts.delete(k);
+      else passwordChangeAttempts.set(k, kept);
+    }
+  }
+  return { allowed: true };
+}
+
+export function resetPasswordChangeRateLimitStore(): void {
+  passwordChangeAttempts.clear();
+}
+

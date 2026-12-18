@@ -3,7 +3,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useSearchParams } from "next/navigation";
 import { getOfflineDb } from "@/lib/offlineDb";
-import { ownerKey, browserSession } from "@/lib/offline-auth";
+import { browserSession, portalOwnerKey } from "@/lib/offline-auth";
 export const PortalOwner = createContext("");
 export const usePortalOwner = () => useContext(PortalOwner);
 function subscribe(cb: () => void) {
@@ -19,9 +19,10 @@ function subscribe(cb: () => void) {
 export function useOfflinePortalSnapshot() {
   const owner = usePortalOwner();
   const student = useSearchParams()?.get("student_id") || "";
+  const targetPortal = owner.endsWith(":teacher") ? "teacher" : "student";
   const offlineOwner = useSyncExternalStore(
     subscribe,
-    () => (navigator.onLine ? "" : ownerKey(browserSession())),
+    () => (navigator.onLine ? "" : portalOwnerKey(browserSession(), targetPortal)),
     () => "",
   );
   const id = owner.endsWith(":teacher") ? "teacher:" : `student:${student}`;

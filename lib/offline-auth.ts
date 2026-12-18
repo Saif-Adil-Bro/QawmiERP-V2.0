@@ -8,6 +8,7 @@ export interface OfflineAuthSession {
   accessToken: string;
   refreshToken?: string;
   role: PortalRole;
+  roles?: string[];
   madrasaId: string;
   userId: string;
   fullName?: string;
@@ -37,12 +38,32 @@ export async function saveOfflineAuthSession(
 ): Promise<void> {
   if (typeof window === "undefined") return;
   const previous = browserSession();
-  if (
-    !session.accessToken &&
+  const sameAccount =
     previous &&
-    ownerKey(previous) === ownerKey(session)
-  )
-    session = { ...previous, ...session, accessToken: previous.accessToken };
+    previous.madrasaId === session.madrasaId &&
+    previous.userId === session.userId;
+  const mergedRoles = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(sameAccount ? previous.roles : undefined) ? previous!.roles! : []),
+        ...(Array.isArray(session.roles) ? session.roles : []),
+        session.role,
+        sameAccount ? previous?.role : undefined,
+      ]
+        .map((r) => String(r || "").toLowerCase().trim())
+        .filter(Boolean),
+    ),
+  );
+  if (sameAccount && !session.accessToken) {
+    session = {
+      ...previous,
+      ...session,
+      roles: mergedRoles,
+      accessToken: previous.accessToken,
+    };
+  } else {
+    session = { ...session, roles: mergedRoles };
+  }
   const serialized = JSON.stringify(session);
   try {
     window.localStorage.setItem(AUTH_PREF_KEY, serialized);
@@ -120,3 +141,59 @@ export function resolvePortalTypeFromRole(
   }
   return "admin";
 }
+
+export function resolvePortalTypesFromRoles(
+  role?: string | null,
+  roles?: string[] | null,
+): Array<"teacher" | "student" | "admin"> {
+  const all = Array.from(
+    new Set(
+      [role, ...(Array.isArray(roles) ? roles : [])]
+        .map((r) => String(r || "").toLowerCase().trim())
+        .filter(Boolean),
+    ),
+  );
+  const portals = new Set<"teacher" | "student" | "admin">();
+  for (const r of all) {
+    if (teacherRoles.includes(r)) portals.add("teacher");
+    else if (studentRoles.includes(r)) portals.add("student");
+    else portals.add("admin");
+  }
+  if (!portals.size) portals.add("admin");
+  return Array.from(portals);
+}
+
+export function sessionSupportsPortal(
+  session: Pick<OfflineAuthSession, "role" | "roles"> | null | undefined,
+  portal: "teacher" | "student" | "admin",
+): boolean {
+  if (!session) return false;
+  return resolvePortalTypesFromRoles(session.role, session.roles).includes(portal);
+}
+
+export function portalOwnerKey(
+  session: Pick<OfflineAuthSession, "madrasaId" | "userId" | "role" | "roles"> | null | undefined,
+  portal: "teacher" | "student" | "admin",
+): string {
+  if (!session?.madrasaId || !session?.userId) return "";
+  if (!sessionSupportsPortal(session, portal)) return ownerKey(session);
+  return `${session.madrasaId}:${session.userId}:${portal}`;
+}
+
+export function sessionMatchesExpectedOwner(
+  session: Pick<OfflineAuthSession, "madrasaId" | "userId" | "role" | "roles"> | null | undefined,
+  expectedOwner: string,
+): boolean {
+  if (!session || !expectedOwner) return false;
+  if (ownerKey(session) === expectedOwner) return true;
+  const parts = expectedOwner.split(":");
+  if (parts.length !== 3) return false;
+  const [madrasaId, userId, portal] = parts;
+  if (portal !== "teacher" && portal !== "student" && portal !== "admin") return false;
+  return (
+    session.madrasaId === madrasaId &&
+    session.userId === userId &&
+    sessionSupportsPortal(session, portal)
+  );
+}
+

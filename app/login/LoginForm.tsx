@@ -127,6 +127,7 @@ export default function LoginForm({ signupUrl = "/signup" }: { signupUrl?: strin
           accessToken: loginData.session.access_token,
           refreshToken: loginData.session.refresh_token,
           role: userRole,
+          roles: Array.isArray(loginData.roles) ? loginData.roles : [userRole].filter(Boolean),
           madrasaId: String(madrasaId),
           userId: String(userId),
           fullName: loginData.user?.full_name || "",

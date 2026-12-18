@@ -13,6 +13,5 @@ await build({
   define: {
     "process.env.NODE_ENV": '"production"',
     "process.env.NEXT_PUBLIC_API_URL": '""',
-    "process.env.NEXT_PUBLIC_MOBILE_API_KEY": '""',
   },
 });

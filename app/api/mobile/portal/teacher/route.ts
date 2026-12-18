@@ -1,4 +1,4 @@
-import { teacherRoles, studentRoles } from "@/lib/portal/rules";
+import { teacherRoles } from "@/lib/portal/rules";
 import { hasRole } from "@/lib/portal/identity";
 import {
   checkHifzRateLimit,
@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
     userRow: ctx.userRow,
     perms: ctx.permCtx,
   };
-  if (!hasRole(i, teacherRoles) || hasRole(i, studentRoles))
+  if (!hasRole(i, teacherRoles))
     return mobileError("শিক্ষকের অনুমতি প্রয়োজন।", 403);
 
   const rate = checkHifzRateLimit(`mobile-portal-teacher:${ctx.madrasaId}:${ctx.user.id}`);

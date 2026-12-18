@@ -44,19 +44,18 @@ export default async function Page({searchParams}:{searchParams:Promise<{class_i
   const rangeStart = recentDates[0];
   const rangeEnd = recentDates[recentDates.length - 1];
 
-  await ensureAutoHolidayAttendanceForRange({
-    madrasaId,
-    startDate: rangeStart,
-    endDate: rangeEnd,
-    trigger: "lazy",
-    actorId: i.user?.id ?? null,
-  }).catch(() => null);
-  if (dateStr < rangeStart || dateStr > rangeEnd) {
-    await autoMarkHolidayAttendanceForDate({
+  const scopedClassIds = classId
+    ? [classId]
+    : (classes || []).map((c: any) => c.id).filter(Boolean);
+
+  if (scopedClassIds.length > 0) {
+    await ensureAutoHolidayAttendanceForRange({
       madrasaId,
-      date: dateStr,
+      startDate: rangeStart,
+      endDate: rangeEnd,
       trigger: "lazy",
       actorId: i.user?.id ?? null,
+      classIds: scopedClassIds,
     }).catch(() => null);
   }
 

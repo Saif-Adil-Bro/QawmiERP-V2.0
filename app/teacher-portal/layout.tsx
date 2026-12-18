@@ -32,11 +32,18 @@ export default async function Layout({
       role: identity.user.user_metadata?.role ?? null,
     },
   };
+  const isDualStudentPortal = hasRole(identity, teacherRoles) && hasRole(identity, studentRoles);
   const safeUserData = {
     id: identity.userRow.id,
     madrasa_id: identity.tenant,
     full_name: identity.userRow.full_name ?? null,
-    canUseHealth: hasRole(identity, HEALTH_ROLES) && !hasRole(identity, studentRoles),
+    canUseHealth:
+      hasRole(identity, HEALTH_ROLES) &&
+      (!hasRole(identity, studentRoles) || hasRole(identity, teacherRoles)),
+    canSwitchToStudentPortal: isDualStudentPortal,
+    roles: Array.from(
+      new Set([identity.userRow.role, identity.perms.profile.primaryRole, ...identity.perms.roles].filter(Boolean)),
+    ),
     role:
       [identity.userRow.role, ...identity.perms.roles].find((r) =>
         teacherRoles.includes(r),

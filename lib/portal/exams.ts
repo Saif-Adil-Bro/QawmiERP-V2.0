@@ -29,7 +29,12 @@ export async function publicationFlags(
     ...Object.fromEntries(flags.map((r) => [r.scope_key, r.setting_value])),
   };
 }
-export async function portalExams(db: any, tenant: string, meta: any) {
+export async function portalExams(
+  db: any,
+  tenant: string,
+  meta: any,
+  options?: { publishedOnly?: boolean },
+) {
   const [exams, flags] = await Promise.all([
     rows(() =>
       db
@@ -40,7 +45,7 @@ export async function portalExams(db: any, tenant: string, meta: any) {
     ),
     publicationFlags(db, tenant, meta),
   ]);
-  return exams.map((e) => {
+  const mapped = exams.map((e) => {
     const flag = flags[e.id];
     return {
       ...e,
@@ -49,6 +54,7 @@ export async function portalExams(db: any, tenant: string, meta: any) {
       publish_note: flag?.note,
     };
   });
+  return options?.publishedOnly ? mapped.filter((e) => e.is_published === true) : mapped;
 }
 
 // Admin tabulation and portal summaries use the same exam-date roster. Never union enrollment

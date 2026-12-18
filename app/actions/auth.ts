@@ -2,7 +2,7 @@
 import {writeGuard} from '@/lib/action-authorization';
 import { createClient, createAdminClient, getAuthUser, getWebAppSession } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
-import { completeAppLogin } from "@/lib/app-login";
+import { completeAppLogin, checkPasswordChangeRateLimit } from "@/lib/app-login";
 import { createStatelessSupabaseClient } from "@/lib/supabase/stateless";
 import { cookies, headers } from "next/headers";
 import { revalidatePath } from "next/cache";
@@ -149,6 +149,8 @@ export async function login(prevState: any, formData: FormData) {
  * Changes a guardian/student user's portal password.
  * Validates current password, updates in Supabase Auth, and clears default password status.
  */
+const DISALLOWED_DEFAULT_PASSWORDS = new Set(["123456", "12345678", "password"]);
+
 export async function changeGuardianPassword(
   currentPassword: string,
   newPassword: string,
@@ -161,45 +163,101 @@ export async function changeGuardianPassword(
       return { success: false, error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে আবার লগইন করুন।" };
     }
 
-    const cur = (currentPassword || "").trim();
-    const next = (newPassword || "").trim();
-    const conf = (confirmPassword || "").trim();
+    const rate = checkPasswordChangeRateLimit(user.id);
+    if (!rate.allowed) {
+      return {
+        success: false,
+        error: "অনেকবার পাসওয়ার্ড পরিবর্তনের চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+      };
+    }
 
-    if (!cur) {
+    // Do NOT trim passwords: whitespace may be intentional in existing credentials,
+    // and trimming weakens entropy or mismatches stored passwords.
+    const cur = typeof currentPassword === "string" ? currentPassword : "";
+    const next = typeof newPassword === "string" ? newPassword : "";
+    const conf = typeof confirmPassword === "string" ? confirmPassword : "";
+
+    if (!cur || !cur.trim()) {
       return { success: false, error: "আপনার বর্তমান পাসওয়ার্ড প্রদান করুন।" };
     }
 
-    if (!next || next.length < 6) {
-      return { success: false, error: "নতুন পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে।" };
+    if (!next || next.length < 8 || !next.trim()) {
+      return { success: false, error: "নতুন পাসওয়ার্ড অন্তত ৮ অক্ষরের হতে হবে।" };
+    }
+
+    if (next.length > 128) {
+      return { success: false, error: "পাসওয়ার্ড সর্বোচ্চ ১২৮ অক্ষরের মধ্যে হতে হবে।" };
     }
 
     if (next !== conf) {
       return { success: false, error: "নতুন পাসওয়ার্ড ও কনফার্মেশন পাসওয়ার্ড মিলছে না।" };
     }
 
-    if (next === "123456") {
+    if (DISALLOWED_DEFAULT_PASSWORDS.has(next.toLowerCase())) {
       return { success: false, error: "সহজ বা অনুমানযোগ্য পাসওয়ার্ড ছাড়া একটি সুরক্ষিত পাসওয়ার্ড নির্ধারণ করুন।" };
     }
 
-    // Verify current password by test sign-in if email exists
-    if (user.email) {
-      // Password verification must not replace the registered SSR session.
-      const verifier = createStatelessSupabaseClient();
-      const { error: verifyErr } = await verifier.auth.signInWithPassword({
-        email: user.email,
-        password: cur,
-      });
-
-      if (verifyErr) {
-        return {
-          success: false,
-          error: "আপনার বর্তমান পাসওয়ার্ডটি সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে সঠিক পাসওয়ার্ড দিন।",
-        };
-      }
-      await verifier.auth.signOut({scope:"local"});
+    if (cur === next) {
+      return { success: false, error: "নতুন পাসওয়ার্ড বর্তমান পাসওয়ার্ডের চেয়ে ভিন্ন হতে হবে।" };
     }
 
     const adminClient = await createAdminClient();
+    const { data: dbUser } = await adminClient
+      .from("users")
+      .select("email, madrasa_id")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    let verifiedEmail = String(user.email || dbUser?.email || "").trim();
+    if (!verifiedEmail && typeof adminClient?.auth?.admin?.getUserById === "function") {
+      try {
+        const authUserRes = await adminClient.auth.admin.getUserById(user.id);
+        verifiedEmail = String(authUserRes?.data?.user?.email || "").trim();
+      } catch {
+        verifiedEmail = "";
+      }
+    }
+
+    // Fail-closed: never allow changing password without current-password re-authentication
+    if (!verifiedEmail) {
+      return {
+        success: false,
+        error: "অ্যাকাউন্টের ইমেইল যাচাই করা যায়নি। বর্তমান পাসওয়ার্ড যাচাই ছাড়া পাসওয়ার্ড পরিবর্তন করা যাবে না।",
+      };
+    }
+
+    // Password verification must not replace the registered SSR session.
+    const verifier = createStatelessSupabaseClient();
+    const { error: verifyErr } = await verifier.auth.signInWithPassword({
+      email: verifiedEmail,
+      password: cur,
+    });
+
+    if (verifyErr) {
+      const failMadrasaId = user.user_metadata?.madrasa_id || dbUser?.madrasa_id || null;
+      if (failMadrasaId) {
+        await Promise.resolve(
+          logAuditEvent({
+            madrasaId: failMadrasaId,
+            actorId: user.id,
+            actorEmail: verifiedEmail,
+            module: "security",
+            action: "PASSWORD_CHANGE_FAILED",
+            entityType: "user",
+            entityId: user.id,
+            entityLabel: verifiedEmail,
+            summary: "ভুল বর্তমান পাসওয়ার্ড দেওয়ায় পাসওয়ার্ড পরিবর্তন ব্যর্থ হয়েছে",
+            severity: "WARNING",
+          })
+        ).catch(() => {});
+      }
+      return {
+        success: false,
+        error: "আপনার বর্তমান পাসওয়ার্ডটি সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে সঠিক পাসওয়ার্ড দিন।",
+      };
+    }
+    await verifier.auth.signOut({ scope: "local" }).catch(() => {});
+
     const { error: updateErr } = await adminClient.auth.admin.updateUserById(user.id, {
       password: next,
       user_metadata: {
@@ -213,17 +271,17 @@ export async function changeGuardianPassword(
       return { success: false, error: `পাসওয়ার্ড আপডেটে ত্রুটি: ${updateErr.message}` };
     }
 
-    const madrasaId = user.user_metadata?.madrasa_id || null;
+    const madrasaId = user.user_metadata?.madrasa_id || dbUser?.madrasa_id || null;
     if (madrasaId) {
       await logAuditEvent({
         madrasaId,
         actorId: user.id,
-        actorEmail: user.email || null,
+        actorEmail: verifiedEmail,
         module: "security",
         action: "PASSWORD_CHANGED",
         entityType: "user",
         entityId: user.id,
-        entityLabel: user.email || user.id,
+        entityLabel: verifiedEmail || user.id,
         summary: "পোর্টাল থেকে ব্যবহারকারীর পাসওয়ার্ড পরিবর্তন করা হয়েছে",
         severity: "INFO",
       });

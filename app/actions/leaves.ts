@@ -12,10 +12,10 @@ import {listStructuredStaffLeaves} from "@/lib/structured-config";
 import { getStaffRoster } from "@/app/actions/staff";
 import { loadServerPermissions } from "@/lib/permissions-server";
 import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
+import { logAuditEvent } from "@/lib/audit-log";
 import {
   getParentFeedbacks,
   updateParentFeedbackStatus,
-  createParentFeedback,
   ParentFeedbackItem,
 } from "@/app/actions/parent-communication";
 
@@ -345,8 +345,142 @@ export async function getAllLeaveData(options?: { includeDirectory?: boolean }) 
   }
 }
 
+async function recordStudentLeaveFeedbackLog(params: {
+  adminClient: any;
+  madrasaId: string;
+  userId: string;
+  userEmail?: string | null;
+  isPortalUser: boolean;
+  recordedUserRole: string;
+  recordedUserName: string;
+  subject: string;
+  description: string;
+  studentId: string;
+  studentName: string;
+  studentRoll: string;
+  className: string;
+  guardianName: string;
+  guardianPhone: string;
+  preferredDate: string;
+}): Promise<{ id?: string; error?: string }> {
+  const {
+    adminClient,
+    madrasaId,
+    userId,
+    userEmail,
+    isPortalUser,
+    recordedUserRole,
+    recordedUserName,
+    subject,
+    description,
+    studentId,
+    studentName,
+    studentRoll,
+    className,
+    guardianName,
+    guardianPhone,
+    preferredDate,
+  } = params;
+
+  const maxPerDay = isPortalUser ? 5 : 50;
+  const dayAgoIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { data: recentFeedbackRows, error: recentFeedbackError } = await adminClient
+    .from("fee_audit_logs")
+    .select("details")
+    .eq("madrasa_id", madrasaId)
+    .like("action", "PARENT_FEEDBACK%")
+    .gte("created_at", dayAgoIso);
+
+  if (recentFeedbackError) {
+    return { error: "আবেদন সীমা যাচাই করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+  }
+
+  let ownRecentCount = 0;
+  for (const row of recentFeedbackRows || []) {
+    try {
+      if (JSON.parse(row.details || "{}").created_by_user_id === userId) ownRecentCount++;
+    } catch {}
+    if (ownRecentCount >= maxPerDay) break;
+  }
+  if (ownRecentCount >= maxPerDay) {
+    return {
+      error: isPortalUser
+        ? "২৪ ঘণ্টায় সর্বোচ্চ ৫টি আবেদন জমা দেওয়া যাবে — পরে আবার চেষ্টা করুন।"
+        : "২৪ ঘণ্টায় সর্বোচ্চ আবেদন সীমা পূর্ণ হয়েছে — পরে আবার চেষ্টা করুন।",
+    };
+  }
+
+  const recordId = `fb_leave_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
+  const feedbackPayload = {
+    action_type: "GENERAL",
+    type_bangla: "সাধারণ আবেদন",
+    category: "ছুটির আবেদন",
+    subject,
+    description,
+    student_id: studentId,
+    student_name: studentName,
+    student_roll: studentRoll,
+    class_name: className,
+    guardian_name: guardianName || "সম্মানিত অভিভাবক",
+    guardian_phone: guardianPhone,
+    urgency: "Normal",
+    urgency_bangla: "সাধারণ",
+    preferred_date: preferredDate,
+    preferred_time: "",
+    target_person: "মুহতামিম সাহেব",
+    status: "PENDING",
+    status_bangla: "অপেক্ষমান",
+    created_at: new Date().toISOString(),
+    created_by_user_id: userId,
+    submitted_by_role: recordedUserRole,
+    is_staff_submission: !isPortalUser,
+  };
+
+  const { data: inserted, error } = await adminClient
+    .from("fee_audit_logs")
+    .insert({
+      madrasa_id: madrasaId,
+      action: "PARENT_FEEDBACK_GENERAL",
+      user_name: recordedUserName,
+      user_role: recordedUserRole,
+      record_id: recordId,
+      details: JSON.stringify(feedbackPayload),
+    })
+    .select("id")
+    .single();
+
+  if (error || !inserted?.id) {
+    return { error: "আবেদন জমা ব্যর্থ হয়েছে: " + (error?.message || "অজানা ত্রুটি") };
+  }
+
+  await Promise.resolve(
+    logAuditEvent({
+      madrasaId,
+      actorId: userId,
+      actorName: recordedUserName,
+      actorEmail: userEmail || null,
+      actorRole: recordedUserRole,
+      module: "attendance",
+      action: "STUDENT_LEAVE_SUBMITTED",
+      entityType: "student_leave",
+      entityId: String(inserted.id),
+      entityLabel: studentName,
+      summary: `শিক্ষার্থীর ছুটির আবেদন জমা হয়েছে (${recordedUserRole}): ${studentName}`,
+      newValue: {
+        student_id: studentId,
+        preferred_date: preferredDate,
+        submitted_by_role: recordedUserRole,
+        guardian_phone: maskPhoneNumber(guardianPhone),
+      },
+      severity: "INFO",
+    })
+  ).catch(() => {});
+
+  return { id: String(inserted.id) };
+}
+
 /**
- * Submit Student Leave Request (from Admin or Portal)
+ * Submit Student Leave Request (from Admin, Teacher, or Portal)
  */
 export async function submitStudentLeaveRequest(payload: {
   studentId: string;
@@ -359,13 +493,59 @@ export async function submitStudentLeaveRequest(payload: {
   source?: "PORTAL" | "ADMIN" | "TEACHER";
 }) {
   try {
-    const i=await webIdentity(); if(!i) return {error:'অনুমতি নেই।'};
-    if (!payload.reason?.trim() || !validLeaveRange(payload.startDate,payload.endDate)) return {error:'ছুটির কারণ ও তারিখ যাচাই করুন।'};
-    const teacher=await webTeacher();
-    const source=hasRole(i,studentRoles) ? 'PORTAL' : teacher ? 'TEACHER' : 'ADMIN';
-    if((source==='ADMIN' || source==='TEACHER') && !(await writeGuard('leaves')).allowed) return {error:'অনুমতি নেই।'};
-    const madrasaId=i.tenant;
-    const student=source==='PORTAL' ? (await linkedStudents(i,payload.studentId)).child : teacher ? (await teacherStudents(i,teacher.scope)).find(s=>s.id===payload.studentId) : (await i.db.from('students').select('*').eq('madrasa_id',madrasaId).eq('id',payload.studentId).maybeSingle()).data;
+    const i = await webIdentity();
+    if (!i) return { error: "অনুমতি নেই।" };
+
+    const trimmedReason = String(payload.reason || "").trim();
+    if (!trimmedReason || trimmedReason.length > 2000 || !validLeaveRange(payload.startDate, payload.endDate)) {
+      return { error: "ছুটির কারণ ও তারিখ যাচাই করুন।" };
+    }
+
+    const leaveType = String(payload.leaveType || "অসুস্থতাজনিত ছুটি").trim().slice(0, 80) || "অসুস্থতাজনিত ছুটি";
+    const teacher = await webTeacher();
+    const hasPortalRole = hasRole(i, studentRoles);
+    const hasAdminLeaveRole = hasRole(i, [
+      "super_admin",
+      "admin",
+      "muhtamim",
+      "naib_muhtamim",
+      "attendance_manager",
+      "office_staff",
+    ]);
+
+    let source: "PORTAL" | "ADMIN" | "TEACHER";
+    if (payload.source === "PORTAL") {
+      if (!hasPortalRole) return { error: "পোর্টাল অভিভাবক অনুমতি নেই।" };
+      source = "PORTAL";
+    } else if (payload.source === "TEACHER") {
+      if (!teacher) return { error: "শিক্ষকের ছুটির আবেদন করার অনুমতি নেই।" };
+      source = "TEACHER";
+    } else if (payload.source === "ADMIN") {
+      if (!hasAdminLeaveRole) return { error: "প্রশাসনিক অনুমতি নেই।" };
+      source = "ADMIN";
+    } else {
+      source = hasPortalRole ? "PORTAL" : teacher ? "TEACHER" : "ADMIN";
+    }
+
+    if ((source === "ADMIN" || source === "TEACHER") && !(await writeGuard("leaves")).allowed) {
+      return { error: "অনুমতি নেই।" };
+    }
+
+    const madrasaId = i.tenant;
+    const student =
+      source === "PORTAL"
+        ? (await linkedStudents(i, payload.studentId)).child
+        : teacher && source === "TEACHER"
+          ? (await teacherStudents(i, teacher.scope)).find((s) => s.id === payload.studentId)
+          : (
+              await i.db
+                .from("students")
+                .select("*, classes(name)")
+                .eq("madrasa_id", madrasaId)
+                .eq("id", payload.studentId)
+                .maybeSingle()
+            ).data;
+
     if (!student) return { error: "শিক্ষার্থী পাওয়া যায়নি।" };
 
     const studentName = `${student.first_name || ""} ${student.last_name || ""}`.trim() || student.name || "শিক্ষার্থী";
@@ -375,37 +555,102 @@ export async function submitStudentLeaveRequest(payload: {
       "";
     const studentRoll = student.roll_number !== undefined && student.roll_number !== null ? String(student.roll_number) : "";
     const totalDays = calculateDays(payload.startDate, payload.endDate);
-    const guardianName = payload.guardianName || student.guardian_name || student.father_name || "সম্মানিত অভিভাবক";
-    const guardianPhone = payload.guardianPhone || student.parent_phone || student.phone || "";
 
-    // Also sync to parent feedback log
-    let syncedFeedbackId = "";
+    // Derive guardian identity strictly from server on PORTAL submissions (never trust client spoofing)
+    const serverGuardianName =
+      String(student.guardian_name || student.father_name || i.userRow?.full_name || "সম্মানিত অভিভাবক").trim() ||
+      "সম্মানিত অভিভাবক";
+    const serverGuardianPhone = String(student.parent_phone || student.phone || i.userRow?.phone || "").trim();
+    const guardianName =
+      source === "PORTAL"
+        ? serverGuardianName
+        : String(payload.guardianName || "").trim().slice(0, 120) || serverGuardianName;
+    const guardianPhone =
+      source === "PORTAL"
+        ? serverGuardianPhone
+        : String(payload.guardianPhone || "").trim().slice(0, 30) || serverGuardianPhone;
+
+    // Check overlapping pending/approved leave requests for warning
+    let overlapWarning: string | undefined;
     try {
-      const fbRes = await createParentFeedback({
-        action_type: "GENERAL",
-        category: "ছুটির আবেদন",
-        subject: `${payload.leaveType || "ছুটি"} - ছুটির আবেদন`,
-        description: `ছুটির মেয়াদ: ${payload.startDate} হতে ${payload.endDate}\nকারণ: ${payload.reason}`,
-        student_id: student.id,
-        student_name: studentName,
-        student_roll: studentRoll,
-        class_name: className,
-        guardian_name: guardianName,
-        guardian_phone: guardianPhone,
-        preferred_date: payload.startDate,
+      const meta = await getMadrasaMetadata(madrasaId, true);
+      const existingLeaves: StudentLeaveApplication[] = Array.isArray(meta?.student_leave_applications)
+        ? meta.student_leave_applications
+        : [];
+      const hasMetaOverlap = existingLeaves.some((l) => {
+        if (!l || l.student_id !== student.id) return false;
+        if (l.status !== "PENDING" && l.status !== "APPROVED") return false;
+        const sDate = l.approved_start_date || l.start_date;
+        const eDate = l.approved_end_date || l.end_date;
+        return Boolean(sDate && eDate && sDate <= payload.endDate && eDate >= payload.startDate);
       });
-      if (fbRes?.error) return {error:fbRes.error};
-      if (fbRes?.id) {
-        syncedFeedbackId = fbRes.id;
+      if (hasMetaOverlap) {
+        overlapWarning = "সতর্কতা: এই শিক্ষার্থীর জন্য নির্বাচিত তারিখে ইতিমধ্যে একটি অপেক্ষমাণ বা অনুমোদিত ছুটির আবেদন রয়েছে।";
+      } else {
+        const { data: recentLeaveLogs } = await i.db
+          .from("fee_audit_logs")
+          .select("details")
+          .eq("madrasa_id", madrasaId)
+          .like("action", "PARENT_FEEDBACK%")
+          .order("created_at", { ascending: false })
+          .limit(50);
+        const hasLogOverlap = (recentLeaveLogs || []).some((r: any) => {
+          try {
+            const p = JSON.parse(r.details || "{}");
+            if (!isLeaveFeedback(p) || p.student_id !== student.id) return false;
+            if (p.status === "CLOSED" || p.status === "REJECTED" || p.status === "CANCELLED") return false;
+            const m = String(p.description || "").match(/(\d{4}-\d{2}-\d{2})\s*(?:হতে|থেকে|-|to)\s*(\d{4}-\d{2}-\d{2})/i);
+            const sDate = m ? m[1] : p.preferred_date;
+            const eDate = m ? m[2] : sDate;
+            return Boolean(sDate && eDate && sDate <= payload.endDate && eDate >= payload.startDate);
+          } catch {
+            return false;
+          }
+        });
+        if (hasLogOverlap) {
+          overlapWarning = "সতর্কতা: এই শিক্ষার্থীর জন্য নির্বাচিত তারিখে ইতিমধ্যে একটি পূর্ববর্তী ছুটির আবেদন রয়েছে।";
+        }
       }
-    } catch (fbErr) {
-      throw fbErr;
+    } catch {
+      // Non-blocking overlap check
     }
 
-    if (!syncedFeedbackId) return {error:'আবেদন সংরক্ষিত হয়নি।'};
+    const adminClient = await createAdminClient();
+    const recordedUserRole =
+      source === "PORTAL"
+        ? "Parent"
+        : String(i.perms?.profile?.primaryRole || i.userRow?.role || "staff").trim() || "staff";
+    const recordedUserName =
+      source === "PORTAL"
+        ? serverGuardianName
+        : String(i.userRow?.full_name || i.perms?.profile?.fullName || i.user?.email || "মাদরাসা স্টাফ").trim();
+
+    const fbRes = await recordStudentLeaveFeedbackLog({
+      adminClient,
+      madrasaId,
+      userId: i.user.id,
+      userEmail: i.user?.email || null,
+      isPortalUser: source === "PORTAL",
+      recordedUserRole,
+      recordedUserName,
+      subject: `${leaveType} - ছুটির আবেদন`,
+      description: `ছুটির মেয়াদ: ${payload.startDate} হতে ${payload.endDate}\nকারণ: ${trimmedReason}`,
+      studentId: student.id,
+      studentName,
+      studentRoll,
+      className,
+      guardianName,
+      guardianPhone,
+      preferredDate: payload.startDate,
+    });
+
+    if (fbRes.error) return { error: fbRes.error };
+    const syncedFeedbackId = fbRes.id;
+    if (!syncedFeedbackId) return { error: "আবেদন সংরক্ষিত হয়নি।" };
+
     const newApp: StudentLeaveApplication = {
       id: `portal_fb_${syncedFeedbackId}`,
-      feedback_id: syncedFeedbackId || undefined,
+      feedback_id: syncedFeedbackId,
       madrasa_id: madrasaId,
       student_id: student.id,
       student_name: studentName,
@@ -413,28 +658,193 @@ export async function submitStudentLeaveRequest(payload: {
       class_name: className,
       guardian_name: guardianName,
       guardian_phone: guardianPhone,
-      leave_type: payload.leaveType || "অসুস্থতাজনিত ছুটি",
+      leave_type: leaveType,
       start_date: payload.startDate,
       end_date: payload.endDate,
       total_days: totalDays,
-      reason: payload.reason,
+      reason: trimmedReason,
       status: "PENDING",
       created_at: new Date().toISOString(),
       source,
     };
 
-    // The feedback ID is the pending application's single persisted identity. On review
-    // it gets a canonical decision linked by this same ID; do not double-write on submit.
     revalidatePath("/dashboard/attendance");
     revalidatePath("/dashboard/attendance/leaves");
     revalidatePath("/dashboard/attendance/students");
     revalidatePath("/portal/leave");
     revalidatePath("/dashboard/communication/feedback");
 
-    return { success: true, application: newApp };
+    return {
+      success: true,
+      application: newApp,
+      ...(overlapWarning ? { overlapWarning } : {}),
+    };
   } catch (err: any) {
     console.error("Error submitting student leave:", err);
     return { error: err.message || "ছুটির আবেদন জমা দেওয়া ব্যর্থ হয়েছে।" };
+  }
+}
+
+export async function getMyTeacherLeaves(): Promise<TeacherLeaveApplication[]> {
+  const t = await webTeacher(true);
+  if (!t || !t.scope) return [];
+  const { i, scope } = t;
+  const teacherId = scope.teacher?.id || scope.staff?.id || "";
+  if (!teacherId) return [];
+
+  const keys = new Set([teacherId, scope.staff?.legacy_id, ...(scope.keys || [])].filter(Boolean));
+  const meta = await getMadrasaMetadata(i.tenant, true);
+  const teacherLeaves: TeacherLeaveApplication[] = Array.isArray(meta.teacher_leave_applications)
+    ? meta.teacher_leave_applications.filter((l: TeacherLeaveApplication) => keys.has(l.teacher_id))
+    : [];
+
+  const existingIds = new Set(teacherLeaves.map((l) => l.id));
+  const { leaves: rawStaffLeaves } = await listStructuredStaffLeaves(
+    i.tenant,
+    meta.staff_leave_requests || []
+  );
+  for (const slr of rawStaffLeaves) {
+    if (!keys.has(slr.staff_id) || existingIds.has(slr.id)) continue;
+    teacherLeaves.push({
+      id: slr.id,
+      madrasa_id: i.tenant,
+      teacher_id: slr.staff_id,
+      teacher_name: slr.staff_name,
+      staff_id_code: slr.staff_id_code,
+      designation: scope.display?.designation || "শিক্ষক / স্টাফ",
+      leave_type: (slr.leave_type as TeacherLeaveApplication["leave_type"]) || "OTHER",
+      leave_type_name_bn: slr.leave_type_name_bn || "ছুটি",
+      start_date: slr.start_date,
+      end_date: slr.end_date,
+      total_days: slr.total_days || 1,
+      reason: slr.reason || "",
+      status: slr.status === "APPROVED" ? "APPROVED" : slr.status === "REJECTED" ? "REJECTED" : "PENDING",
+      admin_remarks: slr.review_reason || "",
+      reviewed_by: slr.reviewed_by,
+      reviewed_at: slr.reviewed_at,
+      created_at: slr.created_at || new Date().toISOString(),
+      source: "SELF",
+    });
+  }
+
+  return teacherLeaves.sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+}
+
+const TEACHER_LEAVE_TYPE_LABELS: Record<TeacherLeaveApplication["leave_type"], string> = {
+  CASUAL: "নৈমিত্তিক ছুটি",
+  SICK: "অসুস্থতাজনিত ছুটি",
+  ANNUAL: "বার্ষিক ছুটি",
+  EMERGENCY: "জরুরি ছুটি",
+  OTHER: "অন্যান্য ছুটি",
+};
+
+export async function submitSelfTeacherLeave(payload: {
+  leaveType: "CASUAL" | "SICK" | "ANNUAL" | "EMERGENCY" | "OTHER";
+  startDate: string;
+  endDate: string;
+  reason: string;
+}) {
+  try {
+    const t = await webTeacher(true);
+    if (!t || !t.scope) {
+      return { error: "শিক্ষকের ছুটির আবেদন করার অনুমতি নেই।" };
+    }
+    const { i, scope } = t;
+    const teacherId = scope.teacher?.id || scope.staff?.id || "";
+    if (!teacherId) {
+      return { error: "আপনার অ্যাকাউন্টের সাথে কোনো শিক্ষক প্রোফাইল সংযুক্ত নেই।" };
+    }
+
+    if (!VALID_TEACHER_LEAVE_TYPES.has(payload.leaveType)) {
+      return { error: "অবৈধ ছুটির ধরন।" };
+    }
+    const trimmedReason = String(payload.reason || "").trim();
+    if (!trimmedReason || trimmedReason.length > 1000) {
+      return { error: "ছুটির কারণ (সর্বোচ্চ ১০০০ অক্ষর) উল্লেখ করা আবশ্যক।" };
+    }
+    if (!validLeaveRange(payload.startDate, payload.endDate)) {
+      return { error: "ছুটির শুরুর ও শেষের তারিখ সঠিক নয়।" };
+    }
+
+    const madrasaId = i.tenant;
+    const keys = new Set([teacherId, scope.staff?.legacy_id, ...(scope.keys || [])].filter(Boolean));
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    const existingTeacherLeaves: TeacherLeaveApplication[] = Array.isArray(meta.teacher_leave_applications)
+      ? [...meta.teacher_leave_applications]
+      : [];
+
+    const hasOverlap = existingTeacherLeaves.some(
+      (l) =>
+        keys.has(l.teacher_id) &&
+        (l.status === "PENDING" || l.status === "APPROVED") &&
+        (l.approved_start_date || l.start_date) <= payload.endDate &&
+        (l.approved_end_date || l.end_date) >= payload.startDate
+    );
+    if (hasOverlap) {
+      return { error: "এই তারিখের মধ্যে আপনার ইতিমধ্যে একটি সক্রিয় বা অপেক্ষমাণ ছুটির আবেদন রয়েছে।" };
+    }
+
+    const teacherName = scope.display?.name || i.userRow?.full_name || "শিক্ষক";
+    const totalDays = calculateDays(payload.startDate, payload.endDate);
+    const newApp: TeacherLeaveApplication = {
+      id: `tch_leave_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
+      madrasa_id: madrasaId,
+      teacher_id: teacherId,
+      teacher_name: teacherName,
+      designation: scope.display?.designation || "শিক্ষক",
+      phone: scope.teacher?.phone || scope.staff?.contact?.phone || i.userRow?.phone || "",
+      leave_type: payload.leaveType,
+      leave_type_name_bn: TEACHER_LEAVE_TYPE_LABELS[payload.leaveType] || "ছুটি",
+      start_date: payload.startDate,
+      end_date: payload.endDate,
+      total_days: totalDays,
+      reason: trimmedReason,
+      status: "PENDING",
+      created_at: new Date().toISOString(),
+      source: "SELF",
+    };
+
+    const nextLeaves = [newApp, ...existingTeacherLeaves];
+    const nextMeta = { ...meta, teacher_leave_applications: nextLeaves };
+    if (!(await saveMadrasaMetadata(madrasaId, nextMeta))) {
+      return { error: "পরিবর্তন সংরক্ষিত হয়নি।" };
+    }
+
+    await Promise.resolve(
+      logAuditEvent({
+        madrasaId,
+        actorId: i.user.id,
+        actorName: teacherName,
+        actorEmail: i.user?.email || null,
+        actorRole: i.userRow?.role || "teacher",
+        module: "attendance",
+        action: "TEACHER_SELF_LEAVE_SUBMITTED",
+        entityType: "teacher_leave",
+        entityId: newApp.id,
+        entityLabel: teacherName,
+        summary: `শিক্ষক নিজ পোর্টাল থেকে ছুটির আবেদন জমা দিয়েছেন (${payload.startDate} হতে ${payload.endDate})`,
+        newValue: {
+          teacher_id: teacherId,
+          leave_type: payload.leaveType,
+          start_date: payload.startDate,
+          end_date: payload.endDate,
+          total_days: totalDays,
+        },
+        severity: "INFO",
+      })
+    ).catch(() => {});
+
+    revalidatePath("/teacher-portal/profile");
+    revalidatePath("/dashboard/attendance");
+    revalidatePath("/dashboard/attendance/leaves");
+    revalidatePath("/dashboard/attendance/teachers");
+
+    return { success: true, application: newApp };
+  } catch (err: any) {
+    console.error("Error submitting self teacher leave:", err);
+    return { error: err.message || "শিক্ষকের ছুটির আবেদন জমা দেওয়া ব্যর্থ হয়েছে।" };
   }
 }
 

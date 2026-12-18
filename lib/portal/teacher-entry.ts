@@ -69,6 +69,7 @@ export async function teacherExamData(
       i.db
         .from("class_subjects")
         .select("id,class_id,subject_id,subjects(name)")
+        .eq("madrasa_id", i.tenant)
         .in("class_id", classIds),
     ),
     getExamSettingsBundle(i.tenant, exam.id),
@@ -162,14 +163,22 @@ export async function teacherExamData(
   }
   return { subjects, students: resultStudents, marks };
 }
-const ROSTER_STAFF_ROLES = [
+const TENANT_WIDE_STAFF_ROLES = [
   "super_admin",
   "admin",
   "muhtamim",
+];
+
+const SCOPED_STAFF_ROLES = [
   "naib_muhtamim",
   "attendance_manager",
   "exam_manager",
   "office_staff",
+];
+
+const ROSTER_STAFF_ROLES = [
+  ...TENANT_WIDE_STAFF_ROLES,
+  ...SCOPED_STAFF_ROLES,
 ];
 
 const ROSTER_STAFF_PERMISSIONS = [
@@ -198,18 +207,37 @@ export async function verifyRoster(
   const i = await webIdentity();
   if (
     !i ||
-    hasRole(i, studentRoles) ||
     i.tenant !== tenant ||
     !records.length ||
     records.some((r) => !r?.student_id)
   )
     return false;
 
+  const isTenantWideStaffRole = hasRole(i, TENANT_WIDE_STAFF_ROLES);
   const isStaffRole = hasRole(i, ROSTER_STAFF_ROLES);
   const isTeacherRole = hasRole(i, teacherRoles);
+  const grantedPerms = new Set(i.perms?.summary?.effectivePermissions || []);
+  const deniedPerms = new Set(i.perms?.summary?.deniedPermissions || []);
+  const hasAnyStaffPerm = ROSTER_STAFF_PERMISSIONS.some(
+    (p) => grantedPerms.has(p) && !deniedPerms.has(p),
+  );
+  const hasTenantWidePerm = ROSTER_TENANT_WIDE_PERMISSIONS.some(
+    (p) => grantedPerms.has(p) && !deniedPerms.has(p),
+  );
 
-  // Teacher roles must never fall through to tenant-wide student queries
-  if (isTeacherRole && !isStaffRole) {
+  // Pure student/guardian accounts never gain roster verification, while dual-role
+  // teacher+guardian accounts retain their teacher/staff tier authorization.
+  if (hasRole(i, studentRoles) && !isTeacherRole && !isStaffRole) {
+    return false;
+  }
+
+  // Require an explicit teacher or staff tier even when classId is provided.
+  if (!isTeacherRole && !isStaffRole && !hasAnyStaffPerm) {
+    return false;
+  }
+
+  // Teachers without tenant-wide authority stay scoped strictly to their own roster.
+  if (isTeacherRole && !isTenantWideStaffRole && !hasTenantWidePerm) {
     const t = await webTeacher();
     if (!t) return false;
     const members = await teacherStudents(
@@ -226,22 +254,18 @@ export async function verifyRoster(
     );
   }
 
-  // Non-teacher path: require explicit staff tier; tenant-wide (no classId) strictly requires staff/admin tier
-  const grantedPerms = new Set(i.perms?.summary?.effectivePermissions || []);
-  const deniedPerms = new Set(i.perms?.summary?.deniedPermissions || []);
-  const hasAnyStaffPerm = ROSTER_STAFF_PERMISSIONS.some(
-    (p) => grantedPerms.has(p) && !deniedPerms.has(p),
-  );
-  if (!isStaffRole && !hasAnyStaffPerm) {
+  // office_staff / exam_manager / scoped staff never verify tenant-wide without classId
+  // unless they hold explicit tenant-wide role or attendance.approve / academic.manage.
+  const hasTenantWideAccess = isTenantWideStaffRole || hasTenantWidePerm;
+  if (!classId && !hasTenantWideAccess) {
     return false;
   }
-  if (
-    !classId &&
-    !isStaffRole &&
-    !ROSTER_TENANT_WIDE_PERMISSIONS.some(
-      (p) => grantedPerms.has(p) && !deniedPerms.has(p),
-    )
-  ) {
+
+  // When classId is supplied for scoped staff, enforce assignedClassIds if configured.
+  const assignedClassIds = Array.isArray(i.perms?.profile?.assignedClassIds)
+    ? i.perms.profile.assignedClassIds.filter(Boolean)
+    : [];
+  if (classId && !hasTenantWideAccess && assignedClassIds.length > 0 && !assignedClassIds.includes(classId)) {
     return false;
   }
 

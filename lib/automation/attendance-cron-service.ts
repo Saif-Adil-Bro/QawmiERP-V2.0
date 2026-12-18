@@ -315,13 +315,23 @@ export async function autoMarkHolidayAttendanceForDate(opts: {
   meta?: MadrasaMetadataLike | null;
   trigger?: "cron" | "lazy" | "holiday_sync" | "manual";
   actorId?: string | null;
+  classIds?: string[];
 }): Promise<AutoMarkHolidayAttendanceResult> {
   const madrasaId = String(opts.madrasaId || "").trim();
   const today = String(opts.today || toDhakaDateString()).trim();
   const date = String(opts.date || today).trim();
   const trigger = opts.trigger || "lazy";
+  const scopedClassIds = Array.isArray(opts.classIds)
+    ? Array.from(new Set(opts.classIds.map((c) => String(c || "").trim()).filter(Boolean)))
+    : null;
 
-  if (!madrasaId || !validDate(date) || !validDate(today) || date > today) {
+  if (
+    !madrasaId ||
+    !validDate(date) ||
+    !validDate(today) ||
+    date > today ||
+    (scopedClassIds !== null && scopedClassIds.length === 0)
+  ) {
     return {
       ok: true,
       madrasaId,
@@ -359,11 +369,17 @@ export async function autoMarkHolidayAttendanceForDate(opts: {
     }
 
     const admin = await createAdminClient();
-    const [studentsRes, existingAttRes] = await Promise.all([
-      admin
+    const studentsQuery = (() => {
+      const q = admin
         .from("students")
         .select("id, class_id, classes(*)")
-        .eq("madrasa_id", madrasaId),
+        .eq("madrasa_id", madrasaId);
+      return scopedClassIds && scopedClassIds.length > 0
+        ? q.in("class_id", scopedClassIds)
+        : q;
+    })();
+    const [studentsRes, existingAttRes] = await Promise.all([
+      studentsQuery,
       admin
         .from("attendance")
         .select("student_id")
@@ -531,6 +547,7 @@ export async function ensureAutoHolidayAttendanceForRange(opts: {
   meta?: MadrasaMetadataLike | null;
   trigger?: "cron" | "lazy" | "holiday_sync" | "manual";
   actorId?: string | null;
+  classIds?: string[];
 }): Promise<{
   totalInserted: number;
   holidayDatesChecked: number;
@@ -538,7 +555,12 @@ export async function ensureAutoHolidayAttendanceForRange(opts: {
 }> {
   const madrasaId = String(opts.madrasaId || "").trim();
   const today = String(opts.today || toDhakaDateString()).trim();
-  if (!madrasaId || !validDate(opts.startDate) || !validDate(opts.endDate)) {
+  if (
+    !madrasaId ||
+    !validDate(opts.startDate) ||
+    !validDate(opts.endDate) ||
+    (Array.isArray(opts.classIds) && opts.classIds.length === 0)
+  ) {
     return { totalInserted: 0, holidayDatesChecked: 0, results: [] };
   }
 
@@ -563,6 +585,7 @@ export async function ensureAutoHolidayAttendanceForRange(opts: {
       meta,
       trigger: opts.trigger || "lazy",
       actorId: opts.actorId ?? null,
+      ...(Array.isArray(opts.classIds) ? { classIds: opts.classIds } : {}),
     });
     totalInserted += res.insertedCount;
     results.push(res);

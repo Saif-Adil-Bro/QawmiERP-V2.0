@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ownerKey, browserSession } from "@/lib/offline-auth";
+import { browserSession, sessionMatchesExpectedOwner } from "@/lib/offline-auth";
 import { PortalOwner } from "@/hooks/useOfflinePortalData";
 export default function PortalOwnerProvider({
   owner,
@@ -12,7 +12,7 @@ export default function PortalOwnerProvider({
   const [invalid, setInvalid] = useState(false);
   useEffect(() => {
     function verify() {
-      if (ownerKey(browserSession()) !== owner) {
+      if (!sessionMatchesExpectedOwner(browserSession(), owner)) {
         setInvalid(true);
         window.location.reload();
       }

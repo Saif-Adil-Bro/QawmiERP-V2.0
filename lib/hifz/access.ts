@@ -184,7 +184,11 @@ export async function staffScope(
   child?: string,
   mode: HifzAccessMode = "read",
 ): Promise<WriteScope> {
-  if (!i || hasRole(i, studentRoles)) {
+  if (
+    !i ||
+    (hasRole(i, studentRoles) &&
+      !hasRole(i, [...teacherRoles, ...HIFZ_ADMIN_TIER_ROLES, "office_staff"]))
+  ) {
     throw new EntryError("হিফজ নথির অনুমতি নেই।", 403);
   }
 

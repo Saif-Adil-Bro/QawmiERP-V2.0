@@ -7,7 +7,14 @@ export const getPortalStudentData = cache(
   async (requestedStudentId?: string) => {
     const i = await webIdentity();
     if (!i || !hasRole(i, [...studentRoles, "super_admin", "admin", "muhtamim"])) return null;
-    const { students, child, meta, madrasaPrefix, showStudentIdPrefix } = await linkedStudents(
+    const {
+      students,
+      child,
+      meta,
+      madrasaPrefix,
+      showStudentIdPrefix,
+      isAdminPreview,
+    } = await linkedStudents(
       i,
       requestedStudentId,
     );
@@ -18,6 +25,7 @@ export const getPortalStudentData = cache(
       user: i.user,
       userData: i.userRow,
       madrasaId: i.tenant,
+      isAdminPreview,
       madrasaPrefix:
         showStudentIdPrefix === false
           ? ""

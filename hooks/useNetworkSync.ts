@@ -5,7 +5,14 @@ import {useSearchParams,useRouter} from 'next/navigation';
 import {usePortalOwner} from './useOfflinePortalData';
 import { Network } from "@capacitor/network";
 import { useLiveQuery } from "dexie-react-hooks";
-import { getOfflineDb, type OfflineOutboxItem } from "@/lib/offlineDb";
+import {
+  clearRejectedOutboxItems,
+  deleteOutboxItem,
+  getOfflineDb,
+  getSnapshotFreshness,
+  pruneExpiredOutboxItems,
+  type OfflineOutboxItem,
+} from "@/lib/offlineDb";
 import {
   backgroundSync,
   enqueueOfflineOutbox,
@@ -26,12 +33,19 @@ export function useNetworkSync(portalType?: PortalSyncType) {
   const wasOnlineRef = useRef<boolean>(true);
 
   const outboxStats = useLiveQuery(async () => {
-    if (typeof window === "undefined") return { pending: 0, failed: 0 };
+    if (typeof window === "undefined") {
+      return {
+        pending: 0,
+        failed: 0,
+        rejectedItems: [] as OfflineOutboxItem[],
+      };
+    }
     const db = getOfflineDb(owner);
     const all = await db.offlineOutbox.toArray();
     return {
-      pending: all.filter((i) => i.status === "pending" || i.status === "syncing").length,
-      failed: all.filter((i) => i.status === "failed").length,
+      pending: all.filter((i) => !i.rejected && (i.status === "pending" || i.status === "syncing")).length,
+      failed: all.filter((i) => Boolean(i.rejected) || i.status === "failed").length,
+      rejectedItems: all.filter((i) => Boolean(i.rejected) || i.status === "failed"),
     };
   }, [owner]);
 
@@ -41,6 +55,8 @@ export function useNetworkSync(portalType?: PortalSyncType) {
     const record = await db.portalSnapshots.get(`${portalType}:${studentId}`);
     return record?.syncedAt ?? null;
   }, [portalType,studentId,owner]);
+
+  const snapshotFreshness = getSnapshotFreshness(lastSyncedAt ?? null);
 
   const triggerInitialSync = useCallback(
     async (overridePortal?: PortalSyncType): Promise<PortalSyncResult | null> => {
@@ -69,6 +85,7 @@ export function useNetworkSync(portalType?: PortalSyncType) {
 
       try {
         const db = getOfflineDb(owner);
+        await pruneExpiredOutboxItems(db).catch(() => {});
         const pendingBefore = await db.offlineOutbox
           .filter((i) => !i.rejected && (i.status === "pending" || i.status === "syncing"))
           .count();
@@ -118,6 +135,19 @@ export function useNetworkSync(portalType?: PortalSyncType) {
     },
     []
   );
+
+  const discardOutboxItem = useCallback(
+    async (id: string) => {
+      if (typeof window === "undefined" || !owner) return false;
+      return deleteOutboxItem(getOfflineDb(owner), id);
+    },
+    [owner],
+  );
+
+  const clearRejectedOutbox = useCallback(async () => {
+    if (typeof window === "undefined" || !owner) return 0;
+    return clearRejectedOutboxItems(getOfflineDb(owner));
+  }, [owner]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -172,12 +202,17 @@ export function useNetworkSync(portalType?: PortalSyncType) {
     isOnline,
     isSyncing,
     lastSyncedAt: lastSyncedAt ?? null,
+    isSnapshotStale: snapshotFreshness.isStale,
+    snapshotAgeMs: snapshotFreshness.ageMs,
     pendingOutboxCount: outboxStats?.pending ?? 0,
     failedOutboxCount: outboxStats?.failed ?? 0,
+    rejectedOutboxItems: outboxStats?.rejectedItems ?? [],
     syncProgress,
     syncMessage,
     triggerInitialSync,
     triggerBackgroundSync,
     queueOfflineAction,
+    discardOutboxItem,
+    clearRejectedOutbox,
   };
 }

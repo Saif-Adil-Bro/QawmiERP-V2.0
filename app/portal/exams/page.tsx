@@ -22,11 +22,17 @@ export default async function ParentPortalExams(props: {
     );
   }
 
-  const enrichedExams = await portalExams(adminClient,madrasaId,portalData.meta);
-  const currentExam = params.exam_id ? enrichedExams.find(e=>e.id===params.exam_id) : enrichedExams.find(e=>e.is_published) || enrichedExams[0];
+  const enrichedExams = await portalExams(adminClient, madrasaId, portalData.meta, {
+    publishedOnly: true,
+  });
+  const currentExam = params.exam_id
+    ? enrichedExams.find((e) => e.id === params.exam_id) || null
+    : enrichedExams[0] || null;
   const selectedExamId = currentExam?.id ?? null;
-  const isCurrentExamPublished = !!currentExam?.is_published;
-  const {summary, merit} = await studentExam(adminClient,madrasaId,currentExam,child.id,portalData.meta);
+  const isCurrentExamPublished = Boolean(currentExam?.is_published);
+  const { summary, merit } = currentExam
+    ? await studentExam(adminClient, madrasaId, currentExam, child.id, portalData.meta)
+    : await studentExam(adminClient, madrasaId, null, child.id, portalData.meta);
   return (
     <PortalExamsClient
       students={students}

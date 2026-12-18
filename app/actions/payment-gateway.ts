@@ -15,6 +15,9 @@ import {
   PaymentGatewayConfig,
   DEFAULT_GATEWAY_CONFIG,
   OnlinePaymentTransaction,
+  ONLINE_PAYMENT_INTENT_TTL_MS,
+  checkPaymentInitiateRateLimit,
+  isOnlinePaymentIntentExpired,
 } from "@/lib/payment-gateway";
 import {
   createRealGatewaySession,
@@ -112,8 +115,9 @@ export async function savePaymentGatewayConfig(config: Partial<PaymentGatewayCon
  */
 async function paymentOwner(id: string) {
   const i = await webIdentity();
-  if (!i || hasRole(i, teacherRoles)) return null;
+  if (!i) return null;
   if (hasRole(i, studentRoles)) return (await linkedStudents(i, id)).child ? i : null;
+  if (hasRole(i, teacherRoles)) return null;
   return (await writeGuard("finance")).allowed ? i : null;
 }
 export async function initiateOnlinePayment(params: {
@@ -125,6 +129,15 @@ export async function initiateOnlinePayment(params: {
   selected_fee_ids?: string[];
 }) {
   try {
+    const rawNotes = typeof params.notes === "string" ? params.notes : "";
+    if (rawNotes.length > 500) {
+      return { error: "মন্তব্য সর্বোচ্চ ৫০০ অক্ষরের মধ্যে হতে হবে।" };
+    }
+    const cleanNotes = rawNotes.trim() ? rawNotes.trim().slice(0, 300) : undefined;
+    const rawPhone = typeof params.payer_phone === "string" ? params.payer_phone.trim() : "";
+    if (rawPhone.length > 30) {
+      return { error: "মোবাইল নম্বর সর্বোচ্চ ৩০ অক্ষরের মধ্যে হতে হবে।" };
+    }
     const principal = bdtPoisha(params.amount);
     const owner = await paymentOwner(params.student_id);
     if (
@@ -135,6 +148,12 @@ export async function initiateOnlinePayment(params: {
       principal > 9999999999
     )
       return { error: "শিক্ষার্থী, অনুমতি বা অঙ্ক সঠিক নয়।" };
+    const rate = checkPaymentInitiateRateLimit(
+      `${owner.tenant}:${owner.user?.id || owner.tenant}:${params.student_id}`,
+    );
+    if (!rate.allowed) {
+      return { error: "অতিরিক্ত পেমেন্ট অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।" };
+    }
     const adminClient = await createAdminClient();
 
     // 1. Fetch Student Info
@@ -237,9 +256,10 @@ export async function initiateOnlinePayment(params: {
       payment_channel: params.payment_channel,
       provider: params.payment_channel === "Islami Bank" ? "DIRECT_ISLAMI_BANK" : config.active_provider,
       status: "PENDING",
-      payer_phone: params.payer_phone,
-      notes: params.notes,
+      payer_phone: rawPhone || undefined,
+      notes: cleanNotes,
       created_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + ONLINE_PAYMENT_INTENT_TTL_MS).toISOString(),
       allocations: allocations,
     };
 
@@ -357,7 +377,10 @@ export async function getOnlinePaymentHistory(limit: number = 50) {
       return [];
     const madrasaId = i.tenant;
     const meta = await getMadrasaMetadata(madrasaId);
-    const txns: OnlinePaymentTransaction[] = meta.online_transactions || [];
+    const txns: OnlinePaymentTransaction[] = (meta.online_transactions || []).map(
+      (txn: OnlinePaymentTransaction) =>
+        isOnlinePaymentIntentExpired(txn) ? { ...txn, status: "EXPIRED" as const } : txn,
+    );
     return txns.slice(0, Math.max(0, Math.min(limit, 500)));
   } catch (err) {
     console.error("Error in getOnlinePaymentHistory:", err);

@@ -225,3 +225,66 @@ export function generateOfflineId(prefix = "offline"): string {
   }
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
+
+export const OUTBOX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const SNAPSHOT_STALE_WARNING_MS = 24 * 60 * 60 * 1000;
+
+export function isOutboxItemExpired(
+  item: Pick<OfflineOutboxItem, "createdAt"> | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (!item || !Number.isFinite(item.createdAt)) return false;
+  return now - item.createdAt > OUTBOX_TTL_MS;
+}
+
+export async function pruneExpiredOutboxItems(
+  db: Pick<QawmiERPOfflineDB, "offlineOutbox">,
+  now = Date.now(),
+): Promise<{ removedIds: string[]; removedCount: number }> {
+  const all = await db.offlineOutbox.toArray();
+  const expiredIds = all
+    .filter((item) => isOutboxItemExpired(item, now))
+    .map((item) => item.id);
+  for (const id of expiredIds) {
+    await db.offlineOutbox.delete(id);
+  }
+  return { removedIds: expiredIds, removedCount: expiredIds.length };
+}
+
+export async function deleteOutboxItem(
+  db: Pick<QawmiERPOfflineDB, "offlineOutbox">,
+  id: string,
+): Promise<boolean> {
+  if (!id) return false;
+  await db.offlineOutbox.delete(id);
+  return true;
+}
+
+export async function clearRejectedOutboxItems(
+  db: Pick<QawmiERPOfflineDB, "offlineOutbox">,
+): Promise<number> {
+  const all = await db.offlineOutbox.toArray();
+  const rejectedIds = all
+    .filter((item) => Boolean(item.rejected) || item.status === "failed")
+    .map((item) => item.id);
+  for (const id of rejectedIds) {
+    await db.offlineOutbox.delete(id);
+  }
+  return rejectedIds.length;
+}
+
+export function getSnapshotFreshness(
+  syncedAt: number | null | undefined,
+  now = Date.now(),
+): { syncedAt: number | null; ageMs: number | null; isStale: boolean } {
+  if (typeof syncedAt !== "number" || !Number.isFinite(syncedAt) || syncedAt <= 0) {
+    return { syncedAt: null, ageMs: null, isStale: false };
+  }
+  const ageMs = Math.max(0, now - syncedAt);
+  return {
+    syncedAt,
+    ageMs,
+    isStale: ageMs > SNAPSHOT_STALE_WARNING_MS,
+  };
+}
+

@@ -40,8 +40,8 @@ export default function ChangePasswordModal({ isOpen, onClose, user, userData }:
       return;
     }
 
-    if (!newPassword || newPassword.length < 6) {
-      setError("নতুন পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে।");
+    if (!newPassword || newPassword.length < 8) {
+      setError("নতুন পাসওয়ার্ড অন্তত ৮ অক্ষরের হতে হবে।");
       return;
     }
 
@@ -50,7 +50,7 @@ export default function ChangePasswordModal({ isOpen, onClose, user, userData }:
       return;
     }
 
-    if (newPassword === "123456") {
+    if (["123456", "12345678", "password"].includes(newPassword.toLowerCase())) {
       setError("সহজ বা অনুমানযোগ্য পাসওয়ার্ড ছাড়া একটি সুরক্ষিত নতুন পাসওয়ার্ড নির্ধারণ করুন।");
       return;
     }
@@ -164,15 +164,15 @@ export default function ChangePasswordModal({ isOpen, onClose, user, userData }:
 
           {/* New Password */}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              নতুন গোপন পাসওয়ার্ড <span className="text-slate-400 font-normal">(কমপক্ষে ৬ অক্ষর)</span>
-            </label>
-            <div className="relative">
-              <input
-                type={showNew ? "text" : "password"}
-                required
-                minLength={6}
-                value={newPassword}
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                নতুন গোপন পাসওয়ার্ড <span className="text-slate-400 font-normal">(কমপক্ষে ৮ অক্ষর)</span>
+              </label>
+              <div className="relative">
+                <input
+                  type={showNew ? "text" : "password"}
+                  required
+                  minLength={8}
+                  value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="একটি শক্তিশালী নতুন পাসওয়ার্ড লিখুন"
                 className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white text-slate-900"
@@ -198,7 +198,7 @@ export default function ChangePasswordModal({ isOpen, onClose, user, userData }:
               <input
                 type={showConfirm ? "text" : "password"}
                 required
-                minLength={6}
+                minLength={8}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="নতুন পাসওয়ার্ডটি পুনরায় লিখুন"

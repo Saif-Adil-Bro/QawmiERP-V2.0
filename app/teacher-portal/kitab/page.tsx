@@ -15,7 +15,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{class_i
   const madrasaId = i.tenant;
   const [logs, allSyllabuses] = await Promise.all([
     childLogs(i.db,madrasaId,'kitab_logs',students.map(s=>s.id),dateStr),
-    getMadrasaSyllabuses(madrasaId).catch(() => []),
+    getMadrasaSyllabuses(madrasaId),
   ]);
   const classIds = new Set((classes || []).map((c: any) => c.id));
   const activeSyllabuses = (allSyllabuses || []).filter(

@@ -50,6 +50,7 @@ export async function getSubjects() {
         adminClient
           .from("class_subjects")
           .select("subject_id")
+          .eq("madrasa_id", madrasaId)
           .in("class_id", classIds),
         adminClient
           .from("teacher_subjects")
@@ -371,7 +372,7 @@ export async function deleteSubject(subjectId: string, stepUpToken?: string) {
       examPaperCount,
       meta,
     ] = await Promise.all([
-      safeCountBySubject(adminClient, "class_subjects", cleanId, madrasaId, false),
+      safeCountBySubject(adminClient, "class_subjects", cleanId, madrasaId, true),
       safeCountBySubject(adminClient, "teacher_subjects", cleanId, madrasaId, true),
       safeCountBySubject(adminClient, "routines", cleanId, madrasaId, true),
       safeCountBySubject(adminClient, "exam_routines", cleanId, madrasaId, true),

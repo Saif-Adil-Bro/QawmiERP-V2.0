@@ -59,7 +59,14 @@ async function resolveContext(mode: "read" | "teacherWrite" | "adminWrite" = "ad
     mode === "read" ? "syllabusRead" : mode === "teacherWrite" ? "syllabus" : "syllabusAdmin";
   const guard = await writeGuard(guardModule);
   const i = await webIdentity();
-  if (!guard.allowed || !i || hasRole(i, studentRoles)) throw new Error("অনুমতি নেই।");
+  if (
+    !guard.allowed ||
+    !i ||
+    (hasRole(i, studentRoles) &&
+      !hasRole(i, [...teacherRoles, "super_admin", "admin", "muhtamim", "naib_muhtamim", "exam_manager", "office_staff"]))
+  ) {
+    throw new Error("অনুমতি নেই।");
+  }
   const t = await webTeacher();
   if (t && mode === "adminWrite") throw new Error("এই পরিবর্তন প্রশাসনের জন্য সংরক্ষিত।");
   return { user: i.user, madrasaId: i.tenant, t, logAudit: guard.logAudit };
@@ -558,7 +565,11 @@ async function resolveKitabBridgeContext() {
   const guard = await writeGuard("kitab");
   if (!guard.allowed) return null;
   const i = await webIdentity();
-  if (i && !hasRole(i, studentRoles)) {
+  if (
+    i &&
+    (!hasRole(i, studentRoles) ||
+      hasRole(i, [...teacherRoles, "super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"]))
+  ) {
     const t = await webTeacher();
     return { madrasaId: i.tenant, user: i.user, userRow: i.userRow, t };
   }

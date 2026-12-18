@@ -791,7 +791,13 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   if (!__authz.allowed) return __authz.fallback;
 
   const identity = await webIdentity();
-  if (!identity || hasRole(identity, studentRoles)) return { error: "নম্বর এন্ট্রির অনুমতি যাচাই করা যায়নি।" };
+  if (
+    !identity ||
+    (hasRole(identity, studentRoles) &&
+      !hasRole(identity, [...teacherRoles, "super_admin", "admin", "muhtamim", "naib_muhtamim", "exam_manager", "office_staff"]))
+  ) {
+    return { error: "নম্বর এন্ট্রির অনুমতি যাচাই করা যায়নি।", code: "FORBIDDEN" as const };
+  }
   const finalMadrasaId = identity.tenant;
 
   // 1.3 Granular Exam Marks Freeze Guard
@@ -813,11 +819,11 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
       );
     })
   ) {
-    return { error: 'নম্বর বা পূর্ণমান সঠিক নয়।' };
+    return { error: "নম্বর বা পূর্ণমান সঠিক নয়।", code: "VALIDATION_ERROR" as const };
   }
   const writer = identity.db as Awaited<ReturnType<typeof createAdminClient>>;
   const {data:ownedExam} = await writer.from('exams').select('*').eq('id',examId).eq('madrasa_id',finalMadrasaId).maybeSingle();
-  if (!ownedExam || !classId || !subjectName?.trim()) return {error:'পরীক্ষা বা জামাত সঠিক নয়।'};
+  if (!ownedExam || !classId || !subjectName?.trim()) return { error: "পরীক্ষা বা জামাত সঠিক নয়।", code: "VALIDATION_ERROR" as const };
   const normalizedSubjectName = subjectName.trim();
   const [defs, subPartsSetting] = await Promise.all([
     rows(
@@ -927,10 +933,10 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
     const obtainedVal = record.marks_obtained as number;
     if (configuredSubParts.length > 0) {
       const check = validateAndSumSubPartMarks(configuredSubParts, record.sub_part_marks);
-      if (!check.valid) return { error: check.error || "উপবিভাগের নম্বর সঠিক নয়।" };
+      if (!check.valid) return { error: check.error || "উপবিভাগের নম্বর সঠিক নয়।", code: "VALIDATION_ERROR" as const };
       if (check.total !== null) {
         if (Math.abs(check.total - obtainedVal) > 0.000001) {
-          return { error: "উপবিভাগগুলোর যোগফল এবং মোট প্রাপ্ত নম্বর মিলছে না।" };
+          return { error: "উপবিভাগগুলোর যোগফল এবং মোট প্রাপ্ত নম্বর মিলছে না।", code: "VALIDATION_ERROR" as const };
         }
         cleanedSubPartMarksByStudent[record.student_id] = check.cleaned;
         recordsToUpsert.push({
@@ -963,7 +969,7 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   if (configuredSubParts.length === 0) {
     for (const record of recordsToUpsert) {
       const parts=fields.map(k=>(record as Record<string,unknown>)[k]).filter((v):v is number=>v!=null);
-      if(parts.some(v=>!Number.isFinite(v) || v<0) || parts.length && Math.abs(parts.reduce((n,v)=>n+v,0)-record.marks_obtained)>0.000001) return {error:'বিভাগভিত্তিক নম্বর ও মোট নম্বর মিলছে না। বিভাগভিত্তিক ফর্মে সংশোধন করুন।'};
+      if(parts.some(v=>!Number.isFinite(v) || v<0) || parts.length && Math.abs(parts.reduce((n,v)=>n+v,0)-record.marks_obtained)>0.000001) return {error:'বিভাগভিত্তিক নম্বর ও মোট নম্বর মিলছে না। বিভাগভিত্তিক ফর্মে সংশোধন করুন।', code: "VALIDATION_ERROR" as const};
     }
   }
   const lockCheck = await assertExamUnlocked(finalMadrasaId, examId, "পরীক্ষার নম্বর এন্ট্রি বা পরিবর্তন");

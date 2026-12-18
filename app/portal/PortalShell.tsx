@@ -58,6 +58,7 @@ export default function PortalShell({ user, userData, showStudentIdPrefix = true
       saveOfflineAuthSession({
         accessToken: '',
         role: userData?.role || user?.user_metadata?.role || "student",
+        roles: Array.isArray(userData?.roles) ? userData.roles : undefined,
         madrasaId: userData?.madrasa_id || "",
         userId: user.id,
         fullName: userData?.full_name || user?.user_metadata?.full_name || "",
@@ -168,6 +169,14 @@ export default function PortalShell({ user, userData, showStudentIdPrefix = true
 
         {/* Sidebar Footer User Info */}
         <div className="p-3.5 bg-slate-900/90 border-t border-slate-800 space-y-2">
+          {userData?.canSwitchToTeacherPortal && (
+            <Link
+              href="/teacher-portal"
+              className="flex items-center justify-center gap-1.5 w-full py-2 px-3 rounded-lg text-xs font-semibold text-sky-300 bg-sky-950/60 hover:bg-sky-900/80 border border-sky-800/60 transition"
+            >
+              <span>শিক্ষক পোর্টালে যান</span>
+            </Link>
+          )}
           {isRoleAdminOrStaff && (
             <Link
               href="/dashboard"
@@ -251,6 +260,15 @@ export default function PortalShell({ user, userData, showStudentIdPrefix = true
 
             <div className="pb-safe bg-slate-900 border-t border-slate-800">
               <div className="p-4 space-y-2.5">
+                {userData?.canSwitchToTeacherPortal && (
+                  <Link
+                    href="/teacher-portal"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="flex items-center justify-center gap-1.5 w-full min-h-[44px] px-3 rounded-xl text-xs font-semibold text-sky-300 bg-sky-950/80 border border-sky-800/80"
+                  >
+                    <span>শিক্ষক পোর্টালে যান</span>
+                  </Link>
+                )}
                 {isRoleAdminOrStaff && (
                   <Link
                     href="/dashboard"

@@ -954,8 +954,12 @@ async function resolveGuardUncached(
 
     const policy = MODULE_POLICIES[module] || MODULE_POLICIES.generic;
 
-    const sessionRole = (session as { role?: string }).role;
-    if (sessionRole && policy.denyRoles?.includes(sessionRole.toLowerCase())) {
+    const sessionRole = String((session as { role?: string }).role || "").toLowerCase();
+    if (
+      sessionRole &&
+      policy.denyRoles?.includes(sessionRole) &&
+      (!PORTAL_ROLES.includes(sessionRole) || !policy.roles?.length)
+    ) {
       return denied(policy.errorMessage || "অনুমতি নেই।", "FORBIDDEN");
     }
 

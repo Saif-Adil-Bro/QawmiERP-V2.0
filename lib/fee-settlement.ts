@@ -7,7 +7,11 @@ import { webIdentity, hasRole, linkedStudents } from "./portal/identity";
 import { studentRoles, teacherRoles } from "./portal/rules";
 import { getMadrasaMetadata } from "./sessions";
 import { paymentTenant } from "./payment-return";
-import type { OnlinePaymentTransaction, PaymentGatewayConfig } from "./payment-gateway";
+import {
+  isOnlinePaymentIntentExpired,
+  type OnlinePaymentTransaction,
+  type PaymentGatewayConfig,
+} from "./payment-gateway";
 import {
   bdtPoisha,
   lookupSSLCommerzTransactionByTranId,
@@ -39,10 +43,11 @@ export function verifyInteractiveFee(input: FeeVerificationInput) {
 async function complete(input: FeeVerificationInput, source: "ssl-callback" | "interactive") {
   try {
     const identity = source === "interactive" ? await webIdentity() : null;
+    const family = Boolean(identity && hasRole(identity, studentRoles));
     if (
       source === "interactive" &&
       (!identity ||
-        hasRole(identity, teacherRoles) ||
+        (!family && hasRole(identity, teacherRoles)) ||
         (input.madrasa_id !== undefined && paymentTenant(input.madrasa_id) !== identity.tenant))
     ) {
       return refuse(403, "যাচাইয়ের অনুমতি নেই।");
@@ -55,7 +60,6 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
       input.transaction_id.length > 255
     )
       return refuse(400, "ট্রানজেকশনের প্রতিষ্ঠান বা রেফারেন্স নেই।");
-    const family = identity && hasRole(identity, studentRoles);
     if (identity && !family) {
       const guard = await writeGuard("finance");
       if (!guard.allowed || guard.madrasaId !== tenant) return refuse(403, "যাচাইয়ের অনুমতি নেই।");
@@ -73,6 +77,9 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
       (!ssl || simulated || (await linkedStudents(identity, txn.student_id)).child?.id !== txn.student_id)
     ) {
       return refuse(403, "এই শিক্ষার্থীর পেমেন্ট যাচাইয়ের অনুমতি নেই।");
+    }
+    if (isOnlinePaymentIntentExpired(txn)) {
+      return refuse(409, "এই পেমেন্ট সেশনের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে নতুন করে পেমেন্ট শুরু করুন।");
     }
     if (!["PENDING", "SUCCESS"].includes(txn.status)) return refuse(409, "ট্রানজেকশনের অবস্থা মিলিয়ে দেখুন।");
     if (source === "ssl-callback" && !ssl) return refuse(400, "এটি SSLCommerz ফি পেমেন্ট নয়।");

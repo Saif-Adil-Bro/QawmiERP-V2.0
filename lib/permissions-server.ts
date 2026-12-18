@@ -271,18 +271,49 @@ export async function evaluatePermissionAndStepUp(
   const wantedRoles = opts.roles || [];
   const deniedRoles = opts.denyRoles || [];
 
-  // deny-list আগে: student/parent-এর মতো পোর্টাল রোল ড্যাশবোর্ড write path-এ ঢুকতে পারবে না
+  const PORTAL_ONLY_DENY_ROLES = new Set([
+    "student",
+    "parent",
+    "guardian",
+    "guardian_student",
+  ]);
+  // deny-list আগে: কেবল পোর্টাল রোলধারী বা নিষিদ্ধ নন-পোর্টাল রোল ড্যাশবোর্ড write path-এ ঢুকতে পারবে না।
+  // তবে dual-role ব্যবহারকারী (যেমন একইসাথে teacher + parent) অনুমোদিত non-portal স্টাফ রোলের
+  // মাধ্যমে নিজস্ব স্টাফ মডিউলে কাজ করতে পারবেন।
   if (deniedRoles.length > 0) {
-    const holdingDeniedRole =
-      deniedRoles.includes(ctx.role) ||
-      ctx.roles.some((r) => deniedRoles.includes(r));
-    if (holdingDeniedRole) {
-      return {
-        allowed: false,
-        error: opts.errorMessage || NO_PERMISSION_ERROR,
-        errorCode: "FORBIDDEN",
-        context: ctx,
-      };
+    const normalizedDenied = deniedRoles.map((r) => String(r || "").toLowerCase());
+    const userRoleList = Array.from(
+      new Set(
+        [ctx.role, ...(ctx.roles || [])]
+          .map((r) => String(r || "").toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    const matchedDeniedRoles = userRoleList.filter((r) =>
+      normalizedDenied.includes(r)
+    );
+    if (matchedDeniedRoles.length > 0) {
+      const hasNonPortalDeniedRole = matchedDeniedRoles.some(
+        (r) => !PORTAL_ONLY_DENY_ROLES.has(r)
+      );
+      const nonPortalUserRoles = userRoleList.filter(
+        (r) => !PORTAL_ONLY_DENY_ROLES.has(r)
+      );
+      const normalizedWantedRoles = wantedRoles.map((r) =>
+        String(r || "").toLowerCase()
+      );
+      const hasAuthorizedNonPortalStaffRole =
+        nonPortalUserRoles.includes("super_admin") ||
+        (normalizedWantedRoles.length > 0 &&
+          nonPortalUserRoles.some((r) => normalizedWantedRoles.includes(r)));
+      if (hasNonPortalDeniedRole || !hasAuthorizedNonPortalStaffRole) {
+        return {
+          allowed: false,
+          error: opts.errorMessage || NO_PERMISSION_ERROR,
+          errorCode: "FORBIDDEN",
+          context: ctx,
+        };
+      }
     }
   }
 

@@ -6,12 +6,19 @@ import { revalidatePath } from "next/cache";
 import { logAuditEvent } from "@/lib/audit-log";
 
 export async function getClassSubjects(classId: string) {
-  const {webIdentity}=await import("@/lib/portal/identity");
-  const i=await webIdentity(true);if(!i)return [];
-  const {rows}=await import("@/lib/portal/queries");
-  return rows(()=>i.db.from("class_subjects").select("*,classes!inner(id,madrasa_id),subjects(*)")
-    .eq("class_id",classId).or(`madrasa_id.eq.${i.tenant},madrasa_id.is.null`)
-    .or(`madrasa_id.eq.${i.tenant},madrasa_id.is.null`,{referencedTable:'classes'}));
+  const { webIdentity } = await import("@/lib/portal/identity");
+  const i = await webIdentity(true);
+  if (!i) return [];
+  const { rows } = await import("@/lib/portal/queries");
+  return rows(() =>
+    i.db
+      .from("class_subjects")
+      .select("*,classes!inner(id,madrasa_id),subjects!inner(id,madrasa_id,name,code)")
+      .eq("class_id", classId)
+      .eq("madrasa_id", i.tenant)
+      .eq("madrasa_id", i.tenant, { referencedTable: "classes" })
+      .eq("madrasa_id", i.tenant, { referencedTable: "subjects" }),
+  );
 }
 
 export async function assignSubjectToClass(classId: string, subjectId: string) {
@@ -28,41 +35,26 @@ export async function assignSubjectToClass(classId: string, subjectId: string) {
     const [{ data: clsData }, { data: existing }] = await Promise.all([
       adminClient
         .from("classes")
-        .select("madrasa_id")
+        .select("id, madrasa_id")
         .eq("id", classId)
-        .single(),
+        .eq("madrasa_id", __authz.madrasaId)
+        .maybeSingle(),
       adminClient
         .from("class_subjects")
         .select("*, subjects(*)")
+        .eq("madrasa_id", __authz.madrasaId)
         .eq("class_id", classId)
         .eq("subject_id", subjectId)
         .maybeSingle(),
     ]);
 
-    let madrasaId = clsData?.madrasa_id || __authz.madrasaId;
-
-    if (!madrasaId) {
-      const supabase = await createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const { getAuthMadrasaId } = await import("./students");
-        madrasaId = await getAuthMadrasaId(supabase, user);
-      }
-    }
-
-    if (!madrasaId) {
-      // P2-Fix: first-madrasa fallback সরানো — tenant resolve না হলে fail-closed
-      return { error: "মাদরাসা পাওয়া যায়নি।" };
-    }
-
-    // P2-Fix: cross-tenant guard — classId অন্য মাদ্রাসার হলে সেখানে row insert করা যাবে না
-    if (!clsData || (clsData.madrasa_id && clsData.madrasa_id !== __authz.madrasaId)) {
+    const madrasaId = clsData?.madrasa_id || __authz.madrasaId;
+    if (!madrasaId || !clsData) {
       return { error: "জামাত খুঁজে পাওয়া যায়নি।" };
     }
 
     if (existing) {
-      if(existing.madrasa_id && existing.madrasa_id!==madrasaId)return {error:"বিষয় বরাদ্দটি এই প্রতিষ্ঠানের নয়।"};
-      return {success:true,item:existing};
+      return { success: true, item: existing };
     }
 
     const subject = await adminClient
@@ -72,32 +64,16 @@ export async function assignSubjectToClass(classId: string, subjectId: string) {
       .eq("madrasa_id", madrasaId)
       .maybeSingle();
     if (!subject.data) return { error: "বিষয়টি এই প্রতিষ্ঠানে পাওয়া যায়নি।" };
-    // 3. Try insert with madrasa_id
-    const insertPayload: any = {
-      class_id: classId,
-      subject_id: subjectId,
-    };
-    if (madrasaId) {
-      insertPayload.madrasa_id = madrasaId;
-    }
 
-    let insertRes = await adminClient
+    const insertRes = await adminClient
       .from("class_subjects")
-      .insert(insertPayload)
+      .insert({
+        madrasa_id: madrasaId,
+        class_id: classId,
+        subject_id: subjectId,
+      })
       .select("*, subjects(*)")
       .single();
-
-    // If madrasa_id column doesn't exist on class_subjects, retry without it
-    if (insertRes.error && (insertRes.error.message?.includes("madrasa_id") || insertRes.error.code === "42703")) {
-      insertRes = await adminClient
-        .from("class_subjects")
-        .insert({
-          class_id: classId,
-          subject_id: subjectId,
-        })
-        .select("*, subjects(*)")
-        .single();
-    }
 
     if (insertRes.error) {
       console.error("Error assigning subject to class:", insertRes.error);
@@ -143,11 +119,9 @@ export async function removeSubjectFromClass(classSubjectId: string, classId: st
       .from("classes")
       .select("id, madrasa_id")
       .eq("id", classId)
+      .eq("madrasa_id", __authz.madrasaId)
       .maybeSingle();
     if (clsErr || !clsRow) return { error: "জামাত খুঁজে পাওয়া যায়নি।" };
-    if (clsRow.madrasa_id && clsRow.madrasa_id !== __authz.madrasaId) {
-      return { error: "অন্য মাদ্রাসার বিষয় ডিলিট করা যাবে না।" };
-    }
 
     const isUuid = Boolean(classSubjectId) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(classSubjectId);
     
@@ -160,6 +134,7 @@ export async function removeSubjectFromClass(classSubjectId: string, classId: st
         .delete()
         .eq("id", classSubjectId)
         .eq("class_id", classId)
+        .eq("madrasa_id", __authz.madrasaId)
         .select("id");
       error = res.error;
       deletedCount = Array.isArray(res.data) ? res.data.length : 0;
@@ -172,6 +147,7 @@ export async function removeSubjectFromClass(classSubjectId: string, classId: st
         .delete()
         .eq("class_id", classId)
         .eq("subject_id", subjectId)
+        .eq("madrasa_id", __authz.madrasaId)
         .select("id");
       error = fallbackRes.error;
       deletedCount = Array.isArray(fallbackRes.data) ? fallbackRes.data.length : 0;

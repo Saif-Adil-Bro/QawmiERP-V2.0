@@ -8,6 +8,8 @@ import {
   teacherSchedule,
   teacherStudents,
   hasRole,
+  sanitizeStudentPortalChild,
+  projectStudentPortalSibling,
   type Identity,
 } from "./identity";
 import {
@@ -17,28 +19,12 @@ import {
   realAssignments,
   portalHolidays,
 } from "./rules";
-import { notices, routines, childLogs, rows } from "./queries";
+import { notices, routines, childLogs, rows, PORTAL_NOTICES_LIMIT, PORTAL_LOGS_LIMIT } from "./queries";
 import { portalExams, studentExam } from "./exams";
 import { studentLedger } from "./ledger";
 
-const SENSITIVE_STUDENT_KEYS = [
-  "internal_notes",
-  "staff_remarks",
-  "admin_notes",
-  "audit_log",
-  "discount_approval_note",
-  "portal_password",
-  "raw_password",
-  "default_password",
-] as const;
-
 function sanitizePortalStudentRecord<T extends Record<string, any>>(student: T): T {
-  if (!student || typeof student !== "object") return student;
-  const clone: Record<string, any> = { ...student };
-  for (const key of SENSITIVE_STUDENT_KEYS) {
-    delete clone[key];
-  }
-  return clone as T;
+  return sanitizeStudentPortalChild(student);
 }
 
 function projectSnapshotTeacher(
@@ -89,6 +75,7 @@ export async function portalSnapshot(
   const base = {
     version: 1,
     portal,
+    is_admin_preview: false,
     profile,
     students: [] as any[],
     classes: [] as any[],
@@ -156,6 +143,7 @@ export async function portalSnapshot(
     const teacher = projectSnapshotTeacher(s.teacher, s.staff, s.display);
     return {
       ...base,
+      is_admin_preview: Boolean(s.isAdminPreview),
       exam_results: marks,
       exam_subjects: subjects,
       teacher,
@@ -171,22 +159,31 @@ export async function portalSnapshot(
       students,
       classes: s.classes,
       routines: schedule.routines,
-      notices: news,
+      notices: news.slice(0, PORTAL_NOTICES_LIMIT),
       exams: await withExamLocks(i.tenant, exams, s.meta),
-      attendance,
+      attendance: attendance.slice(0, PORTAL_LOGS_LIMIT),
       ...hifz,
       hifz_listeners: listeners,
-      kitab_logs,
-      holidays: portalHolidays(s.meta.academic_holidays, s.classes),
-      assignments: realAssignments(s.meta.assignments).filter((a) =>
-        s.classes.some((c) => c.id === a.class_id),
-      ),
+      kitab_logs: kitab_logs.slice(0, PORTAL_LOGS_LIMIT),
+      holidays: portalHolidays(s.meta.academic_holidays, s.classes).slice(0, PORTAL_NOTICES_LIMIT),
+      assignments: realAssignments(s.meta.assignments)
+        .filter((a) => s.classes.some((c) => c.id === a.class_id))
+        .slice(0, PORTAL_NOTICES_LIMIT),
     };
   }
-  const { students: rawStudents, child: rawChild, meta } = await linkedStudents(i, requested);
-  const students = rawStudents.map((st) => sanitizePortalStudentRecord(st));
+  const {
+    students: rawStudents,
+    child: rawChild,
+    meta,
+    isAdminPreview,
+  } = await linkedStudents(i, requested);
   const child = rawChild ? sanitizePortalStudentRecord(rawChild) : null;
-  if (!child) return { ...base, students };
+  const students = rawStudents.map((st) =>
+    child && st.id === child.id
+      ? sanitizePortalStudentRecord(st)
+      : projectStudentPortalSibling(st),
+  );
+  if (!child) return { ...base, is_admin_preview: Boolean(isAdminPreview), students };
   const ids = [child.id],
     classIds = child.class_id ? [child.class_id] : [];
   const [attendance, hifz, kitab_logs, timetable, news, exams, ledger, health] =
@@ -205,13 +202,13 @@ export async function portalSnapshot(
           child.classes ? [child.classes] : [],
         ),
       ),
-      portalExams(i.db, i.tenant, meta),
+      portalExams(i.db, i.tenant, meta, { publishedOnly: true }),
       studentLedger(i.db, i.tenant, child.id, meta),
       familyHealth(i.db, i.tenant, child.id, meta),
     ]);
   const results = [],
     summaries = [];
-  for (const ex of exams.filter((e) => e.is_published)) {
+  for (const ex of exams.filter((e) => e.is_published === true)) {
     const { summary, merit, rawResults } = await studentExam(
       i.db,
       i.tenant,
@@ -247,21 +244,23 @@ export async function portalSnapshot(
     });
   }
   const classes = child.classes ? [child.classes] : [];
+  const boundedPayments = ledger.payments.slice(0, PORTAL_LOGS_LIMIT);
   return {
     ...base,
+    is_admin_preview: Boolean(isAdminPreview),
     students,
     classes,
     active_student: child,
     ...health,
-    attendance,
+    attendance: attendance.slice(0, PORTAL_LOGS_LIMIT),
     ...hifz,
-    kitab_logs,
+    kitab_logs: kitab_logs.slice(0, PORTAL_LOGS_LIMIT),
     routines: timetable,
-    notices: news,
+    notices: news.slice(0, PORTAL_NOTICES_LIMIT),
     exams,
     exam_results: results,
     exam_summaries: summaries,
-    fees: ledger.payments.map((p) => ({
+    fees: boundedPayments.map((p) => ({
       ...p,
       amount: p.total_amount_received,
       fee_type: p.allocations
@@ -269,12 +268,12 @@ export async function portalSnapshot(
         .filter(Boolean)
         .join(", "),
     })),
-    fee_invoices: ledger.fees,
-    fee_payments: ledger.payments,
+    fee_invoices: ledger.fees.slice(0, PORTAL_LOGS_LIMIT),
+    fee_payments: boundedPayments,
     fee_discounts: ledger.discounts,
     total_paid: ledger.total_paid,
     total_due: ledger.total_due,
-    holidays: portalHolidays(meta.academic_holidays, classes),
-    assignments: studentHomework(meta.assignments, child),
+    holidays: portalHolidays(meta.academic_holidays, classes).slice(0, PORTAL_NOTICES_LIMIT),
+    assignments: studentHomework(meta.assignments, child).slice(0, PORTAL_NOTICES_LIMIT),
   };
 }

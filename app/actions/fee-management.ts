@@ -1035,10 +1035,12 @@ export async function generateMonthlyFees(params: {
 export async function getStudentFeeProfile(studentId: string, sessionId?: string) {
   try {
     const i = await webIdentity();
-    if (!i || hasRole(i,teacherRoles)) return null;
+    if (!i) return null;
     const madrasaId = i.tenant;
-    if (hasRole(i,studentRoles) && !(await linkedStudents(i,studentId)).child) return null;
-    if (!hasRole(i,studentRoles) && !canReadFinance(i)) return null;
+    const isFamilyPortal = hasRole(i, studentRoles);
+    const hasLinkedChild = isFamilyPortal ? Boolean((await linkedStudents(i, studentId)).child) : false;
+    const canReadAsFinance = !hasRole(i, teacherRoles) && canReadFinance(i);
+    if (!hasLinkedChild && (isFamilyPortal || !canReadAsFinance)) return null;
     const ledger = await studentLedger(i.db,madrasaId,studentId,await getMadrasaMetadata(madrasaId,true),sessionId);
 
     let pendingApprovals: Array<{

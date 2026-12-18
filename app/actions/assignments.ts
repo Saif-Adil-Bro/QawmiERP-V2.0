@@ -41,7 +41,13 @@ export async function getAssignments(filters?: {
       return { assignments: [], classes: [], teachers: [], currentTeacherName: "" };
     }
     const i = await webIdentity();
-    if (!i || hasRole(i, studentRoles)) return { assignments: [], classes: [], teachers: [], currentTeacherName: "" };
+    if (
+      !i ||
+      (hasRole(i, studentRoles) &&
+        !hasRole(i, [...teacherRoles, "super_admin", "admin", "muhtamim", "naib_muhtamim", "exam_manager", "office_staff"]))
+    ) {
+      return { assignments: [], classes: [], teachers: [], currentTeacherName: "" };
+    }
     const teacher = await webTeacher();
     const meta = teacher?.scope.meta || (await getMadrasaMetadata(i.tenant));
     const classes = teacher ? teacher.scope.classes : await getClasses();

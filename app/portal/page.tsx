@@ -45,7 +45,7 @@ export default async function PortalOverview(props: {
   const [attendanceList,hifz,ledger,notices,parsedRoutines,exams] = await Promise.all([
     childLogs(adminClient,madrasaId,'attendance',[child.id]), childLogs(adminClient,madrasaId,'hifz_logs',[child.id]),
     studentLedger(adminClient,madrasaId,child.id,meta),getNotices(adminClient,madrasaId,'Students',ids,portalHolidays(meta.academic_holidays,child.classes?[child.classes]:[])),
-    routines(adminClient,madrasaId,ids), portalExams(adminClient,madrasaId,meta),
+    routines(adminClient,madrasaId,ids), portalExams(adminClient,madrasaId,meta,{publishedOnly:true}),
   ]);
   const activeHolidays = portalHolidays(meta.academic_holidays,child.classes ? [child.classes] : []);
   const childAssignments = studentHomework(meta.assignments,child);

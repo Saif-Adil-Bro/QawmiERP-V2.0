@@ -6,6 +6,7 @@ import { toDhakaDateString } from "@/lib/date-utils";
 import { createClient, createAdminClient, getAuthUser, getWebAppSession } from "@/lib/supabase/server";
 import { requirePermission } from "@/lib/permissions-server";
 import { revalidatePath } from "next/cache";
+import { logAuditEvent } from "@/lib/audit-log";
 import { getAuthMadrasaId, getStudents } from "./students";
 import {
   deriveCommonSessionNote,
@@ -23,6 +24,21 @@ import {
 } from "@/lib/module-scope";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_KITAB_NAME_LEN = 120;
+const MAX_KITAB_PAGE_LEN = 40;
+const MAX_KITAB_NOTES_LEN = 1000;
+const VALID_KITAB_RATINGS = new Set([
+  "Excellent",
+  "Good",
+  "Average",
+  "Poor",
+  "চমৎকার",
+  "ভালো",
+  "মোটামুটি",
+  "খারাপ",
+  "উন্নতি প্রয়োজন",
+  "উন্নতি প্রয়োজন",
+]);
 
 function isValidIsoDate(val: string): boolean {
   if (!ISO_DATE_RE.test(val)) return false;
@@ -30,15 +46,32 @@ function isValidIsoDate(val: string): boolean {
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(val);
 }
 
-function validateKitabPageRange(pageFrom: string | null, pageTo: string | null): string | null {
-  const f = String(pageFrom || "").trim();
-  const t = String(pageTo || "").trim();
-  if (!f || !t) return null;
-  if (/^-?\d+$/.test(f) && /^-?\d+$/.test(t)) {
+function validateKitabFields(params: {
+  kitabName: string;
+  pageFrom: string | null;
+  pageTo: string | null;
+  notes: string | null;
+  performance?: string | null;
+}): string | null {
+  if (!params.kitabName || params.kitabName.length > MAX_KITAB_NAME_LEN) {
+    return `কিতাবের নাম ১ থেকে ${MAX_KITAB_NAME_LEN} অক্ষরের মধ্যে হতে হবে।`;
+  }
+  const f = String(params.pageFrom || "").trim();
+  const t = String(params.pageTo || "").trim();
+  if (f.length > MAX_KITAB_PAGE_LEN || t.length > MAX_KITAB_PAGE_LEN) {
+    return `পৃষ্ঠা নম্বর সর্বোচ্চ ${MAX_KITAB_PAGE_LEN} অক্ষরের মধ্যে হতে হবে।`;
+  }
+  if (f && t && /^-?\d+$/.test(f) && /^-?\d+$/.test(t)) {
     const fn = Number(f);
     const tn = Number(t);
     if (fn < 0 || tn < 0) return "পৃষ্ঠা নম্বর ঋণাত্মক হতে পারবে না।";
     if (fn > tn) return "শুরুর পৃষ্ঠা শেষের পৃষ্ঠার চেয়ে বড় হতে পারবে না।";
+  }
+  if (params.notes && params.notes.length > MAX_KITAB_NOTES_LEN) {
+    return `মন্তব্য সর্বোচ্চ ${MAX_KITAB_NOTES_LEN} অক্ষরের মধ্যে হতে হবে।`;
+  }
+  if (params.performance && !VALID_KITAB_RATINGS.has(params.performance)) {
+    return "মূল্যায়ন রেটিং সঠিক নয়।";
   }
   return null;
 }
@@ -222,7 +255,7 @@ export async function getKitabLogs(studentId: string, limit = 10) {
     .limit(safeLimit);
 
   if (error) {
-    return [];
+    throw new Error(error.message || "কিতাব লগ লোড করা যায়নি।");
   }
   return data || [];
 }
@@ -255,8 +288,14 @@ export async function createKitabLog(prevState: any, formData: FormData) {
   if (logDate > toDhakaDateString()) {
     return { error: "ভবিষ্যতের তারিখে কিতাব লগ এন্ট্রি করা যাবে না।" };
   }
-  const pageErr = validateKitabPageRange(pageFrom, pageTo);
-  if (pageErr) return { error: pageErr };
+  const fieldErr = validateKitabFields({
+    kitabName,
+    pageFrom,
+    pageTo,
+    notes,
+    performance,
+  });
+  if (fieldErr) return { error: fieldErr };
 
   const admin = await createAdminClient();
   const studentInfo = await resolveStudentClassInfo(admin, finalMadrasaId, studentId);
@@ -338,6 +377,27 @@ export async function createKitabLog(prevState: any, formData: FormData) {
     },
   });
 
+  await Promise.resolve(
+    logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: user.id,
+      actorEmail: user.email || null,
+      module: "academic",
+      action: "KITAB_LOG_CREATED",
+      entityType: "kitab_log",
+      entityId: insertedId || studentId,
+      entityLabel: kitabName,
+      summary: `শিক্ষার্থীর কিতাব লগ সংরক্ষিত হয়েছে (${logDate}: ${kitabName})`,
+      newValue: {
+        student_id: studentId,
+        log_date: logDate,
+        kitab_name: kitabName,
+        performance_rating: performance || null,
+      },
+      severity: "INFO",
+    })
+  ).catch(() => {});
+
   revalidatePath("/dashboard/kitab");
   revalidatePath("/teacher-portal/kitab");
   revalidatePath("/portal/academic");
@@ -388,10 +448,10 @@ export async function getAllRecentKitabLogs(limit = 100) {
     .order("created_at", { ascending: false })
     .limit(safeLimit);
 
-  if (error || !data) {
-    return [];
+  if (error) {
+    throw new Error(error.message || "কিতাব লগ তালিকা লোড করা যায়নি।");
   }
-  return data;
+  return data || [];
 }
 
 export async function updateKitabLog(prevState: any, formData: FormData) {
@@ -422,8 +482,14 @@ export async function updateKitabLog(prevState: any, formData: FormData) {
   if (logDate > toDhakaDateString()) {
     return { error: "ভবিষ্যতের তারিখে কিতাব লগ এন্ট্রি করা যাবে না।" };
   }
-  const pageErr = validateKitabPageRange(pageFrom, pageTo);
-  if (pageErr) return { error: pageErr };
+  const fieldErr = validateKitabFields({
+    kitabName,
+    pageFrom,
+    pageTo,
+    notes,
+    performance,
+  });
+  if (fieldErr) return { error: fieldErr };
 
   const admin = await createAdminClient();
   const { data: existingLog, error: existingErr } = await admin
@@ -541,6 +607,30 @@ export async function updateKitabLog(prevState: any, formData: FormData) {
     }
   }
 
+  await Promise.resolve(
+    logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: user.id,
+      actorEmail: user.email || null,
+      module: "academic",
+      action: "KITAB_LOG_UPDATED",
+      entityType: "kitab_log",
+      entityId: logId,
+      entityLabel: kitabName,
+      summary: `কিতাব লগ হালনাগাদ হয়েছে (${logDate}: ${kitabName})`,
+      oldValue: {
+        log_date: existingLog.log_date,
+        kitab_name: existingLog.kitab_name,
+      },
+      newValue: {
+        log_date: logDate,
+        kitab_name: kitabName,
+        performance_rating: performance || null,
+      },
+      severity: "INFO",
+    })
+  ).catch(() => {});
+
   revalidatePath("/dashboard/kitab");
   revalidatePath("/teacher-portal/kitab");
   revalidatePath("/portal/academic");
@@ -632,6 +722,26 @@ export async function deleteKitabLog(logId: string, studentId?: string) {
       console.warn("Reconcile deleted kitab session warning:", reconcileErr);
     }
   }
+
+  await Promise.resolve(
+    logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || null,
+      actorEmail: __authz.actorEmail || null,
+      module: "academic",
+      action: "KITAB_LOG_DELETED",
+      entityType: "kitab_log",
+      entityId: cleanLogId,
+      entityLabel: deletedRow.kitab_name || cleanLogId,
+      summary: `কিতাব লগ মুছে ফেলা হয়েছে (${deletedRow.log_date || ""}: ${deletedRow.kitab_name || ""})`,
+      oldValue: {
+        student_id: deletedRow.student_id,
+        log_date: deletedRow.log_date,
+        kitab_name: deletedRow.kitab_name,
+      },
+      severity: "WARNING",
+    })
+  ).catch(() => {});
 
   revalidatePath("/dashboard/kitab");
   revalidatePath("/teacher-portal/kitab");

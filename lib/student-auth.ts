@@ -71,6 +71,7 @@ export interface ResolvedStudentTarget {
 export interface FindStudentByIdentifierOptions {
   subdomainMadrasaId?: string | null;
   isTenantSubdomain?: boolean;
+  requireUniqueMatch?: boolean;
 }
 
 export function extractStudentPortalEmailCode(identifier: string): string | null {
@@ -180,7 +181,15 @@ export async function findStudentByIdentifier(
     return null;
   }
 
-  const result = searchStudentsList(matchedStudents, parsed, raw, enStr, targetCodeFromEmail, madrasaMap);
+  const result = searchStudentsList(
+    matchedStudents,
+    parsed,
+    raw,
+    enStr,
+    targetCodeFromEmail,
+    madrasaMap,
+    Boolean(options?.requireUniqueMatch),
+  );
   if (!result) return null;
 
   // Build comprehensive candidate emails list & check public.users for linked accounts
@@ -225,21 +234,6 @@ export async function findStudentByIdentifier(
       dbEmails.forEach((e) => merged.add(e));
       candidateArr.forEach((e) => merged.add(e));
       result.candidateEmails = Array.from(merged);
-
-      // Auto-heal missing student_id on matching student/parent user rows
-      for (const u of userRows) {
-        if (
-          u.id &&
-          !u.student_id &&
-          ["student", "parent", "guardian", "guardian_student"].includes(String(u.role || "").toLowerCase())
-        ) {
-          await adminClient
-            .from("users")
-            .update({ student_id: result.student.id })
-            .eq("id", u.id)
-            .eq("madrasa_id", result.madrasaId);
-        }
-      }
     } else {
       result.candidateEmails = candidateArr;
     }
@@ -259,7 +253,8 @@ function searchStudentsList(
   raw: string,
   enStr: string,
   targetCodeFromEmail: string | null,
-  madrasaMap: Map<string, { id: string; name: string; prefix: string }>
+  madrasaMap: Map<string, { id: string; name: string; prefix: string }>,
+  requireUniqueMatch = false,
 ): ResolvedStudentTarget | null {
   const normDigits = (val: any) => banglaToEnglishDigits(val).replace(/\D/g, "");
 
@@ -268,13 +263,18 @@ function searchStudentsList(
 
   // Check 0: Explicit student_id column match (e.g. "MUSE-480004" or "480004")
   if (parsed.numericCode && parsed.numericCode.length >= 4) {
-    const idx = matchedStudents.findIndex((s) => {
+    const matches: Array<{ s: any; idx: number }> = [];
+    matchedStudents.forEach((s, idx) => {
       const explicitCode = normDigits(s.student_id || s.admission_no || s.registration_no || "");
-      return explicitCode && explicitCode === parsed.numericCode;
+      if (explicitCode && explicitCode === parsed.numericCode) {
+        matches.push({ s, idx });
+      }
     });
-    if (idx !== -1) {
-      found = matchedStudents[idx];
-      foundIndex = idx + 1;
+    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
+      found = matches[0].s;
+      foundIndex = matches[0].idx + 1;
+    } else if (requireUniqueMatch && matches.length > 1) {
+      return null;
     }
   }
 
@@ -288,7 +288,7 @@ function searchStudentsList(
   }
 
   // Check 2: Match by plain sequence number (e.g., "1" to "34")
-  if (!found && parsed.numericCode && /^[0-9]+$/.test(parsed.numericCode)) {
+  if (!found && !requireUniqueMatch && parsed.numericCode && /^[0-9]+$/.test(parsed.numericCode)) {
     const directNum = parseInt(parsed.numericCode, 10);
     if (directNum >= 1 && directNum <= matchedStudents.length) {
       found = matchedStudents[directNum - 1];
@@ -299,8 +299,8 @@ function searchStudentsList(
   // Check 2b: Match by target code in portal email (e.g., "student_ahm480005@qawmi.app" or "muse-480004@qawmi.app")
   if (!found && targetCodeFromEmail) {
     const cleanEmailCode = targetCodeFromEmail.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const matches: Array<{ s: any; idx: number }> = [];
     matchedStudents.forEach((s, idx) => {
-      if (found) return;
       const num = `480${String(idx + 1).padStart(3, "0")}`;
       const pre = ((s.madrasa_id && madrasaMap.get(s.madrasa_id)?.prefix) || "qm").toLowerCase();
       if (
@@ -309,32 +309,49 @@ function searchStudentsList(
         cleanEmailCode === `${pre}-${num}` ||
         cleanEmailCode.endsWith(num)
       ) {
-        found = s;
-        foundIndex = idx + 1;
+        matches.push({ s, idx });
       }
     });
+    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
+      found = matches[0].s;
+      foundIndex = matches[0].idx + 1;
+    } else if (requireUniqueMatch && matches.length > 1) {
+      return null;
+    }
   }
 
   // Check 3: Match by Parent Phone number
   if (!found && enStr.length >= 10 && /^\+?[0-9]+$/.test(enStr)) {
     const cleanPhone = enStr.replace(/\D/g, "").slice(-10);
+    const matches: Array<{ s: any; idx: number }> = [];
     matchedStudents.forEach((s, idx) => {
-      if (found) return;
       const pPhone = normDigits(s.parent_phone || s.phone || "").slice(-10);
       if (pPhone && pPhone === cleanPhone) {
-        found = s;
-        foundIndex = idx + 1;
+        matches.push({ s, idx });
       }
     });
+    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
+      found = matches[0].s;
+      foundIndex = matches[0].idx + 1;
+    } else if (requireUniqueMatch && matches.length > 1) {
+      return null;
+    }
   }
 
   // Check 4: Match by Roll number if single student or first match
   if (!found && /^[0-9]+$/.test(enStr) && enStr.length <= 4) {
     const targetRoll = parseInt(enStr, 10);
-    const rollMatch = matchedStudents.find((s) => parseInt(normDigits(s.roll_number || ""), 10) === targetRoll);
-    if (rollMatch) {
-      foundIndex = matchedStudents.indexOf(rollMatch) + 1;
-      found = rollMatch;
+    const matches: Array<{ s: any; idx: number }> = [];
+    matchedStudents.forEach((s, idx) => {
+      if (parseInt(normDigits(s.roll_number || ""), 10) === targetRoll) {
+        matches.push({ s, idx });
+      }
+    });
+    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
+      found = matches[0].s;
+      foundIndex = matches[0].idx + 1;
+    } else if (requireUniqueMatch && matches.length > 1) {
+      return null;
     }
   }
 
@@ -497,7 +514,7 @@ export async function syncAllStudentsDefaultLogins(madrasaId?: string): Promise<
     .order("created_at", { ascending: true });
 
   if (madrasaId) {
-    query = query.or(`madrasa_id.eq.${madrasaId},madrasa_id.is.null`);
+    query = query.eq("madrasa_id", madrasaId);
   }
 
   const { data: students, error } = await query;

@@ -13,27 +13,33 @@ export async function getTeacherSubjects(teacherId: string) {
   if (!teacherId) return [];
 
   const i = await webIdentity();
-  if (!i || hasRole(i, studentRoles)) return [];
+  if (!i) return [];
   const staffGuard = await writeGuard("staff");
   const staffReadGuard = staffGuard.allowed ? staffGuard : await writeGuard("staffRead");
   const isStaffViewer = staffGuard.allowed || staffReadGuard.allowed;
   if (!hasRole(i, teacherRoles) && !isStaffViewer) return [];
   // When an explicit teacherId is passed by a staff/admin viewer, always resolve that teacher's scope
-  const s = await teacherScope(i, isStaffViewer ? teacherId : undefined,true);
+  const s = await teacherScope(i, isStaffViewer ? teacherId : undefined, true);
   return s.assignments;
 }
 
 export async function getAvailableClassSubjects() {
-  const access=await writeGuard("staffRead");
-  if(!access.allowed || !access.madrasaId) return [];
-  const db=await createAdminClient(), tenant=access.madrasaId;
-  // A global/seed subject is selectable via a link to one of OUR classes.
-  // Do not scan all tenants' directories or hydrate arbitrary orphan links.
-  const result=await rows(()=>db.from("class_subjects")
-    .select("id,class_id,subject_id,classes!inner(id,name,madrasa_id),subjects(id,name,code)")
-    .or(`madrasa_id.eq.${tenant},madrasa_id.is.null`)
-    .or(`madrasa_id.eq.${tenant},madrasa_id.is.null`,{referencedTable:'classes'}));
-  return result.filter(r=>r.classes?.name && r.subjects?.name && (!r.classes.madrasa_id || r.classes.madrasa_id===tenant));
+  const access = await writeGuard("staffRead");
+  if (!access.allowed || !access.madrasaId) return [];
+  const db = await createAdminClient(), tenant = access.madrasaId;
+  const result = await rows(() =>
+    db
+      .from("class_subjects")
+      .select("id,class_id,subject_id,classes!inner(id,name,madrasa_id),subjects(id,name,code)")
+      .eq("madrasa_id", tenant)
+      .eq("madrasa_id", tenant, { referencedTable: "classes" }),
+  );
+  return result.filter(
+    (r) =>
+      r.classes?.name &&
+      r.subjects?.name &&
+      r.classes.madrasa_id === tenant,
+  );
 }
 
 export async function getClassTeacherSubjects(classId: string) {
@@ -46,20 +52,21 @@ export async function getClassTeacherSubjects(classId: string) {
   const madrasaId = await getAuthMadrasaId(supabase, user);
   if (!madrasaId) return [];
 
-  // Verify the requested class belongs to this tenant (or shared seeded class)
+  // Verify the requested class belongs strictly to this tenant
   const { data: clsRow } = await adminClient
     .from("classes")
     .select("id, madrasa_id")
     .eq("id", classId)
+    .eq("madrasa_id", madrasaId)
     .maybeSingle();
-  if (!clsRow || (clsRow.madrasa_id && clsRow.madrasa_id !== madrasaId)) {
+  if (!clsRow) {
     return [];
   }
 
   const { data } = await adminClient
     .from("teacher_subjects")
     .select("id, madrasa_id, teacher_id, class_id, subject_id, teachers(id, first_name, last_name, designation)")
-    .or(`madrasa_id.eq.${madrasaId},madrasa_id.is.null`)
+    .eq("madrasa_id", madrasaId)
     .eq("class_id", classId);
 
   return (data || []).map((row: any) => ({
@@ -90,11 +97,16 @@ export async function assignSubjectToTeacher(teacherId: string, classId: string,
       .maybeSingle(),
   ]);
 
-  // Keep the original FK of a shared seeded book, but only via this
-  // tenant's actual class-subject link. A visible name alone is not a grant.
-  if(!classRow.data || !subjectRow.data || !classSubLink.data ||
-     (classRow.data.madrasa_id && classRow.data.madrasa_id!==finalMadrasaId) ||
-     (classSubLink.data.madrasa_id && classSubLink.data.madrasa_id!==finalMadrasaId)) return {error:"এই জামাতের বিষয় বরাদ্দ পাওয়া যায়নি।"};
+  if (
+    !classRow.data ||
+    !subjectRow.data ||
+    !classSubLink.data ||
+    classRow.data.madrasa_id !== finalMadrasaId ||
+    subjectRow.data.madrasa_id !== finalMadrasaId ||
+    classSubLink.data.madrasa_id !== finalMadrasaId
+  ) {
+    return { error: "এই জামাতের বিষয় বরাদ্দ পাওয়া যায়নি।" };
+  }
   const resolvedTeacherId=await resolveTeacherUuid(teacherId,finalMadrasaId);
   if (!resolvedTeacherId)return {error:"শিক্ষকের আইডি সঠিক নয়।"};
 
@@ -103,7 +115,7 @@ export async function assignSubjectToTeacher(teacherId: string, classId: string,
   const { data: prevRows } = await adminClient
     .from("teacher_subjects")
     .select("id, teacher_id")
-    .or(`madrasa_id.eq.${finalMadrasaId},madrasa_id.is.null`)
+    .eq("madrasa_id", finalMadrasaId)
     .eq("class_id", classId)
     .eq("subject_id", subjectId);
 
@@ -128,7 +140,11 @@ export async function assignSubjectToTeacher(teacherId: string, classId: string,
       .filter((r: any) => String(r.teacher_id || "") !== resolvedTeacherId)
       .map((r: any) => r.id);
     if (staleIds.length > 0) {
-      await adminClient.from("teacher_subjects").delete().in("id", staleIds);
+      await adminClient
+        .from("teacher_subjects")
+        .delete()
+        .eq("madrasa_id", finalMadrasaId)
+        .in("id", staleIds);
     }
     const alreadyExists = (prevRows || []).some(
       (r: any) => String(r.teacher_id || "") === resolvedTeacherId,
@@ -145,15 +161,6 @@ export async function assignSubjectToTeacher(teacherId: string, classId: string,
         return { error: `বিষয় এসাইন করতে সমস্যা হয়েছে: ${error.message}` };
       }
     }
-  } else {
-    // Also clean any legacy madrasa_id IS NULL rows for other teachers on this same (class_id, subject_id)
-    await adminClient
-      .from("teacher_subjects")
-      .delete()
-      .is("madrasa_id", null)
-      .eq("class_id", classId)
-      .eq("subject_id", subjectId)
-      .neq("teacher_id", resolvedTeacherId);
   }
 
   for (const prevTid of replacedTeacherIds) {
@@ -212,7 +219,7 @@ export async function setClassSubjectTeacher(classId: string, subjectId: string,
   const { data: prevClassRows } = await adminClient
     .from("teacher_subjects")
     .select("id, teacher_id")
-    .or(`madrasa_id.eq.${finalMadrasaId},madrasa_id.is.null`)
+    .eq("madrasa_id", finalMadrasaId)
     .eq("class_id", classId)
     .eq("subject_id", subjectId);
 
@@ -223,24 +230,6 @@ export async function setClassSubjectTeacher(classId: string, subjectId: string,
     replacement: resolvedTeacherId,
   });
   if (saved.error) return { error: `শিক্ষক বরাদ্দ সেভ হয়নি: ${saved.error.message}` };
-
-  // Also purge any legacy madrasa_id IS NULL duplicate rows for this class+subject
-  if (clear) {
-    await adminClient
-      .from("teacher_subjects")
-      .delete()
-      .is("madrasa_id", null)
-      .eq("class_id", classId)
-      .eq("subject_id", subjectId);
-  } else if (resolvedTeacherId) {
-    await adminClient
-      .from("teacher_subjects")
-      .delete()
-      .is("madrasa_id", null)
-      .eq("class_id", classId)
-      .eq("subject_id", subjectId)
-      .neq("teacher_id", resolvedTeacherId);
-  }
 
   for (const prev of prevClassRows || []) {
     if (prev.teacher_id && prev.teacher_id !== resolvedTeacherId) {
@@ -301,6 +290,7 @@ export async function removeSubjectFromTeacher(teacherSubjectId: string, teacher
     .from("teacher_subjects")
     .select("id, madrasa_id, teacher_id, class_id, subject_id")
     .eq("id", teacherSubjectId)
+    .eq("madrasa_id", tenant)
     .maybeSingle();
 
   if (fetchErr) {
@@ -311,25 +301,11 @@ export async function removeSubjectFromTeacher(teacherSubjectId: string, teacher
     return { error: "নির্বাচিত বিষয় বরাদ্দটি খুঁজে পাওয়া যায়নি।" };
   }
 
-  // Tenant ownership verification: allow if row belongs to tenant or legacy null madrasa_id owned by a teacher in this tenant
-  if (existingRow.madrasa_id && existingRow.madrasa_id !== tenant) {
-    return { error: "এই বিষয় বরাদ্দটি আপনার প্রতিষ্ঠানের নয়।" };
-  }
-  if (!existingRow.madrasa_id && existingRow.teacher_id) {
-    const { data: teacherRow } = await adminClient
-      .from("teachers")
-      .select("id, madrasa_id")
-      .eq("id", existingRow.teacher_id)
-      .maybeSingle();
-    if (teacherRow?.madrasa_id && teacherRow.madrasa_id !== tenant) {
-      return { error: "এই বিষয় বরাদ্দটি আপনার প্রতিষ্ঠানের নয়।" };
-    }
-  }
-
   const { error } = await adminClient
     .from("teacher_subjects")
     .delete()
-    .eq("id", teacherSubjectId);
+    .eq("id", teacherSubjectId)
+    .eq("madrasa_id", tenant);
 
   if (error) {
     return { error: `বিষয়টি মুছতে সমস্যা হয়েছে: ${error.message}` };
@@ -409,11 +385,11 @@ export async function getTeacherAcademicSchedule(
   staffId: string,
 ): Promise<TeacherAcademicSchedule> {
   const i = await webIdentity(true);
-  if (!i || hasRole(i, studentRoles)) throw new Error("শিক্ষকের বরাদ্দ দেখার অনুমতি নেই।");
+  if (!i) throw new Error("শিক্ষকের বরাদ্দ দেখার অনুমতি নেই।");
   const guard = await writeGuard("staffRead");
   const canInspect = guard.allowed || (await writeGuard("staff")).allowed;
   if (!canInspect && !hasRole(i, teacherRoles)) throw new Error("শিক্ষকের বরাদ্দ দেখার অনুমতি নেই।");
-  const scope = await teacherScope(i, canInspect ? staffId : undefined,true);
+  const scope = await teacherScope(i, canInspect ? staffId : undefined, true);
   if (canInspect && !scope.keys.length) throw Error("কর্মীর সঙ্গে শিক্ষকের প্রোফাইল মেলেনি।");
-  return teacherSchedule(i,scope,true);
+  return teacherSchedule(i, scope, true);
 }

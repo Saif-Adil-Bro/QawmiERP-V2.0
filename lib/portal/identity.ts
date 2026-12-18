@@ -19,6 +19,60 @@ import { getMadrasaMetadata, hydrateStudentWithMetadata } from "@/lib/sessions";
 import { checkMadrasaPlatformAccess } from "@/lib/platform-admin-server";
 import { linkedIds, selected, studentRoles, teacherRoles } from "./rules";
 import { rows, routines } from "./queries";
+import { logAuditEvent } from "@/lib/audit-log";
+
+const STUDENT_PORTAL_EXCLUDED_FIELDS = [
+  "nid_or_birth_cert",
+  "birth_certificate_no",
+  "nid_number",
+  "national_id",
+  "medical_notes",
+  "emergency_medical_notes",
+  "remarks",
+  "staff_remarks",
+  "admin_notes",
+  "internal_notes",
+  "fee_discount_reason",
+  "discount_approval_note",
+  "audit_log",
+  "portal_password",
+  "raw_password",
+  "default_password",
+  "password_hash",
+] as const;
+
+export function sanitizeStudentPortalChild<T extends Record<string, any>>(
+  student: T,
+): T {
+  if (!student || typeof student !== "object") return student;
+  const clone: Record<string, any> = { ...student };
+  for (const key of STUDENT_PORTAL_EXCLUDED_FIELDS) {
+    delete clone[key];
+  }
+  return clone as T;
+}
+
+export function projectStudentPortalSibling(s: Record<string, any>) {
+  const resolvedClassName =
+    (Array.isArray(s?.classes) ? s.classes[0]?.name : s?.classes?.name) ||
+    s?.class_name ||
+    "";
+  return {
+    id: s.id,
+    madrasa_id: s.madrasa_id,
+    first_name: s.first_name ?? null,
+    last_name: s.last_name ?? null,
+    class_id: s.class_id ?? null,
+    class_name: resolvedClassName,
+    classes: s.classes
+      ? {
+          id: s.classes.id ?? s.class_id ?? null,
+          name: s.classes.name ?? resolvedClassName,
+        }
+      : { id: s.class_id ?? null, name: resolvedClassName },
+    photo_url: s.photo_url ?? null,
+  };
+}
 
 export type Identity = {
   db: any;
@@ -88,36 +142,47 @@ export async function webIdentity(
 }
 export async function linkedStudents(i: Identity, requested?: string | null) {
   // Trust only server-owned links (users.student_id, security profile linkedStudentIds,
-  // or verified email-identifier lookup within this tenant). Never trust user-editable
-  // auth user_metadata.student_id or match an unrelated student by full_name.
+  // or verified email-identifier lookup with unique single match within this tenant).
+  // Never trust user-editable auth user_metadata.student_id or mutate DB on read path.
   let ids = hasRole(i, studentRoles)
     ? linkedIds(i.userRow, i.perms.profile)
     : [];
   if (!ids.length && hasRole(i, studentRoles)) {
     try {
-      const { findStudentByIdentifier } = await import("@/lib/student-auth");
       const verifiedEmail = i.user?.email_confirmed_at
         ? String(i.userRow?.email || i.user?.email || "").trim()
-        : String(i.userRow?.email || "").trim();
+        : "";
       if (verifiedEmail) {
-        const resolved = await findStudentByIdentifier(verifiedEmail);
+        const { findStudentByIdentifier } = await import("@/lib/student-auth");
+        const resolved = await findStudentByIdentifier(verifiedEmail, {
+          subdomainMadrasaId: i.tenant,
+          isTenantSubdomain: true,
+          requireUniqueMatch: true,
+        });
         if (resolved?.student?.id && resolved.madrasaId === i.tenant) {
           ids = [resolved.student.id];
+          await Promise.resolve(
+            logAuditEvent({
+              madrasaId: i.tenant,
+              actorId: i.user?.id || null,
+              actorEmail: verifiedEmail,
+              module: "portal",
+              action: "PORTAL_EMAIL_FALLBACK_LINK_USED",
+              entityType: "student",
+              entityId: resolved.student.id,
+              summary: "ভেরিফায়েড ইমেইলের একক মিলের মাধ্যমে পোর্টাল শিক্ষার্থী নির্ধারিত হয়েছে",
+            }),
+          ).catch(() => {});
         }
-      }
-      if (ids.length === 1 && i.userRow?.id && !i.userRow.student_id) {
-        await i.db
-          .from("users")
-          .update({ student_id: ids[0] })
-          .eq("id", i.userRow.id)
-          .eq("madrasa_id", i.tenant);
-        i.userRow.student_id = ids[0];
       }
     } catch {
       // non-fatal fallback
     }
   }
+  const hasOwnStudentLinks = ids.length > 0;
+  let isAdminPreview = false;
   if (!ids.length && hasRole(i, ["super_admin", "admin", "muhtamim"])) {
+    isAdminPreview = true;
     const previewRows = await rows(() =>
       i.db
         .from("students")
@@ -154,7 +219,7 @@ export async function linkedStudents(i: Identity, requested?: string | null) {
         )
       : Promise.resolve([]),
   ]);
-  const students = !ids.length
+  const sanitizedFullStudents = !ids.length
     ? []
     : rawLinkedStudents
         .map((s) => hydrateStudentWithMetadata(s, meta))
@@ -165,16 +230,27 @@ export async function linkedStudents(i: Identity, requested?: string | null) {
             prefix,
             { showPrefix },
           );
-          return {
+          return sanitizeStudentPortalChild({
             ...s,
             show_student_id_prefix: showPrefix,
             madrasa_prefix: prefix,
             prefix,
             student_id: computedId,
             student_id_formatted: computedId,
-          };
+          });
         });
-  return { students, child: selected(students, requested), meta, madrasaPrefix: prefix, showStudentIdPrefix: showPrefix };
+  const child = selected(sanitizedFullStudents, requested);
+  const students = sanitizedFullStudents.map((s) =>
+    child && s.id === child.id ? s : projectStudentPortalSibling(s),
+  );
+  return {
+    students,
+    child,
+    meta,
+    madrasaPrefix: prefix,
+    showStudentIdPrefix: showPrefix,
+    isAdminPreview: isAdminPreview && !hasOwnStudentLinks,
+  };
 }
 
 // Authenticated identity and administrator-maintained links only. A name, partial phone, or
@@ -234,31 +310,17 @@ export async function teacherScope(
   // Never pass a metadata alias to a UUID column. The directory/assignment
   // source of truth is membership in this tenant's SQL teachers, not ID syntax.
   const teacherUuidKeys = teachers.filter(t=>targetKeys.has(t.id)).map(t=>t.id);
+  // Hardened tenant isolation: do not fall back to global `madrasa_id.eq.${tenant},madrasa_id.is.null` rows on classes/teacher_subjects.
   const [allClasses, rawAssignments, direct] = await Promise.all([
-    rows(() => {
-      const q = db.from("classes").select("*");
-      try {
-        return q.or(`madrasa_id.eq.${tenant},madrasa_id.is.null`).order("name");
-      } catch {
-        return db.from("classes").select("*").eq("madrasa_id", tenant).order("name");
-      }
-    }),
+    rows(() => db.from("classes").select("*").eq("madrasa_id", tenant).order("name")),
     teacherUuidKeys.length > 0
-      ? rows(() => {
-          const q = db
+      ? rows(() =>
+          db
             .from("teacher_subjects")
             .select("*, subjects(id,name,code), classes(id,name)")
-            .in("teacher_id", teacherUuidKeys);
-          try {
-            return q.or(`madrasa_id.eq.${tenant},madrasa_id.is.null`);
-          } catch {
-            return db
-              .from("teacher_subjects")
-              .select("*, subjects(id,name,code), classes(id,name)")
-              .eq("madrasa_id", tenant)
-              .in("teacher_id", teacherUuidKeys);
-          }
-        })
+            .eq("madrasa_id", tenant)
+            .in("teacher_id", teacherUuidKeys),
+        )
       : [],
     !profile && teacherUuidKeys.length > 0
       ? rows(() =>
@@ -286,6 +348,7 @@ export async function teacherScope(
       const { data: subRows } = await db
         .from("subjects")
         .select("id, name, code")
+        .eq("madrasa_id", tenant)
         .in("id", missingSubjectIds);
       subjectLookup = new Map(
         (subRows || []).map((s: any) => [String(s.id), s]),
@@ -381,7 +444,9 @@ export async function teacherScope(
     classes,
     assignments,
     inCharge,
-    keys, teacherUuidKeys,
+    keys,
+    teacherUuidKeys,
+    isAdminPreview: isAdminPreview && classIds.size === 0,
   };
 }
 const cachedTeacherScope = cache(async () => {
@@ -520,7 +585,6 @@ export async function teacherStudents(
         father_name,
         guardian_relation,
         parent_phone,
-        address,
         blood_group,
       } = s;
       return maskStudentSensitiveFields(
@@ -543,7 +607,6 @@ export async function teacherStudents(
           father_name,
           guardian_relation,
           parent_phone,
-          address,
           blood_group,
         },
         canViewUnmaskedField(i.perms.summary, "students", "phone"),

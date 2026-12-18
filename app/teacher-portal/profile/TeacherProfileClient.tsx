@@ -21,6 +21,8 @@ import {
   EyeOff,
 } from "lucide-react";
 import { changeGuardianPassword } from "@/app/actions/auth";
+import { submitSelfTeacherLeave, type TeacherLeaveApplication } from "@/app/actions/leaves";
+import { toDhakaDateString } from "@/lib/date-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
 interface TeacherProfileProps {
@@ -60,10 +62,11 @@ interface TeacherProfileProps {
       status: string;
     }[];
   };
+  initialLeaves?: TeacherLeaveApplication[];
 }
 
-export default function TeacherProfileClient({ profile }: TeacherProfileProps) {
-  const [activeTab, setActiveTab] = useState<"PROFILE" | "SALARY" | "LIBRARY" | "PASSWORD">("PROFILE");
+export default function TeacherProfileClient({ profile, initialLeaves = [] }: TeacherProfileProps) {
+  const [activeTab, setActiveTab] = useState<"PROFILE" | "SALARY" | "LIBRARY" | "LEAVE" | "PASSWORD">("PROFILE");
 
   // Password Change state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -74,6 +77,49 @@ export default function TeacherProfileClient({ profile }: TeacherProfileProps) {
   const [passStatus, setPassStatus] = useState<{ type: "success" | "error"; message: string } | null>(
     null
   );
+
+  // Teacher Self-Leave state
+  const [leaves, setLeaves] = useState<TeacherLeaveApplication[]>(initialLeaves);
+  const [leaveType, setLeaveType] = useState<TeacherLeaveApplication["leave_type"]>("CASUAL");
+  const [leaveStartDate, setLeaveStartDate] = useState(toDhakaDateString());
+  const [leaveEndDate, setLeaveEndDate] = useState(toDhakaDateString());
+  const [leaveReason, setLeaveReason] = useState("");
+  const [isLeaveSubmitting, setIsLeaveSubmitting] = useState(false);
+  const [leaveStatus, setLeaveStatus] = useState<{ type: "success" | "error"; message: string } | null>(
+    null
+  );
+
+  const handleLeaveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveReason.trim()) return;
+    setIsLeaveSubmitting(true);
+    setLeaveStatus(null);
+    try {
+      const res = await submitSelfTeacherLeave({
+        leaveType,
+        startDate: leaveStartDate,
+        endDate: leaveEndDate,
+        reason: leaveReason.trim(),
+      });
+      if (!res.success || res.error || !res.application) {
+        setLeaveStatus({ type: "error", message: res.error || "ছুটির আবেদন জমা ব্যর্থ হয়েছে।" });
+      } else {
+        setLeaves((prev) => [res.application!, ...prev]);
+        setLeaveReason("");
+        setLeaveStatus({
+          type: "success",
+          message: "আপনার ছুটির আবেদন সফলভাবে প্রশাসনের নিকট জমা হয়েছে।",
+        });
+      }
+    } catch (err: any) {
+      setLeaveStatus({
+        type: "error",
+        message: err?.message || "ছুটির আবেদন জমা দিতে সমস্যা হয়েছে।",
+      });
+    } finally {
+      setIsLeaveSubmitting(false);
+    }
+  };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,6 +152,7 @@ export default function TeacherProfileClient({ profile }: TeacherProfileProps) {
     { id: "PROFILE" as const, label: "প্রোফাইল ও দায়িত্ব", icon: User },
     { id: "SALARY" as const, label: "বেতন ও পে-স্লিপ", icon: Wallet },
     { id: "LIBRARY" as const, label: "লাইব্রেরি রেকর্ড", icon: BookOpen },
+    { id: "LEAVE" as const, label: "ছুটির আবেদন", icon: Calendar },
     { id: "PASSWORD" as const, label: "পাসওয়ার্ড পরিবর্তন", icon: Lock },
   ];
 
@@ -164,7 +211,7 @@ export default function TeacherProfileClient({ profile }: TeacherProfileProps) {
       </div>
 
       {/* Unified Navigation Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
         {tabs.map((t) => {
           const Icon = t.icon;
           const isActive = activeTab === t.id;
@@ -476,7 +523,148 @@ export default function TeacherProfileClient({ profile }: TeacherProfileProps) {
         </div>
       )}
 
-      {/* TAB 4: PASSWORD CHANGE */}
+      {/* TAB 4: SELF LEAVE APPLICATION */}
+      {activeTab === "LEAVE" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-1 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <h2 className="text-sm sm:text-base font-black text-slate-900 border-b border-slate-100 pb-3 flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-emerald-600" />
+              <span>নতুন ছুটির আবেদন</span>
+            </h2>
+
+            {leaveStatus && (
+              <div
+                className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                  leaveStatus.type === "success"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-rose-50 border-rose-200 text-rose-800"
+                }`}
+              >
+                {leaveStatus.type === "success" ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                )}
+                <span>{leaveStatus.message}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleLeaveSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">ছুটির ধরন</label>
+                <select
+                  value={leaveType}
+                  onChange={(e) => setLeaveType(e.target.value as TeacherLeaveApplication["leave_type"])}
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="CASUAL">নৈমিত্তিক ছুটি</option>
+                  <option value="SICK">অসুস্থতাজনিত ছুটি</option>
+                  <option value="ANNUAL">বার্ষিক ছুটি</option>
+                  <option value="EMERGENCY">জরুরি ছুটি</option>
+                  <option value="OTHER">অন্যান্য ছুটি</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">শুরুর তারিখ</label>
+                  <input
+                    type="date"
+                    value={leaveStartDate}
+                    onChange={(e) => setLeaveStartDate(e.target.value)}
+                    required
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">শেষের তারিখ</label>
+                  <input
+                    type="date"
+                    value={leaveEndDate}
+                    onChange={(e) => setLeaveEndDate(e.target.value)}
+                    required
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  ছুটির কারণ <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={leaveReason}
+                  onChange={(e) => setLeaveReason(e.target.value)}
+                  required
+                  placeholder="ছুটির কারণ সংক্ষেপে লিখুন..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLeaveSubmitting}
+                className="w-full min-h-[42px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl py-2.5 px-4 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {isLeaveSubmitting ? "জমা হচ্ছে..." : "ছুটির আবেদন জমা দিন"}
+              </button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-sm sm:text-base font-black text-slate-900">আমার ছুটির আবেদনসমূহ</h2>
+              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                মোট: {toBanglaNumber(leaves.length)}টি
+              </span>
+            </div>
+
+            {leaves.length === 0 ? (
+              <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200/70">
+                <Calendar className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                <p className="text-sm font-bold text-slate-700">এখনো কোনো ছুটির আবেদন করা হয়নি</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {leaves.map((l) => (
+                  <div key={l.id} className="p-4 rounded-xl border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-slate-900">{l.leave_type_name_bn}</span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                          l.status === "APPROVED"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : l.status === "REJECTED" || l.status === "CANCELLED"
+                            ? "bg-rose-100 text-rose-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {l.status === "APPROVED"
+                          ? "অনুমোদিত"
+                          : l.status === "REJECTED" || l.status === "CANCELLED"
+                          ? "বাতিল"
+                          : "অপেক্ষমাণ"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      মেয়াদ: {l.approved_start_date || l.start_date} হতে {l.approved_end_date || l.end_date} (মোট {toBanglaNumber(l.approved_total_days || l.total_days)} দিন)
+                    </p>
+                    <p className="text-xs text-slate-700">{l.reason}</p>
+                    {l.admin_remarks && (
+                      <p className="text-xs text-emerald-800 bg-emerald-50 p-2 rounded-lg border border-emerald-200">
+                        কর্তৃপক্ষের মন্তব্য: {l.admin_remarks}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: PASSWORD CHANGE */}
       {activeTab === "PASSWORD" && (
         <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs max-w-xl mx-auto space-y-5">
           <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
@@ -534,15 +722,15 @@ export default function TeacherProfileClient({ profile }: TeacherProfileProps) {
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                নতুন পাসওয়ার্ড (অন্তত ৬ অক্ষর) <span className="text-rose-500">*</span>
+                নতুন পাসওয়ার্ড (অন্তত ৮ অক্ষর) <span className="text-rose-500">*</span>
               </label>
               <input
                 type={showPass ? "text" : "password"}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
-                minLength={6}
-                placeholder="নতুন পাসওয়ার্ড লিখুন"
+                minLength={8}
+                placeholder="নতুন পাসওয়ার্ড লিখুন (কমপক্ষে ৮ অক্ষর)"
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
               />
             </div>
@@ -556,7 +744,7 @@ export default function TeacherProfileClient({ profile }: TeacherProfileProps) {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
-                minLength={6}
+                minLength={8}
                 placeholder="পুনরায় নতুন পাসওয়ার্ড লিখুন"
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
               />

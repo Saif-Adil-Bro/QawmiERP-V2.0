@@ -1,7 +1,7 @@
 import PortalOwnerProvider from "@/components/portal/PortalOwnerProvider";
 import { redirect } from "next/navigation";
 import { webIdentity, hasRole } from "@/lib/portal/identity";
-import { studentRoles } from "@/lib/portal/rules";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 import SubdomainTenantMismatchNotice from "@/components/auth/SubdomainTenantMismatchNotice";
 import { verifySubdomainTenantMatch } from "@/lib/subdomain-server";
 import PortalShell from "./PortalShell";
@@ -38,11 +38,16 @@ export default async function Layout({
       is_default_password: identity.user.user_metadata?.is_default_password,
     },
   };
+  const isDualTeacherPortal = hasRole(identity, studentRoles) && hasRole(identity, teacherRoles);
   const safeUserData = {
     id: identity.userRow.id,
     madrasa_id: identity.tenant,
     full_name: identity.userRow.full_name ?? null,
     photo_url: identity.userRow.photo_url ?? null,
+    canSwitchToTeacherPortal: isDualTeacherPortal,
+    roles: Array.from(
+      new Set([identity.userRow.role, identity.perms.profile.primaryRole, ...identity.perms.roles].filter(Boolean)),
+    ),
     role:
       [identity.userRow.role, ...identity.perms.roles].find((r) =>
         studentRoles.includes(r),

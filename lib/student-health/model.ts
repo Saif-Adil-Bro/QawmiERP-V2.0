@@ -7,6 +7,8 @@ export const HEALTH_ROLES = [
   "admin",
   "hostel_manager",
   "teacher",
+  "ustad",
+  "hifz_teacher",
   "office_staff",
 ];
 export const severities = ["mild", "moderate", "severe", "critical"] as const;

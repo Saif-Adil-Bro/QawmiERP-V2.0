@@ -3,6 +3,7 @@ import {
   matchTeacherLibraryLoansById,
   matchTeacherSalaryRecordsById,
 } from "@/lib/teacher-identity";
+import { getMyTeacherLeaves } from "@/app/actions/leaves";
 import TeacherProfileClient from "./TeacherProfileClient";
 
 export const dynamic = "force-dynamic";
@@ -142,5 +143,7 @@ export default async function TeacherProfilePage() {
     libraryRecords,
   };
 
-  return <TeacherProfileClient profile={profileData} />;
+  const leaveApplications = await getMyTeacherLeaves();
+
+  return <TeacherProfileClient profile={profileData} initialLeaves={leaveApplications} />;
 }

@@ -77,10 +77,6 @@ function buildAuthHeaders(owner=ownerKey(browserSession())): Record<string, stri
       headers["Authorization"] = `Bearer ${token}`;
     }
   }
-  const apiKey = process.env.NEXT_PUBLIC_MOBILE_API_KEY?.trim();
-  if (apiKey) {
-    headers["x-api-key"] = apiKey;
-  }
   return headers;
 }
 

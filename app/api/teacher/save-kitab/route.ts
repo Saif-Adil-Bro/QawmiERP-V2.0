@@ -6,6 +6,8 @@ import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { authorizeApi } from "@/lib/api-auth";
+import { toDhakaDateString } from "@/lib/date-utils";
+import { logAuditEvent } from "@/lib/audit-log";
 import {
   deriveCommonSessionNote,
   deriveCommonSessionPageRange,
@@ -17,14 +19,14 @@ import {
   type KitabSyllabusSyncResult,
 } from "@/app/actions/syllabus";
 
+const MAX_KITAB_BATCH = 200;
+const MAX_KITAB_NAME_LEN = 120;
+const MAX_KITAB_PAGE_LEN = 40;
+const MAX_KITAB_NOTES_LEN = 1000;
+const MAX_KITAB_RATING_LEN = 120;
+
 /**
  * কিতাব লগ সংরক্ষণ।
- *
- * ⛔ আগের সমস্যা: `madrasa_id` ক্লায়েন্টের বডি থেকে, student/teacher/existing_id
- * মালিকানা যাচাই নেই — টেন্যান্ট বদলে অন্য মাদ্রাসার `kitab_logs` লেখা/ওভাররাইট সম্ভব।
- *
- * এখন: writeGuard("kitab") → সার্ভার madrasaId → শিক্ষার্থী ও শিক্ষক মালিকানা যাচাই →
- * সব update/lookup মাদ্রাসা-স্কোপড → জামাত-সেশন স্তরে সিলেবাস অগ্রগতি ব্রিজ (FOLLOWUP112)।
  */
 export async function POST(req: NextRequest) {
   if (!(await matchesSyncOwner(req)))
@@ -37,12 +39,27 @@ export async function POST(req: NextRequest) {
     if (!auth.ok) return auth.response;
 
     const { madrasaId } = auth.ctx;
-    const body = await req.json();
-    const { current_date, current_class_id, records } = body;
+    let body: any;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json(
+        { error: "অবৈধ JSON রিকোয়েস্ট।" },
+        { status: 400 },
+      );
+    }
+
+    const { current_date, current_class_id, records } = body || {};
 
     if (!Array.isArray(records) || records.length === 0) {
       return NextResponse.json(
         { error: "কোন রেকর্ড পাওয়া যায়নি।" },
+        { status: 400 },
+      );
+    }
+    if (records.length > MAX_KITAB_BATCH) {
+      return NextResponse.json(
+        { error: `একবারে সর্বোচ্চ ${MAX_KITAB_BATCH}টি কিতাব রেকর্ড সংরক্ষণ করা যাবে।` },
         { status: 400 },
       );
     }
@@ -52,17 +69,64 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
+    if (current_date > toDhakaDateString()) {
+      return NextResponse.json(
+        { error: "ভবিষ্যতের তারিখে কিতাব লগ সংরক্ষণ করা যাবে না।" },
+        { status: 400 },
+      );
+    }
 
     const admin = await createAdminClient();
 
     const teacher = await webTeacher();
     if (!teacher || !(await verifyRoster(madrasaId, records, current_class_id)))
       return NextResponse.json({ error: "অনুমতি নেই।" }, { status: 403 });
-    if (records.some((r) => !r.kitab_name?.trim()))
-      return NextResponse.json(
-        { error: "কিতাবের নাম আবশ্যক।" },
-        { status: 400 },
-      );
+
+    for (const r of records) {
+      const kName = String(r?.kitab_name || "").trim();
+      const pFrom = r?.page_from !== null && r?.page_from !== undefined ? String(r.page_from).trim() : "";
+      const pTo = r?.page_to !== null && r?.page_to !== undefined ? String(r.page_to).trim() : "";
+      const notes = r?.notes !== null && r?.notes !== undefined ? String(r.notes).trim() : "";
+      const rating =
+        r?.performance_rating !== null && r?.performance_rating !== undefined
+          ? String(r.performance_rating).trim()
+          : "";
+
+      if (!kName || kName.length > MAX_KITAB_NAME_LEN) {
+        return NextResponse.json(
+          { error: `কিতাবের নাম ১ থেকে ${MAX_KITAB_NAME_LEN} অক্ষরের মধ্যে হতে হবে।` },
+          { status: 400 },
+        );
+      }
+      if (pFrom.length > MAX_KITAB_PAGE_LEN || pTo.length > MAX_KITAB_PAGE_LEN) {
+        return NextResponse.json(
+          { error: `পৃষ্ঠা নম্বর সর্বোচ্চ ${MAX_KITAB_PAGE_LEN} অক্ষরের মধ্যে হতে হবে।` },
+          { status: 400 },
+        );
+      }
+      if (pFrom && pTo && /^-?\d+$/.test(pFrom) && /^-?\d+$/.test(pTo)) {
+        const fn = Number(pFrom);
+        const tn = Number(pTo);
+        if (fn < 0 || tn < 0 || fn > tn) {
+          return NextResponse.json(
+            { error: "পৃষ্ঠা নম্বর সীমা সঠিক নয়।" },
+            { status: 400 },
+          );
+        }
+      }
+      if (notes.length > MAX_KITAB_NOTES_LEN) {
+        return NextResponse.json(
+          { error: `মন্তব্য সর্বোচ্চ ${MAX_KITAB_NOTES_LEN} অক্ষরের মধ্যে হতে হবে।` },
+          { status: 400 },
+        );
+      }
+      if (rating.length > MAX_KITAB_RATING_LEN) {
+        return NextResponse.json(
+          { error: `মূল্যায়ন মন্তব্য সর্বোচ্চ ${MAX_KITAB_RATING_LEN} অক্ষরের মধ্যে হতে হবে।` },
+          { status: 400 },
+        );
+      }
+    }
 
     let saved = 0;
     const savedRows: Array<{
@@ -80,11 +144,11 @@ export async function POST(req: NextRequest) {
         student_id: rec.student_id,
         teacher_id: teacher.scope.teacher?.id || null,
         log_date: current_date,
-        kitab_name: rec.kitab_name.trim(),
-        page_from: rec.page_from || null,
-        page_to: rec.page_to || null,
-        performance_rating: rec.performance_rating || null,
-        notes: rec.notes || null,
+        kitab_name: String(rec.kitab_name).trim(),
+        page_from: rec.page_from ? String(rec.page_from).trim() : null,
+        page_to: rec.page_to ? String(rec.page_to).trim() : null,
+        performance_rating: rec.performance_rating ? String(rec.performance_rating).trim() : null,
+        notes: rec.notes ? String(rec.notes).trim() : null,
       };
 
       const scoped = () =>
@@ -236,6 +300,22 @@ export async function POST(req: NextRequest) {
       new Set(syncResults.map((r) => r.notice).filter((n): n is string => Boolean(n)))
     );
     const syllabusNotice = notices.length > 0 ? notices.join(" ") : null;
+
+    await Promise.resolve(
+      logAuditEvent({
+        madrasaId,
+        actorId: teacher.i.user?.id || null,
+        actorEmail: teacher.i.user?.email || null,
+        module: "academic",
+        action: "KITAB_LOGS_BATCH_SAVED",
+        entityType: "kitab_log",
+        entityId: `${current_class_id}:${current_date}`,
+        entityLabel: `কিতাব লগ (${current_date})`,
+        summary: `${current_date} তারিখে ${saved} জন শিক্ষার্থীর কিতাব লগ সংরক্ষিত হয়েছে`,
+        newValue: { class_id: current_class_id, date: current_date, count: saved },
+        severity: "INFO",
+      })
+    ).catch(() => {});
 
     revalidatePath("/portal/academic");
     revalidatePath("/teacher-portal/kitab");

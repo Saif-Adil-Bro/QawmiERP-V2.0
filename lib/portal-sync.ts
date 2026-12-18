@@ -2,12 +2,17 @@ import { apiUrl } from "./api-url";
 import {
   getOfflineDb,
   generateOfflineId,
+  isOutboxItemExpired,
+  pruneExpiredOutboxItems,
   type OfflineOutboxItem,
 } from "./offlineDb";
 import {
   browserSession,
   ownerKey,
+  portalOwnerKey,
   resolvePortalTypeFromRole,
+  sessionMatchesExpectedOwner,
+  sessionSupportsPortal,
 } from "./offline-auth";
 import { checkIsOnline, MAX_SYNC_RETRIES } from "./syncManager";
 import { mapPortalSnapshot } from "./portal/offline-snapshot";
@@ -55,7 +60,7 @@ export function initialFullSync(
   },
 ): Promise<PortalSyncResult> {
   const session = browserSession(),
-    owner = ownerKey(session);
+    owner = portalOwnerKey(session, portal);
   const studentId =
     portal === "student"
       ? (options?.studentId ??
@@ -73,7 +78,7 @@ export function initialFullSync(
     counts: {},
     error,
   });
-  if (!session || !owner || resolvePortalTypeFromRole(session.role) !== portal)
+  if (!session || !owner || !sessionSupportsPortal(session, portal))
     return Promise.resolve(fail("অ্যাকাউন্টের সংযোগ নেই।"));
   const running = pulls.get(key);
   if (running) return running;
@@ -89,8 +94,6 @@ export function initialFullSync(
       const headers: Record<string, string> = {};
       if (options?.accessToken) {
         headers.Authorization = `Bearer ${options.accessToken}`;
-        if (process.env.NEXT_PUBLIC_MOBILE_API_KEY)
-          headers["x-api-key"] = process.env.NEXT_PUBLIC_MOBILE_API_KEY;
       }
       const res = await fetchWithTimeout(
         apiUrl(
@@ -116,7 +119,7 @@ export function initialFullSync(
       );
       const syncedAt = Date.now();
       await db.transaction("rw", db.privateTables, async () => {
-        if (ownerKey(browserSession()) !== owner)
+        if (!sessionMatchesExpectedOwner(browserSession(), owner))
           throw new Error("অ্যাকাউন্ট বদলেছে।");
         // Mirrors hold just this projection. An event may involve two siblings;
         // only the separate child snapshot retains that child's personal sittings.
@@ -178,13 +181,13 @@ export async function enqueueOfflineOutbox(
     "portal" | "actionType" | "endpoint" | "payload"
   > & { method?: OfflineOutboxItem["method"] },
 ) {
+  const targetPortal: PortalSyncType = input.portal === "guardian" ? "student" : input.portal;
   const session = browserSession(),
-    owner = ownerKey(session);
+    owner = portalOwnerKey(session, targetPortal);
   if (
     !session ||
     !owner ||
-    resolvePortalTypeFromRole(session.role) !==
-      (input.portal === "guardian" ? "student" : input.portal)
+    !sessionSupportsPortal(session, targetPortal)
   )
     throw new Error("অ্যাকাউন্ট যাচাই করুন।");
   const item: OfflineOutboxItem = {
@@ -197,7 +200,7 @@ export async function enqueueOfflineOutbox(
   };
   const db = getOfflineDb(owner);
   await db.transaction("rw", db.offlineOutbox, async () => {
-    if (ownerKey(browserSession()) !== owner)
+    if (!sessionMatchesExpectedOwner(browserSession(), owner))
       throw new Error("অ্যাকাউন্ট বদলেছে।");
     const last = await db.offlineOutbox.orderBy("createdAt").last();
     item.createdAt = Math.max(item.createdAt, (last?.createdAt || 0) + 1);
@@ -221,7 +224,7 @@ export async function postTeacherEntry(
   ensureWritable?: () => void,
 ) {
   const endpoint = teacherEndpoints[actionType];
-  if (!expectedOwner || expectedOwner !== ownerKey(browserSession()))
+  if (!expectedOwner || !sessionMatchesExpectedOwner(browserSession(), expectedOwner))
     throw new Error("অ্যাকাউন্ট বদলেছে। পেজ রিফ্রেশ করুন।");
   const isOnline = await checkIsOnline();
   let pending =
@@ -241,7 +244,7 @@ export async function postTeacherEntry(
       .count();
   }
   if (!pending && isOnline) {
-    if (expectedOwner !== ownerKey(browserSession()))
+    if (!sessionMatchesExpectedOwner(browserSession(), expectedOwner))
       throw new Error("অ্যাকাউন্ট বদলেছে।");
     ensureWritable?.();
     try {
@@ -264,7 +267,7 @@ export async function postTeacherEntry(
           json.error || `HTTP ${res.status}`,
           json.code,
         );
-      if (expectedOwner !== ownerKey(browserSession()))
+      if (!sessionMatchesExpectedOwner(browserSession(), expectedOwner))
         throw new Error("অ্যাকাউন্ট বদলেছে।");
       try {
         const db = getOfflineDb(expectedOwner);
@@ -288,7 +291,7 @@ export async function postTeacherEntry(
       if (!isNetworkOrTimeoutError(e)) throw e;
     }
   }
-  if (expectedOwner !== ownerKey(browserSession()))
+  if (!sessionMatchesExpectedOwner(browserSession(), expectedOwner))
     throw new Error("অ্যাকাউন্ট বদলেছে।");
   ensureWritable?.();
   await enqueueOfflineOutbox({
@@ -322,15 +325,25 @@ export async function postTeacherEntry(
   return { success: true, offlineQueued: true, error: "", data: undefined };
 }
 const draining = new Set<string>();
-export async function processOfflineOutbox() {
-  const owner = ownerKey(browserSession());
+export async function processOfflineOutbox(portalHint?: PortalSyncType) {
+  const session = browserSession();
+  const owner = portalHint
+    ? portalOwnerKey(session, portalHint)
+    : sessionSupportsPortal(session, "teacher")
+      ? portalOwnerKey(session, "teacher")
+      : ownerKey(session);
   if (!owner || draining.has(owner) || !(await checkIsOnline())) return;
   if (draining.has(owner)) return;
   draining.add(owner);
   try {
     const db = getOfflineDb(owner);
+    await pruneExpiredOutboxItems(db).catch(() => {});
     for (const item of await db.offlineOutbox.orderBy("createdAt").toArray()) {
-      if (ownerKey(browserSession()) !== owner) break;
+      if (!sessionMatchesExpectedOwner(browserSession(), owner)) break;
+      if (isOutboxItemExpired(item)) {
+        await db.offlineOutbox.delete(item.id).catch(() => {});
+        continue;
+      }
       if (item.rejected) continue;
       if (item.retryCount >= MAX_SYNC_RETRIES) break;
       // Claim the head in IndexedDB, not just a tab-local mutex. A crashed tab's lease expires.
@@ -350,7 +363,7 @@ export async function processOfflineOutbox() {
       });
       if (!claimed) break;
       try {
-        if (ownerKey(browserSession()) !== owner) break;
+        if (!sessionMatchesExpectedOwner(browserSession(), owner)) break;
         const res = await fetchWithTimeout(
           apiUrl(item.endpoint),
           {
@@ -410,15 +423,15 @@ export async function backgroundSync(
 ) {
   const session = browserSession();
   if (!session) return null;
-  const portal = resolvePortalTypeFromRole(session.role);
+  const portal = portalOverride || resolvePortalTypeFromRole(session.role);
   if (
     portal === "admin" ||
-    (portalOverride && portal !== portalOverride) ||
+    !sessionSupportsPortal(session, portal) ||
     !(await checkIsOnline())
   )
     return null;
-  const owner = ownerKey(session);
-  await processOfflineOutbox();
-  if (owner !== ownerKey(browserSession())) return null;
+  const owner = portalOwnerKey(session, portal);
+  await processOfflineOutbox(portal);
+  if (!sessionMatchesExpectedOwner(browserSession(), owner)) return null;
   return initialFullSync(portal, { studentId });
 }

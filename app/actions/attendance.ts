@@ -8,6 +8,7 @@ import {
 import { verifyRoster } from "@/lib/portal/teacher-entry";
 import {
   studentRoles,
+  teacherRoles,
   validDate,
   attendanceStats,
   attendanceStatuses,
@@ -39,7 +40,18 @@ export async function getStudentsForAttendance(date: string, classId?: string) {
   }
 
   const i = await webIdentity();
-  if (!i || hasRole(i, studentRoles) || !validDate(date)) return [];
+  const hasAttendanceStaffRole = i
+    ? hasRole(i, [
+        ...teacherRoles,
+        "super_admin",
+        "admin",
+        "muhtamim",
+        "naib_muhtamim",
+        "attendance_manager",
+        "office_staff",
+      ])
+    : false;
+  if (!i || !hasAttendanceStaffRole || !validDate(date)) return [];
   const teacher = await webTeacher(),
     target = classId && classId !== "All" ? classId : null;
   const students = teacher
@@ -52,13 +64,31 @@ export async function getStudentsForAttendance(date: string, classId?: string) {
         return target ? q.eq("class_id", target) : q;
       });
   const meta = await getMadrasaMetadata(i.tenant, true);
-  if (date <= toDhakaDateString()) {
+  const todayStr = toDhakaDateString();
+  const daysDiff = Math.floor(
+    (Date.parse(`${todayStr}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86400000,
+  );
+  const lazyClassIds = teacher
+    ? target
+      ? teacher.scope.classes.some((c: any) => c.id === target)
+        ? [target]
+        : []
+      : teacher.scope.classes.map((c: any) => c.id)
+    : target
+      ? [target]
+      : undefined;
+  if (
+    date <= todayStr &&
+    daysDiff <= 7 &&
+    (!lazyClassIds || lazyClassIds.length > 0)
+  ) {
     await autoMarkHolidayAttendanceForDate({
       madrasaId: i.tenant,
       date,
       meta,
       trigger: "lazy",
       actorId: i.user?.id ?? null,
+      ...(lazyClassIds ? { classIds: lazyClassIds } : {}),
     }).catch(() => null);
   }
   const logs = await childLogs(
@@ -415,13 +445,28 @@ export async function getAttendanceReport(
   const personIdColumn = type === "student" ? "student_id" : "teacher_id";
 
   if (type === "student") {
-    await ensureAutoHolidayAttendanceForRange({
-      madrasaId: finalMadrasaId,
-      startDate,
-      endDate,
-      trigger: "lazy",
-      actorId: user.id,
-    }).catch(() => null);
+    const todayStr = toDhakaDateString();
+    const recentCutoff = new Date(Date.parse(`${todayStr}T00:00:00Z`) - 31 * 86400000)
+      .toISOString()
+      .slice(0, 10);
+    const boundedStart = startDate < recentCutoff ? recentCutoff : startDate;
+    const boundedEnd = endDate > todayStr ? todayStr : endDate;
+    const teacherClassIds = teacher
+      ? teacher.scope.classes.map((c: any) => c.id).filter(Boolean)
+      : undefined;
+    if (
+      boundedStart <= boundedEnd &&
+      (!teacherClassIds || teacherClassIds.length > 0)
+    ) {
+      await ensureAutoHolidayAttendanceForRange({
+        madrasaId: finalMadrasaId,
+        startDate: boundedStart,
+        endDate: boundedEnd,
+        trigger: "lazy",
+        actorId: user.id,
+        ...(teacherClassIds ? { classIds: teacherClassIds } : {}),
+      }).catch(() => null);
+    }
   }
 
   const [persons, records] = await Promise.all([

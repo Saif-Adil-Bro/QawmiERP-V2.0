@@ -382,20 +382,25 @@ export async function getStudentParaRevisions(
   if (!identity || !identity.tenant) return {};
   const tenant = identity.tenant;
 
+  let authorized = false;
   if (hasRole(identity, studentRoles)) {
     const linked = await linkedStudents(identity, cleanStudentId);
-    if (!linked.students.some((s: any) => s.id === cleanStudentId)) {
-      return {};
+    if (linked.students.some((s: any) => s.id === cleanStudentId)) {
+      authorized = true;
     }
-  } else {
+  }
+  if (!authorized && (!hasRole(identity, studentRoles) || hasRole(identity, [...teacherRoles, "super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"]))) {
     try {
       const c = await staffScope(identity, undefined, cleanStudentId, "read");
-      if (!c.roster.some((s: any) => s.id === cleanStudentId)) {
-        return {};
+      if (c.roster.some((s: any) => s.id === cleanStudentId)) {
+        authorized = true;
       }
     } catch {
-      return {};
+      authorized = false;
     }
+  }
+  if (!authorized) {
+    return {};
   }
 
   const { getStructuredMadrasaSetting } = await import("@/lib/structured-config");

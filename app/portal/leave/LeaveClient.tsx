@@ -32,6 +32,7 @@ export default function LeaveClient({ students,selectedStudentId, userProfile, i
   const [leaveType, setLeaveType] = useState("অসুস্থতাজনিত ছুটি");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [overlapWarningMsg, setOverlapWarningMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [applications, setApplications] = useState<any[]>(initialApplications);
 
@@ -41,6 +42,7 @@ export default function LeaveClient({ students,selectedStudentId, userProfile, i
 
     setIsSubmitting(true);
     setErrorMsg("");
+    setOverlapWarningMsg("");
     const selectedStudent = students.find((s) => s.id === selectedStudentId) || students[0];
 
     try {
@@ -50,14 +52,16 @@ export default function LeaveClient({ students,selectedStudentId, userProfile, i
         startDate,
         endDate,
         reason: reason.trim(),
-        guardianName: userProfile?.full_name || "সম্মানিত অভিভাবক",
-        guardianPhone: userProfile?.phone || "",
         source: "PORTAL",
       });
 
       if (res.error) {
         setErrorMsg(res.error);
         return;
+      }
+
+      if (res.overlapWarning) {
+        setOverlapWarningMsg(res.overlapWarning);
       }
 
       const newApp = {
@@ -98,6 +102,30 @@ export default function LeaveClient({ students,selectedStudentId, userProfile, i
           </p>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 flex items-center justify-between shadow-xs animate-in fade-in">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="text-sm font-semibold">{errorMsg}</span>
+          </div>
+          <button onClick={() => setErrorMsg("")} className="p-1 hover:bg-rose-100 rounded-lg">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {overlapWarningMsg && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 flex items-center justify-between shadow-xs animate-in fade-in">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+            <span className="text-sm font-semibold">{overlapWarningMsg}</span>
+          </div>
+          <button onClick={() => setOverlapWarningMsg("")} className="p-1 hover:bg-amber-100 rounded-lg">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {successMsg && (
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 flex items-center justify-between shadow-xs animate-in fade-in">

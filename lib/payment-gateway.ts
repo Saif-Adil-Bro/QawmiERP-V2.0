@@ -78,7 +78,7 @@ export interface OnlinePaymentTransaction {
   total_payable: number;
   payment_channel: "bKash" | "Nagad" | "Rocket" | "Islami Bank" | "Card / Other";
   provider: PaymentGatewayProvider;
-  status: "PENDING" | "SUCCESS" | "FAILED" | "CANCELLED";
+  status: "PENDING" | "SUCCESS" | "FAILED" | "CANCELLED" | "EXPIRED";
   /** Non-secret merchant/mode binding for newly opened SSLCommerz fee checkouts. */
   sslcommerz_scope?: string;
   gateway_ref?: string;
@@ -87,6 +87,8 @@ export interface OnlinePaymentTransaction {
   payer_phone?: string;
   notes?: string;
   created_at: string;
+  expires_at?: string;
+  expired_at?: string;
   completed_at?: string;
   allocations?: {
     student_fee_id?: string;
@@ -179,3 +181,49 @@ export const DEFAULT_GATEWAY_CONFIG: PaymentGatewayConfig = {
   sandbox_test_mode: false,
   updated_at: new Date().toISOString(),
 };
+
+export const ONLINE_PAYMENT_INTENT_TTL_MS = 24 * 60 * 60 * 1000;
+const PAYMENT_INITIATE_WINDOW_MS = 10 * 60 * 1000;
+const PAYMENT_INITIATE_MAX_ATTEMPTS = 10;
+const paymentInitiateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export function isOnlinePaymentIntentExpired(
+  txn: Pick<OnlinePaymentTransaction, "status" | "created_at" | "expires_at"> | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (!txn || txn.status !== "PENDING") return false;
+  if (txn.expires_at) {
+    const expMs = Date.parse(txn.expires_at);
+    if (Number.isFinite(expMs)) return expMs <= now;
+  }
+  if (txn.created_at) {
+    const createdMs = Date.parse(txn.created_at);
+    if (Number.isFinite(createdMs)) return now - createdMs > ONLINE_PAYMENT_INTENT_TTL_MS;
+  }
+  return false;
+}
+
+export function checkPaymentInitiateRateLimit(
+  key: string,
+  now = Date.now(),
+): { allowed: boolean; retryAfterMs: number } {
+  const normalized = String(key || "anonymous").trim();
+  const bucket = paymentInitiateBuckets.get(normalized);
+  if (!bucket || bucket.resetAt <= now) {
+    paymentInitiateBuckets.set(normalized, {
+      count: 1,
+      resetAt: now + PAYMENT_INITIATE_WINDOW_MS,
+    });
+    return { allowed: true, retryAfterMs: 0 };
+  }
+  if (bucket.count >= PAYMENT_INITIATE_MAX_ATTEMPTS) {
+    return { allowed: false, retryAfterMs: Math.max(0, bucket.resetAt - now) };
+  }
+  bucket.count += 1;
+  return { allowed: true, retryAfterMs: 0 };
+}
+
+export function resetPaymentInitiateRateLimitStore() {
+  paymentInitiateBuckets.clear();
+}
+
