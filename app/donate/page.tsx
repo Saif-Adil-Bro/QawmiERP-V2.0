@@ -1,7 +1,12 @@
 import { Suspense } from "react";
 import PublicDonateClient from "@/app/portal/donate/PublicDonateClient";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
-import { getOnlineDonationSettings, getSafeMadrasaId } from "@/app/actions/fundraising";
+import { getMadrasaMetadata } from "@/lib/sessions";
+import { getDefaultMadrasaId } from "@/lib/madrasa-default";
+import {
+  DEFAULT_ONLINE_DONATION_SETTINGS,
+  type OnlineDonationSettings,
+} from "@/lib/fundraising-types";
 import { resolveMadrasaForAdmission } from "@/lib/madrasa-resolver";
 import { resolveSubdomainTenantPrecedence } from "@/lib/subdomain";
 import { getRequestSubdomainContext } from "@/lib/subdomain-server";
@@ -14,6 +19,25 @@ export const metadata = {
   title: "অনলাইন অনুদান ও দান | QawmiERP",
   description: "মাদ্রাসার লিল্লাহ বোর্ডিং, এতিমখানা ও দ্বীনি শিক্ষা তহবিলে সরাসরি অনলাইন অনুদান প্রদান করুন।",
 };
+
+async function loadPublicDonationSettings(madrasaId?: string): Promise<OnlineDonationSettings> {
+  if (!madrasaId) return { ...DEFAULT_ONLINE_DONATION_SETTINGS };
+  try {
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    const saved = meta?.online_donation_settings || {};
+    const gw = meta?.payment_gateway_config;
+    const sslGatewayActive = Boolean(
+      gw?.is_active && String(gw?.active_provider || "SSLCOMMERZ").toUpperCase() === "SSLCOMMERZ"
+    );
+    return {
+      ...DEFAULT_ONLINE_DONATION_SETTINGS,
+      ...saved,
+      gateway_enabled: Boolean(saved?.gateway_enabled && sslGatewayActive),
+    };
+  } catch {
+    return { ...DEFAULT_ONLINE_DONATION_SETTINGS };
+  }
+}
 
 export default async function PublicDonatePage(props: {
   searchParams?: Promise<{ madrasa?: string; madrasa_id?: string; m?: string }>;
@@ -41,13 +65,13 @@ export default async function PublicDonatePage(props: {
     }
   }
 
-  const effectiveTenant = resolvedMadrasaId || (await getSafeMadrasaId()) || undefined;
+  const effectiveTenant = resolvedMadrasaId || (await getDefaultMadrasaId()) || undefined;
 
   // ⛔ পেমেন্ট গেটওয়ে কনফিগ আর ক্লায়েন্টে পাঠানো হয় না — এতে store_passwd /
   // app_secret পাবলিক পেজের HTML/RSC পেলোডে চলে যেত (ক্লায়েন্টে এটি ব্যবহৃতও হতো না)।
   const [madrasaInfo, donationSettings, funds] = await Promise.all([
     getMadrasaInfo(effectiveTenant),
-    getOnlineDonationSettings(effectiveTenant),
+    loadPublicDonationSettings(effectiveTenant),
     effectiveTenant
       ? (await fundCatalog(effectiveTenant, true))
           .filter((f) => f.is_active !== false)

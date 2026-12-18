@@ -7,7 +7,7 @@ import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assertActiveAccount, type ServerPermissionContext } from "@/lib/permissions-server";
-import { canReadSchoolFinance, MODULE_POLICIES, type ModuleKey } from "@/lib/action-authorization";
+import { canReadSchoolFinance, canReadZakatOrFundraising, MODULE_POLICIES, type ModuleKey } from "@/lib/action-authorization";
 import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
 
 export interface MobileMeta {
@@ -340,16 +340,22 @@ export async function authenticateMobileRequest(
     );
     const isSuperAdmin =
       primaryRole === "super_admin" || allUserRoles.includes("super_admin");
+    const isZakatOrFundraisingModule = Boolean(
+      options.module &&
+        (options.module.startsWith("zakat") || options.module.startsWith("fundraising"))
+    );
     const isFinanceModule = Boolean(
       options.module &&
         (options.module.startsWith("finance") ||
           options.module.startsWith("fee") ||
           options.module === "cashbookClose" ||
-          options.module === "zakat" ||
-          options.module === "fundraising")
+          isZakatOrFundraisingModule)
     );
 
-    if (isFinanceModule) {
+    if (isZakatOrFundraisingModule) {
+      if (isPortalUser || !canReadZakatOrFundraising(allUserRoles, permissions, deniedPermissions))
+        return {ok:false,response:mobileError('যাকাত/ফান্ডরেইজিং দেখার অনুমতি নেই।',403,'PERMISSION_DENIED')};
+    } else if (isFinanceModule) {
       if (isPortalUser || !canReadSchoolFinance(allUserRoles, permissions, deniedPermissions))
         return {ok:false,response:mobileError('হিসাব দেখার অনুমতি নেই।',403,'PERMISSION_DENIED')};
     }

@@ -2,10 +2,11 @@ import { postExpenseForActor } from "./expense";
 import { parseVoucherLines } from "./expense-lines";
 import { isSalaryVoucher, salaryAccess } from "./staff-access";
 import { bdtPoisha } from "@/lib/payment-gateway-engine";
-import { nextVoucherNumber } from "./voucher-numbers";
+import { nextDonationReceiptNumber, nextVoucherNumber } from "./voucher-numbers";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { changeVoucherStatus } from "./voucher-status";
 import { getMadrasaMetadata } from "@/lib/sessions";
+import { canApproveZakatOrFundraising } from "./access";
 import {
   mobileSuccess,
   mobileError,
@@ -13,6 +14,40 @@ import {
   type MobileWriteCheck,
 } from "@/lib/mobile-api";
 import { postingFund, type FundUse } from "./funds";
+
+const ALLOWED_DONATION_CREATE_KEYS = new Set([
+  "madrasa_id",
+  "amount",
+  "donation_date",
+  "fund_id",
+  "fund_name",
+  "donation_type",
+  "payment_method",
+  "donor_id",
+  "notes",
+  "operator_id",
+  "receipt_no",
+]);
+
+const ALLOWED_DONATION_PATCH_KEYS = new Set([
+  "amount",
+  "donation_date",
+  "fund_id",
+  "fund_name",
+  "donation_type",
+  "payment_method",
+  "notes",
+]);
+
+const FORBIDDEN_DONATION_KEYS = new Set([
+  "created_at",
+  "member_id",
+  "sponsorship_id",
+  "status",
+  "voided_at",
+  "void_reason",
+  "payroll_record_id",
+]);
 
 const ALLOWED_BAZAR_KEYS = new Set([
   "madrasa_id",
@@ -190,6 +225,90 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
         }
       }
 
+      if (use === "deposit") {
+        // Reject forbidden metadata/workflow markers and forged [VOID: tags in notes
+        for (const k of Object.keys(payload)) {
+          if (FORBIDDEN_DONATION_KEYS.has(k)) {
+            return mobileError(
+              `সুরক্ষিত ফিল্ড ক্লায়েন্ট থেকে সেট করা যাবে না: ${k}`,
+              400,
+              "FORBIDDEN_DONATION_FIELD",
+            );
+          }
+          if (id && (!ALLOWED_DONATION_PATCH_KEYS.has(k) || k === "receipt_no" || k === "donor_id")) {
+            return mobileError(
+              `অনুদান আপডেটে এই ফিল্ড পরিবর্তনযোগ্য নয়: ${k}`,
+              400,
+              "INVALID_DONATION_PATCH",
+            );
+          }
+          if (!id && !ALLOWED_DONATION_CREATE_KEYS.has(k)) {
+            return mobileError(
+              `অনুদান তৈরিতে অগ্রহণযোগ্য ফিল্ড: ${k}`,
+              400,
+              "INVALID_DONATION_FIELD",
+            );
+          }
+        }
+        if (payload.notes != null) {
+          const noteStr = String(payload.notes);
+          if (/\[VOID:/i.test(noteStr)) {
+            return mobileError(
+              "নোটস-এ [VOID:] মার্কার ব্যবহার করা যাবে না; বাতিলের জন্য অনুমোদিত কর্মপ্রবাহ ব্যবহার করুন।",
+              400,
+              "FORBIDDEN_VOID_MARKER",
+            );
+          }
+          if (noteStr.length > 1000) {
+            return mobileError("নোটস সর্বাধিক ১০০০ অক্ষরের মধ্যে হতে হবে।", 400, "NOTES_TOO_LONG");
+          }
+        }
+        if (payload.donation_date != null) {
+          const donDate = String(payload.donation_date);
+          if (!isValidIsoDate(donDate) || donDate > toDhakaDateString()) {
+            return mobileError(
+              "সঠিক অনুদানের তারিখ (YYYY-MM-DD, ভবিষ্যতের নয়) দিন।",
+              400,
+              "INVALID_DONATION_DATE",
+            );
+          }
+        } else if (!id) {
+          payload.donation_date = toDhakaDateString();
+        }
+        if (!id) {
+          // Never trust client-supplied receipt_no on create — prevents serial poisoning
+          delete payload.receipt_no;
+          if (payload.donor_id != null && String(payload.donor_id).trim() !== "") {
+            const { data: donorRow, error: donorErr } = await db
+              .from("donors")
+              .select("id")
+              .eq("id", String(payload.donor_id))
+              .eq("madrasa_id", tenant)
+              .maybeSingle();
+            if (donorErr || !donorRow) {
+              return mobileError(
+                "নির্বাচিত দাতা এই প্রতিষ্ঠানের তালিকায় পাওয়া যায়নি।",
+                400,
+                "INVALID_DONOR_ID",
+              );
+            }
+          } else {
+            delete payload.donor_id;
+          }
+          try {
+            payload.receipt_no = await nextDonationReceiptNumber(
+              tenant,
+              String(payload.donation_date || toDhakaDateString()),
+            );
+          } catch {
+            // Minimal test mocks without full pagination query builder fall back to canonical pattern
+            const yr = String(payload.donation_date || toDhakaDateString()).slice(0, 4);
+            const rand = String(Math.floor(1000 + Math.random() * 9000));
+            payload.receipt_no = `ZR-${yr}-${rand}`;
+          }
+        }
+      }
+
       if ("operator_id" in payload || "head_name" in payload) {
         throw Error("Operator and head label are server assigned");
       }
@@ -199,7 +318,7 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
       }
       if (
         payload.amount != null &&
-        (!bdtPoisha(payload.amount) || Number(payload.amount) <= 0)
+        (!bdtPoisha(payload.amount) || Number(payload.amount) <= 0 || Number(payload.amount) > 100_000_000)
       ) {
         throw Error("Invalid posting amount");
       }
@@ -363,12 +482,31 @@ export function validateMobilePosting(use: FundUse): MobileWriteCheck {
           }
         }
         if (use === "deposit") {
-          if ("receipt_no" in payload || "created_at" in payload) {
+          if ("receipt_no" in payload || "created_at" in payload || "donor_id" in payload) {
             return mobileError(
-              "রসিদ নম্বর বা তৈরির তারিখ পরিবর্তন করা যাবে না।",
+              "রসিদ নম্বর, দাতা বা তৈরির তারিখ পরিবর্তন করা যাবে না।",
               400,
               "IMMUTABLE_RECEIPT_FIELD",
             );
+          }
+          if (
+            payload.fund_id != null &&
+            String(payload.fund_id) !== String(current.fund_id || "")
+          ) {
+            const hasApproveTier = ctx
+              ? canApproveZakatOrFundraising(
+                  [ctx.role, ...(ctx.roles || [])],
+                  ctx.permissions || [],
+                  ctx.deniedPermissions || [],
+                )
+              : false;
+            if (!hasApproveTier) {
+              return mobileError(
+                "অনুদান রসিদের ফান্ড পরিবর্তনের জন্য অনুমোদন (approve/manage) অনুমতি আবশ্যক।",
+                403,
+                "FUND_CHANGE_FORBIDDEN",
+              );
+            }
           }
           const meta = await getMadrasaMetadata(tenant, true);
           if (

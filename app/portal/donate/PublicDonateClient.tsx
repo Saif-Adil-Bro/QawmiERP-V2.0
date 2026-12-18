@@ -250,8 +250,13 @@ export default function PublicDonateClient({
     }
   };
 
-  const madrasaTitle = madrasaInfo?.name || "আলহাজ্ব আবুল হোসেন হাফিজিয়া মাদ্রাসা ও এতিমখানা";
-  const madrasaAddress = madrasaInfo?.address || "ঢাকা, বাংলাদেশ";
+  const madrasaTitle = madrasaInfo?.name || "মাদ্রাসা ও এতিমখানা";
+  const madrasaAddress = madrasaInfo?.address || "";
+  const hasBkash = Boolean(settings.bkash_number?.trim());
+  const hasNagad = Boolean(settings.nagad_number?.trim());
+  const hasRocket = Boolean(settings.rocket_number?.trim());
+  const hasBank = Boolean(settings.bank_account_no?.trim() || settings.bank_name?.trim());
+  const hasAnyManualAccount = hasBkash || hasNagad || hasRocket || hasBank;
 
   const handleShareReceiptWhatsApp = (donation: OnlineDonation) => {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -816,8 +821,14 @@ export default function PublicDonateClient({
                 মাদ্রাসার অফিসিয়াল অ্যাকাউন্টসমূহ:
               </h3>
 
+              {!hasAnyManualAccount ? (
+                <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 font-medium">
+                  অনলাইন অনুদানের বিকাশ, নগদ, রকেট বা ব্যাংক অ্যাকাউন্ট এখনো সেট করা হয়নি। অনুগ্রহ করে মাদ্রাসা কর্তৃপক্ষের সাথে যোগাযোগ করুন।
+                </div>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* bKash */}
+                {hasBkash && (
                 <div className="p-3.5 bg-pink-50/60 border border-pink-200 rounded-2xl flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <PaymentBrandSymbol brand="bKash" size="md" />
@@ -845,8 +856,10 @@ export default function PublicDonateClient({
                     <span>{copiedAccount === "bkash" ? "কপি হয়েছে" : "কপি"}</span>
                   </button>
                 </div>
+                )}
 
                 {/* Nagad */}
+                {hasNagad && (
                 <div className="p-3.5 bg-orange-50/60 border border-orange-200 rounded-2xl flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <PaymentBrandSymbol brand="Nagad" size="md" />
@@ -874,9 +887,10 @@ export default function PublicDonateClient({
                     <span>{copiedAccount === "nagad" ? "কপি হয়েছে" : "কপি"}</span>
                   </button>
                 </div>
+                )}
 
                 {/* Rocket (if set) */}
-                {settings.rocket_number && (
+                {hasRocket && (
                   <div className="p-3.5 bg-purple-50/60 border border-purple-200 rounded-2xl flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <PaymentBrandSymbol brand="Rocket" size="md" />
@@ -907,19 +921,23 @@ export default function PublicDonateClient({
                 )}
 
                 {/* Bank Account */}
+                {hasBank && (
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl sm:col-span-2 space-y-2">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <PaymentBrandSymbol brand="Islami Bank" size="md" />
                       <div>
                         <span className="font-bold text-slate-900 text-xs">
-                          {settings.bank_name} ({settings.bank_branch})
+                          {settings.bank_name}{settings.bank_branch ? ` (${settings.bank_branch})` : ""}
                         </span>
+                        {settings.bank_account_name && (
                         <p className="text-[11px] text-slate-500">
                           অ্যাকাউন্টের নাম: <strong className="text-slate-800">{settings.bank_account_name}</strong>
                         </p>
+                        )}
                       </div>
                     </div>
+                    {settings.bank_account_no && (
                     <button
                       onClick={() => handleCopy(settings.bank_account_no, "bank")}
                       className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 rounded-lg text-[11px] font-bold border border-slate-300 flex items-center gap-1 shadow-2xs"
@@ -931,16 +949,21 @@ export default function PublicDonateClient({
                       )}
                       <span>{copiedAccount === "bank" ? "হিসাব নং কপি হয়েছে" : "হিসাব নং কপি"}</span>
                     </button>
+                    )}
                   </div>
 
+                  {settings.bank_account_no && (
                   <div className="p-2.5 bg-white rounded-xl border border-slate-200/80 font-mono text-xs flex justify-between items-center">
                     <span className="text-slate-500 font-sans">হিসাব নম্বর:</span>
                     <strong className="text-emerald-950 text-sm font-bold tracking-wider">
                       {settings.bank_account_no}
                     </strong>
                   </div>
+                  )}
                 </div>
+                )}
               </div>
+              )}
             </div>
 
             {/* Manual Submission Form */}

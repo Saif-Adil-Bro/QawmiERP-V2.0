@@ -182,18 +182,34 @@ export function countStartedMonthlyPeriods(
   return Math.max(0, diffMonths + 1);
 }
 
+const EXCLUDED_SPONSORSHIP_DONATION_STATUSES = new Set([
+  "VOID",
+  "PENDING",
+  "REJECTED",
+  "FAILED",
+]);
+
 /**
  * Computes expected, paid, and due amounts for a sponsorship (overall + current month).
- * Voided donations (`status === "VOID"`) are excluded from paid totals.
+ * Voided/pending/rejected/failed donations and donations dated before `start_date` are excluded.
+ * Paused sponsorships stop accruing expected months after `end_date` / `updated_at`.
  * Overpayment clamps due to 0.
  */
 export function computeSponsorshipFinancials(
-  sponsorship: Pick<SponsorshipRow, "id" | "monthly_amount" | "start_date" | "end_date" | "status">,
+  sponsorship: Pick<SponsorshipRow, "id" | "monthly_amount" | "start_date" | "end_date" | "status"> & {
+    updated_at?: string | null;
+  },
   linkedDonations: SponsorshipDonationLink[],
   asOfDate: string,
 ): SponsorshipFinancials {
   const monthlyAmount = Math.max(0, Number(sponsorship.monthly_amount) || 0);
-  const effectiveEnd = sponsorship.end_date || null;
+  const pausedCutoff =
+    sponsorship.status === "paused"
+      ? sponsorship.end_date ||
+        (sponsorship.updated_at ? String(sponsorship.updated_at).slice(0, 10) : null)
+      : null;
+  const effectiveEnd =
+    sponsorship.status === "paused" ? pausedCutoff : sponsorship.end_date || null;
   const monthsStarted = countStartedMonthlyPeriods(
     sponsorship.start_date,
     asOfDate,
@@ -201,11 +217,15 @@ export function computeSponsorshipFinancials(
   );
   const expected = round2(monthlyAmount * monthsStarted);
 
-  const validDonations = (linkedDonations || []).filter(
-    (d) =>
-      String(d.sponsorship_id || "") === String(sponsorship.id) &&
-      String(d.status || "COMPLETED").toUpperCase() !== "VOID",
-  );
+  const startNorm = String(sponsorship.start_date || "").slice(0, 10);
+  const validDonations = (linkedDonations || []).filter((d) => {
+    if (String(d.sponsorship_id || "") !== String(sponsorship.id)) return false;
+    const status = String(d.status || "COMPLETED").trim().toUpperCase();
+    if (EXCLUDED_SPONSORSHIP_DONATION_STATUSES.has(status)) return false;
+    const dDate = String(d.donation_date || "").slice(0, 10);
+    if (startNorm && dDate && dDate < startNorm) return false;
+    return true;
+  });
 
   const paid = round2(
     validDonations.reduce((sum, d) => sum + Math.max(0, Number(d.amount) || 0), 0),

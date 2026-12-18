@@ -46,6 +46,8 @@ export const NISAB_GOLD_GRAMS = 85;
 export const NISAB_SILVER_GRAMS = 595;
 export const GRAMS_PER_BHORI = 11.664;
 export const ZAKAT_RATE = 0.025;
+export const MAX_GOLD_RATE_PER_GRAM = 500_000;
+export const MAX_SILVER_RATE_PER_GRAM = 50_000;
 
 /**
  * Default BD-market bullion rates (MARKED GUESSES — operator should update to
@@ -75,11 +77,11 @@ export function sanitizeZakatCalculatorRates(
   const silver = Number(raw?.silverRatePerGram);
   return {
     goldRatePerGram:
-      Number.isFinite(gold) && gold > 0
+      Number.isFinite(gold) && gold > 0 && gold <= MAX_GOLD_RATE_PER_GRAM
         ? round2(gold)
         : DEFAULT_ZAKAT_CALCULATOR_RATES.goldRatePerGram,
     silverRatePerGram:
-      Number.isFinite(silver) && silver > 0
+      Number.isFinite(silver) && silver > 0 && silver <= MAX_SILVER_RATE_PER_GRAM
         ? round2(silver)
         : DEFAULT_ZAKAT_CALCULATOR_RATES.silverRatePerGram,
     ...(raw?.updatedAt ? { updatedAt: String(raw.updatedAt) } : {}),

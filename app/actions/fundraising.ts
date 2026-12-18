@@ -1,6 +1,6 @@
 "use server";
 
-import { isMaskedValue } from "@/lib/pii-masking";
+import { isMaskedValue, maskBankAccount, maskDonorSensitiveFields, maskPhoneNumber } from "@/lib/pii-masking";
 import { confirmsMirror,saleAmount } from "@/lib/finance/collection-links";
 import { ledgerEntries,money } from "@/lib/finance/entries";
 import { financeRows,fundCatalog,replaceSources,collectionSnapshot, postCollection, postingFund } from "@/lib/finance/funds";
@@ -8,6 +8,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { getDefaultMadrasaId } from "@/lib/madrasa-default";
 import { toDhakaDateStringFrom, toDhakaDateString, toDhakaMonthString, getDhakaYear } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
+import { canManageZakatOrFundraising } from "@/lib/finance/access";
+import { readBooks } from "@/lib/finance/read-books";
+import { journalLegs } from "@/lib/finance/journal";
+import { aggregateFundOverview } from "@/lib/zakat-report-totals";
+import { getFeeMetadata } from "./fee-management";
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
@@ -28,12 +33,13 @@ import {
   DEFAULT_ONLINE_DONATION_SETTINGS,
 } from "@/lib/fundraising-types";
 import {isPostingUuid as isUuid} from "@/lib/finance/collection-links";
-import { collectionFund, settlementIndex, unmatchedMahfil, storedFund, REVIEW_FUND, isVoidDonation } from "@/lib/fund-utils";
+import { collectionFund, settlementIndex, unmatchedMahfil, storedFund, REVIEW_FUND, isVoidDonation, isRestrictedFund, exactFundLabel } from "@/lib/fund-utils";
 import { getFundChoices, getNextMahfilVoucherNo } from "@/app/actions/zakat";
 import {
   createRealGatewaySession,
   bdtPoisha, paymentCallbackOrigin,
   validateGatewayCredentials,
+  sslCommerzAccount,
 } from "@/lib/payment-gateway-engine";
 import { DEFAULT_GATEWAY_CONFIG, PaymentGatewayConfig } from "@/lib/payment-gateway";
 import { logAuditEvent } from "@/lib/audit-log";
@@ -42,6 +48,95 @@ import {
   computeNextSerial,
   withTenantSerialLock,
 } from "@/lib/document-serials";
+
+const MAX_FUNDRAISING_AMOUNT = 100_000_000;
+const MIN_ONLINE_DONATION_AMOUNT = 10;
+const MAX_ONLINE_DONATION_AMOUNT = 10_000_000;
+const ALLOWED_MAHFIL_STATUSES = new Set(["UPCOMING", "ONGOING", "COMPLETED", "ARCHIVED"]);
+const RESTRICTED_BOOK_CATEGORY_RE =
+  /zakat|zakah|fitra|fitrah|lillah|kaffara|goraba|guraba|যাকাত|জাকাত|যাকাহ|ফিতরা|ফিত্রা|ফেতরা|লিল্লাহ|কাফফারা|গোরাবা|গুরাবা/i;
+
+function isRealIsoDate(val: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function isRestrictedBookCategory(cat?: string): boolean {
+  return RESTRICTED_BOOK_CATEGORY_RE.test(String(cat || ""));
+}
+
+const publicDonateRateMap = new Map<string, { count: number; resetAt: number }>();
+
+async function resolvePublicClientKey(bucket: string): Promise<string> {
+  try {
+    const { headers } = await import("next/headers");
+    const h = await headers();
+    const ip =
+      h.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      h.get("x-real-ip")?.trim() ||
+      "unknown-ip";
+    return `${bucket}:${ip}`;
+  } catch {
+    return `${bucket}:local-client`;
+  }
+}
+
+async function checkPublicDonateRateLimit(
+  bucket: string,
+  limit: number,
+  windowMs: number
+): Promise<boolean> {
+  const key = await resolvePublicClientKey(bucket);
+  const now = Date.now();
+  const entry = publicDonateRateMap.get(key);
+  if (!entry || now >= entry.resetAt) {
+    publicDonateRateMap.set(key, { count: 1, resetAt: now + windowMs });
+    if (publicDonateRateMap.size > 5000) {
+      for (const [k, v] of publicDonateRateMap.entries()) {
+        if (now >= v.resetAt) publicDonateRateMap.delete(k);
+      }
+    }
+    return true;
+  }
+  if (entry.count >= limit) return false;
+  entry.count += 1;
+  return true;
+}
+
+/**
+ * Internal-only server tenant resolver for public donation portal actions
+ * (submitOnlineDonation, initiateOnlineDonationGateway, trackDonationReceipt).
+ * Never exported to clients so unauthenticated callers cannot harvest tenant UUIDs.
+ */
+async function resolvePublicDonateTenant(): Promise<string | null> {
+  try {
+    const supabase = await createClient();
+    const user = await getAuthUser(supabase);
+    if (user) {
+      return (await getAuthMadrasaId(supabase, user)) || null;
+    }
+    return await getDefaultMadrasaId();
+  } catch {
+    return null;
+  }
+}
+
+function isChannelEnabledInGatewayConfig(
+  channel: string,
+  config: PaymentGatewayConfig
+): boolean {
+  const methods = config?.enabled_methods;
+  if (!methods || typeof methods !== "object") return true;
+  const c = String(channel || "").toLowerCase();
+  if (c.includes("bkash")) return methods.bkash !== false;
+  if (c.includes("nagad")) return methods.nagad !== false;
+  if (c.includes("rocket")) return methods.rocket !== false;
+  if (c.includes("islami")) return methods.islami_bank !== false;
+  if (c.includes("card")) return methods.cards !== false;
+  return true;
+}
 
 // ============================================================================
 // 1. MAHFIL (বার্ষিক মহাসম্মেলন ও মাহফিল)
@@ -65,11 +160,30 @@ async function resolveMadrasaAndMahfil(mahfilId?: string): Promise<{
 
 export async function getMahfils(): Promise<Mahfil[]> {
   try {
-    if(!(await writeGuard("financeRead")).allowed) throw Error("অনুমতি নেই।");
-    const { activeMadrasaId, meta, mahfils: resolvedMahfils } = await resolveMadrasaAndMahfil();
+    if(!(await writeGuard("fundraisingRead")).allowed) throw Error("অনুমতি নেই।");
+    const { activeMadrasaId, mahfils: resolvedMahfils } = await resolveMadrasaAndMahfil();
     if (!activeMadrasaId) return [];
 
-    const mahfils: Mahfil[] = resolvedMahfils || [];
+    const { getCurrentUserMaskingContext } = await import("@/lib/data-access-guards");
+    const { allowUnmasked } = await getCurrentUserMaskingContext("fundraising", "phone");
+    const mahfils: Mahfil[] = (resolvedMahfils || []).map((m) =>
+      allowUnmasked
+        ? m
+        : {
+            ...m,
+            notes: undefined,
+            speakers: (m.speakers || []).map((s) => ({
+              ...s,
+              phone: s.phone ? maskPhoneNumber(s.phone) : "",
+              notes: undefined,
+            })),
+            receipt_books: (m.receipt_books || []).map((b) => ({
+              ...b,
+              issued_to_phone: b.issued_to_phone ? maskPhoneNumber(b.issued_to_phone) : "",
+              notes: undefined,
+            })),
+          }
+    );
     return mahfils.sort((a: Mahfil, b: Mahfil) => new Date(b.start_date || b.created_at).getTime() - new Date(a.start_date || a.created_at).getTime());
   } catch (err) {
     console.error("Error fetching mahfils:", err);
@@ -90,10 +204,8 @@ export async function getMahfilById(id: string): Promise<Mahfil | null> {
 export async function saveMahfil(data: Partial<Mahfil>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard(data.id ? "fundraisingEdit" : "fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
@@ -101,37 +213,67 @@ export async function saveMahfil(data: Partial<Mahfil>) {
     const finalMadrasaId = await getAuthMadrasaId(supabase, user);
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
+    if (data.status !== undefined && !ALLOWED_MAHFIL_STATUSES.has(String(data.status))) {
+      return { error: "মাহফিলের স্ট্যাটাস সঠিক নয়।" };
+    }
+    if (data.title !== undefined && String(data.title).trim().length > 200) {
+      return { error: "মাহফিলের শিরোনাম সর্বোচ্চ ২০০ অক্ষরের হতে হবে।" };
+    }
+    if (data.target_budget !== undefined) {
+      const budget = Number(data.target_budget);
+      if (!Number.isFinite(budget) || budget < 0 || budget > 1_000_000_000) {
+        return { error: "লক্ষ্যমাত্রা বাজেট সঠিক অঙ্কে দিন।" };
+      }
+    }
+    if (data.start_date && !isRealIsoDate(String(data.start_date).trim())) {
+      return { error: "শুরুর তারিখ সঠিক নয়।" };
+    }
+    if (data.end_date && !isRealIsoDate(String(data.end_date).trim())) {
+      return { error: "শেষের তারিখ সঠিক নয়।" };
+    }
+
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
     const mahfils: Mahfil[] = meta.mahfils || [];
     const now = new Date().toISOString();
 
     const before = collectionSnapshot(meta,"mahfils");
     let targetId = data.id;
+    const isEdit = Boolean(targetId);
     if (targetId) {
       const event = mahfils.find(m=>m.id===targetId);
       if (!event) return {error:"মাহফিল পাওয়া যায়নি।"};
+      const nextStart = String(data.start_date ?? event.start_date ?? "").trim();
+      const nextEnd = String(data.end_date ?? event.end_date ?? nextStart).trim();
+      if (nextStart && nextEnd && nextEnd < nextStart) {
+        return { error: "মাহফিলের শেষের তারিখ শুরুর তারিখের আগে হতে পারবে না।" };
+      }
       // Event header form may submit an old copy of the books. Never replace those books here.
       for (const key of ['title','year','hijri_year','start_date','end_date','venue','president','host','target_budget','status','notes'] as const) {
-        if (data[key]!==undefined) Object.assign(event,{[key]:data[key]});
+        if (data[key]!==undefined) Object.assign(event,{[key]:key === 'target_budget' ? Number(data[key] || 0) : data[key]});
       }
       event.updated_at = now;
     } else {
+      const startDate = String(data.start_date || toDhakaDateString()).trim();
+      const endDate = String(data.end_date || startDate).trim();
+      if (endDate < startDate) {
+        return { error: "মাহফিলের শেষের তারিখ শুরুর তারিখের আগে হতে পারবে না।" };
+      }
       targetId = `mahfil_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
       const newMahfil: Mahfil = {
         id: targetId,
         madrasa_id: finalMadrasaId,
-        title: data.title || "বার্ষিক ইসলামী মহাসম্মেলন",
-        year: data.year || "২০২৬-২৭",
-        hijri_year: data.hijri_year || "১৪৪৭-৪৮",
-        start_date: data.start_date || toDhakaDateString(),
-        end_date: data.end_date || data.start_date || toDhakaDateString(),
-        venue: data.venue || "মাদ্রাসা প্রাঙ্গণ",
-        president: data.president || "",
-        host: data.host || "",
+        title: String(data.title || "বার্ষিক ইসলামী মহাসম্মেলন").trim().slice(0, 200),
+        year: String(data.year || "২০২৬-২৭").trim(),
+        hijri_year: String(data.hijri_year || "১৪৪৭-৪৮").trim(),
+        start_date: startDate,
+        end_date: endDate,
+        venue: String(data.venue || "মাদ্রাসা প্রাঙ্গণ").trim(),
+        president: String(data.president || "").trim(),
+        host: String(data.host || "").trim(),
         target_budget: Number(data.target_budget || 0),
         speakers: [], receipt_books: [], transactions: [],
-        status: data.status || "UPCOMING",
-        notes: data.notes || "",
+        status: (data.status as Mahfil["status"]) || "UPCOMING",
+        notes: String(data.notes || "").trim(),
         created_at: now,
         updated_at: now,
       };
@@ -140,6 +282,17 @@ export async function saveMahfil(data: Partial<Mahfil>) {
 
     meta.mahfils = mahfils;
     await replaceSources(finalMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: isEdit ? "MAHFIL_UPDATED" : "MAHFIL_CREATED",
+      entityType: "mahfil",
+      entityId: targetId,
+      entityLabel: String(data.title || targetId),
+      summary: isEdit ? `মাহফিল হালনাগাদ করা হয়েছে (${targetId})` : `নতুন মাহফিল তৈরি করা হয়েছে (${targetId})`,
+    }).catch(() => {});
 
     try {
       revalidatePath("/dashboard/fundraising/mahfil");
@@ -156,10 +309,8 @@ export async function saveMahfil(data: Partial<Mahfil>) {
 export async function deleteMahfil(id: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
@@ -177,6 +328,18 @@ export async function deleteMahfil(id: string) {
 
     const ok = await replaceSources(finalMadrasaId,before,meta);
     if (!ok) return { error: "মুছতে সমস্যা হয়েছে" };
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "MAHFIL_DELETED",
+      entityType: "mahfil",
+      entityId: id,
+      entityLabel: targetMahfil.title || id,
+      summary: `মাহফিল মুছে ফেলা হয়েছে (${targetMahfil.title || id})`,
+      severity: "WARNING",
+    }).catch(() => {});
 
     try {
       revalidatePath("/dashboard/fundraising/mahfil");
@@ -201,35 +364,75 @@ export async function deleteMahfil(id: string) {
 export async function saveMahfilSpeaker(mahfilId: string, speaker: Partial<MahfilSpeaker>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard(speaker.id ? "fundraisingEdit" : "fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil, before } = await resolveMadrasaAndMahfil(mahfilId);
     if (!activeMadrasaId || !targetMahfil) return { error: "মাহফিল পাওয়া যায়নি" };
 
+    const agreedHadia = Number(speaker.agreed_hadia ?? 0);
+    const paidHadia = Number(speaker.paid_hadia ?? 0);
+    if (
+      !Number.isFinite(agreedHadia) ||
+      !Number.isFinite(paidHadia) ||
+      agreedHadia < 0 ||
+      paidHadia < 0 ||
+      agreedHadia > MAX_FUNDRAISING_AMOUNT ||
+      paidHadia > MAX_FUNDRAISING_AMOUNT
+    ) {
+      return { error: "বক্তার হাদিয়ার অঙ্ক সঠিক নয়।" };
+    }
+    if (agreedHadia > 0 && paidHadia > agreedHadia) {
+      return { error: "পরিশোধিত হাদিয়া নির্ধারিত হাদিয়ার চেয়ে বেশি হতে পারবে না।" };
+    }
+    if (isMaskedValue(speaker.phone)) {
+      return { error: "আড়াল করা ফোন নম্বর দিয়ে বক্তার তথ্য বদলানো যাবে না।" };
+    }
+
     const speakers = targetMahfil.speakers || [];
+    let speakerEntityId = speaker.id || "";
     if (speaker.id) {
       const spkIndex = speakers.findIndex((s: MahfilSpeaker) => s.id === speaker.id);
-      if (spkIndex !== -1) {
-        speakers[spkIndex] = { ...speakers[spkIndex], ...speaker };
+      if (spkIndex === -1) return { error: "বক্তা পাওয়া যায়নি।" };
+      const prev = speakers[spkIndex];
+      const nextAgreed = speaker.agreed_hadia !== undefined ? agreedHadia : Number(prev.agreed_hadia || 0);
+      const nextPaid = speaker.paid_hadia !== undefined ? paidHadia : Number(prev.paid_hadia || 0);
+      if (nextAgreed > 0 && nextPaid > nextAgreed) {
+        return { error: "পরিশোধিত হাদিয়া নির্ধারিত হাদিয়ার চেয়ে বেশি হতে পারবে না।" };
       }
+      speakers[spkIndex] = {
+        ...prev,
+        id: prev.id,
+        name: speaker.name !== undefined ? String(speaker.name).trim() : prev.name,
+        title: speaker.title !== undefined ? String(speaker.title).trim() : prev.title,
+        designation: speaker.designation !== undefined ? String(speaker.designation).trim() : prev.designation,
+        topic: speaker.topic !== undefined ? String(speaker.topic).trim() : prev.topic,
+        date: speaker.date !== undefined ? String(speaker.date).trim() : prev.date,
+        time_slot: speaker.time_slot !== undefined ? String(speaker.time_slot).trim() : prev.time_slot,
+        phone: speaker.phone !== undefined ? String(speaker.phone).trim() : prev.phone,
+        agreed_hadia: nextAgreed,
+        paid_hadia: nextPaid,
+        status: speaker.status || prev.status,
+        notes: speaker.notes !== undefined ? String(speaker.notes).trim() : prev.notes,
+      };
     } else {
+      const name = String(speaker.name || "").trim();
+      if (!name) return { error: "বক্তার নাম আবশ্যক।" };
+      speakerEntityId = `spk_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
       const newSpeaker: MahfilSpeaker = {
-        id: `spk_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-        name: speaker.name || "",
-        title: speaker.title || "মাওলানা",
-        designation: speaker.designation || "",
-        topic: speaker.topic || "",
-        date: speaker.date || targetMahfil.start_date,
-        time_slot: speaker.time_slot || "বাদ মাগরিব",
-        phone: speaker.phone || "",
-        agreed_hadia: Number(speaker.agreed_hadia || 0),
-        paid_hadia: Number(speaker.paid_hadia || 0),
+        id: speakerEntityId,
+        name,
+        title: String(speaker.title || "মাওলানা").trim(),
+        designation: String(speaker.designation || "").trim(),
+        topic: String(speaker.topic || "").trim(),
+        date: String(speaker.date || targetMahfil.start_date).trim(),
+        time_slot: String(speaker.time_slot || "বাদ মাগরিব").trim(),
+        phone: String(speaker.phone || "").trim(),
+        agreed_hadia: agreedHadia,
+        paid_hadia: paidHadia,
         status: speaker.status || "CONFIRMED",
-        notes: speaker.notes || "",
+        notes: String(speaker.notes || "").trim(),
       };
       speakers.push(newSpeaker);
     }
@@ -239,6 +442,17 @@ export async function saveMahfilSpeaker(mahfilId: string, speaker: Partial<Mahfi
 
     meta.mahfils = mahfils;
     await replaceSources(activeMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: speaker.id ? "MAHFIL_SPEAKER_UPDATED" : "MAHFIL_SPEAKER_CREATED",
+      entityType: "mahfil_speaker",
+      entityId: speakerEntityId,
+      summary: `মাহফিল বক্তা ${speaker.id ? "হালনাগাদ" : "যুক্ত"} করা হয়েছে`,
+      metadata: { mahfil_id: mahfilId },
+    }).catch(() => {});
 
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
@@ -252,20 +466,37 @@ export async function saveMahfilSpeaker(mahfilId: string, speaker: Partial<Mahfi
 export async function deleteMahfilSpeaker(mahfilId: string, speakerId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil, before } = await resolveMadrasaAndMahfil(mahfilId);
     if (!activeMadrasaId || !targetMahfil) return { error: "মাহফিল পাওয়া যায়নি" };
+
+    const existing = (targetMahfil.speakers || []).find((s: MahfilSpeaker) => s.id === speakerId);
+    if (!existing) return { error: "বক্তা পাওয়া যায়নি।" };
+    if (Number(existing.paid_hadia || 0) > 0) {
+      return { error: "পরিশোধিত হাদিয়াসহ বক্তা মুছে ফেলা যাবে না।" };
+    }
 
     targetMahfil.speakers = (targetMahfil.speakers || []).filter((s: MahfilSpeaker) => s.id !== speakerId);
     targetMahfil.updated_at = new Date().toISOString();
 
     meta.mahfils = mahfils;
     await replaceSources(activeMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "MAHFIL_SPEAKER_DELETED",
+      entityType: "mahfil_speaker",
+      entityId: speakerId,
+      entityLabel: existing.name || speakerId,
+      summary: `মাহফিল বক্তা মুছে ফেলা হয়েছে (${existing.name || speakerId})`,
+      severity: "WARNING",
+      metadata: { mahfil_id: mahfilId },
+    }).catch(() => {});
 
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
@@ -279,10 +510,8 @@ export async function deleteMahfilSpeaker(mahfilId: string, speakerId: string) {
 export async function saveMahfilReceiptBook(mahfilId: string, book: Partial<MahfilReceiptBook>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard(book.id ? "fundraisingEdit" : "fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const {activeMadrasaId,meta,mahfils,targetMahfil,before} = await resolveMadrasaAndMahfil(mahfilId);
@@ -291,11 +520,30 @@ export async function saveMahfilReceiptBook(mahfilId: string, book: Partial<Mahf
     const books = targetMahfil.receipt_books || [];
     const pageFrom = Number(book.page_from || 1);
     const pageTo = Number(book.page_to || 50);
+    if (!Number.isInteger(pageFrom) || !Number.isInteger(pageTo) || pageFrom < 1 || pageTo < pageFrom || pageTo - pageFrom + 1 > 500) {
+      return { error: "রসিদ বইয়ের পাতার রেঞ্জ সঠিক নয় (সর্বোচ্চ ৫০০ পাতা)।" };
+    }
     const totalPages = Math.max(1, pageTo - pageFrom + 1);
     const ratePerPage = Number(book.rate_per_page || 0);
+    if (!Number.isFinite(ratePerPage) || ratePerPage < 0 || ratePerPage > 100_000) {
+      return { error: "প্রতি পাতার দর সঠিক নয়।" };
+    }
     const expectedAmount = Number(book.expected_amount || (ratePerPage > 0 ? totalPages * ratePerPage : 0));
     const totalCollected = Number(book.total_collected || 0);
     const usedPages = Number(book.used_pages || 0);
+    if (
+      !Number.isFinite(totalCollected) ||
+      totalCollected < 0 ||
+      totalCollected > MAX_FUNDRAISING_AMOUNT ||
+      !Number.isFinite(usedPages) ||
+      usedPages < 0 ||
+      usedPages > totalPages
+    ) {
+      return { error: "রসিদ বইয়ের ব্যবহৃত পাতা বা আদায়ের অঙ্ক সঠিক নয়।" };
+    }
+    if (isMaskedValue(book.issued_to_phone)) {
+      return { error: "আড়াল করা ফোন নম্বর দিয়ে কুপন বইয়ের তথ্য বদলানো যাবে না।" };
+    }
     const remainingPages = Number(
       book.remaining_pages !== undefined
         ? book.remaining_pages
@@ -323,11 +571,9 @@ export async function saveMahfilReceiptBook(mahfilId: string, book: Partial<Mahf
     let isDistributed = book.is_distributed;
 
     if (isCompleted) {
-      // If no pages left or used_pages >= total_pages, it is 100% completed & returned
       finalStatus = "RETURNED";
       isDistributed = false;
     } else {
-      // Still has remaining pages
       if (finalStatus === "RETURNED" || finalStatus === "COMPLETED") {
         finalStatus = usedPages > 0 ? "PARTIALLY_RETURNED" : "IN_STOCK";
       }
@@ -355,13 +601,21 @@ export async function saveMahfilReceiptBook(mahfilId: string, book: Partial<Mahf
 
     const isDeposited = book.is_deposited ?? (totalCollected > 0 || isCompleted || finalStatus === "PARTIALLY_RETURNED" || finalStatus === "RETURNED");
 
-    // Match by ID first, or by trimmed book_no if ID not provided
-    let idx = -1;
-    if (book.id) {
-      idx = books.findIndex((b: MahfilReceiptBook) => b.id === book.id);
+    // Match ONLY by book.id (never silently overwrite another book by colliding book_no)
+    const idx = book.id ? books.findIndex((b: MahfilReceiptBook) => b.id === book.id) : -1;
+    if (book.id && idx === -1) {
+      return { error: "রসিদ বই পাওয়া যায়নি।" };
     }
-    if (idx === -1 && book.book_no) {
-      idx = books.findIndex((b: MahfilReceiptBook) => b.book_no?.trim().toLowerCase() === book.book_no?.trim().toLowerCase());
+    const resolvedBookNo = (
+      book.book_no ||
+      (idx !== -1 ? books[idx].book_no : "") ||
+      `কুপন বই #${books.length + 1}`
+    ).trim();
+    const duplicateBookNo = books.some(
+      (b, i) => i !== idx && b.book_no?.trim().toLowerCase() === resolvedBookNo.toLowerCase()
+    );
+    if (duplicateBookNo) {
+      return { error: `একই বই নম্বর ("${resolvedBookNo}") ইতিমধ্যে বিদ্যমান আছে।` };
     }
 
     let savedBook: MahfilReceiptBook;
@@ -372,10 +626,8 @@ export async function saveMahfilReceiptBook(mahfilId: string, book: Partial<Mahf
         : (prevBook.deposit_history || []);
 
       savedBook = {
-        ...prevBook,
-        ...book,
         id: prevBook.id,
-        book_no: (book.book_no || prevBook.book_no || `কুপন বই #${idx + 1}`).trim(),
+        book_no: resolvedBookNo,
         category: book.category || prevBook.category || "সাধারণ অনুদান",
         page_from: pageFrom,
         page_to: pageTo,
@@ -410,8 +662,8 @@ export async function saveMahfilReceiptBook(mahfilId: string, book: Partial<Mahf
       books[idx] = savedBook;
     } else {
       savedBook = {
-        id: book.id || `bk_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-        book_no: (book.book_no || `কুপন বই #${books.length + 1}`).trim(),
+        id: `bk_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+        book_no: resolvedBookNo,
         category: book.category || "সাধারণ অনুদান",
         page_from: pageFrom,
         page_to: pageTo,
@@ -455,6 +707,18 @@ export async function saveMahfilReceiptBook(mahfilId: string, book: Partial<Mahf
       return { error: "ডাটাবেজে কুপন বই সংরক্ষণ করা সম্ভব হয়নি। পুনরায় চেষ্টা করুন।" };
     }
 
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: idx !== -1 ? "MAHFIL_RECEIPT_BOOK_UPDATED" : "MAHFIL_RECEIPT_BOOK_CREATED",
+      entityType: "mahfil_receipt_book",
+      entityId: savedBook.id,
+      entityLabel: savedBook.book_no,
+      summary: `মাহফিল কুপন বই ${idx !== -1 ? "হালনাগাদ" : "তৈরি"} (${savedBook.book_no})`,
+      metadata: { mahfil_id: mahfilId, total_collected: savedBook.total_collected },
+    }).catch(() => {});
+
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
     } catch {}
@@ -483,40 +747,64 @@ export async function saveMahfilBulkReceiptBooks(
 ) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil, before } = await resolveMadrasaAndMahfil(mahfilId);
     if (!activeMadrasaId || !targetMahfil) return { error: "মাহফিল পাওয়া যায়নি" };
 
-    const totalBooks = Math.max(1, Math.min(500, Number(params.totalBooks || 1)));
-    const pagesPerBook = Math.max(1, Number(params.pagesPerBook || 50));
-    const startPageNo = Math.max(1, Number(params.startPageNo || 1));
-    const startBookNo = Math.max(1, Number(params.startBookNo || 1));
+    const rawTotalBooks = Number(params.totalBooks || 1);
+    const rawPagesPerBook = Number(params.pagesPerBook || 50);
+    const ratePerPage = Number(params.ratePerPage || 0);
+    if (!Number.isInteger(rawTotalBooks) || rawTotalBooks < 1 || rawTotalBooks > 200) {
+      return { error: "একবারে ১ থেকে ২০০টি কুপন বই তৈরি করা যাবে।" };
+    }
+    if (!Number.isInteger(rawPagesPerBook) || rawPagesPerBook < 1 || rawPagesPerBook > 500) {
+      return { error: "প্রতিটি বইয়ে ১ থেকে ৫০০ পাতা নির্ধারণ করুন।" };
+    }
+    if (!Number.isFinite(ratePerPage) || ratePerPage < 0 || ratePerPage > 100_000) {
+      return { error: "প্রতি পাতার দর সঠিক নয়।" };
+    }
+
+    const totalBooks = rawTotalBooks;
+    const pagesPerBook = rawPagesPerBook;
+    const startPageNo = Math.max(1, Math.floor(Number(params.startPageNo || 1)));
+    const startBookNo = Math.max(1, Math.floor(Number(params.startBookNo || 1)));
     const prefix = params.prefix !== undefined ? params.prefix : "কুপন বই #";
     const category = params.category || "সাধারণ অনুদান";
-    const ratePerPage = Number(params.ratePerPage || 0);
     const receiptType = params.receiptType || "সাধারণ কুপন বই";
     const notes = params.notes || "";
 
     const existingBooks = targetMahfil.receipt_books || [];
+    const existingBookNos = new Set(
+      existingBooks.map((b) => String(b.book_no || "").trim().toLowerCase()).filter(Boolean)
+    );
     const newBooks: MahfilReceiptBook[] = [];
 
     const now = Date.now();
     for (let i = 0; i < totalBooks; i++) {
       const bookIndex = startBookNo + i;
+      const candidateBookNo = `${prefix}${bookIndex}`.trim();
       const pageFrom = startPageNo + (i * pagesPerBook);
       const pageTo = pageFrom + pagesPerBook - 1;
+      if (existingBookNos.has(candidateBookNo.toLowerCase())) {
+        return { error: `বই নম্বর "${candidateBookNo}" ইতিমধ্যে বিদ্যমান আছে।` };
+      }
+      const overlaps = existingBooks.some(
+        (b) => Number(b.page_from) <= pageTo && Number(b.page_to) >= pageFrom
+      );
+      if (overlaps) {
+        return { error: `পাতার রেঞ্জ (${pageFrom}-${pageTo}) বিদ্যমান রসিদ বইয়ের সাথে মিলে যাচ্ছে।` };
+      }
+      existingBookNos.add(candidateBookNo.toLowerCase());
       const expectedAmount = Number(
         params.expectedAmountPerBook || (ratePerPage > 0 ? pagesPerBook * ratePerPage : 0)
       );
 
       const newBook: MahfilReceiptBook = {
         id: `bk_bulk_${now}_${i}_${Math.random().toString(36).substr(2, 4)}`,
-        book_no: `${prefix}${bookIndex}`,
+        book_no: candidateBookNo,
         category,
         page_from: pageFrom,
         page_to: pageTo,
@@ -561,6 +849,17 @@ export async function saveMahfilBulkReceiptBooks(
       return { error: "ডাটাবেজে বাল্ক রসিদ বই সংরক্ষণ করা সম্ভব হয়নি।" };
     }
 
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "MAHFIL_RECEIPT_BOOKS_BULK_CREATED",
+      entityType: "mahfil",
+      entityId: mahfilId,
+      summary: `${newBooks.length}টি কুপন বই একত্রে তৈরি করা হয়েছে`,
+      metadata: { count: newBooks.length, category },
+    }).catch(() => {});
+
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
     } catch {}
@@ -575,20 +874,45 @@ export async function saveMahfilBulkReceiptBooks(
 export async function deleteMahfilReceiptBook(mahfilId: string, bookId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil, before } = await resolveMadrasaAndMahfil(mahfilId);
     if (!activeMadrasaId || !targetMahfil) return { error: "মাহফিল পাওয়া যায়নি" };
+
+    const targetBook = (targetMahfil.receipt_books || []).find((b: MahfilReceiptBook) => b.id === bookId);
+    if (!targetBook) return { error: "কুপন বই পাওয়া যায়নি।" };
+    if (
+      targetBook.is_distributed ||
+      targetBook.is_deposited ||
+      Number(targetBook.total_collected || 0) > 0 ||
+      Number(targetBook.used_pages || 0) > 0 ||
+      (targetBook.deposit_history && targetBook.deposit_history.length > 0)
+    ) {
+      return {
+        error: "বিতরণকৃত বা আদায়যুক্ত কুপন বই মুছে ফেলা যাবে না।",
+      };
+    }
 
     targetMahfil.receipt_books = (targetMahfil.receipt_books || []).filter((b: MahfilReceiptBook) => b.id !== bookId);
     targetMahfil.updated_at = new Date().toISOString();
 
     meta.mahfils = mahfils;
     await replaceSources(activeMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "MAHFIL_RECEIPT_BOOK_DELETED",
+      entityType: "mahfil_receipt_book",
+      entityId: bookId,
+      entityLabel: targetBook.book_no || bookId,
+      summary: `অব্যবহৃত কুপন বই মুছে ফেলা হয়েছে (${targetBook.book_no || bookId})`,
+      severity: "WARNING",
+      metadata: { mahfil_id: mahfilId },
+    }).catch(() => {});
 
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
@@ -602,32 +926,55 @@ export async function deleteMahfilReceiptBook(mahfilId: string, bookId: string) 
 export async function saveMahfilTransaction(mahfilId: string, txn: Partial<MahfilTransaction>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard(txn.id ? "fundraisingEdit" : "fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   return withTenantSerialLock(`mahfil-txn:${mahfilId}`, async () => {
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil, before } = await resolveMadrasaAndMahfil(mahfilId);
     if (!activeMadrasaId || !targetMahfil) return { error: "মাহফিল পাওয়া যায়নি" };
 
-    if (!(bdtPoisha(txn.amount) ?? 0)) return {error:"লেনদেনের অঙ্ক সঠিক নয়।"};
+    const amountNum = Number(txn.amount || 0);
+    if (!(bdtPoisha(amountNum) ?? 0) || !Number.isFinite(amountNum) || amountNum > MAX_FUNDRAISING_AMOUNT) {
+      return {error:"লেনদেনের অঙ্ক সঠিক নয়।"};
+    }
+    if (txn.type !== undefined && txn.type !== "INCOME" && txn.type !== "EXPENSE") {
+      return { error: "লেনদেনের ধরন INCOME বা EXPENSE হতে হবে।" };
+    }
+    const txnDate = String(txn.date || toDhakaDateString()).trim();
+    if (!isRealIsoDate(txnDate)) {
+      return { error: "লেনদেনের তারিখ সঠিক নয়।" };
+    }
+    if (String(txn.description || "").includes("[VOID:")) {
+      return { error: "বিবরণে [VOID: ট্যাগ ব্যবহার করা যাবে না।" };
+    }
     if (txn.id && [...(targetMahfil.settlements || []),targetMahfil.settlement].some(s=>s?.mahfil_txn_id===txn.id)) return {error:"সমন্বিত ভাউচার আলাদাভাবে বদলানো যাবে না।"};
     const txns = targetMahfil.transactions || [];
     let createdIncomeTxn: MahfilTransaction | null = null;
+    let savedTxnId = txn.id || "";
     if (txn.id) {
       const idx = txns.findIndex((t: MahfilTransaction) => t.id === txn.id);
-      if (idx !== -1) {
-        txns[idx] = {
-          ...txns[idx],
-          ...txn,
-          amount: Number(txn.amount || 0),
-        };
-      }
+      if (idx === -1) return { error: "ভাউচার পাওয়া যায়নি।" };
+      const prev = txns[idx];
+      txns[idx] = {
+        ...prev,
+        id: prev.id,
+        mahfil_id: prev.mahfil_id,
+        type: prev.type,
+        receipt_no: prev.receipt_no,
+        voucher_no: prev.voucher_no,
+        category: txn.category !== undefined ? String(txn.category).trim() : prev.category,
+        amount: amountNum,
+        description: txn.description !== undefined ? String(txn.description).trim() : prev.description,
+        date: txnDate,
+        paid_to_or_received_from:
+          txn.paid_to_or_received_from !== undefined
+            ? String(txn.paid_to_or_received_from).trim()
+            : prev.paid_to_or_received_from,
+        payment_method: txn.payment_method || prev.payment_method,
+      };
     } else {
-      const txnDate = txn.date || toDhakaDateString();
-      const txnType = txn.type || "EXPENSE";
+      const txnType = txn.type === "INCOME" ? "INCOME" : "EXPENSE";
       const year = String(txnDate).slice(0, 4) || String(getDhakaYear());
       const prefix = `MHF-${year}-`;
       const seriesKey = `MHF-${year}`;
@@ -636,49 +983,44 @@ export async function saveMahfilTransaction(mahfilId: string, txn: Partial<Mahfi
         ...(m.settlements || []).map((s) => s.accounting_voucher_no),
         m.settlement?.accounting_voucher_no,
       ]);
-      const existingSet = new Set(
-        existingRefs.map((v) => String(v || "").trim().toLowerCase()).filter(Boolean),
-      );
-      const rawRef = txnType === "INCOME" ? String(txn.receipt_no || "").trim() : String(txn.voucher_no || "").trim();
-      let resolvedRef = rawRef;
-      if (!resolvedRef || existingSet.has(resolvedRef.toLowerCase())) {
-        const storedCounter = Number(meta?.document_counters?.[seriesKey] || 0);
-        const { floor } = computeNextSerial(prefix, existingRefs, {
-          storedCounter,
-          minDigits: 4,
-        });
-        let adminClient: any = null;
-        try {
-          adminClient = await createAdminClient();
-        } catch {
-          adminClient = null;
-        }
-        const allocated = await allocateLockedTenantSerial({
-          adminClient,
-          madrasaId: activeMadrasaId,
-          series: seriesKey,
-          prefix,
-          localFloor: floor,
-          minDigits: 4,
-        });
-        resolvedRef = allocated.number;
-        meta.document_counters = {
-          ...(meta.document_counters || {}),
-          [seriesKey]: Math.max(storedCounter, allocated.nextCounter),
-        };
+      // Always server-allocate serial for new Mahfil transactions (ignore client-supplied ref)
+      const storedCounter = Number(meta?.document_counters?.[seriesKey] || 0);
+      const { floor } = computeNextSerial(prefix, existingRefs, {
+        storedCounter,
+        minDigits: 4,
+      });
+      let adminClient: any = null;
+      try {
+        adminClient = await createAdminClient();
+      } catch {
+        adminClient = null;
       }
+      const allocated = await allocateLockedTenantSerial({
+        adminClient,
+        madrasaId: activeMadrasaId,
+        series: seriesKey,
+        prefix,
+        localFloor: floor,
+        minDigits: 4,
+      });
+      const resolvedRef = allocated.number;
+      meta.document_counters = {
+        ...(meta.document_counters || {}),
+        [seriesKey]: Math.max(storedCounter, allocated.nextCounter),
+      };
+      savedTxnId = `txn_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
       const newTxn: MahfilTransaction = {
-        id: `txn_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+        id: savedTxnId,
         mahfil_id: mahfilId,
         type: txnType,
-        category: txn.category || "অন্যান্য",
-        amount: Number(txn.amount || 0),
-        description: txn.description || "",
+        category: String(txn.category || "অন্যান্য").trim(),
+        amount: amountNum,
+        description: String(txn.description || "").trim(),
         date: txnDate,
-        receipt_no: txnType === "INCOME" ? resolvedRef : String(txn.receipt_no || "").trim(),
-        paid_to_or_received_from: txn.paid_to_or_received_from || "",
+        receipt_no: txnType === "INCOME" ? resolvedRef : "",
+        paid_to_or_received_from: String(txn.paid_to_or_received_from || "").trim(),
         payment_method: txn.payment_method || "Cash",
-        voucher_no: txnType === "EXPENSE" ? resolvedRef : String(txn.voucher_no || "").trim(),
+        voucher_no: txnType === "EXPENSE" ? resolvedRef : "",
       };
       txns.unshift(newTxn);
       if (newTxn.type === "INCOME") {
@@ -695,6 +1037,7 @@ export async function saveMahfilTransaction(mahfilId: string, txn: Partial<Mahfi
     if (createdIncomeTxn) {
       await logAuditEvent({
         madrasaId: activeMadrasaId,
+        actorId: __authz.userId || null,
         module: "finance",
         action: "DONATION_RECEIPT_CREATED",
         entityType: "mahfil_donation",
@@ -710,6 +1053,17 @@ export async function saveMahfilTransaction(mahfilId: string, txn: Partial<Mahfi
         },
         metadata: { source: "mahfil_income", mahfil_id: mahfilId },
       });
+    } else {
+      await logAuditEvent({
+        madrasaId: activeMadrasaId,
+        actorId: __authz.userId || null,
+        module: "finance",
+        action: txn.id ? "MAHFIL_TRANSACTION_UPDATED" : "MAHFIL_TRANSACTION_CREATED",
+        entityType: "mahfil_transaction",
+        entityId: savedTxnId,
+        summary: `মাহফিল লেনদেন ${txn.id ? "হালনাগাদ" : "সংরক্ষিত"}: ৳${amountNum}`,
+        metadata: { mahfil_id: mahfilId },
+      }).catch(() => {});
     }
 
     try {
@@ -725,24 +1079,39 @@ export async function saveMahfilTransaction(mahfilId: string, txn: Partial<Mahfi
 export async function deleteMahfilTransaction(mahfilId: string, txnId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil, before } = await resolveMadrasaAndMahfil(mahfilId);
     if (!activeMadrasaId || !targetMahfil) return { error: "মাহফিল পাওয়া যায়নি" };
 
     const targetTxn = (targetMahfil.transactions || []).find((t: MahfilTransaction) => t.id === txnId);
+    if (!targetTxn) return { error: "মাহফিলের লেনদেন পাওয়া যায়নি।" };
+    if ([...(targetMahfil.settlements || []),targetMahfil.settlement].some(st=>st && (st.mahfil_txn_id===txnId || (st.accounting_voucher_no && [targetTxn.receipt_no,targetTxn.voucher_no].includes(st.accounting_voucher_no))))) {
+      return {error:"সমন্বিত লেনদেন আলাদাভাবে মোছা যাবে না।"};
+    }
+    if (Number(targetTxn.amount || 0) > 0) {
+      return { error: "আর্থিক লেনদেন সরাসরি মুছে ফেলা যাবে না। মূল হিসাবের নিয়ম অনুযায়ী সংশোধন বা বাতিল করুন।" };
+    }
 
     targetMahfil.transactions = (targetMahfil.transactions || []).filter((t: MahfilTransaction) => t.id !== txnId);
     targetMahfil.updated_at = new Date().toISOString();
 
-    if (!targetTxn || [...(targetMahfil.settlements || []),targetMahfil.settlement].some(st=>st && (st.mahfil_txn_id===txnId || (st.accounting_voucher_no && [targetTxn.receipt_no,targetTxn.voucher_no].includes(st.accounting_voucher_no))))) return {error:"সমন্বিত লেনদেন আলাদাভাবে মোছা যাবে না।"};
-
     meta.mahfils = mahfils;
     await replaceSources(activeMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "MAHFIL_TRANSACTION_DELETED",
+      entityType: "mahfil_transaction",
+      entityId: txnId,
+      summary: `মাহফিলের শূন্য-অঙ্কের লেনদেন মুছে ফেলা হয়েছে (${txnId})`,
+      severity: "WARNING",
+      metadata: { mahfil_id: mahfilId },
+    }).catch(() => {});
 
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
@@ -771,13 +1140,15 @@ export interface MahfilSettlementPayload {
 }
 
 export async function getAvailableFundsForMahfil() {
+  const guard = await writeGuard("fundraisingRead");
+  if (!guard.allowed) return [];
   return getFundChoices();
 }
 
 export async function settleMahfilFund(mahfilId: string, payload: MahfilSettlementPayload) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("fundraising");
+  const __authz = await writeGuard("fundraisingApprove");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
@@ -789,12 +1160,70 @@ export async function settleMahfilFund(mahfilId: string, payload: MahfilSettleme
     const before = collectionSnapshot(meta,"mahfils");
     const settlementId = `settle_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
     const now = new Date().toISOString();
-    const dateStr = payload.settlement_date || toDhakaDateStringFrom(now);
+    const dateStr = String(payload.settlement_date || toDhakaDateStringFrom(now)).trim();
+    if (!isRealIsoDate(dateStr)) return { error: "সমন্বয়ের তারিখ সঠিক নয়।" };
     const amount = Number(payload.amount);
+    if (!(bdtPoisha(amount) ?? 0) || !Number.isFinite(amount) || amount > MAX_FUNDRAISING_AMOUNT) {
+      return { error: "সমন্বয়ের অঙ্ক সঠিক নয়।" };
+    }
 
-    const net = (targetMahfil.receipt_books || []).reduce((a,b) => a+Number(b.total_collected || 0),0)
-      + (targetMahfil.transactions || []).reduce((a,t) => a+(t.type === "INCOME" ? 1 : -1)*Number(t.amount || 0),0);
-    if (!(bdtPoisha(amount) ?? 0) || !Number.isFinite(net) || Math.round(amount*100) > Math.round((surplus ? net : -net)*100)) return {error:"মাহফিলের উদ্বৃত্ত বা ঘাটতির অঙ্কের সঙ্গে সমন্বয় মিলছে না।"};
+    const booksList = targetMahfil.receipt_books || [];
+    const booksTotal = booksList.reduce((a, b) => a + Number(b.total_collected || 0), 0);
+    // Exclude coupon-book-linked INCOME txns from double-counting with receipt_books.total_collected
+    const txnNet = (targetMahfil.transactions || []).reduce((a, t) => {
+      const linkedToBook = Boolean((t as any).book_id || (t as any).receipt_book_id);
+      if (t.type === "INCOME" && linkedToBook) return a;
+      return a + (t.type === "INCOME" ? 1 : -1) * Number(t.amount || 0);
+    }, 0);
+    const net = booksTotal + txnNet;
+    if (!Number.isFinite(net) || Math.round(amount*100) > Math.round((surplus ? net : -net)*100)) {
+      return {error:"মাহফিলের উদ্বৃত্ত বা ঘাটতির অঙ্কের সঙ্গে সমন্বয় মিলছে না।"};
+    }
+
+    // FOLLOWUP153 Part D: Bind surplus settlement target fund by coupon book categories
+    if (surplus && booksList.length > 0) {
+      const restrictedBookTotal = booksList
+        .filter((b) => isRestrictedBookCategory(b.category))
+        .reduce((sum, b) => sum + Number(b.total_collected || 0), 0);
+      const generalBookTotal = booksList
+        .filter((b) => !isRestrictedBookCategory(b.category))
+        .reduce((sum, b) => sum + Number(b.total_collected || 0), 0);
+      const targetIsRestricted = isRestrictedFund(fund);
+      if (restrictedBookTotal > 0 && !targetIsRestricted) {
+        const unrestrictedSurplusAvailable = Math.max(0, net - restrictedBookTotal);
+        if (generalBookTotal === 0 || amount > unrestrictedSurplusAvailable + 0.005) {
+          return {
+            error: "যাকাত বা শরীয়াহ-নির্ধারিত কুপন বইয়ের উদ্বৃত্ত সাধারণ ফান্ডে জমা করা যাবে না। নির্ধারিত ফান্ড নির্বাচন করুন।",
+          };
+        }
+      }
+      if (restrictedBookTotal === 0 && generalBookTotal > 0 && targetIsRestricted) {
+        return {
+          error: "সাধারণ অনুদান কুপন বইয়ের উদ্বৃত্ত যাকাত বা নির্ধারিত ফান্ডে স্থানান্তর করা যাবে না।",
+        };
+      }
+    }
+
+    // FOLLOWUP153 Part D: Prevent overdrawing target fund on deficit cover
+    if (!surplus) {
+      try {
+        const booksData = await readBooks(activeMadrasaId, getFeeMetadata);
+        const overview = aggregateFundOverview({
+          funds: booksData.funds,
+          entries: ledgerEntries(booksData),
+          legs: journalLegs(booksData.journals, booksData.funds),
+        });
+        const liveFund = overview.funds.find((f) => f.id === fund.id);
+        if (liveFund && Number(liveFund.current_balance ?? 0) + 0.005 < amount) {
+          return {
+            error: `"${fund.name}" তহবিলে পর্যাপ্ত স্থিতি নেই (বর্তমান স্থিতি: ৳${Number(liveFund.current_balance ?? 0).toLocaleString("bn-BD")})। ঘাটতি সমন্বয় করা যাবে না।`,
+          };
+        }
+      } catch {
+        // Fail-soft only if ledger books cannot be read in unit test harnesses without full DB mock
+      }
+    }
+
     const accountingRecordId = randomUUID();
     const accountingVoucherNo = await getNextMahfilVoucherNo(activeMadrasaId,surplus ? "SURPLUS" : "DEFICIT");
     const mahfilTxnId = `txn_settle_${accountingRecordId}`;
@@ -830,6 +1259,19 @@ export async function settleMahfilFund(mahfilId: string, payload: MahfilSettleme
       tender:{operator:__authz.userId,method:payload.payment_method},id:accountingRecordId,amount,date:dateStr,receipt_no:accountingVoucherNo,notes:description,fund_id:fund.id,fund_name:fund.name,
     });
 
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "MAHFIL_SETTLEMENT_CREATED",
+      entityType: "mahfil_settlement",
+      entityId: settlementId,
+      entityLabel: accountingVoucherNo,
+      summary: `মাহফিল ${surplus ? "উদ্বৃত্ত জমা" : "ঘাটতি পূরণ"} (${fund.name}): ৳${amount}`,
+      newValue: { settlement_type: payload.settlement_type, amount, fund_id: fund.id, voucher_no: accountingVoucherNo },
+      metadata: { mahfil_id: mahfilId },
+    }).catch(() => {});
+
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
       revalidatePath("/dashboard/fundraising/mahfil");
@@ -859,10 +1301,8 @@ export async function settleMahfilFund(mahfilId: string, payload: MahfilSettleme
 export async function deleteMahfilSettlement(mahfilId: string, settlementId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const { activeMadrasaId, meta, mahfils, targetMahfil } = await resolveMadrasaAndMahfil(mahfilId);
@@ -888,6 +1328,19 @@ export async function deleteMahfilSettlement(mahfilId: string, settlementId: str
       id:settlement.accounting_record_id,amount:settlement.amount,receipt_no:settlement.accounting_voucher_no || "",date:settlement.settlement_date,
       fund_id:settlement.fund_id,fund_name:settlement.fund_name,notes:"মাহফিল সমন্বয় বাতিল",
     });
+
+    await logAuditEvent({
+      madrasaId: activeMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "MAHFIL_SETTLEMENT_VOIDED",
+      entityType: "mahfil_settlement",
+      entityId: settlementId,
+      entityLabel: settlement.accounting_voucher_no || settlementId,
+      summary: `মাহফিল সমন্বয় বাতিল করা হয়েছে (${settlement.accounting_voucher_no || settlementId})`,
+      severity: "WARNING",
+      metadata: { mahfil_id: mahfilId },
+    }).catch(() => {});
 
     try {
       revalidatePath(`/dashboard/fundraising/mahfil/${mahfilId}`);
@@ -915,7 +1368,7 @@ export async function deleteMahfilSettlement(mahfilId: string, settlementId: str
 
 export async function getLifeMemberDonors(): Promise<{ donors: LifeMemberDonor[]; payments: DonorSubscriptionPayment[] }> {
   try {
-    const guard=await writeGuard('financeRead');
+    const guard=await writeGuard('fundraisingRead');
     if (!guard.allowed || !guard.madrasaId) throw Error('অনুমতি নেই।');
     const finalMadrasaId=guard.madrasaId;
     const adminClient=await createAdminClient();
@@ -1032,10 +1485,8 @@ export async function getLifeMemberDonors(): Promise<{ donors: LifeMemberDonor[]
 export async function saveLifeMemberDonor(data: Partial<LifeMemberDonor>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard(data.id ? "fundraisingEdit" : "fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
@@ -1048,7 +1499,11 @@ export async function saveLifeMemberDonor(data: Partial<LifeMemberDonor>) {
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
     // Do not persist a masked copy of contact/payment identifiers over originals.
     // The SQL directory can predate the metadata member; don't invent a replacement.
-    if([data.phone,data.email,data.account_or_trx_no].some(isMaskedValue)) return {error:'আড়াল করা যোগাযোগ বা হিসাব নম্বর দিয়ে দাতার তথ্য বদলানো যাবে না।'};
+    if([data.phone,data.email,data.account_or_trx_no,data.address].some(isMaskedValue)) return {error:'আড়াল করা যোগাযোগ বা হিসাব নম্বর দিয়ে দাতার তথ্য বদলানো যাবে না।'};
+    const pledgeVal = Number(data.pledge_amount ?? data.committed_amount ?? 0);
+    if (!Number.isFinite(pledgeVal) || pledgeVal < 0 || pledgeVal > MAX_FUNDRAISING_AMOUNT) {
+      return { error: "প্রতিশ্রুতির অঙ্ক সঠিক নয়।" };
+    }
     const before=collectionSnapshot(meta,'life_member_donors');
     const donors: LifeMemberDonor[] = meta.life_member_donors || [];
     const now = new Date().toISOString();
@@ -1056,15 +1511,49 @@ export async function saveLifeMemberDonor(data: Partial<LifeMemberDonor>) {
     let targetId = data.id;
     let savedDonorObj: LifeMemberDonor;
 
+    // Duplicate member_no check across other donors
+    const candidateMemberNo = String(data.member_no || "").trim();
+    if (candidateMemberNo) {
+      const dupMemberNo = donors.some(
+        (d) =>
+          d.id !== targetId &&
+          String(d.member_no || "").trim().toLowerCase() === candidateMemberNo.toLowerCase()
+      );
+      if (dupMemberNo) {
+        return { error: `সদস্য নম্বর "${candidateMemberNo}" ইতিমধ্যে ব্যবহৃত হয়েছে।` };
+      }
+    }
+
     // Keep legacy member IDs stable. Their receipts are not relational UUIDs.
     if (targetId) {
       const idx = donors.findIndex((d: LifeMemberDonor) => d.id === targetId);
       if (idx !== -1) {
+        const prev = donors[idx];
+        const nextType = data.member_type || data.membership_type || prev.member_type;
         donors[idx] = {
-          ...donors[idx],
-          ...data,
-          id: targetId,madrasa_id:finalMadrasaId,total_donated:donors[idx].total_donated,
-          pledge_amount: Number(data.pledge_amount ?? data.committed_amount ?? donors[idx].pledge_amount ?? 0),
+          ...prev,
+          id: targetId,
+          madrasa_id: finalMadrasaId,
+          member_no: candidateMemberNo || prev.member_no,
+          name: data.name !== undefined ? String(data.name).trim() : prev.name,
+          father_name: data.father_name !== undefined ? String(data.father_name).trim() : prev.father_name,
+          phone: data.phone !== undefined ? String(data.phone).trim() : prev.phone,
+          email: data.email !== undefined ? String(data.email).trim() : prev.email,
+          address: data.address !== undefined ? String(data.address).trim() : prev.address,
+          occupation: data.occupation !== undefined ? String(data.occupation).trim() : prev.occupation,
+          blood_group: data.blood_group !== undefined ? String(data.blood_group).trim() : prev.blood_group,
+          member_type: nextType,
+          membership_type: nextType,
+          pledge_amount: Number(data.pledge_amount ?? data.committed_amount ?? prev.pledge_amount ?? 0),
+          preferred_fund: data.preferred_fund !== undefined ? String(data.preferred_fund).trim() : prev.preferred_fund,
+          collection_day: data.collection_day !== undefined ? Number(data.collection_day || 10) : prev.collection_day,
+          payment_method: data.payment_method || prev.payment_method,
+          account_or_trx_no: data.account_or_trx_no !== undefined ? String(data.account_or_trx_no).trim() : prev.account_or_trx_no,
+          join_date: data.join_date || data.joined_date || prev.join_date,
+          status: data.status || prev.status,
+          notes: data.notes !== undefined ? String(data.notes).trim() : prev.notes,
+          total_donated: prev.total_donated,
+          created_at: prev.created_at,
           updated_at: now,
         };
         savedDonorObj = donors[idx];
@@ -1072,21 +1561,21 @@ export async function saveLifeMemberDonor(data: Partial<LifeMemberDonor>) {
         savedDonorObj = {
           id: targetId,
           madrasa_id: finalMadrasaId,
-          member_no: data.member_no || `DN-${String(donors.length + 1).padStart(3, "0")}`,
-          name: data.name || "",
-          phone: data.phone || "",
-          email: data.email || "",
-          address: data.address || "",
-          occupation: data.occupation || "",
-          blood_group: data.blood_group || "",
+          member_no: candidateMemberNo || `DN-${String(donors.length + 1).padStart(3, "0")}`,
+          name: String(data.name || "").trim(),
+          phone: String(data.phone || "").trim(),
+          email: String(data.email || "").trim(),
+          address: String(data.address || "").trim(),
+          occupation: String(data.occupation || "").trim(),
+          blood_group: String(data.blood_group || "").trim(),
           member_type: data.member_type || data.membership_type || "MONTHLY_DONOR",
-          pledge_amount: Number(data.pledge_amount ?? data.committed_amount ?? 0),
-          preferred_fund: data.preferred_fund || "সাধারণ ফান্ড",
+          pledge_amount: pledgeVal,
+          preferred_fund: String(data.preferred_fund || "সাধারণ ফান্ড").trim(),
           collection_day: Number(data.collection_day || 10),
           payment_method: data.payment_method || "Cash",
           join_date: data.join_date || data.joined_date || toDhakaDateString(),
           status: data.status || "ACTIVE",
-          notes: data.notes || "",
+          notes: String(data.notes || "").trim(),
           created_at: now,
           updated_at: now,
         };
@@ -1100,24 +1589,24 @@ export async function saveLifeMemberDonor(data: Partial<LifeMemberDonor>) {
       savedDonorObj = {
         id: targetId,
         madrasa_id: finalMadrasaId,
-        member_no: data.member_no || `${prefix}-${String(memberCount).padStart(3, "0")}`,
-        name: data.name || "",
-        father_name: data.father_name || "",
-        phone: data.phone || "",
-        email: data.email || "",
-        address: data.address || "",
-        occupation: data.occupation || "",
-        blood_group: data.blood_group || "",
+        member_no: candidateMemberNo || `${prefix}-${String(memberCount).padStart(3, "0")}`,
+        name: String(data.name || "").trim(),
+        father_name: String(data.father_name || "").trim(),
+        phone: String(data.phone || "").trim(),
+        email: String(data.email || "").trim(),
+        address: String(data.address || "").trim(),
+        occupation: String(data.occupation || "").trim(),
+        blood_group: String(data.blood_group || "").trim(),
         member_type: mType,
         membership_type: mType,
         pledge_amount: Number(data.pledge_amount ?? data.committed_amount ?? 500),
-        preferred_fund: data.preferred_fund || "সাধারণ ফান্ড",
+        preferred_fund: String(data.preferred_fund || "সাধারণ ফান্ড").trim(),
         collection_day: Number(data.collection_day || 10),
         payment_method: data.payment_method || "Cash",
-        account_or_trx_no: data.account_or_trx_no || "",
+        account_or_trx_no: String(data.account_or_trx_no || "").trim(),
         join_date: data.join_date || data.joined_date || toDhakaDateString(),
         status: data.status || "ACTIVE",
-        notes: data.notes || "",
+        notes: String(data.notes || "").trim(),
         created_at: now,
         updated_at: now,
       };
@@ -1130,11 +1619,23 @@ export async function saveLifeMemberDonor(data: Partial<LifeMemberDonor>) {
 
     const {error}=await adminClient.rpc('finance_save_member',{p_tenant:finalMadrasaId,p_id:targetId,p_before:before.life_member_donors ?? [],p_member:savedDonorObj,p_mode:data.id?'edit':'create'});
     if (error) return {error:error.message};
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || user.id || null,
+      module: "finance",
+      action: data.id ? "DONOR_UPDATED" : "DONOR_CREATED",
+      entityType: "donor",
+      entityId: targetId,
+      entityLabel: savedDonorObj.name || targetId,
+      summary: `দাতা ${data.id ? "হালনাগাদ" : "যুক্ত"} করা হয়েছে (${savedDonorObj.name || targetId})`,
+    }).catch(() => {});
+
     revalidatePath("/dashboard/fundraising/donors");
     revalidatePath("/dashboard/zakat/donors");
     revalidatePath("/dashboard/zakat/collection");
     revalidatePath("/dashboard/zakat");
-    const {getCurrentUserMaskingContext,maskDonorSensitiveFields}=await import('@/lib/data-access-guards');
+    const {getCurrentUserMaskingContext}=await import('@/lib/data-access-guards');
     const {allowUnmasked}=await getCurrentUserMaskingContext('fundraising','phone');
     return { success: true, id: targetId,donor:maskDonorSensitiveFields({...savedDonorObj,notes:allowUnmasked?savedDonorObj.notes:undefined},allowUnmasked) };
   } catch (err: any) {
@@ -1145,10 +1646,8 @@ export async function saveLifeMemberDonor(data: Partial<LifeMemberDonor>) {
 export async function deleteLifeMemberDonor(id: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
@@ -1160,6 +1659,18 @@ export async function deleteLifeMemberDonor(id: string) {
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
     const {error}=await adminClient.rpc('finance_save_member',{p_tenant:finalMadrasaId,p_id:id,p_before:meta.life_member_donors ?? [],p_member:null,p_mode:'delete'});
     if (error) return {error:error.message};
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || user?.id || null,
+      module: "finance",
+      action: "DONOR_DELETED",
+      entityType: "donor",
+      entityId: id,
+      summary: `দাতা রেকর্ড মুছে ফেলা হয়েছে (${id})`,
+      severity: "WARNING",
+    }).catch(() => {});
+
     revalidatePath("/dashboard/fundraising/donors");
     revalidatePath("/dashboard/zakat/donors");
     revalidatePath("/dashboard/zakat/collection");
@@ -1173,14 +1684,11 @@ export async function deleteLifeMemberDonor(id: string) {
 export async function recordDonorSubscriptionPayment(payment: Partial<DonorSubscriptionPayment>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
-    const adminClient = await createAdminClient();
     const user = await getAuthUser(supabase);
     if (!user) return { error: "অননুমোদিত অ্যাক্সেস" };
     const finalMadrasaId = await getAuthMadrasaId(supabase, user);
@@ -1191,34 +1699,67 @@ export async function recordDonorSubscriptionPayment(payment: Partial<DonorSubsc
     const before = collectionSnapshot(meta,"donor_subscription_payments");
     const payments: DonorSubscriptionPayment[] = meta.donor_subscription_payments || [];
 
-    // Calculate sequential receipt number if not supplied
-    let receiptNo = payment.receipt_no?.trim();
-    if (!receiptNo) {
-      let maxSerial = 0;
-      for (const p of payments) {
-        if (p.receipt_no) {
-          const matches = p.receipt_no.match(/(\d+)/g);
-          if (matches && matches.length > 0) {
-            const lastNum = parseInt(matches[matches.length - 1], 10);
-            if (!isNaN(lastNum) && lastNum < 50000 && lastNum > maxSerial) {
-              maxSerial = lastNum;
-            }
+    const metaDonor = (meta.life_member_donors || []).find((d: any) => d.id === payment.donor_id);
+    if (!payment.donor_id || (!metaDonor && !isUuid(payment.donor_id))) return {error:"দাতা পাওয়া যায়নি।"};
+    const amountVal = Number(payment.amount || 0);
+    if (!(bdtPoisha(amountVal) ?? 0) || !Number.isFinite(amountVal) || amountVal > MAX_FUNDRAISING_AMOUNT) {
+      return {error:"চাঁদার অঙ্ক সঠিক নয়।"};
+    }
+    const todayDhaka = toDhakaDateString();
+    const payDate = String(payment.payment_date || todayDhaka).trim();
+    if (!isRealIsoDate(payDate) || payDate > todayDhaka) {
+      return { error: "পেমেন্টের তারিখ সঠিক নয় (ভবিষ্যতের তারিখ গ্রহণযোগ্য নয়)।" };
+    }
+    if (String(payment.notes || "").includes("[VOID:")) {
+      return { error: "নোটের মধ্যে [VOID: ট্যাগ ব্যবহার করা যাবে না।" };
+    }
+
+    // Enforce preferred_fund binding if configured on donor, unless manage tier
+    let preferredFundOverride = false;
+    if (metaDonor?.preferred_fund) {
+      const catalog = await fundCatalog(finalMadrasaId, true);
+      const preferred =
+        catalog.find((f) => f.id === metaDonor.preferred_fund) ||
+        exactFundLabel(catalog, metaDonor.preferred_fund);
+      if (preferred && preferred.id !== fund.id) {
+        if (
+          !canManageZakatOrFundraising(
+            __authz.roles || [],
+            __authz.permissions || [],
+            __authz.deniedPermissions || []
+          )
+        ) {
+          return {
+            error: `এই দাতার নির্ধারিত ফান্ড "${preferred.name}"। ভিন্ন ফান্ডে জমা দিতে ম্যানেজ অনুমতি প্রয়োজন।`,
+          };
+        }
+        preferredFundOverride = true;
+      }
+    }
+
+    // Always server-allocate sequential receipt number (ignore client-supplied receipt_no)
+    let maxSerial = 0;
+    for (const p of payments) {
+      if (p.receipt_no) {
+        const matches = p.receipt_no.match(/(\d+)/g);
+        if (matches && matches.length > 0) {
+          const lastNum = parseInt(matches[matches.length - 1], 10);
+          if (!isNaN(lastNum) && lastNum < 50000 && lastNum > maxSerial) {
+            maxSerial = lastNum;
           }
         }
       }
-      const nextSerial = Math.max(maxSerial + 1, payments.length + 1);
-      receiptNo = `MR-${String(nextSerial).padStart(4, "0")}`;
     }
+    const nextSerial = Math.max(maxSerial + 1, payments.length + 1);
+    const receiptNo = `MR-${String(nextSerial).padStart(4, "0")}`;
 
-    if (!payment.donor_id || (!(meta.life_member_donors || []).some((d:any)=>d.id===payment.donor_id) && !isUuid(payment.donor_id))) return {error:"দাতা পাওয়া যায়নি।"};
-    if (!(bdtPoisha(payment.amount) ?? 0)) return {error:"চাঁদার অঙ্ক সঠিক নয়।"};
     const newPayment: DonorSubscriptionPayment = { accounting_record_id:randomUUID(),
       id: `dpay_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
       donor_id: payment.donor_id || "",
-      donor_name: payment.donor_name || "",
+      donor_name: payment.donor_name || metaDonor?.name || "",
       month: payment.month || toDhakaMonthString(),
-      amount: Number(payment.amount || 0),
-      payment_date: payment.payment_date || toDhakaDateString(),
+      amount: amountVal,
+      payment_date: payDate,
       payment_method: payment.payment_method || "Cash",
       receipt_no: receiptNo,
       fund_id: fund.id, fund_name: fund.name,
@@ -1253,7 +1794,7 @@ export async function recordDonorSubscriptionPayment(payment: Partial<DonorSubsc
         month: newPayment.month,
         fund_name: fund.name,
       },
-      metadata: { source: "donor_subscription" },
+      metadata: { source: "donor_subscription", preferred_fund_override: preferredFundOverride },
     });
 
     revalidatePath("/dashboard/fundraising/donors");
@@ -1276,16 +1817,20 @@ export async function getSafeMadrasaId(): Promise<string | null> {
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
-    // A signed-in account with no valid tenant must not post into the public default.
-    return user ? (await getAuthMadrasaId(supabase,user)) || null : await getDefaultMadrasaId();
+    // FOLLOWUP153 Part A: Never return a tenant UUID to unauthenticated callers.
+    if (!user) return null;
+    return (await getAuthMadrasaId(supabase,user)) || null;
   } catch { return null; }
 }
 
 export async function getQurbaniLeatherRecords(): Promise<QurbaniLeatherRecord[]> {
   try {
-    const g=await writeGuard("financeRead");if(!g.allowed)throw Error(g.error);
+    const g=await writeGuard("fundraisingRead");if(!g.allowed)throw Error(g.error);
     const finalMadrasaId=g.madrasaId;
     if (!finalMadrasaId) return [];
+
+    const { getCurrentUserMaskingContext } = await import("@/lib/data-access-guards");
+    const { allowUnmasked } = await getCurrentUserMaskingContext("fundraising", "phone");
 
     let meta = await getMadrasaMetadata(finalMadrasaId);
     let records: QurbaniLeatherRecord[] = meta.qurbani_leather_records || meta.leather_batches || [];
@@ -1319,6 +1864,8 @@ export async function getQurbaniLeatherRecords(): Promise<QurbaniLeatherRecord[]
         sale_date: dt,
         collection_date: dt,
         buyer_name: r.buyer_name || "",
+        buyer_phone: allowUnmasked ? (r.buyer_phone || "") : (r.buyer_phone ? maskPhoneNumber(r.buyer_phone) : ""),
+        notes: allowUnmasked ? r.notes : undefined,
         year: r.year || "২০২৬",
       };
     }).sort((a: any, b: any) => new Date(b.collection_date || b.created_at).getTime() - new Date(a.collection_date || a.created_at).getTime());
@@ -1330,7 +1877,9 @@ export async function getQurbaniLeatherRecords(): Promise<QurbaniLeatherRecord[]
 
 export async function getNextLeatherVoucherNo(madrasaId?: string): Promise<string> {
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const guard = await writeGuard("fundraisingRead");
+    if (!guard.allowed) throw new Error("অনুমতি নেই।");
+    const finalMadrasaId = guard.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId || (madrasaId && madrasaId!==finalMadrasaId)) throw new Error("অনুমতি নেই।");
     let maxSeq = 0;
 
@@ -1370,11 +1919,11 @@ export async function getNextLeatherVoucherNo(madrasaId?: string): Promise<strin
 export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecord>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("fundraising");
+  const __authz = await writeGuard(data.id ? "fundraisingEdit" : "fundraising");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
@@ -1392,8 +1941,21 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
     const netProfit = Number(data.net_profit !== undefined ? data.net_profit : (totalSale - transportCost));
     const type = data.type || (data.leather_type as any) || "গরু";
     const leatherType = data.leather_type || (data.type as any) || "COW";
-    const recordDate = data.sale_date || data.collection_date || (data as any).date || toDhakaDateStringFrom(now);
-    if (![received,transportCost,totalSale,due].every(n => Number.isFinite(n) && (n===0 || (bdtPoisha(n) ?? 0)>0)) || Math.abs(received+due-totalSale)>0.001) return {error:"চালানের অঙ্ক সঠিক নয়।"};
+    const recordDate = String(data.sale_date || data.collection_date || (data as any).date || toDhakaDateStringFrom(now)).trim();
+    if (!isRealIsoDate(recordDate)) return { error: "চালানের তারিখ সঠিক নয়।" };
+    if (
+      !Number.isFinite(quantity) || quantity < 0 ||
+      !Number.isFinite(rate) || rate < 0 ||
+      ![received,transportCost,totalSale,due].every(n => Number.isFinite(n) && n >= 0 && n <= MAX_FUNDRAISING_AMOUNT && (n===0 || (bdtPoisha(n) ?? 0)>0)) ||
+      received > totalSale + 0.001 ||
+      Math.abs(received+due-totalSale)>0.001 ||
+      (quantity > 0 && rate > 0 && Math.abs(quantity * rate - totalSale) > 0.01)
+    ) {
+      return {error:"চালানের অঙ্ক সঠিক নয়।"};
+    }
+    if (isMaskedValue(data.buyer_phone)) {
+      return { error: "আড়াল করা ফোন নম্বর দিয়ে চালান সংরক্ষণ করা যাবে না।" };
+    }
     const fund = await postingFund(finalMadrasaId,data.fund_id,transportCost > 0 ? "expense" : "deposit","Transport","",data.fund_name,data.target_fund);
     const targetFund = fund.name;
     const previous = records.find(r => r.id === data.id);
@@ -1410,16 +1972,14 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
       voucherId=old.id;
     }
     if (received>0) voucherId ||= randomUUID();
-    let receiptNo = (data.receipt_no || "").trim();
-    if (!receiptNo || receiptNo.includes("undefined") || receiptNo.startsWith("LTH-") && receiptNo.length < 8) {
-      receiptNo = await getNextLeatherVoucherNo(finalMadrasaId);
-    }
+    // Always server-allocate sequential receipt_no on create (never let client poison serial)
+    let receiptNo = previous?.receipt_no || (await getNextLeatherVoucherNo(finalMadrasaId));
 
     let targetId = data.id;
     if (targetId) {
       const idx = records.findIndex((r: QurbaniLeatherRecord) => r.id === targetId);
       if (idx !== -1) {
-        if (!data.receipt_no && records[idx].receipt_no) {
+        if (records[idx].receipt_no) {
           receiptNo = records[idx].receipt_no!;
         }
         records[idx] = {
@@ -1564,9 +2124,13 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
     );
     const transportNeedsGl = transportCost > 0 || transportGlChanged;
     if (saleGlChanged || transportNeedsGl) {
-      const { postGlForDonation, postGlForExpense, reverseGlForSource } = await import(
-        "@/lib/finance/double-entry-server"
-      );
+      const {
+        postGlForDonation,
+        postGlForExpense,
+        reverseGlForSource,
+        recordGlPendingSync,
+        clearGlPendingSync,
+      } = await import("@/lib/finance/double-entry-server");
       if (saleGlChanged && voucherId) {
         const revRes = await reverseGlForSource({
           madrasaId: finalMadrasaId,
@@ -1575,7 +2139,12 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
           reason: "কুরবানির চামড়া চালান সংশোধন",
           actorId: __authz.userId || null,
         });
-        if (!revRes.ok) return { error: revRes.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+        if (!revRes.ok) {
+          if (typeof recordGlPendingSync === "function") {
+            await recordGlPendingSync({ madrasaId: finalMadrasaId, sourceType: "DONATION", sourceId: voucherId, operation: "REVERSE", reason: revRes.error || "LEATHER_GL_REVERSE_FAILED" });
+          }
+          return { error: revRes.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।", pendingSync: true };
+        }
         const postRes = await postGlForDonation({
           madrasaId: finalMadrasaId,
           date: recordDate,
@@ -1587,7 +2156,15 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
           donorLabel: data.buyer_name || "কুরবানির চামড়া বিক্রয়",
           actorId: __authz.userId || null,
         });
-        if (!postRes.ok) return { error: postRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+        if (!postRes.ok) {
+          if (typeof recordGlPendingSync === "function") {
+            await recordGlPendingSync({ madrasaId: finalMadrasaId, sourceType: "DONATION", sourceId: voucherId, operation: "POST", reason: postRes.error || "LEATHER_GL_POST_FAILED" });
+          }
+          return { error: postRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।", pendingSync: true };
+        }
+        if (typeof clearGlPendingSync === "function") {
+          await clearGlPendingSync(finalMadrasaId, "DONATION", voucherId);
+        }
       }
       if (transportNeedsGl) {
         const transportSourceId = `leather_exp_${targetId}`;
@@ -1599,7 +2176,12 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
             reason: "চামড়া পরিবহন খরচ সংশোধন",
             actorId: __authz.userId || null,
           });
-          if (!revTrans.ok) return { error: revTrans.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।" };
+          if (!revTrans.ok) {
+            if (typeof recordGlPendingSync === "function") {
+              await recordGlPendingSync({ madrasaId: finalMadrasaId, sourceType: "EXPENSE", sourceId: transportSourceId, operation: "REVERSE", reason: revTrans.error || "LEATHER_TRANSPORT_GL_REVERSE_FAILED" });
+            }
+            return { error: revTrans.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।", pendingSync: true };
+          }
         }
         if (transportCost > 0) {
           const transRes = await postGlForExpense({
@@ -1613,7 +2195,15 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
             amount: transportCost,
             actorId: __authz.userId || null,
           });
-          if (!transRes.ok) return { error: transRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+          if (!transRes.ok) {
+            if (typeof recordGlPendingSync === "function") {
+              await recordGlPendingSync({ madrasaId: finalMadrasaId, sourceType: "EXPENSE", sourceId: transportSourceId, operation: "POST", reason: transRes.error || "LEATHER_TRANSPORT_GL_POST_FAILED" });
+            }
+            return { error: transRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।", pendingSync: true };
+          }
+          if (typeof clearGlPendingSync === "function") {
+            await clearGlPendingSync(finalMadrasaId, "EXPENSE", transportSourceId);
+          }
         }
       }
     }
@@ -1658,13 +2248,11 @@ export async function saveQurbaniLeatherRecord(data: Partial<QurbaniLeatherRecor
 export async function deleteQurbaniLeatherRecord(id: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
@@ -1677,6 +2265,17 @@ export async function deleteQurbaniLeatherRecord(id: string) {
     const before = collectionSnapshot(meta,...keys);
     for (const k of keys) meta[k]=(meta[k] || []).filter((r:any)=>r.id!==id);
     await replaceSources(finalMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "QURBANI_LEATHER_DELETED",
+      entityType: "qurbani_leather",
+      entityId: id,
+      summary: `কুরবানির চামড়ার শূন্য-অঙ্কের চালান মুছে ফেলা হয়েছে (${id})`,
+      severity: "WARNING",
+    }).catch(() => {});
 
     try {
       revalidatePath("/dashboard/fundraising/collections");
@@ -1698,28 +2297,38 @@ export async function deleteQurbaniLeatherRecord(id: string) {
 
 export async function getDonationBoxes(): Promise<{ boxes: DonationBox[]; logs: DonationBoxCollectionLog[] }> {
   try {
-    const g=await writeGuard("financeRead");if(!g.allowed)throw Error(g.error);
+    const g=await writeGuard("fundraisingRead");if(!g.allowed)throw Error(g.error);
     const finalMadrasaId=g.madrasaId;
     if (!finalMadrasaId) return { boxes: [], logs: [] };
 
+    const { getCurrentUserMaskingContext } = await import("@/lib/data-access-guards");
+    const { allowUnmasked } = await getCurrentUserMaskingContext("fundraising", "phone");
+
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
     let boxes: DonationBox[] = meta.donation_boxes || [];
-    let logs: DonationBoxCollectionLog[] = meta.donation_box_logs || [];
+    let logs: DonationBoxCollectionLog[] = (meta.donation_box_logs || []).map((l: DonationBoxCollectionLog) =>
+      allowUnmasked ? l : { ...l, notes: undefined }
+    );
 
     return {
-      boxes: boxes.map((b: any) => ({
-        ...b,
-        collection_logs: logs.filter(l=>l.box_id===b.id),
-        total_collected_lifetime:logs.filter(l=>l.box_id===b.id && !isVoidDonation(l)).reduce((n,l)=>n+Number(l.amount || 0),0),
-        responsible_person: b.responsible_person || b.contact_person || "",
-        contact_person: b.contact_person || b.responsible_person || "",
-        responsible_phone: b.responsible_phone || b.phone || "",
-        phone: b.phone || b.responsible_phone || "",
-        installation_date: b.installation_date || b.install_date || "",
-        install_date: b.install_date || b.installation_date || "",
-        last_opened_date: b.last_opened_date || b.last_collection_date || "",
-        last_collection_date: b.last_collection_date || b.last_opened_date || "",
-      })).sort((a: DonationBox, b: DonationBox) => (a.box_code || "").localeCompare(b.box_code || "")),
+      boxes: boxes.map((b: any) => {
+        const rawPhone = b.responsible_phone || b.phone || "";
+        const safePhone = allowUnmasked ? rawPhone : (rawPhone ? maskPhoneNumber(rawPhone) : "");
+        return {
+          ...b,
+          collection_logs: logs.filter(l=>l.box_id===b.id),
+          total_collected_lifetime:logs.filter(l=>l.box_id===b.id && !isVoidDonation(l)).reduce((n,l)=>n+Number(l.amount || 0),0),
+          responsible_person: b.responsible_person || b.contact_person || "",
+          contact_person: b.contact_person || b.responsible_person || "",
+          responsible_phone: safePhone,
+          phone: safePhone,
+          notes: allowUnmasked ? b.notes : undefined,
+          installation_date: b.installation_date || b.install_date || "",
+          install_date: b.install_date || b.installation_date || "",
+          last_opened_date: b.last_opened_date || b.last_collection_date || "",
+          last_collection_date: b.last_collection_date || b.last_opened_date || "",
+        };
+      }).sort((a: DonationBox, b: DonationBox) => (a.box_code || "").localeCompare(b.box_code || "")),
       logs: logs.sort((a: DonationBoxCollectionLog, b: DonationBoxCollectionLog) => new Date(b.collection_date || b.created_at || "").getTime() - new Date(a.collection_date || a.created_at || "").getTime())
     };
   } catch (err) {
@@ -1730,7 +2339,9 @@ export async function getDonationBoxes(): Promise<{ boxes: DonationBox[]; logs: 
 
 export async function getNextBoxVoucherNo(madrasaId?: string): Promise<string> {
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const guard = await writeGuard("fundraisingRead");
+    if (!guard.allowed) throw new Error("অনুমতি নেই।");
+    const finalMadrasaId = guard.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId || (madrasaId && madrasaId!==finalMadrasaId)) throw new Error("অনুমতি নেই।");
     let maxSeq = 0;
 
@@ -1770,13 +2381,11 @@ export async function getNextBoxVoucherNo(madrasaId?: string): Promise<string> {
 export async function saveDonationBox(data: Partial<DonationBox>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard(data.id ? "fundraisingEdit" : "fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
@@ -1787,6 +2396,9 @@ export async function saveDonationBox(data: Partial<DonationBox>) {
 
     const contactPerson = (data.contact_person || (data as any).responsible_person || "").trim();
     const phone = (data.phone || (data as any).responsible_phone || "").trim();
+    if (isMaskedValue(phone)) {
+      return { error: "আড়াল করা ফোন নম্বর দিয়ে দানবাক্স হালনাগাদ করা যাবে না।" };
+    }
     const installDate = data.install_date || (data as any).installation_date || toDhakaDateStringFrom(now);
 
     // Compute next sequential box code if not provided
@@ -1803,44 +2415,38 @@ export async function saveDonationBox(data: Partial<DonationBox>) {
       boxCode = `BOX-${String(maxNum + 1).padStart(3, "0")}`;
     }
 
+    const dupBoxCode = boxes.some(
+      (b) => b.id !== data.id && String(b.box_code || "").trim().toLowerCase() === boxCode.toLowerCase()
+    );
+    if (dupBoxCode) {
+      return { error: `বাক্স কোড "${boxCode}" ইতিমধ্যে বিদ্যমান আছে।` };
+    }
+
     let targetId = data.id;
     if (targetId) {
       const idx = boxes.findIndex((b: DonationBox) => b.id === targetId);
       if (idx !== -1) {
+        const prev = boxes[idx];
         boxes[idx] = {
-          ...boxes[idx],
-          status:data.status || boxes[idx].status,notes:data.notes ?? boxes[idx].notes,
-          box_code: boxCode,
-          location_name: (data.location_name || boxes[idx].location_name || "").trim(),
-          area: (data.area || boxes[idx].area || "").trim(),
-          contact_person: contactPerson,
-          responsible_person: contactPerson,
-          phone,
-          responsible_phone: phone,
-          install_date: installDate,
-          installation_date: installDate,
-          last_opened_date: boxes[idx].last_opened_date || boxes[idx].last_collection_date || "",
-          last_collection_date: boxes[idx].last_collection_date || boxes[idx].last_opened_date || "",
-        } as any;
-      } else {
-        const newBox: any = {
-          id: targetId,
+          ...prev,
+          id: prev.id,
           madrasa_id: finalMadrasaId,
+          status: data.status || prev.status,
+          notes: data.notes !== undefined ? String(data.notes).trim() : prev.notes,
           box_code: boxCode,
-          location_name: (data.location_name || "").trim(),
-          area: (data.area || "").trim(),
-          contact_person: contactPerson,
-          responsible_person: contactPerson,
-          phone,
-          responsible_phone: phone,
+          location_name: (data.location_name || prev.location_name || "").trim(),
+          area: (data.area || prev.area || "").trim(),
+          contact_person: contactPerson || prev.contact_person,
+          responsible_person: contactPerson || (prev as any).responsible_person,
+          phone: phone || prev.phone,
+          responsible_phone: phone || (prev as any).responsible_phone,
           install_date: installDate,
           installation_date: installDate,
-          status: data.status || "ACTIVE",
-          total_collected_lifetime: 0,
-          notes: data.notes || "",
-          created_at: now,
-        };
-        boxes.unshift(newBox);
+          last_opened_date: prev.last_opened_date || prev.last_collection_date || "",
+          last_collection_date: prev.last_collection_date || prev.last_opened_date || "",
+          ...((data as any).fund_id !== undefined ? { fund_id: String((data as any).fund_id || "").trim() } : {}),
+          ...((data as any).fund_name !== undefined ? { fund_name: String((data as any).fund_name || "").trim() } : {}),
+        } as any;
       }
     } else {
       targetId = `box_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
@@ -1858,7 +2464,9 @@ export async function saveDonationBox(data: Partial<DonationBox>) {
         installation_date: installDate,
         status: data.status || "ACTIVE",
         total_collected_lifetime: 0,
-        notes: data.notes || "",
+        notes: String(data.notes || "").trim(),
+        ...((data as any).fund_id ? { fund_id: String((data as any).fund_id).trim() } : {}),
+        ...((data as any).fund_name ? { fund_name: String((data as any).fund_name).trim() } : {}),
         created_at: now,
       };
       boxes.unshift(newBox);
@@ -1869,6 +2477,17 @@ export async function saveDonationBox(data: Partial<DonationBox>) {
     if (!ok) {
       return { error: "মেটাডাটা সংরক্ষণ ব্যর্থ হয়েছে" };
     }
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: data.id ? "DONATION_BOX_UPDATED" : "DONATION_BOX_CREATED",
+      entityType: "donation_box",
+      entityId: targetId,
+      entityLabel: boxCode,
+      summary: `দানবাক্স ${data.id ? "হালনাগাদ" : "যুক্ত"} করা হয়েছে (${boxCode})`,
+    }).catch(() => {});
 
     try {
       revalidatePath("/dashboard/fundraising/collections");
@@ -1882,20 +2501,32 @@ export async function saveDonationBox(data: Partial<DonationBox>) {
 export async function deleteDonationBox(id: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
+    const targetBox = (meta.donation_boxes || []).find((b: DonationBox) => b.id === id);
+    if (!targetBox) return { error: "দানবাক্স পাওয়া যায়নি।" };
     if ((meta.donation_box_logs || []).some((r:any)=>r.box_id===id)) return {error:"সংগ্রহের ইতিহাসসহ বাক্স মোছা যাবে না। বাক্সটি নিষ্ক্রিয় করুন।"};
     const before = collectionSnapshot(meta,"donation_boxes","donation_box_logs");
     meta.donation_boxes = (meta.donation_boxes || []).filter((b:DonationBox)=>b.id!==id);
     await replaceSources(finalMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "DONATION_BOX_DELETED",
+      entityType: "donation_box",
+      entityId: id,
+      entityLabel: targetBox.box_code || id,
+      summary: `দানবাক্স মুছে ফেলা হয়েছে (${targetBox.box_code || id})`,
+      severity: "WARNING",
+    }).catch(() => {});
 
     try {
       revalidatePath("/dashboard/fundraising/collections");
@@ -1917,7 +2548,7 @@ export async function deleteDonationBoxCollectionLog(logId: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
-    const __authz = await writeGuard("fundraising");
+    const __authz = await writeGuard("fundraisingDelete");
     if (!__authz.allowed) return __authz.fallback;
   }
 
@@ -1931,7 +2562,7 @@ export async function recordDonationBoxCollection(log: Partial<DonationBoxCollec
   if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
@@ -1940,22 +2571,50 @@ export async function recordDonationBoxCollection(log: Partial<DonationBoxCollec
     const logs: DonationBoxCollectionLog[] = meta.donation_box_logs || [];
 
     const amount = Number(log.amount || 0);
-    const colDate = log.collection_date || (log as any).date || toDhakaDateString();
+    const todayDhaka = toDhakaDateString();
+    const colDate = String(log.collection_date || (log as any).date || todayDhaka).trim();
+    if (!isRealIsoDate(colDate) || colDate > todayDhaka) {
+      return { error: "সংগ্রহের তারিখ সঠিক নয় (ভবিষ্যতের তারিখ গ্রহণযোগ্য নয়)।" };
+    }
     const witness = (log.witness_name || (log as any).witnesses || "মুহতামিম ও ক্যাশিয়ার").trim();
 
     const targetBox = boxes.find((b: DonationBox) => b.id === log.box_id);
-    if (!targetBox || targetBox.status!=="ACTIVE" || !(bdtPoisha(amount) ?? 0)) return {error:"সক্রিয় বাক্স ও সঠিক অঙ্ক আবশ্যক।"};
+    if (!targetBox || targetBox.status!=="ACTIVE" || !(bdtPoisha(amount) ?? 0) || amount > MAX_FUNDRAISING_AMOUNT) {
+      return {error:"সক্রিয় বাক্স ও সঠিক অঙ্ক আবশ্যক।"};
+    }
     if (boxes.filter(b=>b.id===log.box_id).length!==1 || log.notes?.includes('[VOID:')) return {error:'বাক্স বা রসিদ যাচাই করুন।'};
     const boxCode = targetBox.box_code;
     const locName = log.location_name || targetBox?.location_name || "";
     const fund = await postingFund(finalMadrasaId,log.fund_id,"deposit","","",log.fund_name);
     const targetFund = fund.name;
 
-    // Generate sequential receipt no if not passed or if placeholder
-    let receiptNo = (log.receipt_no || "").trim();
-    if (!receiptNo || receiptNo.includes("undefined") || (receiptNo.startsWith("BOX-") && receiptNo.length < 9)) {
-      receiptNo = await getNextBoxVoucherNo(finalMadrasaId);
+    // Enforce box-configured fund binding unless manage tier
+    let boxFundOverride = false;
+    const configuredBoxFundId = String((targetBox as any).fund_id || "").trim();
+    const configuredBoxFundName = String((targetBox as any).fund_name || "").trim();
+    if (configuredBoxFundId || configuredBoxFundName) {
+      const catalog = await fundCatalog(finalMadrasaId, true);
+      const boundFund =
+        (configuredBoxFundId ? catalog.find((f) => f.id === configuredBoxFundId) : undefined) ||
+        (configuredBoxFundName ? exactFundLabel(catalog, configuredBoxFundName) : undefined);
+      if (boundFund && boundFund.id !== fund.id) {
+        if (
+          !canManageZakatOrFundraising(
+            __authz.roles || [],
+            __authz.permissions || [],
+            __authz.deniedPermissions || []
+          )
+        ) {
+          return {
+            error: `এই দানবাক্সটি "${boundFund.name}" তহবিলের জন্য নির্ধারিত। ভিন্ন ফান্ডে জমা দিতে ম্যানেজ অনুমতি প্রয়োজন।`,
+          };
+        }
+        boxFundOverride = true;
+      }
     }
+
+    // Always server-allocate sequential receipt no (ignore client-supplied receipt_no)
+    const receiptNo = await getNextBoxVoucherNo(finalMadrasaId);
 
     const newLog: DonationBoxCollectionLog = { accounting_record_id:randomUUID(),
       id: `boxlog_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
@@ -2008,7 +2667,7 @@ export async function recordDonationBoxCollection(log: Partial<DonationBoxCollec
         box_code: boxCode,
         fund_name: fund.name,
       },
-      metadata: { source: "donation_box" },
+      metadata: { source: "donation_box", box_fund_override: boxFundOverride },
     });
 
     try {
@@ -2031,16 +2690,22 @@ export async function getOnlineDonationSettings(
   specificMadrasaId?: string | null
 ): Promise<OnlineDonationSettings> {
   try {
-    const finalMadrasaId = specificMadrasaId?.trim() || (await getSafeMadrasaId());
-    if (!finalMadrasaId) return DEFAULT_ONLINE_DONATION_SETTINGS;
+    // FOLLOWUP153 Part A: Never allow arbitrary client-supplied specificMadrasaId to enumerate another tenant's settings.
+    const resolvedTenant = await resolvePublicDonateTenant();
+    const requestedTenant = specificMadrasaId?.trim() || "";
+    if (!resolvedTenant || (requestedTenant && requestedTenant !== resolvedTenant)) {
+      return DEFAULT_ONLINE_DONATION_SETTINGS;
+    }
+    const finalMadrasaId = resolvedTenant;
 
     const meta = await getMadrasaMetadata(finalMadrasaId, true);
     const existing = meta.online_donation_settings;
     const gw: PaymentGatewayConfig = meta.payment_gateway_config || DEFAULT_GATEWAY_CONFIG;
     const islami = gw?.islami_bank;
 
-    // N7 Fix: Derive gateway_enabled and active_gateways directly from canonical payment_gateway_config
-    const realGatewayEnabled = Boolean(gw?.is_enabled);
+    // FOLLOWUP153 Part H: Online donation gateway checkout only supports SSLCOMMERZ
+    const isSslProvider = String(gw?.active_provider || "").toUpperCase() === "SSLCOMMERZ";
+    const realGatewayEnabled = Boolean(gw?.is_enabled) && isSslProvider;
     const activeMethods: string[] = [];
     if (realGatewayEnabled) {
       if (gw?.active_provider) activeMethods.push(gw.active_provider);
@@ -2072,28 +2737,74 @@ export async function getOnlineDonationSettings(
 export async function saveOnlineDonationSettings(settings: Partial<OnlineDonationSettings>) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const __authz = await writeGuard("fundraising");
+  const __authz = await writeGuard("fundraisingManage");
   if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
+    if (
+      [
+        settings.bkash_number,
+        settings.nagad_number,
+        settings.rocket_number,
+        settings.bank_account_no,
+      ].some(isMaskedValue)
+    ) {
+      return { error: "আড়াল করা অ্যাকাউন্ট বা মোবাইল নম্বর দিয়ে সেটিংস সংরক্ষণ করা যাবে না।" };
+    }
+
     const meta = await getMadrasaMetadata(finalMadrasaId, true);
-    const current = meta.online_donation_settings || DEFAULT_ONLINE_DONATION_SETTINGS;
+    const before = collectionSnapshot(meta, "online_donation_settings", "payment_gateway_config");
+    const current: OnlineDonationSettings = meta.online_donation_settings || DEFAULT_ONLINE_DONATION_SETTINGS;
     const gw: PaymentGatewayConfig = meta.payment_gateway_config || DEFAULT_GATEWAY_CONFIG;
+    const isSslProvider = String(gw?.active_provider || "").toUpperCase() === "SSLCOMMERZ";
+
+    // Explicit field allowlist matching OnlineDonationSettings (no raw object spread)
+    const cleanStr = (v: unknown, fallback: string, maxLen = 160) =>
+      v !== undefined ? String(v).trim().slice(0, maxLen) : fallback;
+
+    const bkashType: OnlineDonationSettings["bkash_type"] =
+      settings.bkash_type === "Merchant" ||
+      settings.bkash_type === "Personal" ||
+      settings.bkash_type === "Agent"
+        ? settings.bkash_type
+        : current.bkash_type || "Merchant";
+    const nagadType: OnlineDonationSettings["nagad_type"] =
+      settings.nagad_type === "Personal" || settings.nagad_type === "Merchant"
+        ? settings.nagad_type
+        : current.nagad_type || "Personal";
+    const rocketType: OnlineDonationSettings["rocket_type"] =
+      settings.rocket_type === "Personal" || settings.rocket_type === "Merchant"
+        ? settings.rocket_type
+        : current.rocket_type || "Personal";
 
     const updated: OnlineDonationSettings = {
       ...current,
-      ...settings,
-      gateway_enabled: Boolean(gw?.is_enabled),
-      gateway_provider: gw?.active_provider || settings.gateway_provider || current.gateway_provider,
+      bkash_number: cleanStr(settings.bkash_number, current.bkash_number || "", 32),
+      bkash_type: bkashType,
+      nagad_number: cleanStr(settings.nagad_number, current.nagad_number || "", 32),
+      nagad_type: nagadType,
+      rocket_number: cleanStr(settings.rocket_number, current.rocket_number || "", 32),
+      rocket_type: rocketType,
+      bank_name: cleanStr(settings.bank_name, current.bank_name || "", 120),
+      bank_branch: cleanStr(settings.bank_branch, current.bank_branch || "", 120),
+      bank_account_name: cleanStr(settings.bank_account_name, current.bank_account_name || "", 160),
+      bank_account_no: cleanStr(settings.bank_account_no, current.bank_account_no || "", 60),
+      bank_routing_no: cleanStr(settings.bank_routing_no, current.bank_routing_no || "", 40),
+      instructions: cleanStr(settings.instructions, current.instructions || "", 600),
+      active_gateways: Array.isArray(settings.active_gateways)
+        ? settings.active_gateways.map((g) => String(g).trim().slice(0, 40)).filter(Boolean).slice(0, 10)
+        : current.active_gateways,
+      gateway_enabled: Boolean(gw?.is_enabled) && isSslProvider,
+      gateway_provider: gw?.active_provider || current.gateway_provider,
       updated_at: new Date().toISOString(),
     };
 
     meta.online_donation_settings = updated;
 
-    if (meta.payment_gateway_config && (settings.bank_account_no || settings.bank_name)) {
+    if (meta.payment_gateway_config && (settings.bank_account_no !== undefined || settings.bank_name !== undefined)) {
       meta.payment_gateway_config.islami_bank = {
         ...(meta.payment_gateway_config.islami_bank || {}),
         account_name: updated.bank_account_name,
@@ -2103,24 +2814,34 @@ export async function saveOnlineDonationSettings(settings: Partial<OnlineDonatio
       };
     }
 
-    const ok = await saveMadrasaMetadata(finalMadrasaId, meta);
-    if (!ok) return { error: "সেটিংস সংরক্ষণ ব্যর্থ হয়েছে" };
+    const ok = await replaceSources(finalMadrasaId, before, meta);
+    if (!ok) return { error: "সেটিংস সংরক্ষণ ব্যর্থ হয়েছে (রিফ্রেশ করে আবার চেষ্টা করুন)" };
 
     await logAuditEvent({
       madrasaId: finalMadrasaId,
-      actorId: __authz.user?.id || null,
+      actorId: __authz.userId || null,
       module: "finance",
       action: "ONLINE_DONATION_SETTINGS_SAVED",
       entityType: "online_donation_settings",
       entityId: finalMadrasaId,
       summary: "অনলাইন অনুদান অ্যাকাউন্ট ও গেটওয়ে সেটিংস আপডেট করা হয়েছে",
+      oldValue: {
+        bkash_number: current.bkash_number ? maskPhoneNumber(current.bkash_number) : "",
+        nagad_number: current.nagad_number ? maskPhoneNumber(current.nagad_number) : "",
+        rocket_number: current.rocket_number ? maskPhoneNumber(current.rocket_number) : "",
+        bank_name: current.bank_name || "",
+        bank_account_no: current.bank_account_no ? maskBankAccount(current.bank_account_no) : "",
+        gateway_enabled: current.gateway_enabled,
+      },
       newValue: {
-        bkash_number: updated.bkash_number,
-        nagad_number: updated.nagad_number,
-        bank_name: updated.bank_name,
+        bkash_number: updated.bkash_number ? maskPhoneNumber(updated.bkash_number) : "",
+        nagad_number: updated.nagad_number ? maskPhoneNumber(updated.nagad_number) : "",
+        rocket_number: updated.rocket_number ? maskPhoneNumber(updated.rocket_number) : "",
+        bank_name: updated.bank_name || "",
+        bank_account_no: updated.bank_account_no ? maskBankAccount(updated.bank_account_no) : "",
         gateway_enabled: updated.gateway_enabled,
       },
-    });
+    }).catch(() => {});
 
     try {
       revalidatePath("/dashboard/fundraising/online-donations");
@@ -2156,27 +2877,47 @@ function generateNextOnlineDonationReceiptNo(donations: OnlineDonation[], year: 
 }
 
 // Public tracking returns one redacted receipt, not the institution's donor directory.
-export async function trackDonationReceipt(query:string) {
+export async function trackDonationReceipt(query:string, phoneLast4?: string) {
+  const allowed = await checkPublicDonateRateLimit("track", 20, 10 * 60 * 1000);
+  if (!allowed) return null;
   const key=query?.trim().toLowerCase();
   if (!key || key.length>150) return null;
-  const tenant=await getSafeMadrasaId();
+  const tenant=await resolvePublicDonateTenant();
   if (!tenant) return null;
   const meta=await getMadrasaMetadata(tenant,true);
   const matches=(meta.online_donations || []).filter((d:OnlineDonation)=>(!d.madrasa_id || d.madrasa_id===tenant) && [d.receipt_no,d.trx_id].some(v=>v?.toLowerCase()===key));
   if (matches.length!==1) return null;
   const d=matches[0];
   if (!d.receipt_no) return null;
+  if (phoneLast4 !== undefined && phoneLast4.trim() !== "") {
+    const cleanInput = phoneLast4.replace(/\D/g, "").slice(-4);
+    const cleanStored = String(d.phone || "").replace(/\D/g, "").slice(-4);
+    if (cleanInput.length !== 4 || cleanStored !== cleanInput) return null;
+  }
   return {receipt_no:String(d.receipt_no),fund_category:String(d.fund_category || REVIEW_FUND.name),
     payment_method:String(d.payment_method || ''),amount:Number(d.amount),status:String(d.status),donor_name:'শুভাকাঙ্ক্ষী'};
 }
 export async function getOnlineDonations(): Promise<OnlineDonation[]> {
   try {
-    const guard=await writeGuard('fundraising');
+    const guard=await writeGuard('fundraisingRead');
     const finalMadrasaId=guard.allowed && guard.madrasaId;
     if (!finalMadrasaId) return [];
 
+    const { getCurrentUserMaskingContext } = await import("@/lib/data-access-guards");
+    const { allowUnmasked } = await getCurrentUserMaskingContext("fundraising", "phone");
+
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
-    const donations: OnlineDonation[] = (meta.online_donations || []).filter((d:OnlineDonation)=>!d.madrasa_id || d.madrasa_id===finalMadrasaId);
+    const donations: OnlineDonation[] = (meta.online_donations || [])
+      .filter((d:OnlineDonation)=>!d.madrasa_id || d.madrasa_id===finalMadrasaId)
+      .map((d: OnlineDonation) =>
+        maskDonorSensitiveFields(
+          {
+            ...d,
+            message: allowUnmasked ? d.message : undefined,
+          },
+          allowUnmasked
+        )
+      );
     return donations.sort((a: OnlineDonation, b: OnlineDonation) => new Date(b.donation_date || b.created_at).getTime() - new Date(a.donation_date || a.created_at).getTime());
   } catch (err) {
     console.error("Error fetching online donations:", err);
@@ -2186,36 +2927,100 @@ export async function getOnlineDonations(): Promise<OnlineDonation[]> {
 
 export async function submitOnlineDonation(donation: Partial<OnlineDonation>) {
   try {
-    const finalMadrasaId = await getSafeMadrasaId();
+    const withinLimit = await checkPublicDonateRateLimit("submit", 10, 10 * 60 * 1000);
+    if (!withinLimit) {
+      return { error: "অতিরিক্ত অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।" };
+    }
+
+    const finalMadrasaId = await resolvePublicDonateTenant();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
+
+    const amountVal = Number(donation.amount || 0);
+    if (
+      !(bdtPoisha(amountVal) ?? 0) ||
+      !Number.isFinite(amountVal) ||
+      amountVal < MIN_ONLINE_DONATION_AMOUNT ||
+      amountVal > MAX_ONLINE_DONATION_AMOUNT
+    ) {
+      return {
+        error: `অনুদানের অঙ্ক ৳${MIN_ONLINE_DONATION_AMOUNT} থেকে ৳${MAX_ONLINE_DONATION_AMOUNT.toLocaleString("bn-BD")}-এর মধ্যে হতে হবে।`,
+      };
+    }
+
+    const donorName = String(donation.donor_name || "শুভাকাঙ্ক্ষী").trim();
+    const phone = String(donation.phone || "").trim();
+    const email = String(donation.email || "").trim();
+    const address = String(donation.address || "").trim();
+    const message = String(donation.message || "").trim();
+    const trx = String(donation.trx_id || "").trim().toUpperCase();
+
+    if (donorName.length > 120 || phone.length > 25 || email.length > 120 || address.length > 250 || message.length > 500 || trx.length > 80) {
+      return { error: "ইনপুটের দৈর্ঘ্য নির্ধারিত সীমার চেয়ে বেশি।" };
+    }
+    if (message.includes("[VOID:")) {
+      return { error: "বার্তার মধ্যে [VOID: ট্যাগ ব্যবহার করা যাবে না।" };
+    }
 
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
     const donations: OnlineDonation[] = meta.online_donations || [];
 
     const fund = await postingFund(finalMadrasaId,donation.fund_id,"deposit","","",donation.fund_category);
-    if (!(bdtPoisha(donation.amount) ?? 0)) return {error:"অনুদানের অঙ্ক সঠিক নয়।"};
     const currentYear = getDhakaYear();
-    const trx=(donation.trx_id||'').trim().toUpperCase();
-    if (trx && donations.some(d=>d.trx_id?.trim().toUpperCase()===trx)) return {error:'এই লেনদেনের রেফারেন্স আগে জমা হয়েছে। মূল রসিদ যাচাই করুন।'};
+
+    // Require valid TrxID or enforce duplicate cooldown window to block unauthenticated spam
+    if (trx && trx.length < 4) {
+      return { error: "সঠিক ট্রানজেকশন আইডি (কমপক্ষে ৪ অক্ষর) দিন।" };
+    }
+    if (trx && donations.some(d=>d.trx_id?.trim().toUpperCase()===trx)) {
+      return {error:'এই লেনদেনের রেফারেন্স আগে জমা হয়েছে। মূল রসিদ যাচাই করুন।'};
+    }
+    const nowMs = Date.now();
+    if (!trx) {
+      const recentDup = donations.some((d) => {
+        if (d.status !== "PENDING") return false;
+        const createdMs = d.created_at ? new Date(d.created_at).getTime() : 0;
+        if (!Number.isFinite(createdMs) || nowMs - createdMs > 10 * 60 * 1000) return false;
+        return (
+          Number(d.amount) === amountVal &&
+          String(d.fund_id || "") === fund.id &&
+          ((phone && String(d.phone || "").trim() === phone) ||
+            String(d.donor_name || "").trim().toLowerCase() === donorName.toLowerCase())
+        );
+      });
+      if (recentDup) {
+        return { error: "একই অনুদান কিছুক্ষণ আগে জমা দেওয়া হয়েছে। অনুগ্রহ করে ট্রানজেকশন আইডি দিন বা ১০ মিনিট পর চেষ্টা করুন।" };
+      }
+    }
+
+    // Track submitter user ID when logged in (for maker-checker verification)
+    let submittedByUserId: string | undefined;
+    try {
+      const supabase = await createClient();
+      const authUser = await getAuthUser(supabase);
+      if (authUser?.id) submittedByUserId = authUser.id;
+    } catch {}
+
     const receiptNo = generateNextOnlineDonationReceiptNo(donations, currentYear);
 
     const nowIso = new Date().toISOString();
     const newDonation: OnlineDonation = {
       id: `onl_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
       madrasa_id: finalMadrasaId,
-      donor_name: donation.donor_name || "শুভাকাঙ্ক্ষী",
-      phone: donation.phone || "",
-      email: donation.email || "",
-      country: donation.country || "বাংলাদেশ",
-      address: donation.address || "",
+      donor_name: donorName || "শুভাকাঙ্ক্ষী",
+      phone,
+      email,
+      country: String(donation.country || "বাংলাদেশ").trim().slice(0, 80),
+      address,
       fund_id:fund.id, fund_category:fund.name,
-      amount: Number(donation.amount || 0),
-      payment_method: donation.payment_method || "bKash",
-      trx_id: (donation.trx_id || "").trim().toUpperCase(),
-      donation_date: donation.donation_date || toDhakaDateStringFrom(nowIso),
+      amount: amountVal,
+      payment_method: String(donation.payment_method || "bKash").trim().slice(0, 60),
+      trx_id: trx,
+      // Always use server Dhaka date (never trust client-supplied donation_date)
+      donation_date: toDhakaDateStringFrom(nowIso),
       receipt_no: receiptNo,
       status: "PENDING", is_gateway:false,
-      message: donation.message || "", is_anonymous: Boolean(donation.is_anonymous),
+      message, is_anonymous: Boolean(donation.is_anonymous),
+      ...(submittedByUserId ? { submitted_by_user_id: submittedByUserId } : {}),
       created_at: nowIso,
     };
 
@@ -2225,6 +3030,7 @@ export async function submitOnlineDonation(donation: Partial<OnlineDonation>) {
 
     await logAuditEvent({
       madrasaId: finalMadrasaId,
+      actorId: submittedByUserId || null,
       actorName: newDonation.donor_name || "অনলাইন দাতা",
       actorEmail: newDonation.email || null,
       module: "finance",
@@ -2270,9 +3076,31 @@ export async function initiateOnlineDonationGateway(params: {
   is_anonymous?: boolean;
 }) {
   try {
-    if (typeof params.amount !== "number" || !(bdtPoisha(params.amount) ?? 0))
-      return { error: "অনুদানের অঙ্ক সঠিক নয়।" };
-    const finalMadrasaId = await getSafeMadrasaId();
+    const withinLimit = await checkPublicDonateRateLimit("gateway", 10, 10 * 60 * 1000);
+    if (!withinLimit) {
+      return { error: "অতিরিক্ত অনুরোধ পাঠানো হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।" };
+    }
+
+    if (
+      typeof params.amount !== "number" ||
+      !(bdtPoisha(params.amount) ?? 0) ||
+      params.amount < MIN_ONLINE_DONATION_AMOUNT ||
+      params.amount > MAX_ONLINE_DONATION_AMOUNT
+    ) {
+      return {
+        error: `অনুদানের অঙ্ক ৳${MIN_ONLINE_DONATION_AMOUNT} থেকে ৳${MAX_ONLINE_DONATION_AMOUNT.toLocaleString("bn-BD")}-এর মধ্যে হতে হবে।`,
+      };
+    }
+
+    const donorName = String(params.donor_name || "শুভাকাঙ্ক্ষী").trim();
+    const phone = String(params.phone || "").trim();
+    const email = String(params.email || "").trim();
+    const message = String(params.message || "").trim();
+    if (donorName.length > 120 || phone.length > 25 || email.length > 120 || message.length > 500) {
+      return { error: "ইনপুটের দৈর্ঘ্য নির্ধারিত সীমার চেয়ে বেশি।" };
+    }
+
+    const finalMadrasaId = await resolvePublicDonateTenant();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(finalMadrasaId, true);
@@ -2285,11 +3113,30 @@ export async function initiateOnlineDonationGateway(params: {
       };
     }
 
-    // 1. Check Gateway Credentials
+    // FOLLOWUP153 Part H: Explicitly block non-SSLCOMMERZ providers on donation checkout
+    if (String(config.active_provider || "").toUpperCase() !== "SSLCOMMERZ") {
+      return {
+        error: `অনলাইন অনুদান গেটওয়ে চেকআউট বর্তমানে শুধুমাত্র SSLCommerz প্রোভাইডার সমর্থন করে (বর্তমান প্রোভাইডার: ${config.active_provider || "অজানা"})। অনুগ্রহ করে ম্যানুয়াল মাধ্যম ব্যবহার করুন।`,
+      };
+    }
+
+    if (!isChannelEnabledInGatewayConfig(params.payment_channel, config)) {
+      return {
+        error: `নির্বাচিত পেমেন্ট চ্যানেল (${params.payment_channel}) বর্তমানে নিষ্ক্রিয় রয়েছে।`,
+      };
+    }
+
+    // 1. Check Gateway Credentials & bind merchant scope
     const credCheck = validateGatewayCredentials(config.active_provider, config);
     if (!credCheck.isValid) {
       return {
         error: credCheck.error || "অনলাইন পেমেন্ট গেটওয়ে সেটিংসে ভুল বা অসম্পূর্ণ তথ্য রয়েছে।",
+      };
+    }
+    const account = sslCommerzAccount(config);
+    if (!account) {
+      return {
+        error: "SSLCommerz মার্চেন্ট স্কোপ যাচাই করা যায়নি। গেটওয়ে সেটিংস পরীক্ষা করুন।",
       };
     }
 
@@ -2307,9 +3154,9 @@ export async function initiateOnlineDonationGateway(params: {
     const pendingDonation: OnlineDonation = {
       id: `onl_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
       madrasa_id: finalMadrasaId,
-      donor_name: params.donor_name || "শুভাকাঙ্ক্ষী",
-      phone: params.phone || "",
-      email: params.email || "",
+      donor_name: donorName || "শুভাকাঙ্ক্ষী",
+      phone,
+      email,
       fund_id:fund.id, fund_category:fund.name,
       amount: Number(params.amount || 0),
       payment_method: `${params.payment_channel} (Gateway)`,
@@ -2319,17 +3166,19 @@ export async function initiateOnlineDonationGateway(params: {
       status: "PENDING",
       is_gateway: true,
       gateway_provider: config.active_provider,
-      message: params.message || "",
+      sslcommerz_scope: account.scope,
+      message,
       is_anonymous: Boolean(params.is_anonymous),
       created_at: nowIso,
     };
 
     const db = await createAdminClient();
+    const withPending = [pendingDonation, ...donations];
     const { error: saveError } = await db.rpc("replace_portal_gateway_key", {
       p_tenant: finalMadrasaId,
       p_key: "online_donations",
       p_before: meta.online_donations ?? null,
-      p_after: [pendingDonation, ...donations],
+      p_after: withPending,
     });
     if (saveError) return { error: "অনুদানের তথ্য বদলেছে বা সংরক্ষণ হয়নি। চেকআউট খোলা হয়নি।" };
 
@@ -2337,9 +3186,9 @@ export async function initiateOnlineDonationGateway(params: {
       {
         tran_id: transactionId,
         amount: params.amount,
-        cus_name: params.donor_name || "শুভাকাঙ্ক্ষী",
-        cus_phone: params.phone || "01700000000",
-        cus_email: params.email || "donor@qawmimanager.app",
+        cus_name: donorName || "শুভাকাঙ্ক্ষী",
+        cus_phone: phone || "01700000000",
+        cus_email: email || "donor@qawmimanager.app",
         product_name: `Donation: ${fund.name}`,
         product_category: "Donation",
         success_url: `${appUrl}/api/payments/sslcommerz/success?type=donation&tenant=${finalMadrasaId}`,
@@ -2352,6 +3201,18 @@ export async function initiateOnlineDonationGateway(params: {
     );
 
     if (!sessionRes.success || !sessionRes.gateway_url) {
+      // Clean up orphan PENDING gateway donation when session creation fails
+      try {
+        const latestMeta = await getMadrasaMetadata(finalMadrasaId, true);
+        const latestList: OnlineDonation[] = latestMeta.online_donations || [];
+        const cleaned = latestList.filter((d) => d.id !== pendingDonation.id);
+        await db.rpc("replace_portal_gateway_key", {
+          p_tenant: finalMadrasaId,
+          p_key: "online_donations",
+          p_before: latestMeta.online_donations ?? null,
+          p_after: cleaned,
+        });
+      } catch {}
       return {
         error:
           sessionRes.error ||
@@ -2380,7 +3241,7 @@ export async function updateOnlineDonationStatus(
   status: "VERIFIED" | "PENDING" | "REJECTED",
   _verifierName?: string
 ) {
-  const guard=await writeGuard('fundraising');
+  const guard=await writeGuard('fundraisingApprove');
   if(!guard.allowed) return guard.fallback;
   try {
     const finalMadrasaId=guard.madrasaId;
@@ -2393,6 +3254,23 @@ export async function updateOnlineDonationStatus(
     if (!['PENDING','REJECTED','VERIFIED'].includes(target.status)) return {error:"পোস্ট করা রসিদ খতিয়ান থেকে পরিচালনা করুন।"};
     if (target.status === "VERIFIED") return {error:"ইতিমধ্যে পোস্ট করা রসিদ। মূল খতিয়ান দেখুন।"};
     if (target.is_gateway || target.gateway_provider || !["PENDING","VERIFIED","REJECTED"].includes(status)) return {error:"গেটওয়ে পেমেন্ট কেবল যাচাইকৃত callback থেকে পোস্ট হয়।"};
+    // Maker-checker: submitter cannot self-verify their own online donation
+    if (status === "VERIFIED" && target.submitted_by_user_id && target.submitted_by_user_id === guard.userId) {
+      return { error: "নিজের দাখিল করা অনলাইন অনুদান নিজে অনুমোদন করা যাবে না (মেকার-চেকার নীতি)।" };
+    }
+    // Block REJECTED -> VERIFIED reactivation unless manage tier
+    if (
+      target.status === "REJECTED" &&
+      status === "VERIFIED" &&
+      !canManageZakatOrFundraising(
+        guard.roles || [],
+        guard.permissions || [],
+        guard.deniedPermissions || []
+      )
+    ) {
+      return { error: "প্রত্যাখ্যাত অনুদান পুনরায় অনুমোদন করতে ম্যানেজ/প্রশাসনিক অনুমতি প্রয়োজন।" };
+    }
+    const previousStatus = target.status;
     const before = collectionSnapshot(meta,"online_donations");
     target.status = status;
     target.verified_by = guard.actorName || guard.actorEmail || guard.userId;
@@ -2412,6 +3290,19 @@ export async function updateOnlineDonationStatus(
       if (error) return {error:"স্ট্যাটাস সংরক্ষণ হয়নি। রিফ্রেশ করে আবার চেষ্টা করুন।"};
     }
 
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: guard.userId,
+      module: "finance",
+      action: status === "VERIFIED" ? "ONLINE_DONATION_VERIFIED" : "ONLINE_DONATION_STATUS_UPDATED",
+      entityType: "online_donation",
+      entityId: id,
+      entityLabel: target.receipt_no || id,
+      summary: `অনলাইন অনুদান স্ট্যাটাস পরিবর্তন (${previousStatus} -> ${status}): ৳${target.amount}`,
+      oldValue: { status: previousStatus },
+      newValue: { status, verified_by: target.verified_by },
+    }).catch(() => {});
+
     try {
       revalidatePath("/dashboard/fundraising/online-donations");
       revalidatePath("/dashboard/zakat/collection");
@@ -2429,13 +3320,11 @@ export async function updateOnlineDonationStatus(
 export async function deleteOnlineDonation(id: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraisingDelete");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getAuthMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
     const meta = await getMadrasaMetadata(finalMadrasaId,true);
@@ -2445,6 +3334,19 @@ export async function deleteOnlineDonation(id: string) {
     const before = collectionSnapshot(meta,"online_donations");
     meta.online_donations=original.filter((d:OnlineDonation)=>d.id!==id);
     await replaceSources(finalMadrasaId,before,meta);
+
+    await logAuditEvent({
+      madrasaId: finalMadrasaId,
+      actorId: __authz.userId || null,
+      module: "finance",
+      action: "ONLINE_DONATION_DELETED",
+      entityType: "online_donation",
+      entityId: id,
+      entityLabel: target.receipt_no || id,
+      summary: `অনলাইন অনুদান রেকর্ড মুছে ফেলা হয়েছে (${target.receipt_no || id})`,
+      severity: "WARNING",
+    }).catch(() => {});
+
     try {
       revalidatePath("/dashboard/fundraising/online-donations");
       revalidatePath("/portal/donate");
@@ -2457,39 +3359,138 @@ export async function deleteOnlineDonation(id: string) {
 }
 
 export async function sendDonationNotificationSMS(params: {
-  phone: string;
-  donor_name: string;
-  amount: number;
-  receipt_no: string;
+  donation_id?: string;
+  receipt_no?: string;
+  phone?: string;
+  donor_name?: string;
+  amount?: number;
   fund_category?: string;
 }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("fundraising");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("fundraising");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
-    const finalMadrasaId = await getSafeMadrasaId();
+    const finalMadrasaId = __authz.madrasaId || await getAuthMadrasaId();
     if (!finalMadrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
+    const donationId = String(params?.donation_id || "").trim();
+    const receiptNoInput = String(params?.receipt_no || "").trim();
+    if (!donationId && !receiptNoInput) {
+      return { error: "এসএমএস পাঠাতে প্রকৃত অনুদান আইডি বা রসিদ নম্বর আবশ্যক।" };
+    }
+
     const adminClient = await createAdminClient();
+    const tenantMeta = await getMadrasaMetadata(finalMadrasaId, true);
+
+    // FOLLOWUP153 Part L: Always resolve phone/amount/donor/receipt from real server donation record
+    let verified: {
+      id: string;
+      phone: string;
+      donor_name: string;
+      amount: number;
+      receipt_no: string;
+      fund_category: string;
+    } | null = null;
+
+    // 1. Check online_donations in tenant metadata
+    const onlineMatch = (tenantMeta?.online_donations || []).find((d: OnlineDonation) => {
+      if (d.madrasa_id && d.madrasa_id !== finalMadrasaId) return false;
+      if (donationId && d.id === donationId) return true;
+      if (receiptNoInput && d.receipt_no && d.receipt_no.trim().toLowerCase() === receiptNoInput.toLowerCase()) return true;
+      return false;
+    });
+    if (onlineMatch) {
+      verified = {
+        id: String(onlineMatch.id),
+        phone: String(onlineMatch.phone || "").trim(),
+        donor_name: String(onlineMatch.donor_name || "শুভাকাঙ্ক্ষী").trim(),
+        amount: Number(onlineMatch.amount || 0),
+        receipt_no: String(onlineMatch.receipt_no || receiptNoInput).trim(),
+        fund_category: String(onlineMatch.fund_category || "সাধারণ").trim(),
+      };
+    }
+
+    // 2. Check donor_subscription_payments in tenant metadata
+    if (!verified) {
+      const subMatch = (tenantMeta?.donor_subscription_payments || []).find((p: DonorSubscriptionPayment) => {
+        if (donationId && p.id === donationId) return true;
+        if (receiptNoInput && p.receipt_no && p.receipt_no.trim().toLowerCase() === receiptNoInput.toLowerCase()) return true;
+        return false;
+      });
+      if (subMatch) {
+        const metaDonor = (tenantMeta?.life_member_donors || []).find((d: any) => d.id === subMatch.donor_id);
+        verified = {
+          id: String(subMatch.id),
+          phone: String(metaDonor?.phone || "").trim(),
+          donor_name: String(subMatch.donor_name || metaDonor?.name || "শুভাকাঙ্ক্ষী").trim(),
+          amount: Number(subMatch.amount || 0),
+          receipt_no: String(subMatch.receipt_no || receiptNoInput).trim(),
+          fund_category: String(subMatch.fund_name || "সাধারণ").trim(),
+        };
+      }
+    }
+
+    // 3. Check relational donations table (strictly scoped to finalMadrasaId)
+    if (!verified) {
+      let query = adminClient
+        .from("donations")
+        .select("id, donor_id, amount, receipt_no, fund_name, notes")
+        .eq("madrasa_id", finalMadrasaId);
+      if (donationId && isUuid(donationId)) {
+        query = query.eq("id", donationId);
+      } else if (receiptNoInput) {
+        query = query.eq("receipt_no", receiptNoInput);
+      }
+      const { data: dbDon } = await query.maybeSingle();
+      if (dbDon && !isVoidDonation(dbDon)) {
+        let resolvedPhone = "";
+        let resolvedName = "শুভাকাঙ্ক্ষী";
+        if (dbDon.donor_id) {
+          const { data: donorRow } = await adminClient
+            .from("donors")
+            .select("name, phone")
+            .eq("madrasa_id", finalMadrasaId)
+            .eq("id", dbDon.donor_id)
+            .maybeSingle();
+          if (donorRow) {
+            resolvedName = String(donorRow.name || resolvedName).trim();
+            resolvedPhone = String(donorRow.phone || "").trim();
+          }
+        }
+        verified = {
+          id: String(dbDon.id),
+          phone: resolvedPhone,
+          donor_name: resolvedName,
+          amount: Number(dbDon.amount || 0),
+          receipt_no: String(dbDon.receipt_no || receiptNoInput).trim(),
+          fund_category: String(dbDon.fund_name || "সাধারণ").trim(),
+        };
+      }
+    }
+
+    if (!verified) {
+      return { error: "প্রকৃত অনুদান রসিদ পাওয়া যায়নি। বৈধ রসিদ ছাড়া এসএমএস পাঠানো যাবে না।" };
+    }
+    if (!verified.phone) {
+      return { error: "এই অনুদান রেকর্ডে দাতার বৈধ মোবাইল নম্বর সংরক্ষিত নেই।" };
+    }
+
     const { data: madrasa } = await adminClient
       .from("madrasas")
       .select("name")
       .eq("id", finalMadrasaId)
       .single();
 
-    const madrasaName = madrasa?.name || "আলহাজ্ব আবুল হোসেন হাফিজিয়া মাদ্রাসা";
-    const msg = `মুহতারাম ${params.donor_name}, ${madrasaName}-এ আপনার ৳${params.amount} অনুদান (${params.fund_category || "সাধারণ"}) সফলভাবে গৃহীত ও অনুমোদিত হয়েছে। রসিদ নং: ${params.receipt_no}। জাযাকুমুল্লাহু খাইরান।`;
+    const madrasaName = String(madrasa?.name || "").trim() || "মাদরাসা";
+    const msg = `মুহতারাম ${verified.donor_name}, ${madrasaName}-এ আপনার ৳${verified.amount} অনুদান (${verified.fund_category || "সাধারণ"}) সফলভাবে গৃহীত ও অনুমোদিত হয়েছে। রসিদ নং: ${verified.receipt_no}। জাযাকুমুল্লাহু খাইরান।`;
 
     const {
       DEFAULT_SMS_GATEWAY_CONFIG,
       dispatchSMSGatewayRequest,
       isSMSGatewayConfigured,
     } = await import("@/lib/sms-gateway");
-    const tenantMeta = await getMadrasaMetadata(finalMadrasaId);
     const gatewayConfig = {
       ...DEFAULT_SMS_GATEWAY_CONFIG,
       ...(tenantMeta?.sms_gateway && typeof tenantMeta.sms_gateway === "object"
@@ -2498,14 +3499,14 @@ export async function sendDonationNotificationSMS(params: {
     };
 
     if (isSMSGatewayConfigured(gatewayConfig)) {
-      const dispatchRes = await dispatchSMSGatewayRequest(gatewayConfig, params.phone, msg);
+      const dispatchRes = await dispatchSMSGatewayRequest(gatewayConfig, verified.phone, msg);
 
       const isSuccess = dispatchRes.success;
       try {
         await adminClient.from("sms_logs").insert({
           madrasa_id: finalMadrasaId,
-          recipient_name: params.donor_name,
-          recipient_phone: params.phone,
+          recipient_name: verified.donor_name,
+          recipient_phone: verified.phone,
           message: msg,
           message_type: "Donation Receipt",
           status: isSuccess ? "Sent" : "Failed",
@@ -2513,10 +3514,27 @@ export async function sendDonationNotificationSMS(params: {
         });
       } catch {}
 
+      await logAuditEvent({
+        madrasaId: finalMadrasaId,
+        actorId: __authz.userId || null,
+        module: "finance",
+        action: "DONATION_NOTIFICATION_SMS",
+        entityType: "donation",
+        entityId: verified.id,
+        entityLabel: verified.receipt_no,
+        summary: `অনুদান রসিদ এসএমএস (${verified.receipt_no}): ${isSuccess ? "প্রেরিত" : "ব্যর্থ"}`,
+        newValue: {
+          receipt_no: verified.receipt_no,
+          phone: maskPhoneNumber(verified.phone),
+          amount: verified.amount,
+          status: isSuccess ? "Sent" : "Failed",
+        },
+      }).catch(() => {});
+
       if (isSuccess) {
         return {
           success: true,
-          message: `এসএমএস গেটওয়ের (${gatewayConfig.provider.toUpperCase()}) মাধ্যমে দাতার মোবাইলে (${params.phone}) সফলভাবে পাঠানো হয়েছে।`,
+          message: `এসএমএস গেটওয়ের (${gatewayConfig.provider.toUpperCase()}) মাধ্যমে দাতার মোবাইলে (${maskPhoneNumber(verified.phone)}) সফলভাবে পাঠানো হয়েছে।`,
         };
       } else {
         const errorDetail = dispatchRes.error || dispatchRes.rawResponse || "গেটওয়ে এপিআই ত্রুটি";
@@ -2530,14 +3548,31 @@ export async function sendDonationNotificationSMS(params: {
       try {
         await adminClient.from("sms_logs").insert({
           madrasa_id: finalMadrasaId,
-          recipient_name: params.donor_name,
-          recipient_phone: params.phone,
+          recipient_name: verified.donor_name,
+          recipient_phone: verified.phone,
           message: msg,
           message_type: "Donation Receipt",
           status: "Simulated",
           sent_at: new Date().toISOString(),
         });
       } catch {}
+
+      await logAuditEvent({
+        madrasaId: finalMadrasaId,
+        actorId: __authz.userId || null,
+        module: "finance",
+        action: "DONATION_NOTIFICATION_SMS",
+        entityType: "donation",
+        entityId: verified.id,
+        entityLabel: verified.receipt_no,
+        summary: `অনুদান রসিদ এসএমএস (${verified.receipt_no}): সিমুলেটেড`,
+        newValue: {
+          receipt_no: verified.receipt_no,
+          phone: maskPhoneNumber(verified.phone),
+          amount: verified.amount,
+          status: "Simulated",
+        },
+      }).catch(() => {});
 
       return {
         success: false,

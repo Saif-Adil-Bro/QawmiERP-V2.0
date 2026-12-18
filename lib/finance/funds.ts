@@ -3,12 +3,16 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import {
   buildMaterializedFundPresets,
   DEFAULT_FUNDS,
+  isRestrictedFund,
   PRESET_EMPTY_ERROR_BN,
   resolveTenantPresetsState,
   usesVirtualDefaults,
   type FundItem,
 } from "@/lib/fund-utils";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+
+const RESTRICTED_DISBURSEMENT_CATEGORY_RE =
+  /(food|zakat|zakah|fitra|fitrah|lillah|kaffara|sadqah|sadaqah|g[hou]+r[ao]ba|orphan|scholarship|stipend|relief|welfare|aid|disburse|খাবার|ভোজন|যাকাত|জাকাত|যাকাহ|ফিতরা|ফিত্রা|ফেতরা|লিল্লাহ|কাফফারা|গোরাবা|গুরাবা|গরাবা|এতিম|বৃত্তি|খোরাকি|বণ্টন|ছাত্র সাহায্য|সাহায্য|সদকা|সাদকা)/i;
 
 export const migrationError =
   "হিসাব সুরক্ষা মাইগ্রেশন (supabase_finance_integrity_migration.sql) প্রয়োগ করুন।";
@@ -69,6 +73,24 @@ export async function postingFund(
         throw new Error(`কোনো সক্রিয় ফান্ড নেই। ${PRESET_EMPTY_ERROR_BN}।`);
       }
       throw new Error("সক্রিয় ফান্ডের সঠিক আইডি নির্বাচন করুন।");
+    }
+  }
+  // Deploy-safe defense-in-depth (FOLLOWUP153): mirror SQL `finance_is_restricted`
+  // for fitra, lillah, kaffara, zakat & goraba even before live DB migration runs.
+  if (isRestrictedFund(data)) {
+    if (use === "mahfil_deficit" || use === "bazar") {
+      throw new Error(
+        "সংরক্ষিত ফান্ড (যাকাত/ফিতরা/লিল্লাহ/কাফফারা/গোরাবা) থেকে মাহফিল ঘাটতি বা বাজার খরচ করা যাবে না।",
+      );
+    }
+    if (use === "expense") {
+      const catText = String(category || "").trim();
+      const benText = String(beneficiary || "").trim();
+      if (!benText || !RESTRICTED_DISBURSEMENT_CATEGORY_RE.test(catText)) {
+        throw new Error(
+          "সংরক্ষিত ফান্ড (যাকাত/ফিতরা/লিল্লাহ/কাফফারা/গোরাবা) থেকে সাধারণ খরচ করা যাবে না; নির্দিষ্ট উপকারভোগী ও বৈধ বণ্টন খাত আবশ্যক।",
+        );
+      }
     }
   }
   if (
@@ -352,9 +374,15 @@ export async function postCollection(
   if (error) throw new Error(postingError(error));
 
   if (row.id) {
-    const { postGlForDonation, postGlForExpense, reverseGlForSource } = await import(
-      "./double-entry-server"
-    );
+    const glMod = (await import("./double-entry-server")) as Record<string, any>;
+    const postGlForDonation = glMod.postGlForDonation;
+    const postGlForExpense = glMod.postGlForExpense;
+    const reverseGlForSource = glMod.reverseGlForSource;
+    const recordGlPendingSync =
+      typeof glMod.recordGlPendingSync === "function" ? glMod.recordGlPendingSync : null;
+    const clearGlPendingSync =
+      typeof glMod.clearGlPendingSync === "function" ? glMod.clearGlPendingSync : null;
+
     if (kind === "donation") {
       const glRes = await postGlForDonation(
         {
@@ -370,7 +398,28 @@ export async function postCollection(
         },
         db,
       );
-      if (!glRes.ok) throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+      if (!glRes.ok) {
+        if (recordGlPendingSync) {
+          await recordGlPendingSync(
+            {
+              madrasaId: tenant,
+              sourceType: "DONATION",
+              sourceId: row.id,
+              operation: "POST",
+              error: glRes.error || "GL post failed",
+              actorId: row.tender?.operator || null,
+            },
+            db,
+          ).catch(() => {});
+        }
+        throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+      }
+      if (clearGlPendingSync) {
+        await clearGlPendingSync({ madrasaId: tenant, sourceType: "DONATION", sourceId: row.id }, db).catch(() => {});
+      }
+      return {
+        glWarning: glRes.skippedPreMigration ? glRes.warning || "জেনারেল লেজার মাইগ্রেশন প্রয়োগ করা হয়নি।" : undefined,
+      };
     } else if (kind === "mahfil_deficit") {
       const glRes = await postGlForExpense(
         {
@@ -386,19 +435,60 @@ export async function postCollection(
         },
         db,
       );
-      if (!glRes.ok) throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+      if (!glRes.ok) {
+        if (recordGlPendingSync) {
+          await recordGlPendingSync(
+            {
+              madrasaId: tenant,
+              sourceType: "EXPENSE",
+              sourceId: row.id,
+              operation: "POST",
+              error: glRes.error || "GL post failed",
+              actorId: row.tender?.operator || null,
+            },
+            db,
+          ).catch(() => {});
+        }
+        throw new Error(glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।");
+      }
+      if (clearGlPendingSync) {
+        await clearGlPendingSync({ madrasaId: tenant, sourceType: "EXPENSE", sourceId: row.id }, db).catch(() => {});
+      }
+      return {
+        glWarning: glRes.skippedPreMigration ? glRes.warning || "জেনারেল লেজার মাইগ্রেশন প্রয়োগ করা হয়নি।" : undefined,
+      };
     } else if (kind === "void_surplus" || kind === "void_deficit") {
+      const srcType = kind === "void_surplus" ? "DONATION" : "EXPENSE";
       const glRev = await reverseGlForSource(
         {
           madrasaId: tenant,
-          sourceType: kind === "void_surplus" ? "DONATION" : "EXPENSE",
+          sourceType: srcType,
           sourceId: row.id,
           reason: row.notes || "মাহফিল সমন্বয় বাতিল",
           actorId: row.tender?.operator || null,
         },
         db,
       );
-      if (!glRev.ok) throw new Error(glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।");
+      if (!glRev.ok) {
+        if (recordGlPendingSync) {
+          await recordGlPendingSync(
+            {
+              madrasaId: tenant,
+              sourceType: srcType,
+              sourceId: row.id,
+              operation: "REVERSE",
+              error: glRev.error || "GL reversal failed",
+              actorId: row.tender?.operator || null,
+            },
+            db,
+          ).catch(() => {});
+        }
+        throw new Error(glRev.error || "জেনারেল লেজার রিভার্সাল ব্যর্থ হয়েছে।");
+      }
+      if (clearGlPendingSync) {
+        await clearGlPendingSync({ madrasaId: tenant, sourceType: srcType, sourceId: row.id }, db).catch(() => {});
+      }
     }
   }
+  return {};
 }

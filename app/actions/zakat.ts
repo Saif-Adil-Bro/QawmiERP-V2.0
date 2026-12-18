@@ -46,9 +46,32 @@ const EMPTY_REVIEW_TOTALS: FundReviewTotals = {
   unique_donors_count: 0,
 };
 
+const ALLOWED_FUND_CATEGORIES = new Set([
+  "General",
+  "Lillah",
+  "Zakat",
+  "Fitra",
+  "Development",
+  "Education",
+  "Other",
+]);
+const MAX_DONATION_AMOUNT = 100_000_000;
+const MAX_FUND_TARGET_AMOUNT = 1_000_000_000;
+
+function isRealIsoDate(val: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 // The number is a proposal, not a reservation; the database rejects concurrent collisions.
 export async function getNextDonationReceiptNo(tenant:string,prefix="ZR") {
-  if (tenant!==await getAuthMadrasaId() || !/^[A-Z]{1,12}$/.test(prefix)) throw new Error("রসিদের প্রতিষ্ঠান বা সিরিজ সঠিক নয়।");
+  const guard = await writeGuard("zakatRead");
+  const authTenant = guard.allowed ? (guard.madrasaId || await getAuthMadrasaId()) : null;
+  if (!guard.allowed || !authTenant || tenant !== authTenant || !/^[A-Z]{1,12}$/.test(prefix)) {
+    throw new Error("রসিদের প্রতিষ্ঠান বা সিরিজ সঠিক নয়।");
+  }
   const db=await createAdminClient(),year=getDhakaYear();
   const rows=await financeRows(db,tenant,"donations","id,receipt_no");
   const pattern=new RegExp(`^${prefix}(?:-${year}-)?(\\d+)$`,'i');
@@ -56,7 +79,11 @@ export async function getNextDonationReceiptNo(tenant:string,prefix="ZR") {
   return `${prefix}-${year}-${String(seq).padStart(4,'0')}`;
 }
 export async function getNextMahfilVoucherNo(tenant:string,_type:"SURPLUS"|"DEFICIT") {
-  if (tenant!==await getAuthMadrasaId()) throw new Error("সমন্বয়ের প্রতিষ্ঠান মেলেনি।");
+  const guard = await writeGuard("fundraisingRead");
+  const authTenant = guard.allowed ? (guard.madrasaId || await getAuthMadrasaId()) : null;
+  if (!guard.allowed || !authTenant || tenant !== authTenant) {
+    throw new Error("সমন্বয়ের প্রতিষ্ঠান মেলেনি।");
+  }
   const db=await createAdminClient(),year=getDhakaYear();
   const [income,expense]=await Promise.all([financeRows(db,tenant,"donations","id,receipt_no"),financeRows(db,tenant,"expenses","id,voucher_no,description")]);
   const pattern=new RegExp(`MHF(?:-(?:SURP|DEF|SURPLUS|DEFICIT))?-${year}-(\\d+)`,'i');
@@ -99,18 +126,26 @@ export async function getActiveMadrasaHeaderInfo() {
 
 // Helper to get all funds (Defaults + Relational Table zakat_funds + Custom funds) with real-time financial balances
 export async function getFunds(madrasaIdParam?: string): Promise<FundItem[]> {
-  return (await loadFundOverview(madrasaIdParam)).funds.filter(f => f.is_active !== false);
+  const guard = await writeGuard("zakatRead");
+  if (!guard.allowed) throw new Error("অনুমতি নেই।");
+  if (madrasaIdParam && guard.madrasaId && madrasaIdParam !== guard.madrasaId) {
+    throw new Error("অনুমতি নেই।");
+  }
+  const overview = await loadFundOverview(madrasaIdParam || guard.madrasaId);
+  return overview.funds.filter(f => f.is_active !== false);
 }
 // Choices need only the tenant catalog, never the contents or balances of other ledgers.
 export async function getFundChoices(includeArchived = false): Promise<FundItem[]> {
-  const tenant = await getAuthMadrasaId();
+  const guard = await writeGuard("zakatRead");
+  if (!guard.allowed) return [];
+  const tenant = guard.madrasaId || await getAuthMadrasaId();
   if (!tenant) return [];
   const funds = await fundCatalog(tenant,true);
   return funds.filter(f => includeArchived || f.is_active !== false)
     .map(({id,name,code,category,is_active,is_default}) => ({id,name,code,category,is_active,is_default}));
 }
 export async function getFundOverview() {
-  const guard = await writeGuard("financeRead");
+  const guard = await writeGuard("zakatRead");
   if (!guard.allowed) return { funds: [], review: [], reviewTotals: { ...EMPTY_REVIEW_TOTALS }, error: "অনুমতি নেই।" };
   return loadFundOverview(guard.madrasaId);
 }
@@ -167,13 +202,23 @@ export async function createFund(formData: FormData): Promise<{
 
     const name = (formData.get("name") as string)?.trim();
     const rawCodeInput = (formData.get("code") as string)?.trim().toUpperCase() || "";
-    const category = (formData.get("category") as string) || "General";
+    const category = ((formData.get("category") as string) || "General").trim();
     const description = (formData.get("description") as string)?.trim() || "";
-    const target_amount = parseFloat(formData.get("target_amount") as string) || 0;
+    const rawTargetInput = String(formData.get("target_amount") ?? "").trim();
+    const target_amount = rawTargetInput === "" ? 0 : Number(rawTargetInput);
     const color = (formData.get("color") as string) || "emerald";
 
-    if (!name) {
-      throw new Error("ফান্ডের নাম আবশ্যক");
+    if (!name || name.length > 120) {
+      return { error: "ফান্ডের নাম আবশ্যক এবং সর্বোচ্চ ১২০ অক্ষরের হতে হবে।" };
+    }
+    if (!ALLOWED_FUND_CATEGORIES.has(category)) {
+      return { error: "ফান্ডের ক্যাটাগরি সঠিক নয়।" };
+    }
+    if (rawCodeInput && !/^[A-Z0-9_-]{2,20}$/.test(rawCodeInput)) {
+      return { error: "ফান্ড কোড ২ থেকে ২০ অক্ষরের ইংরেজি বড় হাতের বর্ণ, সংখ্যা বা '-'/'_' হতে হবে।" };
+    }
+    if (!Number.isFinite(target_amount) || target_amount < 0 || target_amount > MAX_FUND_TARGET_AMOUNT) {
+      return { error: "লক্ষ্যমাত্রা সঠিক অঙ্কে দিন।" };
     }
 
     // Parse optional opening balance BEFORE creating the fund so invalid negative/NaN input fails cleanly
@@ -183,14 +228,14 @@ export async function createFund(formData: FormData): Promise<{
     let openingBalanceAmount = 0;
     if (rawOpeningBalance !== "") {
       const parsedOpening = Number(rawOpeningBalance);
-      if (!Number.isFinite(parsedOpening) || parsedOpening < 0) {
+      if (!Number.isFinite(parsedOpening) || parsedOpening < 0 || parsedOpening > MAX_FUND_TARGET_AMOUNT) {
         return { error: "প্রারম্ভিক স্থিতি সঠিক ধনাত্মক অঙ্কে দিন।" };
       }
       openingBalanceAmount = parsedOpening;
     }
 
-    // Check existing catalog for duplicate code within this tenant
-    const existingCatalog = await fundCatalog(finalMadrasaId, true).catch(() => [] as FundItem[]);
+    // Check existing catalog for duplicate code within this tenant (do not swallow DB errors)
+    const existingCatalog = await fundCatalog(finalMadrasaId, true);
     const existingCodes = new Set(
       existingCatalog
         .map((f) => String(f.code || "").trim().toUpperCase())
@@ -249,7 +294,7 @@ export async function createFund(formData: FormData): Promise<{
       entityId: newFund.id,
       entityLabel: name,
       summary: `নতুন তহবিল "${name}" (${code}) তৈরি করা হয়েছে`,
-      newValue: { id: newFund.id, name, code, category, target_amount },
+      newValue: { id: newFund.id, name, code, category, target_amount, opening_balance: openingBalanceAmount },
     }).catch(() => {});
 
     // FOLLOWUP101 Part A: If optional opening balance > 0, post OPENING journal via shared helper.
@@ -415,13 +460,33 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
 
     const name = (formData.get("name") as string)?.trim();
     const code = (formData.get("code") as string)?.trim().toUpperCase() || "FND";
-    const category = (formData.get("category") as string) || "General";
+    const category = ((formData.get("category") as string) || "General").trim();
     const description = (formData.get("description") as string)?.trim() || "";
-    const target_amount = parseFloat(formData.get("target_amount") as string) || 0;
+    const rawTarget = String(formData.get("target_amount") ?? "").trim();
+    const target_amount = rawTarget === "" ? 0 : Number(rawTarget);
+
+    if (!name || name.length > 120) {
+      return { error: "ফান্ডের নাম আবশ্যক এবং সর্বোচ্চ ১২০ অক্ষরের হতে হবে।" };
+    }
+    if (!ALLOWED_FUND_CATEGORIES.has(category)) {
+      return { error: "ফান্ডের ক্যাটাগরি সঠিক নয়।" };
+    }
+    if (!/^[A-Z0-9_-]{2,20}$/.test(code)) {
+      return { error: "ফান্ড কোড ২ থেকে ২০ অক্ষরের ইংরেজি বড় হাতের বর্ণ, সংখ্যা বা '-'/'_' হতে হবে।" };
+    }
+    if (!Number.isFinite(target_amount) || target_amount < 0 || target_amount > MAX_FUND_TARGET_AMOUNT) {
+      return { error: "লক্ষ্যমাত্রা সঠিক অঙ্কে দিন।" };
+    }
 
     const adminClient = await createAdminClient();
     const original = await postingFund(finalMadrasaId,fundId,"deposit");
-    if (original.is_default || !name || (isRestrictedFund(original) && !isRestrictedFund({...original,name,code,category:category as FundItem["category"]}))) return {error:"সুরক্ষিত ফান্ডের পরিচয় বা বিধিনিষেধ বদলানো যাবে না।"};
+    const updatedCandidate = { ...original, name, code, category: category as FundItem["category"] };
+    if (
+      original.is_default ||
+      isRestrictedFund(original) !== isRestrictedFund(updatedCandidate)
+    ) {
+      return { error: "সুরক্ষিত ফান্ডের পরিচয় বা বিধিনিষেধ বদলানো যাবে না।" };
+    }
     if (
       String(original.category || "General").trim().toUpperCase() !==
       String(category || "General").trim().toUpperCase()
@@ -429,7 +494,7 @@ export async function updateFund(fundId: string, formData: FormData): Promise<{ 
       return { error: "বিদ্যমান ফান্ডের ক্যাটাগরি পরিবর্তন করা যাবে না।" };
     }
 
-    const existingCatalog = await fundCatalog(finalMadrasaId, true).catch(() => [] as FundItem[]);
+    const existingCatalog = await fundCatalog(finalMadrasaId, true);
     const duplicateCodeExists = existingCatalog.some(
       (f) => f.id !== fundId && String(f.code || "").trim().toUpperCase() === code,
     );
@@ -504,6 +569,14 @@ export async function deleteFund(fundId: string): Promise<{ success?: boolean; e
     const adminClient = await createAdminClient();
     const f = await postingFund(finalMadrasaId,fundId,"deposit");
     if (f.is_default) return {error:"ডিফল্ট ফান্ড আর্কাইভ করা যাবে না।"};
+    const overview = await loadFundOverview(finalMadrasaId);
+    if (overview.error) return { error: overview.error };
+    const liveFund = overview.funds.find((item) => item.id === fundId);
+    if (liveFund && Math.abs(Number(liveFund.current_balance || 0)) > 0.005) {
+      return {
+        error: "ব্যালেন্স শূন্য (৳০) না হওয়া পর্যন্ত তহবিল আর্কাইভ করা যাবে না। প্রথমে জার্নাল ট্রান্সফারের মাধ্যমে স্থিতি সমন্বয় করুন।",
+      };
+    }
     const {data,error} = await adminClient.from("zakat_funds").update({is_active:false}).eq("madrasa_id",finalMadrasaId).eq("id",fundId).select("id").maybeSingle();
     if (error) return {error:error.message};
     if (!data) {
@@ -535,7 +608,7 @@ export async function getDonors(): Promise<DonorItem[]> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
-    const __authz = await writeGuard("financeRead");
+    const __authz = await writeGuard("zakatRead");
     if (!__authz.allowed) throw new Error("অনুমতি নেই।");
   }
 
@@ -635,7 +708,7 @@ export async function getDonors(): Promise<DonorItem[]> {
 
 // Add Donor with Frequency: Annual / Monthly / OneTime
 async function saveDirectoryDonor(form:FormData,id?:string) {
-  const guard=await writeGuard('zakat');if (!guard.allowed) return guard.fallback;
+  const guard=await writeGuard(id ? 'zakatEdit' : 'zakat');if (!guard.allowed) return guard.fallback;
   const {saveLifeMemberDonor}=await import('./fundraising');
   const field=(k:string)=>String(form.get(k) || '').trim();
   const name=field('name'),type=field('donor_type') || 'OneTime',pledge=Number(field('pledge_amount'));
@@ -648,7 +721,7 @@ async function saveDirectoryDonor(form:FormData,id?:string) {
 export async function addDonor(form:FormData) {return saveDirectoryDonor(form);}
 export async function updateDonor(id:string,form:FormData) {return saveDirectoryDonor(form,id);}
 export async function deleteDonor(id:string) {
-  const guard=await writeGuard('zakat');if (!guard.allowed) return guard.fallback;
+  const guard=await writeGuard('zakatDelete');if (!guard.allowed) return guard.fallback;
   return (await import('./fundraising')).deleteLifeMemberDonor(id);
 }
 
@@ -660,7 +733,9 @@ export async function getDonations(filters?: {
   startDate?: string;
   endDate?: string;
 }): Promise<DonationItem[]> {
-  const tenant=await getAuthMadrasaId();
+  const guard = await writeGuard("zakatRead");
+  if (!guard.allowed) throw new Error("অনুমতি নেই।");
+  const tenant = guard.madrasaId || await getAuthMadrasaId();
   if (!tenant) throw new Error("অনুমতি নেই।");
   const {getCurrentUserMaskingContext}=await import('@/lib/data-access-guards');
   const {allowUnmasked}=await getCurrentUserMaskingContext('zakat','phone');
@@ -692,7 +767,7 @@ export async function getFundLedgerData(fundIdentifier: string): Promise<{
 }> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  const access = await writeGuard("financeRead");
+  const access = await writeGuard("zakatRead");
   if (!access.allowed) throw new Error("অনুমতি নেই।");
 
   try {
@@ -741,7 +816,7 @@ async function changeFundTransaction(
   type: string,
   reason: string,
   voiding: boolean
-): Promise<{ success?: boolean; message?: string; error?: string; auditWarning?: string }> {
+): Promise<{ success?: boolean; message?: string; error?: string; auditWarning?: string; pendingSync?: boolean }> {
   const guard = await writeGuard(voiding ? "financeDelete" : "financeRestore");
   if (!guard.allowed) return guard.fallback;
   if (
@@ -771,8 +846,20 @@ async function changeFundTransaction(
       const result=await (voiding?voidFeePayment:unvoidFeePayment)(feeId,reason.trim());
       if (result.error) return {error:result.error};
     } else {
-      if (!await changeVoucherStatus(guard.madrasaId,guard.userId,id,type==='INCOME',reason,voiding)) return {error:'সুনির্দিষ্ট মূল ভাউচার পাওয়া যায়নি।'};
       const db = await createAdminClient();
+      const isBazarPre = type === "EXPENSE" && id.startsWith("bazar_");
+      if (type === "EXPENSE" && !isBazarPre) {
+        const { data: preExp } = await db
+          .from("expenses")
+          .select("id, category, description, payroll_record_id")
+          .eq("madrasa_id", guard.madrasaId)
+          .eq("id", id)
+          .maybeSingle();
+        if (preExp && isSalaryVoucher(preExp as any) && !salaryAccess(guard, "write")) {
+          return { error: "বেতন ভাউচার বাতিল বা পুনরুদ্ধারের অনুমতি নেই।" };
+        }
+      }
+      if (!await changeVoucherStatus(guard.madrasaId,guard.userId,id,type==='INCOME',reason,voiding)) return {error:'সুনির্দিষ্ট মূল ভাউচার পাওয়া যায়নি।'};
       const {
         postGlForBazarExpense,
         postGlForDonation,
@@ -887,19 +974,40 @@ async function changeFundTransaction(
               db
             );
             if (!glPost.ok) {
+              if (typeof recordGlPendingSync === "function") {
+                await recordGlPendingSync(
+                  {
+                    madrasaId: guard.madrasaId,
+                    sourceType: "DONATION",
+                    sourceId: glTarget.donationId,
+                    operation: "POST",
+                    reason: glPost.error || "DONATION_RESTORE_GL_POST_FAILED",
+                  },
+                  db
+                );
+              }
+              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।", pendingSync: true };
+            }
+            if (typeof clearGlPendingSync === "function") {
+              await clearGlPendingSync(guard.madrasaId, "DONATION", glTarget.donationId, db);
+            }
+          } else {
+            if (typeof recordGlPendingSync === "function") {
               await recordGlPendingSync(
                 {
                   madrasaId: guard.madrasaId,
                   sourceType: "DONATION",
-                  sourceId: glTarget.donationId,
+                  sourceId: id,
                   operation: "POST",
-                  reason: glPost.error || "DONATION_RESTORE_GL_POST_FAILED",
+                  reason: "DONATION_RESTORE_SOURCE_NOT_FOUND",
                 },
                 db
               );
-              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
             }
-            await clearGlPendingSync(guard.madrasaId, "DONATION", glTarget.donationId, db);
+            return {
+              error: "ভাউচার সক্রিয় হয়েছে, কিন্তু মূল অনুদান রেকর্ড না পাওয়ায় জেনারেল লেজার পুনরায় পোস্ট করা যায়নি।",
+              pendingSync: true,
+            };
           }
         } else if (isBazar) {
           const bazarId = id.slice(6);
@@ -924,19 +1032,40 @@ async function changeFundTransaction(
               db
             );
             if (!glPost.ok) {
+              if (typeof recordGlPendingSync === "function") {
+                await recordGlPendingSync(
+                  {
+                    madrasaId: guard.madrasaId,
+                    sourceType: "BAZAR",
+                    sourceId: bazarId,
+                    operation: "POST",
+                    reason: glPost.error || "BAZAR_RESTORE_GL_POST_FAILED",
+                  },
+                  db
+                );
+              }
+              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।", pendingSync: true };
+            }
+            if (typeof clearGlPendingSync === "function") {
+              await clearGlPendingSync(guard.madrasaId, "BAZAR", bazarId, db);
+            }
+          } else {
+            if (typeof recordGlPendingSync === "function") {
               await recordGlPendingSync(
                 {
                   madrasaId: guard.madrasaId,
                   sourceType: "BAZAR",
                   sourceId: bazarId,
                   operation: "POST",
-                  reason: glPost.error || "BAZAR_RESTORE_GL_POST_FAILED",
+                  reason: "BAZAR_RESTORE_SOURCE_NOT_FOUND",
                 },
                 db
               );
-              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
             }
-            await clearGlPendingSync(guard.madrasaId, "BAZAR", bazarId, db);
+            return {
+              error: "ভাউচার সক্রিয় হয়েছে, কিন্তু মূল বাজার খরচ না পাওয়ায় জেনারেল লেজার পুনরায় পোস্ট করা যায়নি।",
+              pendingSync: true,
+            };
           }
         } else {
           const { data: expRow } = await db
@@ -976,19 +1105,40 @@ async function changeFundTransaction(
                   db
                 );
             if (!glPost.ok) {
+              if (typeof recordGlPendingSync === "function") {
+                await recordGlPendingSync(
+                  {
+                    madrasaId: guard.madrasaId,
+                    sourceType: "EXPENSE",
+                    sourceId: id,
+                    operation: "POST",
+                    reason: glPost.error || "EXPENSE_RESTORE_GL_POST_FAILED",
+                  },
+                  db
+                );
+              }
+              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।", pendingSync: true };
+            }
+            if (typeof clearGlPendingSync === "function") {
+              await clearGlPendingSync(guard.madrasaId, "EXPENSE", id, db);
+            }
+          } else {
+            if (typeof recordGlPendingSync === "function") {
               await recordGlPendingSync(
                 {
                   madrasaId: guard.madrasaId,
                   sourceType: "EXPENSE",
                   sourceId: id,
                   operation: "POST",
-                  reason: glPost.error || "EXPENSE_RESTORE_GL_POST_FAILED",
+                  reason: "EXPENSE_RESTORE_SOURCE_NOT_FOUND",
                 },
                 db
               );
-              return { error: glPost.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
             }
-            await clearGlPendingSync(guard.madrasaId, "EXPENSE", id, db);
+            return {
+              error: "ভাউচার সক্রিয় হয়েছে, কিন্তু মূল ব্যয়ের রেকর্ড না পাওয়ায় জেনারেল লেজার পুনরায় পোস্ট করা যায়নি।",
+              pendingSync: true,
+            };
           }
         }
       }
@@ -1032,7 +1182,24 @@ export async function deleteFundTransaction(
 }
 
 // Add Collection with Fund Selection and Auto Receipt Generation
-export async function addDonation(prevState: any, formData: FormData) {
+export interface AddDonationResult {
+  success?: boolean;
+  error?: string;
+  healed?: boolean;
+  pendingSync?: boolean;
+  receiptId?: string;
+  receiptNo?: string;
+  auditWarning?: string;
+  glWarning?: string;
+  donation?: any;
+  createdDonor?: DonorItem | null;
+  tempDonorName?: string;
+  tempDonorPhone?: string;
+  tempDonorAddress?: string;
+  tempDonorType?: string;
+}
+
+export async function addDonation(prevState: any, formData: FormData): Promise<AddDonationResult> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
@@ -1048,7 +1215,7 @@ export async function addDonation(prevState: any, formData: FormData) {
 
     const fund = await postingFund(finalMadrasaId,formData.get("fund_id"),"deposit","","",formData.get("donation_type"),formData.get("fund_name"));
     const amount = Number(formData.get("amount"));
-    if (!Number.isFinite(amount) || amount <= 0 || !/^\d+(?:\.\d{1,2})?$/.test(String(formData.get("amount")).trim())) return {error:"অনুদানের অঙ্ক সঠিক নয়।"};
+    if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_DONATION_AMOUNT || !/^\d+(?:\.\d{1,2})?$/.test(String(formData.get("amount")).trim())) return {error:"অনুদানের অঙ্ক সঠিক নয়।"};
     let donor_id = (formData.get("donor_id") as string) || null;
     const is_new_donor = formData.get("is_new_donor") === "true";
     const new_donor_name = (formData.get("new_donor_name") as string)?.trim();
@@ -1060,17 +1227,25 @@ export async function addDonation(prevState: any, formData: FormData) {
 
     if (is_new_donor && (!new_donor_name || donor_id || !Number.isFinite(new_donor_pledge) || new_donor_pledge<0)) return {error:'নতুন দাতার তথ্য যাচাই করুন।'};
     const newDonor=is_new_donor && auto_save_donor ? {name:new_donor_name,phone:new_donor_phone,address:new_donor_address,donor_type:new_donor_type,pledge_amount:new_donor_pledge,notes:'সংগ্রহের সময় যুক্ত'} : null;
-    const donation_date = (formData.get("donation_date") as string) || toDhakaDateString();
+    const todayDhaka = toDhakaDateString();
+    const donation_date = ((formData.get("donation_date") as string) || todayDhaka).trim();
+    if (!isRealIsoDate(donation_date) || donation_date > todayDhaka) {
+      return { error: "অনুদানের তারিখ সঠিক নয় (ভবিষ্যতের তারিখ গ্রহণযোগ্য নয়)।" };
+    }
     const payment_method = String(formData.get("payment_method") || "Unknown").trim() || "Unknown";
-    const receipt_no_input = (formData.get("receipt_no") as string)?.trim();
     const userNotes = (formData.get("notes") as string)?.trim() || "";
+    if (userNotes.includes("[VOID:")) {
+      return { error: "নোটের মধ্যে [VOID: ট্যাগ ব্যবহার করা যাবে না।" };
+    }
+    const idempotencyKeyRaw = String(formData.get("idempotency_key") || "").trim();
+    if (idempotencyKeyRaw && !/^[A-Za-z0-9_.:-]{4,100}$/.test(idempotencyKeyRaw)) {
+      return { error: "আইডেমপোটেন্সি কী সঠিক নয়।" };
+    }
+    const idemTag = idempotencyKeyRaw ? `[IDEM:${idempotencyKeyRaw}]` : "";
 
     if (!amount || isNaN(amount) || amount <= 0) {
       return { error: "অনুগ্রহ করে সঠিক অনুদানের পরিমাণ লিখুন" };
     }
-
-    // Auto generate sequential receipt number if not provided
-    const receipt_no = receipt_no_input || (await getNextDonationReceiptNo(finalMadrasaId, "ZR"));
 
     // Store payment method and walk-in donor details in notes tag if not saved to directory
     let formattedNotes = userNotes;
@@ -1079,6 +1254,9 @@ export async function addDonation(prevState: any, formData: FormData) {
     }
     if (payment_method !== "Cash") {
       formattedNotes = `[Method: ${payment_method}] ${formattedNotes}`.trim();
+    }
+    if (idemTag) {
+      formattedNotes = `${idemTag} ${formattedNotes}`.trim();
     }
 
     // Keep legacy member identity intact instead of merging by name or shared phone.
@@ -1100,7 +1278,7 @@ export async function addDonation(prevState: any, formData: FormData) {
       );
       const { data: spRow, error: spErr } = await adminClient
         .from("sponsorships")
-        .select("id, madrasa_id")
+        .select("id, madrasa_id, status")
         .eq("id", sponsorshipIdRaw)
         .eq("madrasa_id", finalMadrasaId)
         .maybeSingle();
@@ -1113,7 +1291,92 @@ export async function addDonation(prevState: any, formData: FormData) {
       if (!spRow) {
         return { error: "স্পনসরশিপ রেকর্ড পাওয়া যায়নি।" };
       }
+      if (spRow.status && spRow.status !== "active") {
+        return { error: "বিরতি বা সমাপ্ত স্পনসরশিপে নতুন পেমেন্ট যোগ করা যাবে না।" };
+      }
     }
+
+    const { postGlForDonation, recordGlPendingSync, clearGlPendingSync } = await import(
+      "@/lib/finance/double-entry-server"
+    );
+
+    // FOLLOWUP153 Part J: Idempotency healing — if a previous attempt saved the receipt
+    // but failed GL/sponsorship link, retry heals the same receipt without duplicating it.
+    if (idemTag) {
+      const { data: existingCandidates } = await adminClient
+        .from("donations")
+        .select("*")
+        .eq("madrasa_id", finalMadrasaId)
+        .ilike("notes", `%${idemTag}%`);
+      const existingRow = (existingCandidates || []).find((r: any) =>
+        String(r?.notes || "").includes(idemTag)
+      );
+      if (existingRow?.id) {
+        if (sponsorshipIdRaw && !existingRow.sponsorship_id) {
+          const { error: healLinkErr } = await adminClient
+            .from("donations")
+            .update({ sponsorship_id: sponsorshipIdRaw })
+            .eq("id", existingRow.id)
+            .eq("madrasa_id", finalMadrasaId);
+          if (healLinkErr) {
+            return { error: "স্পনসরশিপের সাথে দান রসিদ যুক্ত করা যায়নি।" };
+          }
+          existingRow.sponsorship_id = sponsorshipIdRaw;
+        }
+        const healGl = await postGlForDonation(
+          {
+            madrasaId: finalMadrasaId,
+            date: existingRow.donation_date || donation_date,
+            donationId: String(existingRow.id),
+            receiptNo: existingRow.receipt_no || undefined,
+            fundId: existingRow.fund_id || fund.id,
+            fundName: existingRow.fund_name || fund.name,
+            amount: Number(existingRow.amount || amount),
+            donorLabel: new_donor_name || "সম্মানিত দাতা",
+            actorId: user?.id || null,
+          },
+          adminClient
+        );
+        if (!healGl.ok) {
+          if (typeof recordGlPendingSync === "function") {
+            await recordGlPendingSync(
+              {
+                madrasaId: finalMadrasaId,
+                sourceType: "DONATION",
+                sourceId: String(existingRow.id),
+                operation: "POST",
+                reason: healGl.error || "DONATION_GL_POST_FAILED",
+              },
+              adminClient
+            );
+          }
+          return {
+            error: healGl.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।",
+            pendingSync: true,
+            receiptId: String(existingRow.id),
+            receiptNo: existingRow.receipt_no,
+          };
+        }
+        if (typeof clearGlPendingSync === "function") {
+          await clearGlPendingSync(finalMadrasaId, "DONATION", String(existingRow.id), adminClient);
+        }
+        return {
+          success: true,
+          healed: true,
+          ...(healGl.skippedPreMigration
+            ? { glWarning: "রসিদ সংরক্ষিত হয়েছে, তবে ডাবল-এন্ট্রি মাইগ্রেশন না থাকায় GL এন্ট্রি স্কিপ হয়েছে।" }
+            : {}),
+          donation: {
+            ...existingRow,
+            payment_method,
+            notes: userNotes,
+          },
+        };
+      }
+    }
+
+    // Always server-allocate sequential receipt number (ignore client-supplied receipt_no to prevent serial poisoning)
+    const receipt_no = await getNextDonationReceiptNo(finalMadrasaId, "ZR");
 
     const {data:posted,error}=await adminClient.rpc('finance_receive_donation',{t:finalMadrasaId,p_operator:user?.id,p_method:payment_method,p_donor:newDonor,p_receipt:{donor_id:finalDonorId,member_id:memberId,amount,fund_id:fund.id,fund_name:fund.name,donation_date,receipt_no,notes:formattedNotes}});
     if (error || !posted?.receipt?.id) return {error:error?.message || 'মূল রসিদ নিশ্চিত হয়নি।'};
@@ -1139,7 +1402,6 @@ export async function addDonation(prevState: any, formData: FormData) {
 
     const createdDonorObj:DonorItem|null=posted.donor ? {...posted.donor,pledge_amount:new_donor_pledge,total_donated:amount,donation_count:1,last_donation_date:donation_date} : null;
 
-    const { postGlForDonation } = await import("@/lib/finance/double-entry-server");
     const glRes = await postGlForDonation(
       {
         madrasaId: finalMadrasaId,
@@ -1155,7 +1417,27 @@ export async function addDonation(prevState: any, formData: FormData) {
       adminClient
     );
     if (!glRes.ok) {
-      return { error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।" };
+      if (typeof recordGlPendingSync === "function") {
+        await recordGlPendingSync(
+          {
+            madrasaId: finalMadrasaId,
+            sourceType: "DONATION",
+            sourceId: String(data.id),
+            operation: "POST",
+            reason: glRes.error || "DONATION_GL_POST_FAILED",
+          },
+          adminClient
+        );
+      }
+      return {
+        error: glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।",
+        pendingSync: true,
+        receiptId: String(data.id),
+        receiptNo: receipt_no,
+      };
+    }
+    if (typeof clearGlPendingSync === "function") {
+      await clearGlPendingSync(finalMadrasaId, "DONATION", String(data.id), adminClient);
     }
 
     const auditWrite = await logAuditEvent({
@@ -1184,6 +1466,9 @@ export async function addDonation(prevState: any, formData: FormData) {
     return { 
       success: true,
       auditWarning:auditWrite?.success ? undefined : "রসিদ সংরক্ষিত; অডিট লগ যাচাই করুন, আবার রসিদ তৈরি করবেন না।",
+      ...(glRes.skippedPreMigration
+        ? { glWarning: "রসিদ সংরক্ষিত হয়েছে, তবে ডাবল-এন্ট্রি মাইগ্রেশন না থাকায় GL এন্ট্রি স্কিপ হয়েছে।" }
+        : {}),
       donation: {
         ...data,
         payment_method,
@@ -1219,10 +1504,12 @@ export async function deleteDonation(id: string, reason: string = "ভুল এ
 
 // Comprehensive Fund & Zakat Report Statistics (single-source aggregation)
 export async function getZakatReportStats() {
+  const guard = await writeGuard("zakatRead");
+  if (!guard.allowed) return null;
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
-    const finalMadrasaId = await getAuthMadrasaId(supabase, user);
+    const finalMadrasaId = guard.madrasaId || await getAuthMadrasaId(supabase, user);
     if (!finalMadrasaId) return null;
 
     const { getCurrentUserMaskingContext } = await import("@/lib/data-access-guards");
@@ -1294,20 +1581,22 @@ export async function getZakatCalculatorRates(): Promise<{
   } = await import("@/lib/zakat-calculator");
   const { getStructuredMadrasaSetting } = await import("@/lib/structured-config");
 
-  const supabase = await createClient();
-  const user = await getAuthUser(supabase);
-  const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
+  const readCheck = await writeGuard("zakatRead").catch(() => ({ allowed: false as const, madrasaId: undefined }));
+  if (!readCheck.allowed) {
+    return { rates: { ...DEFAULT_ZAKAT_CALCULATOR_RATES }, canEditRates: false };
+  }
+  const madrasaId = readCheck.madrasaId || await getAuthMadrasaId();
   if (!madrasaId) {
     return { rates: { ...DEFAULT_ZAKAT_CALCULATOR_RATES }, canEditRates: false };
   }
 
-  const [settingRes, writeCheck] = await Promise.all([
+  const [settingRes, manageCheck] = await Promise.all([
     getStructuredMadrasaSetting<import("@/lib/zakat-calculator").ZakatCalculatorRates>(
       madrasaId,
       ZAKAT_SETTINGS_NAMESPACE,
       ZAKAT_CALCULATOR_RATES_KEY,
     ),
-    writeGuard("zakat").catch(() => ({ allowed: false as const })),
+    writeGuard("zakatManage").catch(() => ({ allowed: false as const })),
   ]);
 
   const rates =
@@ -1317,7 +1606,7 @@ export async function getZakatCalculatorRates(): Promise<{
 
   return {
     rates,
-    canEditRates: Boolean(writeCheck.allowed),
+    canEditRates: Boolean(manageCheck.allowed),
   };
 }
 
@@ -1329,24 +1618,27 @@ export async function saveZakatCalculatorRates(payload: {
   rates?: import("@/lib/zakat-calculator").ZakatCalculatorRates;
   error?: string;
 }> {
-  const guard = await writeGuard("zakat");
+  const guard = await writeGuard("zakatManage");
   if (!guard.allowed) return guard.fallback;
   if (!guard.madrasaId) return { error: "প্রতিষ্ঠান পাওয়া যায়নি।" };
 
-  const gold = Number(payload?.goldRatePerGram);
-  const silver = Number(payload?.silverRatePerGram);
-  if (!Number.isFinite(gold) || gold <= 0) {
-    return { error: "স্বর্ণের দর (প্রতি গ্রাম) ০-এর বেশি হতে হবে।" };
-  }
-  if (!Number.isFinite(silver) || silver <= 0) {
-    return { error: "রৌপ্যের দর (প্রতি গ্রাম) ০-এর বেশি হতে হবে।" };
-  }
-
   const {
+    MAX_GOLD_RATE_PER_GRAM,
+    MAX_SILVER_RATE_PER_GRAM,
     sanitizeZakatCalculatorRates,
     ZAKAT_CALCULATOR_RATES_KEY,
     ZAKAT_SETTINGS_NAMESPACE,
   } = await import("@/lib/zakat-calculator");
+
+  const gold = Number(payload?.goldRatePerGram);
+  const silver = Number(payload?.silverRatePerGram);
+  if (!Number.isFinite(gold) || gold <= 0 || gold > MAX_GOLD_RATE_PER_GRAM) {
+    return { error: `স্বর্ণের দর (প্রতি গ্রাম) ১ থেকে ৳${MAX_GOLD_RATE_PER_GRAM.toLocaleString("bn-BD")}-এর মধ্যে হতে হবে।` };
+  }
+  if (!Number.isFinite(silver) || silver <= 0 || silver > MAX_SILVER_RATE_PER_GRAM) {
+    return { error: `রৌপ্যের দর (প্রতি গ্রাম) ১ থেকে ৳${MAX_SILVER_RATE_PER_GRAM.toLocaleString("bn-BD")}-এর মধ্যে হতে হবে।` };
+  }
+
   const { saveStructuredMadrasaSetting } = await import("@/lib/structured-config");
 
   const sanitized = sanitizeZakatCalculatorRates({
@@ -1366,6 +1658,17 @@ export async function saveZakatCalculatorRates(payload: {
   if (!saved.ok) {
     return { error: "স্বর্ণ ও রৌপ্যের দর সংরক্ষণ করা যায়নি।" };
   }
+
+  await logAuditEvent({
+    madrasaId: guard.madrasaId,
+    actorId: guard.userId || null,
+    module: "finance",
+    action: "ZAKAT_CALCULATOR_RATES_UPDATED",
+    entityType: "zakat_calculator_rates",
+    entityId: guard.madrasaId,
+    summary: `যাকাত ক্যালকুলেটরের স্বর্ণ (৳${sanitized.goldRatePerGram}/গ্রাম) ও রৌপ্য (৳${sanitized.silverRatePerGram}/গ্রাম) দর হালনাগাদ করা হয়েছে`,
+    newValue: sanitized,
+  }).catch(() => {});
 
   revalidatePath("/dashboard/zakat/calculator");
   return { success: true, rates: sanitized };

@@ -10,8 +10,27 @@ import {
   financeManageRoles,
   financeRestoreRoles,
   financeAdminDeleteRoles,
+  zakatReadPermissions,
+  zakatCreatePermissions,
+  zakatEditPermissions,
+  zakatDeletePermissions,
+  zakatApprovePermissions,
+  zakatManagePermissions,
+  fundraisingReadPermissions,
+  fundraisingCreatePermissions,
+  fundraisingEditPermissions,
+  fundraisingDeletePermissions,
+  fundraisingApprovePermissions,
+  fundraisingManagePermissions,
 } from './finance/access';
-export { canReadSchoolFinance, canManageFinance, canRestoreVoidedFinance } from './finance/access';
+export {
+  canReadSchoolFinance,
+  canReadZakatOrFundraising,
+  canApproveZakatOrFundraising,
+  canManageZakatOrFundraising,
+  canManageFinance,
+  canRestoreVoidedFinance,
+} from './finance/access';
 import { HEALTH_ROLES } from "@/lib/student-health/model";
 import { cache } from "react";
 import { createAdminClient, getWebAppSession } from "@/lib/supabase/server";
@@ -55,8 +74,18 @@ export type ModuleKey =
   | "feeCreate"
   | "feeEdit"
   | "feeDelete"
+  | "zakatRead"
   | "zakat"
+  | "zakatEdit"
+  | "zakatDelete"
+  | "zakatApprove"
+  | "zakatManage"
+  | "fundraisingRead"
   | "fundraising"
+  | "fundraisingEdit"
+  | "fundraisingDelete"
+  | "fundraisingApprove"
+  | "fundraisingManage"
   | "users"
   | "roles"
   | "student_health"
@@ -220,17 +249,77 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: financeAdminDeleteRoles,
     errorMessage: "ফি রশিদ বা বিল বাতিল/মুছে ফেলার অনুমতি আপনার নেই।",
   },
+  zakatRead: {
+    permissions: zakatReadPermissions,
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "যাকাত, ফান্ড বা অনুদানের তথ্য দেখার অনুমতি আপনার নেই।",
+  },
   zakat: {
-    permissions: financeOnlyCreatePermissions,
+    permissions: zakatCreatePermissions,
     denyRoles: financeDeniedRoles,
     roles: FINANCE_ROLE_NAMES,
     errorMessage: "যাকাত/অনুদান সংক্রান্ত কাজের অনুমতি আপনার নেই।",
   },
+  zakatEdit: {
+    permissions: zakatEditPermissions,
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "যাকাত বা দাতার তথ্য সংশোধনের অনুমতি আপনার নেই।",
+  },
+  zakatDelete: {
+    permissions: zakatDeletePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeAdminDeleteRoles,
+    errorMessage: "যাকাত বা দাতার রেকর্ড বাতিল/মুছে ফেলার অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  zakatApprove: {
+    permissions: zakatApprovePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeAdminDeleteRoles,
+    errorMessage: "যাকাত বা সংরক্ষিত ফান্ড বণ্টন অনুমোদনের অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  zakatManage: {
+    permissions: zakatManagePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeManageRoles,
+    errorMessage: "ফান্ড কাঠামো বা যাকাত নিসাব দর পরিচালনার অনুমতি কেবল উচ্চতর প্রশাসনের আছে।",
+  },
+  fundraisingRead: {
+    permissions: fundraisingReadPermissions,
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "ফান্ডরেইজিং, মাহফিল, স্পনসরশিপ বা অনলাইন অনুদানের তথ্য দেখার অনুমতি আপনার নেই।",
+  },
   fundraising: {
-    permissions: financeOnlyCreatePermissions,
+    permissions: fundraisingCreatePermissions,
     denyRoles: financeDeniedRoles,
     roles: FINANCE_ROLE_NAMES,
     errorMessage: "ফান্ডরেইজিং/ফান্ড পরিচালনার অনুমতি আপনার নেই।",
+  },
+  fundraisingEdit: {
+    permissions: fundraisingEditPermissions,
+    denyRoles: financeDeniedRoles,
+    roles: FINANCE_ROLE_NAMES,
+    errorMessage: "ফান্ডরেইজিং রেকর্ড সংশোধনের অনুমতি আপনার নেই।",
+  },
+  fundraisingDelete: {
+    permissions: fundraisingDeletePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeAdminDeleteRoles,
+    errorMessage: "ফান্ডরেইজিং রেকর্ড, দাতা, সেটেলমেন্ট বা স্পনসরশিপ মুছে ফেলা/বাতিলের অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  fundraisingApprove: {
+    permissions: fundraisingApprovePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeAdminDeleteRoles,
+    errorMessage: "অনলাইন অনুদান ভেরিফাই বা সেটেলমেন্ট অনুমোদনের অনুমতি কেবল প্রশাসনের আছে।",
+  },
+  fundraisingManage: {
+    permissions: fundraisingManagePermissions,
+    denyRoles: financeDeniedRoles,
+    roles: financeManageRoles,
+    errorMessage: "অনলাইন অনুদান সেটিংস ও অ্যাকাউন্ট পরিচালনার অনুমতি কেবল উচ্চতর প্রশাসনের আছে।",
   },
 
   // ── ইউজার ও রোল: সর্বোচ্চ সতর্কতা ────────────────────────────────────────

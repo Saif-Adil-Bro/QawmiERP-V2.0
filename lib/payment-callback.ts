@@ -1,8 +1,13 @@
 import { createAdminClient } from "./supabase/admin";
-import { matchesVerifiedPayment, validateSSLCommerzTransaction } from "./payment-gateway-engine";
+import {
+  matchesVerifiedPayment,
+  sslCommerzAccount,
+  validateSSLCommerzTransaction,
+} from "./payment-gateway-engine";
 import { getMadrasaMetadata } from "./sessions";
 import { verifySslFeeCallback } from "./fee-settlement";
 import { paymentForm, paymentTenant } from "./payment-return";
+import { logAuditEvent } from "./audit-log";
 import type { OnlineDonation } from "./fundraising-types";
 
 type Outcome = {
@@ -50,6 +55,11 @@ export async function verifyPaymentCallback(req: Request): Promise<Outcome> {
   const d = matches[0],
     config = meta.payment_gateway_config;
   if (!config) return fail("গেটওয়ে কনফিগারেশন মেলেনি।", 409);
+  const account = sslCommerzAccount(config);
+  const historicalReceipt = d.status === "VERIFIED" && !d.sslcommerz_scope;
+  if (!account || (!historicalReceipt && d.sslcommerz_scope !== account.scope)) {
+    return fail("চেকআউটের মার্চেন্ট ও মোড যাচাই হয়নি। গেটওয়ে স্টেটমেন্ট মিলিয়ে দেখুন।", 409);
+  }
   const verified = await validateSSLCommerzTransaction(valId, config);
   if (verified.unavailable) return fail("গেটওয়ে যাচাই এখন করা যায়নি।", 503);
   if (!matchesVerifiedPayment(verified, id, d.amount, valId)) return fail("অনুদান যাচাই হয়নি।");
@@ -62,9 +72,9 @@ export async function verifyPaymentCallback(req: Request): Promise<Outcome> {
   if (error || !receipt) return fail("অনুদানের অবস্থা নিশ্চিত হয়নি।", error?.code === "P0001" ? 409 : 503);
   // Mirror verified gateway donation into double-entry GL (idempotent across success + IPN callbacks).
   try {
-    const { postGlForDonation } = await import("./finance/double-entry-server");
+    const glMod = await import("./finance/double-entry-server");
     const { toDhakaDateString } = await import("./date-utils");
-    const glRes = await postGlForDonation(
+    const glRes = await glMod.postGlForDonation(
       {
         madrasaId: tenant,
         date: d.donation_date || toDhakaDateString(),
@@ -79,10 +89,59 @@ export async function verifyPaymentCallback(req: Request): Promise<Outcome> {
       db,
     );
     if (!glRes.ok) {
-      console.warn("Online donation confirmed; GL posting returned error:", glRes.error);
+      if (typeof glMod.recordGlPendingSync === "function") {
+        await glMod.recordGlPendingSync(
+          {
+            madrasaId: tenant,
+            sourceType: "DONATION",
+            sourceId: d.id,
+            operation: "POST",
+            error: glRes.error || "GL_POST_FAILED",
+            actorId: null,
+          },
+          db,
+        );
+      }
+      await logAuditEvent({
+        madrasaId: tenant,
+        module: "finance",
+        action: "ONLINE_DONATION_GL_SYNC_FAILED",
+        entityType: "online_donation",
+        entityId: d.id,
+        entityLabel: String(receipt),
+        severity: "WARNING",
+        summary: `অনলাইন অনুদান ${String(receipt)} নিশ্চিত হয়েছে কিন্তু GL পোস্টিং ব্যর্থ: ${glRes.error || "অজানা ত্রুটি"}`,
+      }).catch(() => {});
+    } else if (!glRes.skippedPreMigration && typeof glMod.clearGlPendingSync === "function") {
+      await glMod.clearGlPendingSync(tenant, "DONATION", d.id).catch(() => {});
     }
-  } catch {
-    console.warn("Online donation confirmed; GL posting unavailable.");
+  } catch (glErr: any) {
+    try {
+      const glMod = await import("./finance/double-entry-server");
+      if (typeof glMod.recordGlPendingSync === "function") {
+        await glMod.recordGlPendingSync(
+          {
+            madrasaId: tenant,
+            sourceType: "DONATION",
+            sourceId: d.id,
+            operation: "POST",
+            error: glErr?.message || "GL_UNAVAILABLE",
+            actorId: null,
+          },
+          db,
+        );
+      }
+    } catch {}
+    await logAuditEvent({
+      madrasaId: tenant,
+      module: "finance",
+      action: "ONLINE_DONATION_GL_SYNC_FAILED",
+      entityType: "online_donation",
+      entityId: d.id,
+      entityLabel: String(receipt),
+      severity: "WARNING",
+      summary: `অনলাইন অনুদান ${String(receipt)} নিশ্চিত হয়েছে কিন্তু GL পোস্টিংয়ে ত্রুটি ঘটেছে`,
+    }).catch(() => {});
   }
   return { ok: true, httpStatus: 200, path, params: { receipt, success: "true", txn: id } };
 }

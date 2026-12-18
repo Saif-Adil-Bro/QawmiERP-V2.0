@@ -291,26 +291,29 @@ export interface OnlineDonationSettings {
 }
 
 export const DEFAULT_ONLINE_DONATION_SETTINGS: OnlineDonationSettings = {
-  bkash_number: "01600-989555",
+  bkash_number: "",
   bkash_type: "Merchant",
-  nagad_number: "01800-000000",
+  nagad_number: "",
   nagad_type: "Personal",
-  rocket_number: "01900-000000",
+  rocket_number: "",
   rocket_type: "Personal",
-  bank_name: "ইসলামী ব্যাংক বাংলাদেশ পিএলসি",
-  bank_branch: "মিরপুর শাখা, ঢাকা",
-  bank_account_name: "আলহাজ্ব আবুল হোসেন হাফিজিয়া মাদ্রাসা",
-  bank_account_no: "20501234567890",
-  bank_routing_no: "125272654",
+  bank_name: "",
+  bank_branch: "",
+  bank_account_name: "",
+  bank_account_no: "",
+  bank_routing_no: "",
   gateway_enabled: false,
   gateway_provider: "SSLCOMMERZ",
   active_gateways: [],
-  instructions: "সরাসরি মার্চেন্ট বা পার্সোনাল নম্বরে সেন্ড মানি/পেমেন্ট করে ট্রানজেকশন আইডি (TrxID) দিয়ে সাবমিট করুন। অথবা গেটওয়ের মাধ্যমে সরাসরি পরিশোধ করুন।",
+  instructions:
+    "মাদ্রাসা কর্তৃপক্ষের নির্ধারিত অফিসিয়াল অ্যাকাউন্টে অনুদান পাঠিয়ে ট্রানজেকশন আইডি (TrxID) সাবমিট করুন অথবা সক্রিয় গেটওয়ের মাধ্যমে পরিশোধ করুন।",
 };
 
 export interface OnlineDonation {
   accounting_record_id?: string; // relational voucher ID on new postings
   fund_id?: string; // absent only on historical records
+  submitted_by_user_id?: string; // server-recorded submitter for maker-checker verification
+  sslcommerz_scope?: string; // merchant/mode scope bound at checkout initiation
   id: string;
   madrasa_id: string;
   donor_name: string;

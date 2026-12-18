@@ -5,8 +5,22 @@ import {
   mobileSuccess,
   parsePagination,
 } from "@/lib/mobile-api";
+import {
+  fundraisingCreatePermissions,
+  fundraisingDeletePermissions,
+  fundraisingEditPermissions,
+} from "@/lib/finance/access";
+import { logAuditEvent } from "@/lib/audit-log";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import { collectionSnapshot, replaceSources } from "./funds";
+
+const VALID_MAHFIL_STATUSES = new Set(["UPCOMING", "ONGOING", "COMPLETED", "ARCHIVED"]);
+
+function isValidIsoDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const dt = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === value;
+}
 
 // The generic metadata CRUD uses a different precedence for the two legacy stores and
 // replaces entire documents. Only edit event headings here; accounting has its own RPC.
@@ -14,21 +28,21 @@ export async function mobileMahfil(req: NextRequest, id?: string) {
   const method = req.method;
   const requiredPermissions =
     method === "POST"
-      ? ["finance.create", "finance.manage"]
+      ? fundraisingCreatePermissions
       : method === "PATCH" || method === "PUT"
-        ? ["finance.edit", "finance.manage"]
+        ? fundraisingEditPermissions
         : method === "DELETE"
-          ? ["finance.delete", "finance.manage"]
+          ? fundraisingDeletePermissions
           : undefined;
   const auth = await authenticateMobileRequest(req, {
     module:
       method === "DELETE"
-        ? "financeDelete"
+        ? "fundraisingDelete"
         : method === "PATCH" || method === "PUT"
-          ? "financeEdit"
+          ? "fundraisingEdit"
           : method === "POST"
-            ? "financeCreate"
-            : "fundraising",
+            ? "fundraising"
+            : "fundraisingRead",
     requireWrite: method !== "GET",
     allowPortalRoles: false,
     requiredPermissions,
@@ -76,6 +90,18 @@ export async function mobileMahfil(req: NextRequest, id?: string) {
         );
       meta.mahfils = events.filter((m) => m !== target);
       await replaceSources(tenant, before, meta);
+      await logAuditEvent({
+        madrasaId: tenant,
+        actorId: auth.ctx.userId,
+        module: "fundraising",
+        action: "MAHFIL_DELETED",
+        entityType: "mahfil",
+        entityId: target.id,
+        entityLabel: target.title,
+        summary: `মাহফিল মুছে ফেলা হয়েছে: ${target.title || target.id}`,
+        metadata: { channel: "mobile" },
+        severity: "WARNING",
+      }).catch(() => {});
       return mobileSuccess(
         { id, deleted: true },
         "Deleted successfully",
@@ -101,6 +127,7 @@ export async function mobileMahfil(req: NextRequest, id?: string) {
     if (
       !body ||
       typeof body !== "object" ||
+      Array.isArray(body) ||
       Object.keys(body).some((k) => !allowed.includes(k))
     )
       return mobileError(
@@ -110,6 +137,44 @@ export async function mobileMahfil(req: NextRequest, id?: string) {
       );
     if (!id && (typeof body.title !== "string" || !body.title.trim()))
       return mobileError("Title required", 400, "INVALID_TITLE");
+    if (body.title !== undefined && (typeof body.title !== "string" || !body.title.trim() || body.title.length > 200))
+      return mobileError("মাহফিলের সঠিক শিরোনাম দিন।", 400, "INVALID_TITLE");
+    if (body.status !== undefined) {
+      const st = String(body.status).trim().toUpperCase();
+      if (!VALID_MAHFIL_STATUSES.has(st)) {
+        return mobileError(
+          "অবৈধ মাহফিল স্ট্যাটাস (UPCOMING, ONGOING, COMPLETED বা ARCHIVED হতে হবে)।",
+          400,
+          "INVALID_STATUS",
+        );
+      }
+      body.status = st;
+    }
+    if (body.target_budget !== undefined && body.target_budget !== null) {
+      const budget = Number(body.target_budget);
+      if (!Number.isFinite(budget) || budget < 0 || budget > 1_000_000_000) {
+        return mobileError("লক্ষ্যমাত্রা বাজেট সঠিক নয়।", 400, "INVALID_BUDGET");
+      }
+      body.target_budget = budget;
+    }
+    const effectiveStart = body.start_date !== undefined ? body.start_date : target?.start_date;
+    const effectiveEnd = body.end_date !== undefined ? body.end_date : target?.end_date;
+    if (body.start_date !== undefined && body.start_date !== "" && !isValidIsoDate(body.start_date)) {
+      return mobileError("শুরুর তারিখ (YYYY-MM-DD) সঠিক নয়।", 400, "INVALID_START_DATE");
+    }
+    if (body.end_date !== undefined && body.end_date !== "" && !isValidIsoDate(body.end_date)) {
+      return mobileError("শেষের তারিখ (YYYY-MM-DD) সঠিক নয়।", 400, "INVALID_END_DATE");
+    }
+    if (
+      effectiveStart &&
+      effectiveEnd &&
+      isValidIsoDate(effectiveStart) &&
+      isValidIsoDate(effectiveEnd) &&
+      effectiveEnd < effectiveStart
+    ) {
+      return mobileError("শেষের তারিখ শুরুর তারিখের আগে হতে পারে না।", 400, "INVALID_DATE_RANGE");
+    }
+
     const now = new Date().toISOString();
     const event = {
       ...(target || {
@@ -127,8 +192,22 @@ export async function mobileMahfil(req: NextRequest, id?: string) {
       ? events.map((m) => (m === target ? event : m))
       : [event, ...events];
     await replaceSources(tenant, before, meta);
+    await logAuditEvent({
+      madrasaId: tenant,
+      actorId: auth.ctx.userId,
+      module: "fundraising",
+      action: target ? "MAHFIL_UPDATED" : "MAHFIL_CREATED",
+      entityType: "mahfil",
+      entityId: event.id,
+      entityLabel: event.title,
+      summary: target
+        ? `মাহফিল তথ্য হালনাগাদ: ${event.title}`
+        : `নতুন মাহফিল তৈরি: ${event.title}`,
+      metadata: { channel: "mobile" },
+    }).catch(() => {});
     return mobileSuccess(event, "Saved", undefined, target ? 200 : 201, req);
   } catch (e: any) {
     return mobileError(e.message, 400, "EVENT_ERROR");
   }
 }
+

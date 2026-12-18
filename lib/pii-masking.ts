@@ -156,6 +156,20 @@ export function maskBankAccount(account: string | null | undefined): string {
 }
 
 /**
+ * Masks postal/street addresses while preserving a short non-identifying prefix.
+ */
+export function maskAddress(address: string | null | undefined): string {
+  if (address === null || address === undefined) return "";
+  const trimmed = String(address).trim();
+  if (!trimmed) return "";
+  if (trimmed === "-" || trimmed.toUpperCase() === "N/A") return trimmed;
+  if (isMaskedValue(trimmed)) return trimmed;
+  const chars = Array.from(trimmed);
+  if (chars.length <= 4) return "****";
+  return `${chars.slice(0, 3).join("")}****`;
+}
+
+/**
  * RBAC check for whether the actor can view unmasked PII fields.
  * Fail-closed: returns false if summary is missing, account is suspended/disabled,
  * or `data.unmask` is explicitly denied.
@@ -262,7 +276,15 @@ export function maskDonorSensitiveFields<T extends Record<string, any>>(
 
   const clone: Record<string, any> = { ...donor };
 
-  for (const key of ["phone", "donor_phone", "mobile", "contact_phone"]) {
+  for (const key of [
+    "phone",
+    "donor_phone",
+    "mobile",
+    "contact_phone",
+    "responsible_phone",
+    "collector_phone",
+    "buyer_phone",
+  ]) {
     if (key in clone && !isEmptyOrPlaceholder(clone[key])) {
       clone[key] = maskPhoneNumber(clone[key]);
     }
@@ -270,6 +292,11 @@ export function maskDonorSensitiveFields<T extends Record<string, any>>(
   for (const key of ["email", "donor_email"]) {
     if (key in clone && !isEmptyOrPlaceholder(clone[key])) {
       clone[key] = maskEmailAddress(clone[key]);
+    }
+  }
+  for (const key of ["address", "donor_address"]) {
+    if (key in clone && !isEmptyOrPlaceholder(clone[key])) {
+      clone[key] = maskAddress(clone[key]);
     }
   }
   for (const key of ["nid", "nid_number"]) {

@@ -61,3 +61,47 @@ export function bumpExpenseVoucherNo(voucherNo: string): string | null {
   return `${m[1]}${String(next).padStart(Math.max(4, m[2].length), "0")}`;
 }
 
+/**
+ * Server-side canonical donation receipt serial allocator (`ZR-YYYY-NNNN`).
+ * Scans existing tenant receipts for the calendar year so client-supplied
+ * strings can never poison or collide with the receipt sequence.
+ */
+export async function nextDonationReceiptNumber(
+  tenant: string,
+  date: string,
+): Promise<string> {
+  if (!tenant || !/^\d{4}-\d\d-\d\d$/.test(date)) {
+    throw new Error("রসিদের তারিখ ও প্রতিষ্ঠান আবশ্যক।");
+  }
+  const year = date.slice(0, 4);
+  const prefix = `ZR-${year}-`;
+  const db = await createAdminClient();
+  const rows = await financeRows(db, tenant, "donations", "id,receipt_no");
+  let max = 0;
+  for (const row of rows) {
+    const r = String(row?.receipt_no || "").trim().toUpperCase();
+    if (r.startsWith(prefix)) {
+      const tail = r.slice(prefix.length);
+      if (/^\d+$/.test(tail)) {
+        const n = Number(tail);
+        if (Number.isSafeInteger(n) && n < 10_000_000) {
+          max = Math.max(max, n);
+        }
+      }
+    }
+  }
+  if (!Number.isSafeInteger(max + 1)) {
+    throw new Error("অনুদান রসিদ সিরিজ যাচাই করুন।");
+  }
+  return `${prefix}${String(max + 1).padStart(4, "0")}`;
+}
+
+export function validateDonationReceiptNo(receiptNo: string, year?: string): boolean {
+  const normalized = String(receiptNo || "").trim().toUpperCase();
+  const m = normalized.match(/^ZR-(\d{4})-(\d{4,6})$/);
+  if (!m) return false;
+  if (year && m[1] !== year) return false;
+  return Number(m[2]) > 0;
+}
+
+

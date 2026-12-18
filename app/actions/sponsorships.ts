@@ -2,6 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { writeGuard } from "@/lib/action-authorization";
+import { canManageZakatOrFundraising } from "@/lib/finance/access";
+import { maskDonorSensitiveFields } from "@/lib/pii-masking";
 import { createAdminClient, createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { getMadrasaMetadata, hydrateStudentWithMetadata } from "@/lib/sessions";
@@ -30,6 +32,27 @@ import {
 import type { FundItem } from "@/lib/fund-utils";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_SPONSORSHIP_AMOUNT = 10_000_000;
+const ALLOWED_PAYMENT_METHODS = new Set([
+  "cash",
+  "bank",
+  "bank transfer",
+  "bkash",
+  "nagad",
+  "rocket",
+  "mobile banking",
+  "online",
+  "card",
+  "cheque",
+  "other",
+]);
+
+function isRealIsoDate(val: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 export interface SponsorDonorOption {
   id: string;
@@ -57,15 +80,33 @@ export interface SponsorshipWorkspaceData {
 export async function getSponsorshipWorkspaceData(
   asOfDateInput?: string,
 ): Promise<SponsorshipWorkspaceData> {
+  const guard = await writeGuard("fundraisingRead");
+  if (!guard.allowed) {
+    throw new Error(guard.error || "স্পনসরশিপ তথ্য দেখার অনুমতি নেই।");
+  }
+
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
-  const madrasaId = await getAuthMadrasaId(supabase, user);
+  const madrasaId = guard.madrasaId || (await getAuthMadrasaId(supabase, user));
   if (!madrasaId) {
     throw new Error("প্রতিষ্ঠান পাওয়া যায়নি।");
   }
 
+  const actorRoles = Array.isArray(guard.roles)
+    ? guard.roles
+    : guard.actorRole
+      ? [guard.actorRole]
+      : [];
+  const deniedPerms = Array.isArray(guard.deniedPermissions) ? guard.deniedPermissions : [];
+  const effectivePerms = Array.isArray(guard.permissions) ? guard.permissions : [];
+  const allowUnmasked =
+    !deniedPerms.includes("data.unmask") &&
+    (actorRoles.includes("super_admin") ||
+      actorRoles.includes("muhtamim") ||
+      effectivePerms.includes("data.unmask"));
+
   const asOfDate =
-    asOfDateInput && /^\d{4}-\d{2}-\d{2}$/.test(asOfDateInput)
+    asOfDateInput && isRealIsoDate(asOfDateInput)
       ? asOfDateInput
       : toDhakaDateString();
 
@@ -122,7 +163,11 @@ export async function getSponsorshipWorkspaceData(
     console.error("[getSponsorshipWorkspaceData] donors query failed:", donorsRes.error);
   }
 
-  const workspaceError = studentsRes.error ? "শিক্ষার্থীদের তালিকা লোড করা যায়নি।" : null;
+  const workspaceError = studentsRes.error
+    ? "শিক্ষার্থীদের তালিকা লোড করা যায়নি।"
+    : classesRes.error || donorsRes.error
+      ? "স্পনসরশিপ তথ্য লোড করতে সমস্যা হয়েছে।"
+      : null;
 
   const migrationMissing =
     isMissingSponsorshipTableError(sponsorshipsRes.error) ||
@@ -133,7 +178,8 @@ export async function getSponsorshipWorkspaceData(
   );
 
   const donorMap = new Map<string, SponsorDonorOption>();
-  const donors: SponsorDonorOption[] = (donorsRes.data || []).map((d: any) => {
+  const donors: SponsorDonorOption[] = (donorsRes.data || []).map((rawDonor: any) => {
+    const d = maskDonorSensitiveFields(rawDonor, allowUnmasked);
     const item: SponsorDonorOption = {
       id: String(d.id),
       name: String(d.name || "দাতা"),
@@ -288,7 +334,7 @@ export async function createSponsorship(input: {
   startDate: string;
   notes?: string;
 }): Promise<{ success?: boolean; sponsorship?: SponsorshipRow; error?: string }> {
-  const guard = await writeGuard("zakat");
+  const guard = await writeGuard("fundraising");
   if (!guard.allowed) return guard.fallback;
   if (!guard.madrasaId) return { error: "প্রতিষ্ঠান পাওয়া যায়নি।" };
 
@@ -297,29 +343,76 @@ export async function createSponsorship(input: {
   const monthlyAmount = Number(input.monthlyAmount);
   const startDate = String(input.startDate || "").trim();
   const notes = String(input.notes || "").trim().slice(0, 400) || null;
+  const requestedDonorId = String(input.donorId || "").trim();
+  const newDonorName = String(input.newDonor?.name || "").trim();
 
   if (!studentId || !UUID_RE.test(studentId)) {
     return { error: "সঠিক শিক্ষার্থী নির্বাচন করুন।" };
   }
-  if (!Number.isFinite(monthlyAmount) || monthlyAmount <= 0) {
+  if (!Number.isFinite(monthlyAmount) || monthlyAmount <= 0 || monthlyAmount > MAX_SPONSORSHIP_AMOUNT) {
     return { error: "মাসিক স্পনসরশিপের অঙ্ক ০-এর বেশি হতে হবে।" };
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+  if (!isRealIsoDate(startDate)) {
     return { error: "শুরুর তারিখ সঠিক নয় (YYYY-MM-DD)।" };
+  }
+  if (!requestedDonorId && !newDonorName) {
+    return { error: "সঠিক কাফিল (দাতা) নির্বাচন করুন বা নতুন কাফিল যোগ করুন।" };
+  }
+  if (requestedDonorId && !UUID_RE.test(requestedDonorId)) {
+    return { error: "সঠিক কাফিল (দাতা) নির্বাচন করুন বা নতুন কাফিল যোগ করুন।" };
   }
 
   try {
     const adminClient = await createAdminClient();
 
-    // 1. Resolve or create donor (must belong to this madrasa)
-    let donorId = String(input.donorId || "").trim();
+    // 1. Validate student ownership & check active sponsorship BEFORE creating any new donor (zero orphans)
+    const [studentRes, existingActiveRes] = await Promise.all([
+      adminClient
+        .from("students")
+        .select("id, first_name, last_name, madrasa_id")
+        .eq("id", studentId)
+        .eq("madrasa_id", madrasaId)
+        .maybeSingle(),
+      adminClient
+        .from("sponsorships")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .eq("student_id", studentId)
+        .eq("status", "active")
+        .maybeSingle(),
+    ]);
+
+    if (studentRes.error) {
+      console.error("[createSponsorship] student check failed:", studentRes.error);
+      return { error: "শিক্ষার্থী যাচাই করা যায়নি। আবার চেষ্টা করুন।" };
+    }
+    if (!studentRes.data) {
+      return { error: "নির্বাচিত শিক্ষার্থী এই প্রতিষ্ঠানের নয়।" };
+    }
+    if (existingActiveRes.error) {
+      if (isMissingSponsorshipTableError(existingActiveRes.error)) {
+        return { error: ROUND18_MISSING_TABLE_MSG };
+      }
+      console.error("[createSponsorship] active check failed:", existingActiveRes.error);
+      return { error: "স্পনসরশিপ যাচাই করা যায়নি। আবার চেষ্টা করুন।" };
+    }
+    if (existingActiveRes.data) {
+      return {
+        error: "এই শিক্ষার্থীর ইতিমধ্যেই একজন সক্রিয় কাফিল (স্পনসর) আছেন। নতুন কাফিল যোগ করার আগে বর্তমান স্পনসরশিপ সমাপ্ত বা বিরতিতে নিন।",
+      };
+    }
+
+    const studentName = `${studentRes.data.first_name || ""} ${studentRes.data.last_name || ""}`.trim() || "শিক্ষার্থী";
+
+    // 2. Resolve existing donor or create new donor ONLY after all pre-checks pass
+    let donorId = requestedDonorId;
     let donorName = "";
 
-    if (!donorId && input.newDonor?.name?.trim()) {
+    if (!donorId && newDonorName) {
       const created = await saveLifeMemberDonor({
-        name: input.newDonor.name.trim(),
-        phone: String(input.newDonor.phone || "").trim(),
-        address: String(input.newDonor.address || "").trim(),
+        name: newDonorName.slice(0, 120),
+        phone: String(input.newDonor?.phone || "").trim().slice(0, 30),
+        address: String(input.newDonor?.address || "").trim().slice(0, 250),
         member_type: "MONTHLY_DONOR",
         pledge_amount: monthlyAmount,
         notes: "এতিম স্পনসর (কাফিল)",
@@ -328,58 +421,24 @@ export async function createSponsorship(input: {
         return { error: created?.error || "নতুন কাফিল তৈরি করা যায়নি।" };
       }
       donorId = String(created.id);
-      donorName = input.newDonor.name.trim();
+      donorName = newDonorName;
     }
 
     if (!donorId || !UUID_RE.test(donorId)) {
       return { error: "সঠিক কাফিল (দাতা) নির্বাচন করুন বা নতুন কাফিল যোগ করুন।" };
     }
 
-    const [donorRes, studentRes] = await Promise.all([
-      adminClient
-        .from("donors")
-        .select("id, name, madrasa_id")
-        .eq("id", donorId)
-        .eq("madrasa_id", madrasaId)
-        .maybeSingle(),
-      adminClient
-        .from("students")
-        .select("id, first_name, last_name, madrasa_id")
-        .eq("id", studentId)
-        .eq("madrasa_id", madrasaId)
-        .maybeSingle(),
-    ]);
-
-    if (!donorRes.data) {
-      return { error: "নির্বাচিত কাফিল (দাতা) এই প্রতিষ্ঠানের নয়।" };
-    }
-    if (!studentRes.data) {
-      return { error: "নির্বাচিত শিক্ষার্থী এই প্রতিষ্ঠানের নয়।" };
-    }
-    donorName = donorName || String(donorRes.data.name || "কাফিল");
-    const studentName = `${studentRes.data.first_name || ""} ${studentRes.data.last_name || ""}`.trim() || "শিক্ষার্থী";
-
-    // 2. Enforce at most one ACTIVE sponsorship per (madrasa_id, student_id)
-    const { data: existingActive, error: existErr } = await adminClient
-      .from("sponsorships")
-      .select("id")
+    const donorRes = await adminClient
+      .from("donors")
+      .select("id, name, madrasa_id")
+      .eq("id", donorId)
       .eq("madrasa_id", madrasaId)
-      .eq("student_id", studentId)
-      .eq("status", "active")
       .maybeSingle();
 
-    if (existErr) {
-      if (isMissingSponsorshipTableError(existErr)) {
-        return { error: ROUND18_MISSING_TABLE_MSG };
-      }
-      console.error("[createSponsorship] active check failed:", existErr);
-      return { error: "স্পনসরশিপ যাচাই করা যায়নি। আবার চেষ্টা করুন।" };
+    if (donorRes.error || !donorRes.data) {
+      return { error: "নির্বাচিত কাফিল (দাতা) এই প্রতিষ্ঠানের নয়।" };
     }
-    if (existingActive) {
-      return {
-        error: "এই শিক্ষার্থীর ইতিমধ্যেই একজন সক্রিয় কাফিল (স্পনসর) আছেন। নতুন কাফিল যোগ করার আগে বর্তমান স্পনসরশিপ সমাপ্ত বা বিরতিতে নিন।",
-      };
-    }
+    donorName = donorName || String(donorRes.data.name || "কাফিল");
 
     // 3. Insert sponsorship (moves NO money, posts NOTHING to books/GL)
     const { data: inserted, error: insErr } = await adminClient
@@ -452,19 +511,21 @@ export async function updateSponsorshipStatus(input: {
   endDate?: string;
   notes?: string;
 }): Promise<{ success?: boolean; sponsorship?: SponsorshipRow; error?: string }> {
-  const guard = await writeGuard("zakat");
+  const nextStatus = input.status;
+  if (!["active", "paused", "ended"].includes(nextStatus)) {
+    return { error: "অবস্থা সঠিক নয়।" };
+  }
+
+  // Ending a sponsorship requires delete tier; pausing/resuming requires edit tier (never create-only).
+  const guard = await writeGuard(nextStatus === "ended" ? "fundraisingDelete" : "fundraisingEdit");
   if (!guard.allowed) return guard.fallback;
   if (!guard.madrasaId) return { error: "প্রতিষ্ঠান পাওয়া যায়নি।" };
 
   const madrasaId = guard.madrasaId;
   const sponsorshipId = String(input.sponsorshipId || "").trim();
-  const nextStatus = input.status;
 
   if (!sponsorshipId || !UUID_RE.test(sponsorshipId)) {
     return { error: "স্পনসরশিপ আইডি সঠিক নয়।" };
-  }
-  if (!["active", "paused", "ended"].includes(nextStatus)) {
-    return { error: "অবস্থা সঠিক নয়।" };
   }
 
   try {
@@ -493,9 +554,26 @@ export async function updateSponsorshipStatus(input: {
       return { success: true, sponsorship: current as SponsorshipRow };
     }
 
+    // Reopening an ended sponsorship requires manage tier
+    if (current.status === "ended" && nextStatus === "active") {
+      const actorRoles = Array.isArray(guard.roles)
+        ? guard.roles
+        : guard.actorRole
+          ? [guard.actorRole]
+          : [];
+      const canReopen = canManageZakatOrFundraising(
+        actorRoles,
+        guard.permissions || [],
+        guard.deniedPermissions || [],
+      );
+      if (!canReopen) {
+        return { error: "সমাপ্ত স্পনসরশিপ পুনরায় সক্রিয় করার অনুমতি কেবল প্রশাসনের রয়েছে।" };
+      }
+    }
+
     // If resuming to active, ensure no other active sponsorship exists for the same student
     if (nextStatus === "active") {
-      const { data: otherActive } = await adminClient
+      const { data: otherActive, error: otherErr } = await adminClient
         .from("sponsorships")
         .select("id")
         .eq("madrasa_id", madrasaId)
@@ -503,6 +581,13 @@ export async function updateSponsorshipStatus(input: {
         .eq("status", "active")
         .neq("id", sponsorshipId)
         .maybeSingle();
+      if (otherErr) {
+        if (isMissingSponsorshipTableError(otherErr)) {
+          return { error: ROUND18_MISSING_TABLE_MSG };
+        }
+        console.error("[updateSponsorshipStatus] active conflict check failed:", otherErr);
+        return { error: "অন্যান্য সক্রিয় স্পনসরশিপ যাচাই করা যায়নি।" };
+      }
       if (otherActive) {
         return {
           error: "এই শিক্ষার্থীর অন্য একটি সক্রিয় স্পনসরশিপ ইতিমধ্যেই চালু আছে।",
@@ -510,14 +595,25 @@ export async function updateSponsorshipStatus(input: {
       }
     }
 
-    const effectiveEndDate =
-      nextStatus === "ended"
-        ? input.endDate && /^\d{4}-\d{2}-\d{2}$/.test(input.endDate)
-          ? input.endDate
-          : toDhakaDateString()
-        : nextStatus === "active"
-          ? null
-          : current.end_date || null;
+    let effectiveEndDate: string | null = current.end_date || null;
+    if (nextStatus === "ended") {
+      if (input.endDate !== undefined && String(input.endDate).trim() !== "") {
+        const cleanEnd = String(input.endDate).trim();
+        if (!isRealIsoDate(cleanEnd)) {
+          return { error: "সমাপ্তির তারিখ সঠিক নয় (YYYY-MM-DD)।" };
+        }
+        if (current.start_date && cleanEnd < String(current.start_date).slice(0, 10)) {
+          return { error: "সমাপ্তির তারিখ শুরুর তারিখের আগে হতে পারবে না।" };
+        }
+        effectiveEndDate = cleanEnd;
+      } else {
+        const today = toDhakaDateString();
+        const startStr = String(current.start_date || "").slice(0, 10);
+        effectiveEndDate = startStr && today < startStr ? startStr : today;
+      }
+    } else if (nextStatus === "active") {
+      effectiveEndDate = null;
+    }
 
     const updatedNotes =
       input.notes !== undefined
@@ -594,12 +690,14 @@ export async function updateSponsorshipStatus(input: {
  */
 export async function recordSponsorshipPayment(input: {
   sponsorshipId: string;
+  donorId?: string;
   amount: number;
   fundId: string;
   fundName?: string;
   donationDate?: string;
   paymentMethod?: string;
   notes?: string;
+  idempotencyKey?: string;
 }): Promise<{ success?: boolean; donation?: any; error?: string }> {
   const guard = await writeGuard("zakat");
   if (!guard.allowed) return guard.fallback;
@@ -612,15 +710,33 @@ export async function recordSponsorshipPayment(input: {
   if (!sponsorshipId || !UUID_RE.test(sponsorshipId)) {
     return { error: "স্পনসরশিপ আইডি সঠিক নয়।" };
   }
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_SPONSORSHIP_AMOUNT) {
     return { error: "পেমেন্টের অঙ্ক সঠিক নয়।" };
+  }
+
+  const today = toDhakaDateString();
+  let effectiveDate = today;
+  if (input.donationDate !== undefined && String(input.donationDate).trim() !== "") {
+    const cleanDate = String(input.donationDate).trim();
+    if (!isRealIsoDate(cleanDate)) {
+      return { error: "পেমেন্টের তারিখ সঠিক নয় (YYYY-MM-DD)।" };
+    }
+    if (cleanDate > today) {
+      return { error: "ভবিষ্যতের তারিখে স্পনসরশিপ পেমেন্ট গ্রহণ করা যাবে না।" };
+    }
+    effectiveDate = cleanDate;
+  }
+
+  const rawMethod = String(input.paymentMethod || "Cash").trim();
+  if (!ALLOWED_PAYMENT_METHODS.has(rawMethod.toLowerCase())) {
+    return { error: "পেমেন্ট মাধ্যম সঠিক নয়।" };
   }
 
   try {
     const adminClient = await createAdminClient();
     const { data: sp, error: spErr } = await adminClient
       .from("sponsorships")
-      .select("id, madrasa_id, donor_id, student_id")
+      .select("id, madrasa_id, donor_id, student_id, status")
       .eq("id", sponsorshipId)
       .eq("madrasa_id", madrasaId)
       .maybeSingle();
@@ -635,6 +751,12 @@ export async function recordSponsorshipPayment(input: {
     if (!sp) {
       return { error: "স্পনসরশিপ রেকর্ড পাওয়া যায়নি।" };
     }
+    if (sp.status && String(sp.status).toLowerCase() !== "active") {
+      return { error: "বিরতিতে থাকা বা সমাপ্ত স্পনসরশিপে পেমেন্ট গ্রহণ করা যাবে না।" };
+    }
+    if (input.donorId && String(input.donorId).trim() !== String(sp.donor_id)) {
+      return { error: "দাতা ও স্পনসরশিপের তথ্য মেলেনি।" };
+    }
 
     const formData = new FormData();
     formData.set("donor_id", String(sp.donor_id));
@@ -642,17 +764,15 @@ export async function recordSponsorshipPayment(input: {
     formData.set("amount", String(Math.round(amount * 100) / 100));
     formData.set("fund_id", String(input.fundId || ""));
     if (input.fundName) formData.set("fund_name", String(input.fundName));
-    formData.set(
-      "donation_date",
-      input.donationDate && /^\d{4}-\d{2}-\d{2}$/.test(input.donationDate)
-        ? input.donationDate
-        : toDhakaDateString(),
-    );
-    formData.set("payment_method", String(input.paymentMethod || "Cash"));
+    formData.set("donation_date", effectiveDate);
+    formData.set("payment_method", rawMethod);
     formData.set(
       "notes",
-      String(input.notes || "").trim() || "এতিম স্পনসরশিপ (কাফিল) পেমেন্ট",
+      String(input.notes || "").trim().slice(0, 400) || "এতিম স্পনসরশিপ (কাফিল) পেমেন্ট",
     );
+    if (input.idempotencyKey && String(input.idempotencyKey).trim()) {
+      formData.set("idempotency_key", String(input.idempotencyKey).trim().slice(0, 64));
+    }
 
     // Delegate to the single existing donation seam (funds + GL + audit once)
     return await addDonation(null, formData);
