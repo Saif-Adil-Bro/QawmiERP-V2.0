@@ -482,6 +482,20 @@ async function recordStudentLeaveFeedbackLog(params: {
 /**
  * Submit Student Leave Request (from Admin, Teacher, or Portal)
  */
+export type SubmitStudentLeaveResult =
+  | {
+      success: true;
+      application: StudentLeaveApplication;
+      overlapWarning?: string;
+      error?: undefined;
+    }
+  | {
+      success?: false;
+      error: string;
+      application?: undefined;
+      overlapWarning?: undefined;
+    };
+
 export async function submitStudentLeaveRequest(payload: {
   studentId: string;
   leaveType: string;
@@ -491,7 +505,7 @@ export async function submitStudentLeaveRequest(payload: {
   guardianName?: string;
   guardianPhone?: string;
   source?: "PORTAL" | "ADMIN" | "TEACHER";
-}) {
+}): Promise<SubmitStudentLeaveResult> {
   try {
     const i = await webIdentity();
     if (!i) return { error: "অনুমতি নেই।" };
@@ -851,6 +865,18 @@ export async function submitSelfTeacherLeave(payload: {
 /**
  * Submit Teacher / Staff Leave Request
  */
+export type SubmitTeacherLeaveResult =
+  | {
+      success: true;
+      application: TeacherLeaveApplication;
+      error?: undefined;
+    }
+  | {
+      success?: false;
+      error: string;
+      application?: undefined;
+    };
+
 export async function submitTeacherLeaveRequest(payload: {
   teacherId: string;
   leaveType: "CASUAL" | "SICK" | "ANNUAL" | "EMERGENCY" | "OTHER";
@@ -859,7 +885,7 @@ export async function submitTeacherLeaveRequest(payload: {
   endDate: string;
   reason: string;
   source?: "PORTAL" | "ADMIN" | "SELF";
-}) {
+}): Promise<SubmitTeacherLeaveResult> {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {

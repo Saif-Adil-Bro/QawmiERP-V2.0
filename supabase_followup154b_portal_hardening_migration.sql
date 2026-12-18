@@ -1,7 +1,7 @@
 -- FOLLOWUP154b Portal Hardening Migration
 -- Additive, idempotent, and fail-soft migration:
 -- 1. Ensures public.class_subjects has madrasa_id backfilled from public.classes + index
--- 2. Removes madrasa_id IS NULL tenant-fallback from public.round7_set_subject_teacher
+-- 2. Strictly tenant-scopes subject-teacher assignment RPC without global null fallback
 -- 3. Expires orphaned PENDING online payment intents older than 24h in public.write_portal_fee_intent
 -- Does not alter existing baseline migrations or production data destructively.
 
@@ -31,7 +31,7 @@ EXCEPTION
     RAISE NOTICE 'FOLLOWUP154b class_subjects madrasa_id step skipped: %', SQLERRM;
 END $$;
 
--- 2. Strictly tenant-scoped subject-teacher assignment RPC (no madrasa_id IS NULL fallback)
+-- 2. Strictly tenant-scoped subject-teacher assignment RPC (no global null fallback)
 CREATE OR REPLACE FUNCTION public.round7_set_subject_teacher(t uuid, c uuid, s uuid, replacement uuid)
 RETURNS void LANGUAGE plpgsql SET search_path='' AS $$
 DECLARE ids uuid[];

@@ -418,15 +418,19 @@ vi.mock("@/lib/portal/identity", async (orig) => {
   };
 });
 
-vi.mock("@/lib/portal/queries", () => ({
-  rows: vi.fn(async (fn: any) => {
-    const res = await fn();
-    return res?.data || [];
-  }),
-  childLogs: vi.fn(async () => []),
-  notices: vi.fn(async () => []),
-  routines: vi.fn(async () => []),
-}));
+vi.mock("@/lib/portal/queries", async (orig) => {
+  const actual = await orig<typeof import("@/lib/portal/queries")>();
+  return {
+    ...actual,
+    rows: vi.fn(async (fn: any) => {
+      const res = await fn();
+      return res?.data || [];
+    }),
+    childLogs: vi.fn(async () => []),
+    notices: vi.fn(async () => []),
+    routines: vi.fn(async () => []),
+  };
+});
 
 vi.mock("@/lib/portal/cohort", () => ({
   examCohort: vi.fn(async () => (s: any) => ({ class_id: s.class_id })),

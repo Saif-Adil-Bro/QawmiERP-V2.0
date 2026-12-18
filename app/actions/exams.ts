@@ -788,13 +788,20 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   const __authz = await writeGuard("exams");
-  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.allowed) {
+    if (__authz.errorCode === "UNAUTHENTICATED") {
+      return { error: __authz.error, code: "UNAUTHENTICATED" as const };
+    }
+    return __authz.fallback;
+  }
 
   const identity = await webIdentity();
+  if (!identity) {
+    return { error: "নম্বর এন্ট্রির অনুমতি যাচাই করা যায়নি।", code: "UNAUTHENTICATED" as const };
+  }
   if (
-    !identity ||
-    (hasRole(identity, studentRoles) &&
-      !hasRole(identity, [...teacherRoles, "super_admin", "admin", "muhtamim", "naib_muhtamim", "exam_manager", "office_staff"]))
+    hasRole(identity, studentRoles) &&
+    !hasRole(identity, [...teacherRoles, "super_admin", "admin", "muhtamim", "naib_muhtamim", "exam_manager", "office_staff"])
   ) {
     return { error: "নম্বর এন্ট্রির অনুমতি যাচাই করা যায়নি।", code: "FORBIDDEN" as const };
   }

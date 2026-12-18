@@ -74,7 +74,7 @@ async function complete(input: FeeVerificationInput, source: "ssl-callback" | "i
     const simulated = source === "interactive" && input.is_simulated === true;
     if (
       family &&
-      (!ssl || simulated || (await linkedStudents(identity, txn.student_id)).child?.id !== txn.student_id)
+      (!identity || !ssl || simulated || (await linkedStudents(identity, txn.student_id)).child?.id !== txn.student_id)
     ) {
       return refuse(403, "এই শিক্ষার্থীর পেমেন্ট যাচাইয়ের অনুমতি নেই।");
     }

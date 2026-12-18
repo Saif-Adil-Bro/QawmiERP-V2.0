@@ -310,7 +310,7 @@ export async function teacherScope(
   // Never pass a metadata alias to a UUID column. The directory/assignment
   // source of truth is membership in this tenant's SQL teachers, not ID syntax.
   const teacherUuidKeys = teachers.filter(t=>targetKeys.has(t.id)).map(t=>t.id);
-  // Hardened tenant isolation: do not fall back to global `madrasa_id.eq.${tenant},madrasa_id.is.null` rows on classes/teacher_subjects.
+  // Hardened tenant isolation: require strict tenant match on classes/teacher_subjects without global null fallback.
   const [allClasses, rawAssignments, direct] = await Promise.all([
     rows(() => db.from("classes").select("*").eq("madrasa_id", tenant).order("name")),
     teacherUuidKeys.length > 0

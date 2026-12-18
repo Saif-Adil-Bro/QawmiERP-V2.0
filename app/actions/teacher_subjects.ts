@@ -32,7 +32,7 @@ export async function getAvailableClassSubjects() {
       .from("class_subjects")
       .select("id,class_id,subject_id,classes!inner(id,name,madrasa_id),subjects(id,name,code)")
       .eq("madrasa_id", tenant)
-      .eq("madrasa_id", tenant, { referencedTable: "classes" }),
+      .eq("classes.madrasa_id", tenant),
   );
   return result.filter(
     (r) =>

@@ -24,7 +24,7 @@ import {
   parseHifzLogNotes,
 } from "@/lib/hifz-utils";
 import { hasRole, linkedStudents, webIdentity } from "@/lib/portal/identity";
-import { studentRoles, validDate } from "@/lib/portal/rules";
+import { studentRoles, teacherRoles, validDate } from "@/lib/portal/rules";
 
 export type { HifzLogMeta } from "@/lib/hifz-utils";
 
