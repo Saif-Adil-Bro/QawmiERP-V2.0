@@ -8,11 +8,14 @@ import { toDhakaDateString } from "@/lib/date-utils";
 import { logAuditEvent } from "@/lib/audit-log";
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
 import { webTeacher } from "@/lib/portal/identity";
+import { maskPhoneNumber } from "@/lib/pii-masking";
 import {
   allocateUniqueDailyGatePassCode,
   appendVisitorWithRetention,
   AuthorizedPickupPerson,
   buildGatePassPickedUpNotificationPayload,
+  checkGatePassCheckoutLockout,
+  clearGatePassCheckoutFailures,
   filterVisitorEntries,
   findActiveGatePass,
   GATEPASS_PICKED_UP_EVENT,
@@ -20,7 +23,10 @@ import {
   KidsHealthProfile,
   markVisitorCheckedOut,
   pruneExpiredGatePasses,
+  recordGatePassCheckoutFailure,
   resolveGatePassForCheckout,
+  sanitizeAuthorizedPickups,
+  sanitizeKidsHealthProfile,
   StudentGatePassRecord,
   VISITOR_RETENTION_LIMIT,
   type VisitorEntry,
@@ -47,33 +53,94 @@ const NON_RESTRICTED_GATE_ROLES = new Set([
   "naib_muhtamim",
   "office_staff",
   "attendance_manager",
-  "exam_manager",
-  "hr_manager",
 ]);
 
-async function isRestrictedTeacherBlockedForClass(
-  auth: { actorRole?: string; roles?: string[] },
-  classId: string | null | undefined,
-): Promise<boolean> {
-  const actorRoles = [
-    ...(Array.isArray(auth.roles) ? auth.roles : []),
-    ...(auth.actorRole ? [auth.actorRole] : []),
-  ]
-    .map((r) => String(r || "").toLowerCase())
+const GATE_DUTY_PERMISSIONS = new Set([
+  "attendance.approve",
+  "gate.duty",
+  "gate.checkout",
+]);
+
+const SAFETY_MANAGE_PERMISSIONS = new Set([
+  "attendance.approve",
+  "student.profile.approve",
+  "academic.manage",
+]);
+
+function normalizeLowerList(values?: Array<string | null | undefined>): string[] {
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((v) => String(v || "").trim().toLowerCase())
     .filter(Boolean);
+}
 
-  if (actorRoles.length === 0) return false;
-  const isRestrictedTeacher =
-    actorRoles.some((r) => RESTRICTED_TEACHER_ROLES.has(r)) &&
-    !actorRoles.some((r) => NON_RESTRICTED_GATE_ROLES.has(r));
-  if (!isRestrictedTeacher) return false;
+function isRestrictedTeacherActor(
+  roles: string[],
+  permissions: string[],
+): boolean {
+  if (roles.length === 0) return false;
+  const hasRestrictedRole = roles.some((r) => RESTRICTED_TEACHER_ROLES.has(r));
+  if (!hasRestrictedRole) return false;
+  const hasGateDutyRole = roles.some((r) => NON_RESTRICTED_GATE_ROLES.has(r));
+  const hasGateDutyPerm = permissions.some((p) => GATE_DUTY_PERMISSIONS.has(p));
+  return !hasGateDutyRole && !hasGateDutyPerm;
+}
 
+async function resolveRestrictedTeacherClassIds(
+  auth: { actorRole?: string; roles?: string[]; permissions?: string[] },
+): Promise<Set<string> | null> {
+  const roles = normalizeLowerList([
+    ...(Array.isArray(auth.roles) ? auth.roles : []),
+    auth.actorRole,
+  ]);
+  const permissions = normalizeLowerList(auth.permissions);
+  if (!isRestrictedTeacherActor(roles, permissions)) {
+    return null;
+  }
   const t = await webTeacher(false);
-  const allowedClassIds = new Set(
+  return new Set(
     (Array.isArray(t?.scope?.classes) ? t.scope.classes : [])
       .map((c: any) => String(c?.id || "").trim())
       .filter(Boolean),
   );
+}
+
+async function filterTodayGatePassesByClassScope(
+  madrasaId: string,
+  todayPasses: StudentGatePassRecord[],
+  allowedClassIds: Set<string>,
+): Promise<StudentGatePassRecord[]> {
+  if (allowedClassIds.size === 0 || todayPasses.length === 0) return [];
+  const studentIds = Array.from(
+    new Set(todayPasses.map((p) => String(p.studentId || "").trim()).filter(Boolean)),
+  );
+  if (studentIds.length === 0) return [];
+
+  const admin = await createAdminClient();
+  const { data: studentRows, error } = await admin
+    .from("students")
+    .select("id, class_id")
+    .eq("madrasa_id", madrasaId)
+    .in("id", studentIds);
+
+  if (error || !Array.isArray(studentRows)) {
+    return [];
+  }
+
+  const allowedStudentIds = new Set(
+    studentRows
+      .filter((s: any) => s?.class_id && allowedClassIds.has(String(s.class_id)))
+      .map((s: any) => String(s.id)),
+  );
+  return todayPasses.filter((p) => allowedStudentIds.has(String(p.studentId)));
+}
+
+async function isRestrictedTeacherBlockedForClass(
+  auth: { actorRole?: string; roles?: string[]; permissions?: string[] },
+  classId: string | null | undefined,
+): Promise<boolean> {
+  const allowedClassIds = await resolveRestrictedTeacherClassIds(auth);
+  if (!allowedClassIds) return false;
   return !classId || !allowedClassIds.has(String(classId));
 }
 
@@ -150,20 +217,42 @@ export async function saveStudentHealthProfile(
   studentId: string,
   health: KidsHealthProfile
 ): Promise<{ success: boolean; data?: KidsHealthProfile; error?: string }> {
-  const auth = await writeGuard("attendance");
+  const auth = await writeGuard("attendanceApprove");
   if (!auth.allowed) {
-    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+    return {
+      success: false,
+      error: auth.error || "শিক্ষার্থীর স্বাস্থ্য প্রোফাইল পরিবর্তনের অনুমতি কেবল প্রশাসন বা অনুমোদনকারীর আছে।",
+    };
   }
   const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
+
+  const actorRoles = normalizeLowerList([
+    ...(Array.isArray(auth.roles) ? auth.roles : []),
+    auth.actorRole,
+  ]);
+  const actorPermissions = normalizeLowerList(auth.permissions);
+  if (
+    actorRoles.length > 0 &&
+    actorRoles.some((r) => RESTRICTED_TEACHER_ROLES.has(r)) &&
+    !actorRoles.some((r) => GATE_OVERRIDE_ADMIN_ROLES.has(r) || r === "attendance_manager") &&
+    !actorPermissions.some((p) => SAFETY_MANAGE_PERMISSIONS.has(p))
+  ) {
+    return {
+      success: false,
+      error: "শিক্ষক পোর্টাল থেকে স্বাস্থ্য প্রোফাইল পরিবর্তন করা যাবে না — কেবল পঠনযোগ্য।",
+    };
+  }
+
+  const sanitized = sanitizeKidsHealthProfile(health);
+  if (!sanitized.valid) {
+    return { success: false, error: sanitized.error };
+  }
 
   try {
     const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
     if (!studentCheck.exists) {
       return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
-    }
-    if (await isRestrictedTeacherBlockedForClass(auth, studentCheck.classId)) {
-      return { success: false, error: "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর স্বাস্থ্য তথ্য সম্পাদনা করা যাবে না।" };
     }
 
     const meta = await getMadrasaMetadata(madrasaId);
@@ -171,16 +260,12 @@ export async function saveStudentHealthProfile(
       (meta as any).kids_health_profiles = {};
     }
 
-    const payload: KidsHealthProfile = {
-      ...health,
-      lastUpdated: new Date().toISOString(),
-    };
-
+    const payload = sanitized.profile;
     (meta as any).kids_health_profiles[studentId] = payload;
 
     // Also update student medical_notes in metadata if present
-    if (health.foodAllergies?.length > 0 || health.chronicConditions?.length > 0) {
-      const summary = `অ্যালার্জি: ${health.foodAllergies.join(", ")} | সতর্কতা: ${health.chronicConditions.join(", ")}`;
+    if (payload.foodAllergies.length > 0 || payload.chronicConditions.length > 0) {
+      const summary = `অ্যালার্জি: ${payload.foodAllergies.join(", ")} | সতর্কতা: ${payload.chronicConditions.join(", ")}`;
       if ((meta as any).student_profiles?.[studentId]) {
         (meta as any).student_profiles[studentId].medical_notes = summary;
       }
@@ -190,6 +275,29 @@ export async function saveStudentHealthProfile(
     if (!saved) {
       return { success: false, error: "স্বাস্থ্য তথ্য সংরক্ষণ করা যায়নি।" };
     }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: auth.userId || null,
+      actorEmail: auth.actorEmail || null,
+      actorName: auth.actorName || null,
+      actorRole: auth.actorRole || null,
+      module: "student_health",
+      action: "STUDENT_HEALTH_PROFILE_UPDATED",
+      entityType: "student_health_profile",
+      entityId: studentId,
+      summary: `শিক্ষার্থীর স্বাস্থ্য প্রোফাইল হালনাগাদ করা হয়েছে।`,
+      newValue: {
+        studentId,
+        bloodGroup: payload.bloodGroup || null,
+        foodAllergiesCount: payload.foodAllergies.length,
+        chronicConditionsCount: payload.chronicConditions.length,
+        emergencyDoctorPhone: payload.emergencyDoctorPhone
+          ? maskPhoneNumber(payload.emergencyDoctorPhone)
+          : null,
+      },
+      severity: "INFO",
+    }).catch(() => {});
 
     revalidatePath(`/dashboard/students/${studentId}`);
     return { success: true, data: payload };
@@ -203,20 +311,42 @@ export async function saveAuthorizedPickups(
   studentId: string,
   pickups: AuthorizedPickupPerson[]
 ): Promise<{ success: boolean; data?: AuthorizedPickupPerson[]; error?: string }> {
-  const auth = await writeGuard("attendance");
+  const auth = await writeGuard("attendanceApprove");
   if (!auth.allowed) {
-    return { success: false, error: auth.error || "অননুমোদিত অ্যাক্সেস" };
+    return {
+      success: false,
+      error: auth.error || "অনুমোদিত পিক-আপ তালিকা পরিবর্তনের অনুমতি কেবল প্রশাসন বা অনুমোদনকারীর আছে।",
+    };
   }
   const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
+
+  const actorRoles = normalizeLowerList([
+    ...(Array.isArray(auth.roles) ? auth.roles : []),
+    auth.actorRole,
+  ]);
+  const actorPermissions = normalizeLowerList(auth.permissions);
+  if (
+    actorRoles.length > 0 &&
+    actorRoles.some((r) => RESTRICTED_TEACHER_ROLES.has(r)) &&
+    !actorRoles.some((r) => GATE_OVERRIDE_ADMIN_ROLES.has(r) || r === "attendance_manager") &&
+    !actorPermissions.some((p) => SAFETY_MANAGE_PERMISSIONS.has(p))
+  ) {
+    return {
+      success: false,
+      error: "শিক্ষক অনুমোদিত পিক-আপ তালিকা পরিবর্তন করতে পারবেন না — কেবল পঠনযোগ্য।",
+    };
+  }
+
+  const sanitized = sanitizeAuthorizedPickups(pickups);
+  if (!sanitized.valid) {
+    return { success: false, error: sanitized.error };
+  }
 
   try {
     const studentCheck = await verifyStudentInTenant(madrasaId, studentId);
     if (!studentCheck.exists) {
       return { success: false, error: "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
-    }
-    if (await isRestrictedTeacherBlockedForClass(auth, studentCheck.classId)) {
-      return { success: false, error: "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর পিক-আপ তালিকা সম্পাদনা করা যাবে না।" };
     }
 
     const meta = await getMadrasaMetadata(madrasaId);
@@ -224,14 +354,40 @@ export async function saveAuthorizedPickups(
       (meta as any).authorized_pickups = {};
     }
 
-    (meta as any).authorized_pickups[studentId] = pickups;
+    const cleanPickups = sanitized.pickups;
+    (meta as any).authorized_pickups[studentId] = cleanPickups;
     const saved = await saveMadrasaMetadata(madrasaId, meta);
     if (!saved) {
       return { success: false, error: "অনুমোদিত পিক-আপ তালিকা সংরক্ষণ করা যায়নি।" };
     }
 
+    await logAuditEvent({
+      madrasaId,
+      actorId: auth.userId || null,
+      actorEmail: auth.actorEmail || null,
+      actorName: auth.actorName || null,
+      actorRole: auth.actorRole || null,
+      module: "attendance",
+      action: "AUTHORIZED_PICKUPS_UPDATED",
+      entityType: "authorized_pickups",
+      entityId: studentId,
+      summary: `শিক্ষার্থীর অনুমোদিত পিক-আপ তালিকা হালনাগাদ করা হয়েছে (${cleanPickups.length} জন)।`,
+      newValue: {
+        studentId,
+        count: cleanPickups.length,
+        pickups: cleanPickups.map((p) => ({
+          id: p.id,
+          name: p.name,
+          relation: p.relation,
+          phone: maskPhoneNumber(p.phone),
+          isPrimaryEmergency: Boolean(p.isPrimaryEmergency),
+        })),
+      },
+      severity: "WARNING",
+    }).catch(() => {});
+
     revalidatePath(`/dashboard/students/${studentId}`);
-    return { success: true, data: pickups };
+    return { success: true, data: cleanPickups };
   } catch (err: any) {
     console.error("saveAuthorizedPickups error:", err);
     return { success: false, error: err?.message || "সংরক্ষণ করা যায়নি" };
@@ -408,7 +564,7 @@ export async function generateDailyGatePass(data: {
           passCode,
           pickupPersonName: data.pickupPerson.name,
           pickupPersonRelation: data.pickupPerson.relation,
-          pickupPersonPhone: data.pickupPerson.phone,
+          pickupPersonPhone: maskPhoneNumber(data.pickupPerson.phone),
           overrideReason,
         },
         severity: "WARNING",
@@ -429,8 +585,29 @@ async function executeGatePassCheckout(params: {
   passCode: string;
   teacherName: string;
   actorId?: string | null;
+  actorEmail?: string | null;
+  actorRole?: string | null;
+  restrictedTeacherClassIds?: Set<string> | null;
 }): Promise<{ success: boolean; pass?: StudentGatePassRecord; error?: string }> {
-  const { madrasaId, passCode, teacherName, actorId } = params;
+  const {
+    madrasaId,
+    passCode,
+    teacherName,
+    actorId,
+    actorEmail,
+    actorRole,
+    restrictedTeacherClassIds,
+  } = params;
+  const rateKey = `${madrasaId}:${actorId || "anon"}`;
+
+  const lockState = checkGatePassCheckoutLockout(rateKey);
+  if (lockState.locked) {
+    return {
+      success: false,
+      error: `অতিরিক্ত ভুল গেট-পাস কোড চেষ্টার কারণে সাময়িকভাবে লক করা হয়েছে। ${Math.ceil(lockState.retryAfterSec / 60)} মিনিট পর আবার চেষ্টা করুন।`,
+    };
+  }
+
   try {
     const meta = await getMadrasaMetadata(madrasaId);
     const passes: StudentGatePassRecord[] = Array.isArray((meta as any).gate_passes)
@@ -440,7 +617,54 @@ async function executeGatePassCheckout(params: {
     const today = toDhakaDateString();
     const resolution = resolveGatePassForCheckout(passes, passCode, today);
     if (resolution.status !== "matched") {
+      const failState = recordGatePassCheckoutFailure(rateKey);
+      if (failState.lockedNow) {
+        await logAuditEvent({
+          madrasaId,
+          actorId: actorId || null,
+          actorEmail: actorEmail || null,
+          actorName: teacherName,
+          actorRole: actorRole || null,
+          module: "security",
+          action: "GATE_PASS_CHECKOUT_LOCKED",
+          entityType: "gate_pass",
+          summary: `একাধিক ভুল গেট-পাস চেক-আউট চেষ্টার কারণে অ্যাকাউন্টটি সাময়িকভাবে লক করা হয়েছে।`,
+          metadata: { failedCount: failState.failedCount, retryAfterSec: failState.retryAfterSec },
+          severity: "WARNING",
+        }).catch(() => {});
+      }
       return { success: false, error: resolution.error };
+    }
+
+    // Class-scope enforcement for restricted teachers without gate-duty tier
+    if (restrictedTeacherClassIds) {
+      const studentCheck = await verifyStudentInTenant(madrasaId, resolution.pass.studentId);
+      if (
+        !studentCheck.exists ||
+        !studentCheck.classId ||
+        !restrictedTeacherClassIds.has(studentCheck.classId)
+      ) {
+        const failState = recordGatePassCheckoutFailure(rateKey);
+        if (failState.lockedNow) {
+          await logAuditEvent({
+            madrasaId,
+            actorId: actorId || null,
+            actorEmail: actorEmail || null,
+            actorName: teacherName,
+            actorRole: actorRole || null,
+            module: "security",
+            action: "GATE_PASS_CHECKOUT_LOCKED",
+            entityType: "gate_pass",
+            summary: `অনুমতির বাইরের গেট-পাস চেক-আউট চেষ্টার কারণে অ্যাকাউন্টটি সাময়িকভাবে লক করা হয়েছে।`,
+            metadata: { failedCount: failState.failedCount },
+            severity: "WARNING",
+          }).catch(() => {});
+        }
+        return {
+          success: false,
+          error: "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর গেট পাস চেক-আউট করার অনুমতি নেই।",
+        };
+      }
     }
 
     const nowTime = new Date().toLocaleTimeString("bn-BD", {
@@ -463,6 +687,33 @@ async function executeGatePassCheckout(params: {
     if (!saved) {
       return { success: false, error: "গেট পাস চেক-আউট সংরক্ষণ করা যায়নি।" };
     }
+
+    clearGatePassCheckoutFailures(rateKey);
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: actorId || null,
+      actorEmail: actorEmail || null,
+      actorName: teacherName,
+      actorRole: actorRole || null,
+      module: "attendance",
+      action: "GATE_PASS_CHECKED_OUT",
+      entityType: "gate_pass",
+      entityId: pass.id,
+      entityLabel: `${pass.studentName} (${pass.passCode})`,
+      summary: `গেট পাস "${pass.passCode}" যাচাই করে শিক্ষার্থী "${pass.studentName}"-কে চেক-আউট করা হয়েছে।`,
+      newValue: {
+        passId: pass.id,
+        studentId: pass.studentId,
+        passCode: pass.passCode,
+        pickupPersonName: pass.pickupPersonName,
+        pickupPersonRelation: pass.pickupPersonRelation,
+        pickupPersonPhone: maskPhoneNumber(pass.pickupPersonPhone),
+        pickedUpAt: nowTime,
+        verifiedByTeacher: teacherName,
+      },
+      severity: "INFO",
+    }).catch(() => {});
 
     revalidatePath("/dashboard/attendance/gate");
     revalidatePath("/teacher-portal/gate");
@@ -520,11 +771,17 @@ export async function verifyAndCheckoutGatePass(
   const madrasaId = auth.madrasaId;
   if (!madrasaId) return { success: false, error: "মাদ্রাসা পাওয়া যায়নি" };
 
+  const restrictedClassIds = await resolveRestrictedTeacherClassIds(auth);
+  const resolvedName = String(auth.actorName || teacherName || "গেটে কর্তব্যরত উস্তাদ").trim();
+
   return executeGatePassCheckout({
     madrasaId,
     passCode,
-    teacherName,
+    teacherName: resolvedName,
     actorId: auth.userId || null,
+    actorEmail: auth.actorEmail || null,
+    actorRole: auth.actorRole || null,
+    restrictedTeacherClassIds: restrictedClassIds,
   });
 }
 
@@ -544,11 +801,28 @@ export async function verifyAndCheckoutGatePassAsTeacher(
     String(t.i.perms?.profile?.fullName || "").trim() ||
     "গেটে কর্তব্যরত উস্তাদ";
 
+  const roles = normalizeLowerList([
+    t.i.userRow?.role,
+    t.i.perms?.profile?.primaryRole,
+    ...(Array.isArray(t.i.perms?.roles) ? t.i.perms.roles : []),
+  ]);
+  const permissions = normalizeLowerList(t.i.perms?.summary?.effectivePermissions);
+  const restrictedClassIds: Set<string> | null = isRestrictedTeacherActor(roles, permissions)
+    ? new Set<string>(
+        (Array.isArray((t.scope as any)?.classes) ? (t.scope as any).classes : [])
+          .map((c: any) => String(c?.id || "").trim())
+          .filter((id: string): id is string => Boolean(id)),
+      )
+    : null;
+
   return executeGatePassCheckout({
     madrasaId: t.i.tenant,
     passCode,
     teacherName: teacherFullName,
     actorId: t.i.user?.id || null,
+    actorEmail: t.i.user?.email || null,
+    actorRole: roles[0] || "teacher",
+    restrictedTeacherClassIds: restrictedClassIds,
   });
 }
 
@@ -562,42 +836,20 @@ export async function getTeacherTodayGatePasses(): Promise<StudentGatePassRecord
     const today = toDhakaDateString();
     const todayPasses = passes.filter((p) => p.date === today);
 
-    const roleSet = new Set(
-      [
-        t.i.userRow?.role,
-        t.i.perms?.profile?.primaryRole,
-        ...(Array.isArray(t.i.perms?.roles) ? t.i.perms.roles : []),
-      ]
-        .map((r) => String(r || "").toLowerCase())
-        .filter(Boolean),
-    );
-    const isRestrictedTeacher =
-      Array.from(roleSet).some((r) => RESTRICTED_TEACHER_ROLES.has(r)) &&
-      !Array.from(roleSet).some((r) => NON_RESTRICTED_GATE_ROLES.has(r));
+    const roles = normalizeLowerList([
+      t.i.userRow?.role,
+      t.i.perms?.profile?.primaryRole,
+      ...(Array.isArray(t.i.perms?.roles) ? t.i.perms.roles : []),
+    ]);
+    const permissions = normalizeLowerList(t.i.perms?.summary?.effectivePermissions);
 
-    if (isRestrictedTeacher && Array.isArray((t.scope as any)?.classes)) {
-      const allowedClassIds = new Set(
-        ((t.scope as any).classes as any[])
-          .map((c) => String(c?.id || "").trim())
-          .filter(Boolean),
+    if (isRestrictedTeacherActor(roles, permissions)) {
+      const allowedClassIds = new Set<string>(
+        (Array.isArray((t.scope as any)?.classes) ? (t.scope as any).classes : [])
+          .map((c: any) => String(c?.id || "").trim())
+          .filter((id: string): id is string => Boolean(id)),
       );
-      if (allowedClassIds.size === 0 || todayPasses.length === 0) return [];
-      const studentIds = Array.from(
-        new Set(todayPasses.map((p) => p.studentId).filter(Boolean)),
-      );
-      if (studentIds.length === 0) return [];
-      const admin = await createAdminClient();
-      const { data: studentRows } = await admin
-        .from("students")
-        .select("id, class_id")
-        .eq("madrasa_id", t.i.tenant)
-        .in("id", studentIds);
-      const allowedStudentIds = new Set(
-        (studentRows || [])
-          .filter((s: any) => s.class_id && allowedClassIds.has(String(s.class_id)))
-          .map((s: any) => String(s.id)),
-      );
-      return todayPasses.filter((p) => allowedStudentIds.has(String(p.studentId)));
+      return filterTodayGatePassesByClassScope(t.i.tenant, todayPasses, allowedClassIds);
     }
 
     return todayPasses;
@@ -616,7 +868,14 @@ export async function getTodayGatePasses(): Promise<StudentGatePassRecord[]> {
     const meta = await getMadrasaMetadata(madrasaId);
     const passes: StudentGatePassRecord[] = (meta as any).gate_passes || [];
     const today = toDhakaDateString();
-    return passes.filter((p) => p.date === today);
+    const todayPasses = passes.filter((p) => p.date === today);
+
+    const restrictedClassIds = await resolveRestrictedTeacherClassIds(auth);
+    if (restrictedClassIds) {
+      return filterTodayGatePassesByClassScope(madrasaId, todayPasses, restrictedClassIds);
+    }
+
+    return todayPasses;
   } catch (err) {
     console.error("getTodayGatePasses error:", err);
     return [];

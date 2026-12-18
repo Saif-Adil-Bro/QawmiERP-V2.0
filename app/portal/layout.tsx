@@ -27,19 +27,34 @@ export default async function Layout({
   if (!hasRole(identity, [...studentRoles, "super_admin", "admin", "muhtamim"])) redirect("/dashboard");
   const { getMadrasaShowStudentIdPrefixById } = await import("@/lib/madrasa-prefix-server");
   const showStudentIdPrefix = await getMadrasaShowStudentIdPrefixById(identity.tenant, undefined, identity.db);
+  const safeUser = {
+    id: identity.user.id,
+    email: identity.user.email ?? null,
+    user_metadata: {
+      full_name: identity.user.user_metadata?.full_name ?? null,
+      role: identity.user.user_metadata?.role ?? null,
+      avatar_url: identity.user.user_metadata?.avatar_url ?? null,
+      student_id_code: identity.user.user_metadata?.student_id_code ?? null,
+      is_default_password: identity.user.user_metadata?.is_default_password,
+    },
+  };
+  const safeUserData = {
+    id: identity.userRow.id,
+    madrasa_id: identity.tenant,
+    full_name: identity.userRow.full_name ?? null,
+    photo_url: identity.userRow.photo_url ?? null,
+    role:
+      [identity.userRow.role, ...identity.perms.roles].find((r) =>
+        studentRoles.includes(r),
+      ) || "student",
+  };
   return (
     <PortalOwnerProvider
       owner={`${identity.tenant}:${identity.user.id}:student`}
     >
       <PortalShell
-        user={identity.user}
-        userData={{
-          ...identity.userRow,
-          role:
-            [identity.userRow.role, ...identity.perms.roles].find((r) =>
-              studentRoles.includes(r),
-            ) || "student",
-        }}
+        user={safeUser}
+        userData={safeUserData}
         showStudentIdPrefix={showStudentIdPrefix}
       >
         {health}

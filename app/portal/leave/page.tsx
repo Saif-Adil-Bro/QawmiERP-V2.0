@@ -41,12 +41,22 @@ export default async function ParentPortalLeave({
     (f) => !mirrors.has(f.id) && isLeaveFeedback(f),
   );
 
+  const safeUserProfile = userData
+    ? {
+        id: userData.id,
+        full_name: userData.full_name ?? null,
+        phone: userData.phone ?? null,
+        email: userData.email ?? null,
+        role: userData.role ?? null,
+      }
+    : null;
+
   return (
     <LeaveClient
       key={portalData.child.id}
       selectedStudentId={portalData.child.id}
       students={students || []}
-      userProfile={userData}
+      userProfile={safeUserProfile}
       initialApplications={[
         ...stored.map((a) => ({
           ...a,

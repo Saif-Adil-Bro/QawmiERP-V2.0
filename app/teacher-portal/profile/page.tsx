@@ -1,5 +1,8 @@
 import { webTeacher, webIdentity, teacherScope, hasRole } from "@/lib/portal/identity";
-import { rows } from "@/lib/portal/queries";
+import {
+  matchTeacherLibraryLoansById,
+  matchTeacherSalaryRecordsById,
+} from "@/lib/teacher-identity";
 import TeacherProfileClient from "./TeacherProfileClient";
 
 export const dynamic = "force-dynamic";
@@ -35,24 +38,11 @@ export default async function TeacherProfilePage() {
   );
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const uuidKeys = Array.from(keys).filter((k) => UUID_RE.test(String(k)));
-  const teacherName = scope.display.name;
 
-  // 1. Salary & Payslip records for this teacher
+  // 1. Salary & Payslip records for this teacher (strict ID match only — no name-match fallback)
   const allSalaryPayments: any[] =
     meta.salary_payments || meta.staff_salary_records || meta.payroll_records || [];
-  const salaryRecords = allSalaryPayments.filter((rec: any) => {
-    if (rec?.status === "CANCELLED") return false;
-    if (rec.staff_id && keys.has(rec.staff_id)) return true;
-    if (rec.teacher_id && keys.has(rec.teacher_id)) return true;
-    if (
-      rec.staff_name &&
-      teacherName &&
-      String(rec.staff_name).trim() === String(teacherName).trim()
-    ) {
-      return true;
-    }
-    return false;
-  });
+  const salaryRecords = matchTeacherSalaryRecordsById(allSalaryPayments, keys);
 
   const baseSalary = Number(
     scope.staff?.salary?.basic_salary ??
@@ -69,22 +59,10 @@ export default async function TeacherProfilePage() {
     Number(scope.staff?.salary?.gross_salary || 0) ||
     baseSalary + houseAllowance + medicalAllowance + transportAllowance + foodAllowance;
 
-  // 2. Library records for this teacher
+  // 2. Library records for this teacher (strict ID match only — no name-match fallback)
   const metaLoans: any[] =
     meta.library_loans || meta.book_issues || meta.library?.issues || [];
-  const filteredMetaLoans = metaLoans.filter((loan: any) => {
-    if (loan.borrower_id && keys.has(loan.borrower_id)) return true;
-    if (loan.teacher_id && keys.has(loan.teacher_id)) return true;
-    if (loan.staff_id && keys.has(loan.staff_id)) return true;
-    if (
-      (loan.borrower_name || loan.teacher_name) &&
-      teacherName &&
-      String(loan.borrower_name || loan.teacher_name).trim() === String(teacherName).trim()
-    ) {
-      return true;
-    }
-    return false;
-  });
+  const filteredMetaLoans = matchTeacherLibraryLoansById(metaLoans, keys);
 
   let sqlLoans: any[] = [];
   if (uuidKeys.length > 0) {

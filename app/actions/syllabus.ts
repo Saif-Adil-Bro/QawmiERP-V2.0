@@ -42,19 +42,46 @@ import {
   saveMadrasaDailyClasses,
 } from "@/lib/syllabus-server";
 
+const VALID_CLASS_TYPES = new Set<ClassType>([
+  "NEW_LESSON",
+  "REVISION",
+  "NEW_AND_REVISION",
+  "PRACTICE",
+  "ASSESSMENT",
+  "NO_ACADEMIC_CLASS",
+]);
+
 /**
- * Resolves the authenticated user and target madrasa ID
+ * Resolves the authenticated user and target madrasa ID with operation-scoped permission guards.
  */
-async function resolveContext(allowTeacher=false) {
-  const guard=await writeGuard('syllabus');
-  const i=await webIdentity();
-  if (!guard.allowed || !i || hasRole(i,studentRoles)) throw new Error('অনুমতি নেই।');
-  const t=await webTeacher();
-  if (t && !allowTeacher) throw new Error('এই পরিবর্তন প্রশাসনের জন্য সংরক্ষিত।');
-  return {user:i.user,madrasaId:i.tenant,t};
+async function resolveContext(mode: "read" | "teacherWrite" | "adminWrite" = "adminWrite") {
+  const guardModule =
+    mode === "read" ? "syllabusRead" : mode === "teacherWrite" ? "syllabus" : "syllabusAdmin";
+  const guard = await writeGuard(guardModule);
+  const i = await webIdentity();
+  if (!guard.allowed || !i || hasRole(i, studentRoles)) throw new Error("অনুমতি নেই।");
+  const t = await webTeacher();
+  if (t && mode === "adminWrite") throw new Error("এই পরিবর্তন প্রশাসনের জন্য সংরক্ষিত।");
+  return { user: i.user, madrasaId: i.tenant, t, logAudit: guard.logAudit };
 }
-function ownsLesson(t:NonNullable<Awaited<ReturnType<typeof webTeacher>>>,lesson:any) {
-  return t.scope.classes.some(c=>c.id===lesson.class_id) && (lesson.teacher_id ? t.scope.keys.includes(lesson.teacher_id) || lesson.teacher_id===t.i.user.id : t.scope.assignments.some(a=>a.class_id===lesson.class_id && a.subject_id===lesson.subject_id));
+function ownsLesson(t: NonNullable<Awaited<ReturnType<typeof webTeacher>>>, lesson: any) {
+  return (
+    t.scope.classes.some((c) => c.id === lesson.class_id) &&
+    (lesson.teacher_id
+      ? t.scope.keys.includes(lesson.teacher_id) || lesson.teacher_id === t.i.user.id
+      : t.scope.assignments.some(
+          (a) => a.class_id === lesson.class_id && a.subject_id === lesson.subject_id
+        ))
+  );
+}
+function canTeacherSyncKitabLesson(
+  t: NonNullable<Awaited<ReturnType<typeof webTeacher>>>,
+  lesson: any
+) {
+  if (!t.scope.classes.some((c) => c.id === lesson.class_id)) return false;
+  if (ownsLesson(t, lesson)) return true;
+  if ((t.scope.inCharge || []).some((ic) => ic.id === lesson.class_id)) return true;
+  return false;
 }
 async function resolveActiveSessionDefaults(admin: any, madrasaId: string, meta: any) {
   const metaSessions = Array.isArray(meta?.sessions) ? meta.sessions : [];
@@ -97,7 +124,7 @@ async function resolveActiveSessionDefaults(admin: any, madrasaId: string, meta:
  */
 export async function getSyllabusDashboardData(overrideTeacherId?: string) {
   try {
-    const { user, madrasaId, t } = await resolveContext(true);
+    const { user, madrasaId, t } = await resolveContext("read");
     const admin = await createAdminClient();
 
     // 1. Fetch metadata and auxiliary tables concurrently
@@ -229,7 +256,7 @@ export async function getSyllabusDashboardData(overrideTeacherId?: string) {
  */
 export async function getSyllabusesForClassAction(classId?: string) {
   try {
-    const { madrasaId,t } = await resolveContext(true);
+    const { madrasaId, t } = await resolveContext("read");
     const filtered = (await getMadrasaSyllabuses(madrasaId)).filter(s=>(!classId || classId===s.class_id) && (!t || ownsLesson(t,s)));
     return { success: true, syllabuses: filtered };
   } catch (err: any) {
@@ -243,7 +270,7 @@ export async function getSyllabusesForClassAction(classId?: string) {
  */
 export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
   try {
-    const { madrasaId } = await resolveContext();
+    const { madrasaId, logAudit } = await resolveContext("adminWrite");
     const admin = await createAdminClient();
     const syllabuses = await getMadrasaSyllabuses(madrasaId);
 
@@ -382,6 +409,21 @@ export async function saveSyllabusAction(syllabusData: Partial<Syllabus>) {
       throw new Error("সিলেবাস সংরক্ষিত হয়নি।");
     }
 
+    await logAudit({
+      action: syllabusData.id ? "SYLLABUS_UPDATED" : "SYLLABUS_CREATED",
+      module: "syllabus",
+      entityType: "syllabus",
+      entityId: syllabusData.id || syllabuses[0]?.id || null,
+      entityLabel: syllabusData.book_name || syllabusData.subject_name || null,
+      summary: syllabusData.id
+        ? "সিলেবাস কাঠামো আপডেট করা হয়েছে।"
+        : "নতুন সিলেবাস তৈরি করা হয়েছে।",
+      metadata: {
+        class_id: targetClassId || null,
+        subject_id: targetSubjectId || null,
+      },
+    }).catch(() => {});
+
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
 
@@ -432,6 +474,16 @@ export async function deleteSyllabusAction(syllabusId: string, stepUpToken?: str
     if (!saved) {
       return { success: false, error: "সিলেবাস মুছে ফেলা সংরক্ষণ করা যায়নি।" };
     }
+
+    await authz.logAudit({
+      action: "SYLLABUS_DELETED",
+      module: "syllabus",
+      entityType: "syllabus",
+      entityId: syllabusId,
+      entityLabel: exists.book_name || exists.subject_name || syllabusId,
+      summary: `সিলেবাস মুছে ফেলা হয়েছে (${exists.class_name || exists.class_id})।`,
+      severity: "CRITICAL",
+    }).catch(() => {});
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
@@ -538,6 +590,9 @@ async function executeRecordDailyClass(
   const dailyClasses = await getMadrasaDailyClasses(madrasaId);
 
   if (!validDate(payload.date)) throw new Error("তারিখ সঠিক নয়।");
+  if (!VALID_CLASS_TYPES.has(payload.class_type)) {
+    throw new Error("ক্লাসের ধরন সঠিক নয়।");
+  }
   if (payload.date > toDhakaDateString()) {
     throw new Error("ভবিষ্যতের তারিখে দৈনিক ক্লাস রেকর্ড করা যাবে না।");
   }
@@ -554,7 +609,7 @@ async function executeRecordDailyClass(
       s.class_id === payload.class_id &&
       (!t ||
         ownsLesson(t, s) ||
-        (allowClassScopedKitabMatch && t.scope.classes.some((c) => c.id === s.class_id)))
+        (allowClassScopedKitabMatch && canTeacherSyncKitabLesson(t, s)))
   );
   const targetSyllabus = payload.syllabus_id
     ? available.find((s) => s.id === payload.syllabus_id)
@@ -586,7 +641,8 @@ async function executeRecordDailyClass(
       (payload.record_id &&
         (!existingRecord ||
           existingRecord.class_id !== payload.class_id ||
-          (!ownsLesson(t, existingRecord) && !allowClassScopedKitabMatch)))
+          (!ownsLesson(t, existingRecord) &&
+            !(allowClassScopedKitabMatch && canTeacherSyncKitabLesson(t, existingRecord)))))
     ) {
       throw new Error("জামাত বরাদ্দ করা নেই।");
     }
@@ -867,7 +923,7 @@ export async function recordDailyClassAction(payload: RecordDailyClassPayload) {
   }
 
   try {
-    const { madrasaId, t } = await resolveContext(true);
+    const { madrasaId, t } = await resolveContext("teacherWrite");
     return await executeRecordDailyClass({ madrasaId, t }, payload);
   } catch (err: any) {
     console.error("Error in recordDailyClassAction:", err);
@@ -926,6 +982,10 @@ export async function syncKitabSessionToSyllabusAction(params: {
         status: "no_active_syllabus",
         notice: KITAB_NO_ACTIVE_SYLLABUS_NOTICE_BN,
       };
+    }
+
+    if (t && !canTeacherSyncKitabLesson(t, targetSyllabus)) {
+      return { synced: false, status: "unauthorized", error: "এই সিলেবাসটি আপনাকে বরাদ্দ করা নেই।" };
     }
 
     const { existingManualRecord, existingKitabRecord } =
@@ -1160,6 +1220,13 @@ export async function reconcileDeletedKitabSessionAction(params: {
       return { synced: false, status: "noop" };
     }
 
+    if (
+      t &&
+      !canTeacherSyncKitabLesson(t, targetSyllabus || linkedRecord)
+    ) {
+      return { synced: false, status: "unauthorized", error: "এই সিলেবাস রেকর্ডটি আপনাকে বরাদ্দ করা নেই।" };
+    }
+
     // Re-query kitab_logs from DB (never blindly trust caller-supplied remaining_logs)
     let authoritativeRemainingLogs: Array<{
       id?: string;
@@ -1260,7 +1327,7 @@ export async function markStudentMakeupDoneAction(
   studentId: string
 ) {
   try {
-    const { madrasaId,t } = await resolveContext(true);
+    const { madrasaId, t } = await resolveContext("teacherWrite");
     const syllabuses = await getMadrasaSyllabuses(madrasaId);
 
     const sIndex = syllabuses.findIndex((s) => s.id === syllabusId);
@@ -1305,16 +1372,39 @@ export async function updateSyllabusSettingsAction(
   revisionIntervalDays: number
 ) {
   try {
-    const { madrasaId } = await resolveContext();
+    const { madrasaId, logAudit } = await resolveContext("adminWrite");
+    if (
+      !Number.isFinite(revisionIntervalDays) ||
+      revisionIntervalDays < 1 ||
+      revisionIntervalDays > 365
+    ) {
+      return { success: false, error: "রিভিশন ইন্টারভাল ১ থেকে ৩৬৫ দিনের মধ্যে হতে হবে।" };
+    }
     const syllabuses = await getMadrasaSyllabuses(madrasaId);
 
     const target = syllabuses.find((s) => s.id === syllabusId);
     if (!target) return { success: false, error: "সিলেবাস পাওয়া যায়নি" };
 
-    target.revision_interval_days = revisionIntervalDays;
+    const previousInterval = target.revision_interval_days;
+    target.revision_interval_days = Math.round(revisionIntervalDays);
     target.updated_at = new Date().toISOString();
 
-    if (!await saveMadrasaSyllabuses(madrasaId, syllabuses)) throw new Error('সিলেবাস সংরক্ষিত হয়নি।');
+    if (!(await saveMadrasaSyllabuses(madrasaId, syllabuses))) {
+      throw new Error("সিলেবাস সংরক্ষিত হয়নি।");
+    }
+
+    await logAudit({
+      action: "SYLLABUS_SETTINGS_UPDATED",
+      module: "syllabus",
+      entityType: "syllabus",
+      entityId: syllabusId,
+      entityLabel: target.book_name || target.subject_name || syllabusId,
+      summary: `সিলেবাস রিভিশন ইন্টারভাল ${previousInterval || 7} থেকে ${target.revision_interval_days} দিনে পরিবর্তন করা হয়েছে।`,
+      metadata: {
+        previous_interval: previousInterval,
+        revision_interval_days: target.revision_interval_days,
+      },
+    }).catch(() => {});
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
@@ -1330,10 +1420,11 @@ export async function updateSyllabusSettingsAction(
  */
 export async function deleteDailyClassRecordAction(recordId: string) {
   try {
-    const { madrasaId } = await resolveContext();
+    const { madrasaId, logAudit } = await resolveContext("adminWrite");
     const dailyClasses = await getMadrasaDailyClasses(madrasaId);
 
-    if (!dailyClasses.some((d) => d.id === recordId)) {
+    const existing = dailyClasses.find((d) => d.id === recordId);
+    if (!existing) {
       return { success: false, error: "ক্লাস রেকর্ড পাওয়া যায়নি।" };
     }
 
@@ -1342,6 +1433,21 @@ export async function deleteDailyClassRecordAction(recordId: string) {
     if (!saved) {
       return { success: false, error: "ক্লাস রেকর্ড মুছে ফেলা সংরক্ষণ করা যায়নি।" };
     }
+
+    await logAudit({
+      action: "DAILY_CLASS_RECORD_DELETED",
+      module: "syllabus",
+      entityType: "daily_class_record",
+      entityId: recordId,
+      entityLabel: existing.subject_name || recordId,
+      summary: `দৈনিক ক্লাস রেকর্ড মুছে ফেলা হয়েছে (${existing.date}, ${existing.class_name || existing.class_id})।`,
+      metadata: {
+        class_id: existing.class_id,
+        syllabus_id: existing.syllabus_id || null,
+        date: existing.date,
+      },
+      severity: "WARNING",
+    }).catch(() => {});
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");
@@ -1441,6 +1547,14 @@ export async function clearAllSyllabusesAction(stepUpToken?: string) {
     if (!saved) {
       return { success: false, error: "সিলেবাস রিসেট সংরক্ষণ করা যায়নি।" };
     }
+
+    await authz.logAudit({
+      action: "SYLLABUS_ALL_CLEARED",
+      module: "syllabus",
+      entityType: "syllabus",
+      summary: "মাদরাসার সকল সিলেবাস ডাটা রিসেট করা হয়েছে।",
+      severity: "CRITICAL",
+    }).catch(() => {});
 
     revalidatePath("/dashboard/academic/syllabus");
     revalidatePath("/teacher-portal/syllabus");

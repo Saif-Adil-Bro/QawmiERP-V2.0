@@ -23,6 +23,7 @@ export async function GET(req: NextRequest) {
   )
     return mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
   try {
+    const requestedStudentId = req.nextUrl.searchParams.get("student_id")?.trim() || null;
     // portalSnapshot projects daily/profile/weekly/special Hifz for the selected linked child only.
     const data = await portalSnapshot(
       {
@@ -33,11 +34,19 @@ export async function GET(req: NextRequest) {
         perms: ctx.permCtx,
       },
       "student",
-      req.nextUrl.searchParams.get("student_id"),
+      requestedStudentId,
     );
-    return data
-      ? mobileSuccess(data, "Success", undefined, 200, req)
-      : mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
+    if (!data) {
+      return mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
+    }
+    if (
+      requestedStudentId &&
+      "active_student" in data &&
+      (!data.active_student || data.active_student.id !== requestedStudentId)
+    ) {
+      return mobileError("এই শিক্ষার্থীর তথ্য দেখার অনুমতি নেই।", 403, "FORBIDDEN");
+    }
+    return mobileSuccess(data, "Success", undefined, 200, req);
   } catch (err) {
     console.error("Portal snapshot failed", err);
     return mobileError("পোর্টালের তথ্য লোড হয়নি।", 500, "READ_FAILED");

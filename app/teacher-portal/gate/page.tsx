@@ -1,7 +1,6 @@
 import { webTeacher } from "@/lib/portal/identity";
-import { getMadrasaMetadata } from "@/lib/sessions";
 import { toDhakaDateString } from "@/lib/date-utils";
-import type { StudentGatePassRecord } from "@/lib/child-safety-utils";
+import { getTeacherTodayGatePasses } from "@/app/actions/child-safety";
 import TeacherGateDutyClient from "./TeacherGateDutyClient";
 
 export const dynamic = "force-dynamic";
@@ -11,11 +10,7 @@ export default async function TeacherGateDutyPage() {
   if (!t || !t.i?.tenant) return null;
 
   const today = toDhakaDateString();
-  const meta = await getMadrasaMetadata(t.i.tenant);
-  const allPasses: StudentGatePassRecord[] = Array.isArray((meta as any)?.gate_passes)
-    ? (meta as any).gate_passes
-    : [];
-  const todayPasses = allPasses.filter((p) => p.date === today);
+  const todayPasses = await getTeacherTodayGatePasses();
 
   const teacherName =
     (t.scope.teacher

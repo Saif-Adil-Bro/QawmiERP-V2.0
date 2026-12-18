@@ -24,21 +24,29 @@ export default async function Layout({
     );
   }
   if (!hasRole(identity, [...teacherRoles, "super_admin", "admin", "muhtamim"])) redirect("/dashboard");
+  const safeUser = {
+    id: identity.user.id,
+    email: identity.user.email ?? null,
+    user_metadata: {
+      full_name: identity.user.user_metadata?.full_name ?? null,
+      role: identity.user.user_metadata?.role ?? null,
+    },
+  };
+  const safeUserData = {
+    id: identity.userRow.id,
+    madrasa_id: identity.tenant,
+    full_name: identity.userRow.full_name ?? null,
+    canUseHealth: hasRole(identity, HEALTH_ROLES) && !hasRole(identity, studentRoles),
+    role:
+      [identity.userRow.role, ...identity.perms.roles].find((r) =>
+        teacherRoles.includes(r),
+      ) || "teacher",
+  };
   return (
     <PortalOwnerProvider
       owner={`${identity.tenant}:${identity.user.id}:teacher`}
     >
-      <TeacherShell
-        user={identity.user}
-        userData={{
-          ...identity.userRow,
-          canUseHealth: hasRole(identity, HEALTH_ROLES) && !hasRole(identity, studentRoles),
-          role:
-            [identity.userRow.role, ...identity.perms.roles].find((r) =>
-              teacherRoles.includes(r),
-            ) || "teacher",
-        }}
-      >
+      <TeacherShell user={safeUser} userData={safeUserData}>
         {children}
       </TeacherShell>
     </PortalOwnerProvider>

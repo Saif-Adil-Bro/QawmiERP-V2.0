@@ -818,44 +818,81 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   const writer = identity.db as Awaited<ReturnType<typeof createAdminClient>>;
   const {data:ownedExam} = await writer.from('exams').select('*').eq('id',examId).eq('madrasa_id',finalMadrasaId).maybeSingle();
   if (!ownedExam || !classId || !subjectName?.trim()) return {error:'পরীক্ষা বা জামাত সঠিক নয়।'};
+  const normalizedSubjectName = subjectName.trim();
+  const [defs, subPartsSetting] = await Promise.all([
+    rows(
+      () =>
+        writer
+          .from("exam_subjects")
+          .select("*")
+          .eq("madrasa_id", finalMadrasaId)
+          .eq("exam_id", examId)
+          .eq("class_id", classId),
+      true
+    ),
+    getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(
+      finalMadrasaId,
+      examId,
+      "subject_sub_parts"
+    ),
+  ]);
+  const matchedDef = defs.find(
+    (d) => String(d.subject_name || "").trim() === normalizedSubjectName
+  );
+  if (!matchedDef) {
+    return {
+      error: "এই পরীক্ষার এই জামাতের জন্য বিষয় সেটআপ করা নেই। আগে পরীক্ষার বিষয় নির্ধারণ করুন।",
+    };
+  }
+
   let configuredSubParts: ExamSubjectSubPart[] = [];
   if (hasRole(identity, teacherRoles)) {
     const scope = await teacherScope(identity);
     const roster = await teacherStudents(identity, scope, [classId]);
     const entry = await teacherExamData(identity, scope, ownedExam, roster, classId);
-    const def=entry.subjects.find(s=>s.subject_name===subjectName);
+    const def = entry.subjects.find(
+      (s) => String(s.subject_name || "").trim() === normalizedSubjectName
+    );
     if (
       !def ||
       marksData.some(
         (m) =>
           !entry.students.some((s) => s.id === m.student_id) ||
-          (!isClearMarkRecord(m) && m.total_marks !== Number(def.total_marks))
+          (!isClearMarkRecord(m) && m.total_marks !== Number(matchedDef.total_marks))
       )
     ) {
-      return {error:'বরাদ্দকৃত বিষয়, শিক্ষার্থী ও পূর্ণমান ব্যবহার করুন।'};
+      return { error: "বরাদ্দকৃত বিষয়, শিক্ষার্থী ও পূর্ণমান ব্যবহার করুন।" };
     }
-    configuredSubParts = sanitizeSubParts((def as any).sub_parts);
+    configuredSubParts = sanitizeSubParts(
+      subPartsSetting.value?.[`${classId}:${subjectName}`] ??
+        (def as any).sub_parts ??
+        (matchedDef as any)?.sub_parts
+    );
   } else {
-    const meta=await getMadrasaMetadata(finalMadrasaId,true);
-    const cohort=await examCohort(writer,finalMadrasaId,ownedExam,meta);
-    const students=await rows(()=>writer.from('students').select('id,class_id').eq('madrasa_id',finalMadrasaId).in('id',marksData.map(m=>m.student_id)));
-    const eligible=new Set(students.filter(s=>cohort(s).class_id===classId).map(s=>s.id));
-    const [defs, subPartsSetting] = await Promise.all([
-      rows(()=>writer.from('exam_subjects').select('*').eq('madrasa_id',finalMadrasaId).eq('exam_id',examId).eq('class_id',classId),true),
-      getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(finalMadrasaId, examId, "subject_sub_parts"),
-    ]);
+    const meta = await getMadrasaMetadata(finalMadrasaId, true);
+    const cohort = await examCohort(writer, finalMadrasaId, ownedExam, meta);
+    const students = await rows(() =>
+      writer
+        .from("students")
+        .select("id,class_id")
+        .eq("madrasa_id", finalMadrasaId)
+        .in(
+          "id",
+          marksData.map((m) => m.student_id)
+        )
+    );
+    const eligible = new Set(
+      students.filter((s) => cohort(s).class_id === classId).map((s) => s.id)
+    );
     if (
       marksData.some(
         (m) =>
           !eligible.has(m.student_id) ||
-          (!isClearMarkRecord(m) &&
-            defs.length &&
-            !defs.some((d) => d.subject_name === subjectName && Number(d.total_marks) === m.total_marks))
+          (!isClearMarkRecord(m) && Number(matchedDef.total_marks) !== m.total_marks)
       )
     ) {
-      return {error:'পরীক্ষার জামাত, বিষয় বা পূর্ণমান মিলছে না।'};
+      return { error: "পরীক্ষার জামাত, বিষয় বা পূর্ণমান মিলছে না।" };
     }
-    const matchedDef = defs.find(d => d.subject_name === subjectName);
     configuredSubParts = sanitizeSubParts(
       subPartsSetting.value?.[`${classId}:${subjectName}`] ?? (matchedDef as any)?.sub_parts
     );

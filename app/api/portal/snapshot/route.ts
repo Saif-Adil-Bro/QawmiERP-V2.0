@@ -12,8 +12,27 @@ export async function GET(req: Request) {
       portal = q.get("portal");
     if (portal !== "student" && portal !== "teacher")
       return new Response(null, { status: 400, headers });
-    const data = await portalSnapshot(i, portal, q.get("student_id"));
+    const requestedStudentId = q.get("student_id")?.trim() || null;
+    const requestedClassId = q.get("class_id")?.trim() || null;
+    const data = await portalSnapshot(i, portal, requestedStudentId);
     if (!data) return new Response(null, { status: 403, headers });
+    if (
+      portal === "student" &&
+      requestedStudentId &&
+      "active_student" in data &&
+      (!data.active_student || data.active_student.id !== requestedStudentId)
+    ) {
+      return new Response(null, { status: 403, headers });
+    }
+    if (
+      portal === "teacher" &&
+      requestedClassId &&
+      "classes" in data &&
+      (!Array.isArray(data.classes) ||
+        !data.classes.some((c: any) => c?.id === requestedClassId))
+    ) {
+      return new Response(null, { status: 403, headers });
+    }
     return Response.json({ data }, { headers });
   } catch (err) {
     return new Response(null, {

@@ -1,7 +1,7 @@
 "use server";
 import {rows} from "@/lib/portal/queries";
 import {webIdentity, hasRole, linkedStudents} from '@/lib/portal/identity';
-import {studentRoles,teacherRoles,isLeaveFeedback} from '@/lib/portal/rules';
+import {studentRoles,teacherRoles,isLeaveFeedback,validDate} from '@/lib/portal/rules';
 
 import { toDhakaDateString } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
@@ -146,6 +146,22 @@ export async function getParentFeedbacks(filter?: {
   }
 }
 
+const VALID_FEEDBACK_TYPES = new Set([
+  "COMPLAINT",
+  "SUGGESTION",
+  "APPOINTMENT",
+  "GENERAL",
+]);
+
+const VALID_FEEDBACK_URGENCIES = new Set(["Normal", "Important", "Urgent"]);
+
+const VALID_FEEDBACK_STATUSES = new Set([
+  "PENDING",
+  "IN_REVIEW",
+  "RESOLVED",
+  "CLOSED",
+]);
+
 export async function createParentFeedback(data: {
   action_type: "COMPLAINT" | "SUGGESTION" | "APPOINTMENT" | "GENERAL";
   category: string;
@@ -163,38 +179,185 @@ export async function createParentFeedback(data: {
   target_person?: string;
 }) {
   try {
-    const adminClient = await createAdminClient();
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
-
-    // ⛔ প্রথম-মাদ্রাসা fallback বাদ — অন্যথায় ভিন্ন মাদ্রাসার নোটিশে আবেদন জমা পড়ত
-    if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি" };
-
     const i = await webIdentity();
-    if (!i || (hasRole(i,studentRoles) && data.student_id && !(await linkedStudents(i,data.student_id)).child)) return {error:'শিক্ষার্থী সংযুক্ত নয়।'};
-    if (!data.subject?.trim() || !data.description?.trim()) {
-      return { error: "বিষয় এবং বিস্তারিত বিবরণ লেখা আবশ্যক" };
+    if (!i || !i.tenant || !i.user?.id) {
+      return { error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে লগইন করুন।" };
+    }
+    const madrasaId = i.tenant;
+    const adminClient = await createAdminClient();
+
+    // Strict enum + length validation
+    const actionType = String(data.action_type || "").trim();
+    if (!VALID_FEEDBACK_TYPES.has(actionType)) {
+      return { error: "আবেদনের ধরন সঠিক নয়।" };
     }
 
-    // ⛔ P2-Fix: user-ভিত্তিক rate limit — ২৪ ঘণ্টায় সর্বোচ্চ ৫টি আবেদন।
-    // (আগে একই portal user টানা টানা আবেদন ঢালতে পারত, staff-এর feedback list ভরে যেত)
+    const urgency = String(data.urgency || "Normal").trim();
+    if (!VALID_FEEDBACK_URGENCIES.has(urgency)) {
+      return { error: "জরুরিতার মাত্রা সঠিক নয়।" };
+    }
+
+    const subject = String(data.subject || "").trim();
+    const description = String(data.description || "").trim();
+    if (!subject || !description) {
+      return { error: "বিষয় এবং বিস্তারিত বিবরণ লেখা আবশ্যক" };
+    }
+    if (subject.length > 200) {
+      return { error: "আবেদনের বিষয় সর্বোচ্চ ২০০ অক্ষরের মধ্যে হতে হবে।" };
+    }
+    if (description.length > 2000) {
+      return { error: "আবেদনের বিবরণ সর্বোচ্চ ২০০০ অক্ষরের মধ্যে হতে হবে।" };
+    }
+
+    const category = String(data.category || "পড়াশোনা ও হিফজ").trim().slice(0, 80);
+    const targetPerson = String(data.target_person || "মুহতামিম সাহেব").trim().slice(0, 100);
+    const preferredDate = String(data.preferred_date || "").trim();
+    if (preferredDate && !validDate(preferredDate)) {
+      return { error: "পছন্দের তারিখের ফরম্যাট সঠিক নয় (YYYY-MM-DD)।" };
+    }
+    const preferredTime = String(data.preferred_time || "").trim().slice(0, 50);
+
+    const isPortalUser = hasRole(i, studentRoles);
+    const requestedStudentId = String(data.student_id || "").trim();
+
+    let resolvedStudentId = "";
+    let resolvedStudentName = "";
+    let resolvedStudentRoll = "";
+    let resolvedClassName = "";
+    let resolvedGuardianName = "";
+    let resolvedGuardianPhone = "";
+    let recordedUserRole = "Parent";
+    let recordedUserName = "অভিভাবক";
+    let isStaffSubmission = false;
+
+    if (isPortalUser) {
+      const linked = await linkedStudents(i, requestedStudentId || null);
+      if (requestedStudentId && !linked.child) {
+        return { error: "শিক্ষার্থী সংযুক্ত নয়।" };
+      }
+      if (!linked.child) {
+        return { error: "আপনার অ্যাকাউন্টের সাথে কোনো শিক্ষার্থী সংযুক্ত নেই।" };
+      }
+      const child = linked.child;
+      resolvedStudentId = String(child.id || "");
+      resolvedStudentName = [child.first_name, child.last_name]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+      resolvedStudentRoll =
+        child.roll_number !== undefined && child.roll_number !== null
+          ? String(child.roll_number)
+          : "";
+      resolvedClassName = String(
+        (Array.isArray(child.classes) ? child.classes[0]?.name : child.classes?.name) ||
+          child.class_name ||
+          "",
+      ).trim();
+      resolvedGuardianName = String(
+        child.guardian_name ||
+          child.father_name ||
+          i.userRow?.full_name ||
+          "সম্মানিত অভিভাবক",
+      ).trim();
+      resolvedGuardianPhone = String(
+        child.parent_phone || i.userRow?.phone || "",
+      ).trim();
+      recordedUserRole = "Parent";
+      recordedUserName = resolvedGuardianName || "অভিভাবক";
+    } else {
+      const commAuth = await writeGuard("communication");
+      const leavesAuth = commAuth.allowed ? commAuth : await writeGuard("leaves");
+      if (!leavesAuth.allowed || leavesAuth.madrasaId !== madrasaId) {
+        return { error: commAuth.allowed ? "অনুমতি নেই।" : commAuth.error || "অনুমতি নেই।" };
+      }
+
+      isStaffSubmission = true;
+      const serverStaffRole =
+        String(
+          i.perms?.profile?.primaryRole ||
+            i.userRow?.role ||
+            leavesAuth.actorRole ||
+            "staff",
+        )
+          .trim() || "staff";
+      recordedUserRole =
+        serverStaffRole.toLowerCase() === "parent" ? "staff" : serverStaffRole;
+      recordedUserName =
+        String(
+          i.userRow?.full_name ||
+            i.perms?.profile?.fullName ||
+            leavesAuth.actorName ||
+            i.user?.email ||
+            "মাদরাসা স্টাফ",
+        ).trim() || "মাদরাসা স্টাফ";
+
+      if (requestedStudentId) {
+        const { data: studentRow, error: studentErr } = await adminClient
+          .from("students")
+          .select(
+            "id, first_name, last_name, roll_number, guardian_name, father_name, parent_phone, classes(name)",
+          )
+          .eq("madrasa_id", madrasaId)
+          .eq("id", requestedStudentId)
+          .maybeSingle();
+
+        if (studentErr || !studentRow) {
+          return { error: "নির্বাচিত শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।" };
+        }
+
+        resolvedStudentId = String(studentRow.id);
+        resolvedStudentName = [studentRow.first_name, studentRow.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+        resolvedStudentRoll =
+          studentRow.roll_number !== undefined && studentRow.roll_number !== null
+            ? String(studentRow.roll_number)
+            : "";
+        resolvedClassName = String(
+          (Array.isArray(studentRow.classes)
+            ? studentRow.classes[0]?.name
+            : (studentRow.classes as any)?.name) || "",
+        ).trim();
+        resolvedGuardianName = String(
+          studentRow.guardian_name ||
+            studentRow.father_name ||
+            recordedUserName,
+        ).trim();
+        resolvedGuardianPhone = String(studentRow.parent_phone || "").trim();
+      } else {
+        resolvedGuardianName = recordedUserName;
+        resolvedGuardianPhone = String(i.userRow?.phone || "").trim();
+      }
+    }
+
+    // ⛔ User-ভিত্তিক fail-closed rate limit (পোর্টাল: ২৪ ঘণ্টায় ৫টি, স্টাফ: ৫০টি)
+    const maxPerDay = isPortalUser ? 5 : 50;
     const dayAgoIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const { data: recentFeedbackRows } = await adminClient
+    const { data: recentFeedbackRows, error: recentFeedbackError } = await adminClient
       .from("fee_audit_logs")
       .select("details")
       .eq("madrasa_id", madrasaId)
       .like("action", "PARENT_FEEDBACK%")
       .gte("created_at", dayAgoIso);
+
+    if (recentFeedbackError) {
+      return { error: "আবেদন সীমা যাচাই করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
+    }
+
     let ownRecentCount = 0;
     for (const row of recentFeedbackRows || []) {
       try {
-        if (JSON.parse(row.details || "{}").created_by_user_id === user?.id) ownRecentCount++;
+        if (JSON.parse(row.details || "{}").created_by_user_id === i.user.id) ownRecentCount++;
       } catch {}
-      if (ownRecentCount >= 5) break;
+      if (ownRecentCount >= maxPerDay) break;
     }
-    if (ownRecentCount >= 5) {
-      return { error: "২৪ ঘণ্টায় সর্বোচ্চ ৫টি আবেদন জমা দেওয়া যাবে — পরে আবার চেষ্টা করুন।" };
+    if (ownRecentCount >= maxPerDay) {
+      return {
+        error: isPortalUser
+          ? "২৪ ঘণ্টায় সর্বোচ্চ ৫টি আবেদন জমা দেওয়া যাবে — পরে আবার চেষ্টা করুন।"
+          : "২৪ ঘণ্টায় সর্বোচ্চ আবেদন সীমা পূর্ণ হয়েছে — পরে আবার চেষ্টা করুন।",
+      };
     }
 
     const typeMap: Record<string, string> = {
@@ -211,28 +374,28 @@ export async function createParentFeedback(data: {
     };
 
     const payload = {
-      action_type: data.action_type,
-      type_bangla: typeMap[data.action_type] || "পরামর্শ",
-      category: data.category || "পড়াশোনা ও হিফজ",
-      subject: data.subject.trim(),
-      description: data.description.trim(),
-      student_id: data.student_id || "",
-      student_name: data.student_name || "",
-      student_roll: data.student_roll || "",
-      class_name: data.class_name || "",
-      guardian_name: data.guardian_name || "সম্মানিত অভিভাবক",
-      guardian_phone: data.guardian_phone || "",
-      urgency: data.urgency || "Normal",
-      urgency_bangla: urgencyMap[data.urgency || "Normal"] || "সাধারণ",
-      preferred_date: data.preferred_date || "",
-      preferred_time: data.preferred_time || "",
-      target_person: data.target_person || "মুহতামিম সাহেব",
+      action_type: actionType,
+      type_bangla: typeMap[actionType] || "পরামর্শ",
+      category,
+      subject,
+      description,
+      student_id: resolvedStudentId,
+      student_name: resolvedStudentName,
+      student_roll: resolvedStudentRoll,
+      class_name: resolvedClassName,
+      guardian_name: resolvedGuardianName || "সম্মানিত অভিভাবক",
+      guardian_phone: resolvedGuardianPhone,
+      urgency,
+      urgency_bangla: urgencyMap[urgency] || "সাধারণ",
+      preferred_date: preferredDate,
+      preferred_time: preferredTime,
+      target_person: targetPerson,
       status: "PENDING",
       status_bangla: "অপেক্ষমান",
       created_at: new Date().toISOString(),
-      // ⛔ মালিকানা যাচাইয়ের জন্য স্রষ্টার id — পোর্টাল ব্যবহারকারী কেবল নিজের
-      // আবেদন মুছতে পারবেন (deleteParentFeedback-এ ব্যবহৃত)
-      created_by_user_id: user?.id || "",
+      created_by_user_id: i.user.id,
+      submitted_by_role: recordedUserRole,
+      is_staff_submission: isStaffSubmission,
     };
 
     const recordId = `fb_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
@@ -241,9 +404,9 @@ export async function createParentFeedback(data: {
       .from("fee_audit_logs")
       .insert({
         madrasa_id: madrasaId,
-        action: `PARENT_FEEDBACK_${data.action_type}`,
-        user_name: data.guardian_name || "অভিভাবক",
-        user_role: "Parent",
+        action: `PARENT_FEEDBACK_${actionType}`,
+        user_name: recordedUserName,
+        user_role: recordedUserRole,
         record_id: recordId,
         details: JSON.stringify(payload),
       })
@@ -253,6 +416,28 @@ export async function createParentFeedback(data: {
     if (error) {
       return { error: "আবেদন জমা ব্যর্থ হয়েছে: " + error.message };
     }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: i.user.id,
+      actorName: recordedUserName,
+      actorEmail: i.user?.email || null,
+      actorRole: recordedUserRole,
+      module: "communication",
+      action: "PARENT_FEEDBACK_CREATED",
+      entityType: "parent_feedback",
+      entityId: String(inserted.id),
+      entityLabel: subject,
+      summary: `নতুন ফিডব্যাক/আবেদন জমা হয়েছে (${recordedUserRole}): ${subject}`,
+      newValue: {
+        action_type: actionType,
+        category,
+        student_id: resolvedStudentId || null,
+        submitted_by_role: recordedUserRole,
+        guardian_phone: maskPhoneNumber(resolvedGuardianPhone),
+      },
+      severity: "INFO",
+    }).catch(() => {});
 
     revalidatePath("/portal/feedback");
     revalidatePath("/portal/leave");
@@ -271,21 +456,27 @@ export async function updateParentFeedbackStatus(data: {
   notifyViaSMS?: boolean;
   notifyViaWhatsApp?: boolean;
 }) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
+  const commAuth = await writeGuard("communication");
+  const auth = commAuth.allowed ? commAuth : await writeGuard("leavesApprove");
+  if (!auth.allowed) return commAuth.allowed ? auth.fallback : commAuth.fallback;
+  const scopeMadrasaId = auth.madrasaId;
+  if (!scopeMadrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const nextStatus = String(data.status || "").trim();
+  if (!VALID_FEEDBACK_STATUSES.has(nextStatus)) {
+    return { error: "আবেদনের স্ট্যাটাস সঠিক নয়।" };
+  }
+
+  const officialResponse =
+    data.official_response !== undefined
+      ? String(data.official_response).trim()
+      : undefined;
+  if (officialResponse !== undefined && officialResponse.length > 2000) {
+    return { error: "প্রশাসনিক উত্তর সর্বোচ্চ ২০০০ অক্ষরের মধ্যে হতে হবে।" };
   }
 
   try {
     const adminClient = await createAdminClient();
-
-    // ⛔ টেন্যান্ট স্কোপ: আগে শুধু id দিয়ে রেকর্ড পড়া/আপডেট হতো — অন্য মাদ্রাসার
-    // ফিডব্যাক আইডি জানা থাকলে তার স্ট্যাটাস বদলানো সম্ভব ছিল।
-    const __authzScope = await writeGuard("communication");
-    if (!__authzScope.allowed) return __authzScope.fallback;
-    const scopeMadrasaId = __authzScope.madrasaId;
 
     const { data: record, error: fetchErr } = await adminClient
       .from("fee_audit_logs")
@@ -298,7 +489,14 @@ export async function updateParentFeedbackStatus(data: {
       return { error: "রেকর্ড পাওয়া যায়নি" };
     }
 
+    if (!String((record as any).action || "").startsWith("PARENT_FEEDBACK")) {
+      return { error: "অননুমোদিত রেকর্ড পরিবর্তন প্রচেষ্টা ব্লক করা হয়েছে।" };
+    }
+
     const currentDetails = JSON.parse(record.details || "{}");
+    if (!commAuth.allowed && !isLeaveFeedback(currentDetails)) {
+      return { error: "এই ফিডব্যাকের স্ট্যাটাস পরিবর্তনের অনুমতি আপনার নেই।" };
+    }
 
     const statusMap: Record<string, string> = {
       PENDING: "অপেক্ষমান",
@@ -307,12 +505,19 @@ export async function updateParentFeedbackStatus(data: {
       CLOSED: "সম্পন্ন / সমাপ্ত",
     };
 
+    // Derive responded_by strictly from server actor (never trust client-supplied responded_by)
+    const serverRespondedBy =
+      String(auth.actorName || auth.actorEmail || "মাদরাসা কর্তৃপক্ষ").trim() ||
+      "মাদরাসা কর্তৃপক্ষ";
+
     const updatedDetails = {
       ...currentDetails,
-      status: data.status,
-      status_bangla: statusMap[data.status] || "পর্যালোচনাধীন",
-      official_response: data.official_response !== undefined ? data.official_response : currentDetails.official_response,
-      responded_by: data.responded_by || "মাদরাসা কর্তৃপক্ষ",
+      status: nextStatus,
+      status_bangla: statusMap[nextStatus] || "পর্যালোচনাধীন",
+      official_response:
+        officialResponse !== undefined ? officialResponse : currentDetails.official_response,
+      responded_by: serverRespondedBy,
+      responded_by_user_id: auth.userId || null,
       responded_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -329,9 +534,31 @@ export async function updateParentFeedbackStatus(data: {
       return { error: "আপডেট ব্যর্থ হয়েছে: " + updateErr.message };
     }
 
+    await logAuditEvent({
+      madrasaId: scopeMadrasaId,
+      actorId: auth.userId || null,
+      actorName: serverRespondedBy,
+      actorEmail: auth.actorEmail || null,
+      actorRole: auth.actorRole || null,
+      module: "communication",
+      action: "PARENT_FEEDBACK_STATUS_UPDATED",
+      entityType: "parent_feedback",
+      entityId: String(data.id),
+      entityLabel: String(currentDetails.subject || data.id),
+      summary: `ফিডব্যাক স্ট্যাটাস "${currentDetails.status || "PENDING"}" থেকে "${nextStatus}" করা হয়েছে।`,
+      oldValue: { status: currentDetails.status || "PENDING" },
+      newValue: {
+        status: nextStatus,
+        responded_by: serverRespondedBy,
+        responded_by_user_id: auth.userId || null,
+        guardian_phone: maskPhoneNumber(currentDetails.guardian_phone),
+      },
+      severity: "INFO",
+    }).catch(() => {});
+
     // Send SMS notification if requested
-    if (data.notifyViaSMS && currentDetails.guardian_phone && data.official_response) {
-      const smsText = `আসসালামু আলাইকুম। আপনার "${currentDetails.subject}" সংক্রান্ত আবেদনের সমাধান দেওয়া হয়েছে: "${data.official_response.substring(0, 100)}..." - মাদরাসা প্রশাসন`;
+    if (data.notifyViaSMS && currentDetails.guardian_phone && officialResponse) {
+      const smsText = `আসসালামু আলাইকুম। আপনার "${currentDetails.subject}" সংক্রান্ত আবেদনের সমাধান দেওয়া হয়েছে: "${officialResponse.substring(0, 100)}..." - মাদরাসা প্রশাসন`;
       const formData = new FormData();
       formData.append("recipient_name", currentDetails.guardian_name || "অভিভাবক");
       formData.append("recipient_phone", currentDetails.guardian_phone);
@@ -350,27 +577,16 @@ export async function updateParentFeedbackStatus(data: {
 
 /**
  * অভিভাবক-ফিডব্যাক মুছে ফেলা।
- *
- * ⛔ আগের সমস্যা (IDOR): কোনো auth বা টেন্যান্ট চেক ছিল না — `id` জানলেই যে কেউ
- * admin client দিয়ে **যেকোনো মাদ্রাসার** রেকর্ড মুছে ফেলতে পারত (পোর্টাল থেকেও
- * action-টি কলযোগ্য ছিল)।
- *
- * এখন:
- *   ১. লগইন + মাদ্রাসা বাধ্যতামূলক (fallback নেই)
- *   ২. রেকর্ডটি সেই মাদ্রাসার কিনা যাচাই
- *   ৩. স্টাফ হলে `communication` পারমিশন; পোর্টাল রোল হলে **নিজের** আবেদনই কেবল
- *      (created_by_user_id / guardian_phone)
+ * কেবল স্রষ্টা (created_by_user_id === actor.id) অথবা communication স্টাফ টিয়ার মুছতে পারবেন।
  */
 export async function deleteParentFeedback(id: string) {
   try {
+    const i = await webIdentity();
+    if (!i || !i.tenant || !i.user?.id) {
+      return { error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে লগইন করুন।" };
+    }
+    const madrasaId = i.tenant;
     const adminClient = await createAdminClient();
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-
-    if (!user) return { error: "অননুমোদিত অ্যাক্সেস। অনুগ্রহ করে লগইন করুন।" };
-
-    const madrasaId = await getAuthMadrasaId(supabase, user);
-    if (!madrasaId) return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
 
     const { data: record, error: fetchErr } = await adminClient
       .from("fee_audit_logs")
@@ -383,37 +599,26 @@ export async function deleteParentFeedback(id: string) {
       return { error: "রেকর্ড পাওয়া যায়নি।" };
     }
 
-    // স্টাফ-পারমিশন থাকলে সরাসরি অনুমোদন
-    const staffAuth = await writeGuard("communication");
-    let allowed = staffAuth.allowed;
-
-    if (!allowed) {
-      // পোর্টাল ব্যবহারকারী — কেবল নিজের আবেদন
-      let details: any = {};
-      try {
-        details = JSON.parse((record as any).details || "{}");
-      } catch {
-        details = {};
-      }
-
-      const normPhone = (value: any) =>
-        String(value || "").replace(/[^0-9]/g, "").slice(-10);
-
-      const { data: userRow } = await adminClient
-        .from("users")
-        .select("phone, full_name")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      const myPhone = normPhone((userRow as any)?.phone || user.user_metadata?.phone);
-      const guardianPhone = normPhone(details.guardian_phone);
-
-      allowed =
-        details.created_by_user_id === user.id ||
-        (myPhone.length >= 6 && guardianPhone.length >= 6 && myPhone === guardianPhone);
+    if (!String((record as any).action || "").startsWith("PARENT_FEEDBACK")) {
+      return { error: "অননুমোদিত রেকর্ড মুছে ফেলার চেষ্টা ব্লক করা হয়েছে।" };
     }
 
-    if (!allowed) {
+    let details: any = {};
+    try {
+      details = JSON.parse((record as any).details || "{}");
+    } catch {
+      details = {};
+    }
+
+    // স্টাফ-পারমিশন থাকলে অনুমোদন; অন্যথায় কেবল স্রষ্টা (created_by_user_id === user.id)
+    const staffAuth = await writeGuard("communication");
+    const isStaffAllowed = staffAuth.allowed && staffAuth.madrasaId === madrasaId;
+    const isCreator =
+      typeof details.created_by_user_id === "string" &&
+      details.created_by_user_id.trim() !== "" &&
+      details.created_by_user_id === i.user.id;
+
+    if (!isStaffAllowed && !isCreator) {
       return { error: "এই আবেদনটি মুছে ফেলার অনুমতি নেই।" };
     }
 
@@ -424,6 +629,26 @@ export async function deleteParentFeedback(id: string) {
       .eq("madrasa_id", madrasaId);
 
     if (error) return { error: error.message };
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: i.user.id,
+      actorName: i.userRow?.full_name || i.user?.email || "ব্যবহারকারী",
+      actorEmail: i.user?.email || null,
+      actorRole: isStaffAllowed ? staffAuth.actorRole || i.userRow?.role || "staff" : "Parent",
+      module: "communication",
+      action: "PARENT_FEEDBACK_DELETED",
+      entityType: "parent_feedback",
+      entityId: String(id),
+      entityLabel: String(details.subject || id),
+      summary: `ফিডব্যাক/আবেদন মুছে ফেলা হয়েছে (${isStaffAllowed ? "staff" : "creator"})।`,
+      oldValue: {
+        action_type: details.action_type || null,
+        student_id: details.student_id || null,
+        guardian_phone: maskPhoneNumber(details.guardian_phone),
+      },
+      severity: "WARNING",
+    }).catch(() => {});
 
     revalidatePath("/dashboard/communication/feedback");
     revalidatePath("/portal/feedback");

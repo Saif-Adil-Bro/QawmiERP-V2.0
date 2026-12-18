@@ -25,6 +25,7 @@ export async function GET(req: NextRequest) {
   )
     return mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
   try {
+    const requestedClassId = req.nextUrl.searchParams.get("class_id")?.trim() || null;
     const data = await portalSnapshot(
       {
         db,
@@ -36,9 +37,18 @@ export async function GET(req: NextRequest) {
       "teacher",
       req.nextUrl.searchParams.get("student_id"),
     );
-    return data
-      ? mobileSuccess(data, "Success", undefined, 200, req)
-      : mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
+    if (!data) {
+      return mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
+    }
+    if (
+      requestedClassId &&
+      "classes" in data &&
+      (!Array.isArray(data.classes) ||
+        !data.classes.some((c: any) => c?.id === requestedClassId))
+    ) {
+      return mobileError("এই জামাতের তথ্য দেখার অনুমতি নেই।", 403, "FORBIDDEN");
+    }
+    return mobileSuccess(data, "Success", undefined, 200, req);
   } catch (err) {
     console.error("Portal snapshot failed", err);
     return mobileError("পোর্টালের তথ্য লোড হয়নি।", 500, "READ_FAILED");

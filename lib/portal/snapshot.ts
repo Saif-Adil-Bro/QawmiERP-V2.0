@@ -21,6 +21,52 @@ import { notices, routines, childLogs, rows } from "./queries";
 import { portalExams, studentExam } from "./exams";
 import { studentLedger } from "./ledger";
 
+const SENSITIVE_STUDENT_KEYS = [
+  "internal_notes",
+  "staff_remarks",
+  "admin_notes",
+  "audit_log",
+  "discount_approval_note",
+  "portal_password",
+  "raw_password",
+  "default_password",
+] as const;
+
+function sanitizePortalStudentRecord<T extends Record<string, any>>(student: T): T {
+  if (!student || typeof student !== "object") return student;
+  const clone: Record<string, any> = { ...student };
+  for (const key of SENSITIVE_STUDENT_KEYS) {
+    delete clone[key];
+  }
+  return clone as T;
+}
+
+function projectSnapshotTeacher(
+  teacherRow: Record<string, any> | null | undefined,
+  staffRow: Record<string, any> | null | undefined,
+  display: { name: string; designation: string },
+) {
+  if (teacherRow) {
+    const fullName = `${teacherRow.first_name || ""} ${teacherRow.last_name || ""}`.trim();
+    return {
+      id: teacherRow.id,
+      first_name: teacherRow.first_name ?? null,
+      last_name: teacherRow.last_name ?? null,
+      name: fullName || display.name,
+      designation: teacherRow.designation ?? display.designation ?? null,
+      photo_url: teacherRow.photo_url ?? null,
+    };
+  }
+  if (staffRow) {
+    return {
+      id: staffRow.id,
+      name: display.name,
+      designation: display.designation,
+    };
+  }
+  return null;
+}
+
 export async function portalSnapshot(
   i: Identity,
   portal: "student" | "teacher",
@@ -107,7 +153,7 @@ export async function portalSnapshot(
       marks.push(...entry.marks);
       subjects.push(...entry.subjects);
     }
-    const teacher = s.teacher || (s.staff ? {id:s.staff.id, name:s.display.name, designation:s.display.designation} : null);
+    const teacher = projectSnapshotTeacher(s.teacher, s.staff, s.display);
     return {
       ...base,
       exam_results: marks,
@@ -137,7 +183,9 @@ export async function portalSnapshot(
       ),
     };
   }
-  const { students, child, meta } = await linkedStudents(i, requested);
+  const { students: rawStudents, child: rawChild, meta } = await linkedStudents(i, requested);
+  const students = rawStudents.map((st) => sanitizePortalStudentRecord(st));
+  const child = rawChild ? sanitizePortalStudentRecord(rawChild) : null;
   if (!child) return { ...base, students };
   const ids = [child.id],
     classIds = child.class_id ? [child.class_id] : [];

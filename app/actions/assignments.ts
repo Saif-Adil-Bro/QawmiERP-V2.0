@@ -36,14 +36,36 @@ export async function getAssignments(filters?: {
   currentTeacherName: string;
 }> {
   try {
+    const __readGuard = await writeGuard("syllabusRead");
+    if (!__readGuard.allowed) {
+      return { assignments: [], classes: [], teachers: [], currentTeacherName: "" };
+    }
     const i = await webIdentity();
-    if (!i || hasRole(i,studentRoles)) return {assignments:[],classes:[],teachers:[],currentTeacherName:''};
+    if (!i || hasRole(i, studentRoles)) return { assignments: [], classes: [], teachers: [], currentTeacherName: "" };
     const teacher = await webTeacher();
-    const meta = teacher?.scope.meta || await getMadrasaMetadata(i.tenant);
+    const meta = teacher?.scope.meta || (await getMadrasaMetadata(i.tenant));
     const classes = teacher ? teacher.scope.classes : await getClasses();
-    const teachers = teacher ? [teacher.scope.teacher].filter(Boolean) : (await i.db.from('teachers').select('id,first_name,last_name,designation').eq('madrasa_id',i.tenant)).data || [];
-    const currentTeacherName = i.userRow.full_name || '';
-    let list = realAssignments(meta.assignments).filter(a=> !teacher || classes.some((c:any)=>c.id===a.class_id));
+    const teachers = teacher
+      ? teacher.scope.teacher
+        ? [
+            {
+              id: teacher.scope.teacher.id,
+              first_name: teacher.scope.teacher.first_name,
+              last_name: teacher.scope.teacher.last_name,
+              designation: teacher.scope.teacher.designation,
+            },
+          ]
+        : []
+      : (
+          await i.db
+            .from("teachers")
+            .select("id,first_name,last_name,designation")
+            .eq("madrasa_id", i.tenant)
+        ).data || [];
+    const currentTeacherName = i.userRow.full_name || "";
+    let list = realAssignments(meta.assignments).filter(
+      (a) => !teacher || classes.some((c: any) => c.id === a.class_id)
+    );
     // Filter by class_id
     if (filters?.class_id && filters.class_id !== "ALL") {
       list = list.filter((item) => item.class_id === filters.class_id);
@@ -119,6 +141,60 @@ export async function getStudentAssignments(
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_ASSIGNMENT_STATUSES = new Set(["ACTIVE", "COMPLETED", "ARCHIVED"]);
 const VALID_TARGET_TYPES = new Set(["CLASS", "STUDENT"]);
+const SAFE_ASSIGNMENT_URL_RE = /^(?:https?:\/\/|\/)[^\s"'<>]{1,500}$/i;
+const MAX_ASSIGNMENT_TITLE_LEN = 200;
+const MAX_ASSIGNMENT_DESC_LEN = 4000;
+const MAX_ASSIGNMENT_SUBJECT_LEN = 160;
+const MAX_ASSIGNMENT_IMAGES = 10;
+
+function sanitizeAssignmentImageUrls(urls: unknown): string[] | null {
+  if (urls === undefined || urls === null) return [];
+  if (!Array.isArray(urls) || urls.length > MAX_ASSIGNMENT_IMAGES) return null;
+  const cleaned: string[] = [];
+  for (const item of urls) {
+    const str = String(item || "").trim();
+    if (!str) continue;
+    if (!SAFE_ASSIGNMENT_URL_RE.test(str)) return null;
+    cleaned.push(str);
+  }
+  return cleaned;
+}
+
+function canTeacherManageAssignment(
+  teacher: NonNullable<Awaited<ReturnType<typeof webTeacher>>>,
+  userId: string,
+  assignment: Pick<AssignmentItem, "class_id" | "teacher_id">
+): boolean {
+  const isClassInScope = teacher.scope.classes.some((c: any) => c.id === assignment.class_id);
+  if (!isClassInScope) return false;
+  const isClassJimmadar = (teacher.scope.inCharge || []).some(
+    (ic: any) => ic.id === assignment.class_id
+  );
+  if (isClassJimmadar) return true;
+  const ownerId = String(assignment.teacher_id || "").trim();
+  if (!ownerId) return false;
+  return ownerId === userId || (teacher.scope.keys || []).includes(ownerId);
+}
+
+function canTeacherTeachAssignmentSubject(
+  teacher: NonNullable<Awaited<ReturnType<typeof webTeacher>>>,
+  classId: string,
+  subjectName?: string
+): boolean {
+  const cleanSub = String(subjectName || "").trim().toLowerCase();
+  if (!cleanSub) return true;
+  if ((teacher.scope.inCharge || []).some((ic: any) => ic.id === classId)) return true;
+  const classAssignments = (teacher.scope.assignments || []).filter(
+    (a: any) => a.class_id === classId
+  );
+  if (classAssignments.length === 0) return true;
+  return classAssignments.some((a: any) => {
+    const candidate = String(a?.subjects?.name || a?.subject_name || "")
+      .trim()
+      .toLowerCase();
+    return candidate === cleanSub;
+  });
+}
 
 function isValidIsoDate(val: string): boolean {
   if (!ISO_DATE_RE.test(val)) return false;
@@ -178,12 +254,28 @@ export async function saveAssignment(data: {
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
     const cleanTitle = String(data.title || "").trim();
+    const cleanDescription = String(data.description || "").trim();
+    const cleanSubjectName = String(data.subject_name || "").trim();
     const cleanClassId = String(data.class_id || "").trim();
     const cleanStudentId = data.student_id ? String(data.student_id).trim() : null;
     const assignedDate = String(data.assigned_date || toDhakaDateString()).trim();
     const dueDate = data.due_date ? String(data.due_date).trim() : null;
 
     if (!cleanTitle) return { error: "অ্যাসাইনমেন্টের শিরোনাম আবশ্যক।" };
+    if (cleanTitle.length > MAX_ASSIGNMENT_TITLE_LEN) {
+      return { error: `শিরোনাম সর্বোচ্চ ${MAX_ASSIGNMENT_TITLE_LEN} অক্ষরের মধ্যে হতে হবে।` };
+    }
+    if (cleanDescription.length > MAX_ASSIGNMENT_DESC_LEN) {
+      return { error: `বিবরণ সর্বোচ্চ ${MAX_ASSIGNMENT_DESC_LEN} অক্ষরের মধ্যে হতে হবে।` };
+    }
+    if (cleanSubjectName.length > MAX_ASSIGNMENT_SUBJECT_LEN) {
+      return { error: `বিষয়ের নাম সর্বোচ্চ ${MAX_ASSIGNMENT_SUBJECT_LEN} অক্ষরের মধ্যে হতে হবে।` };
+    }
+    const safeImageUrls =
+      data.image_urls !== undefined ? sanitizeAssignmentImageUrls(data.image_urls) : undefined;
+    if (safeImageUrls === null) {
+      return { error: "সংযুক্ত ছবির লিংক সঠিক নয় বা সীমা অতিক্রম করেছে।" };
+    }
     if (!ASSIGNMENT_TYPE_MAP[data.type]) return { error: "অ্যাসাইনমেন্টের ধরন সঠিক নয়।" };
     if (!VALID_TARGET_TYPES.has(data.target_type)) return { error: "টার্গেট টাইপ সঠিক নয়।" };
     if (!cleanClassId) return { error: "জামাত নির্বাচন আবশ্যক।" };
@@ -238,9 +330,12 @@ export async function saveAssignment(data: {
       const existingTarget = data.id ? meta.assignments.find((a: any) => a.id === data.id) : null;
       if (
         !teacher.scope.classes.some((c: any) => c.id === cleanClassId) ||
-        (data.id && (!existingTarget || !teacher.scope.classes.some((c: any) => c.id === existingTarget.class_id)))
+        (data.id && (!existingTarget || !canTeacherManageAssignment(teacher, user.id, existingTarget)))
       ) {
-        return { error: "জামাতটি আপনাকে বরাদ্দ করা নেই।" };
+        return { error: "জামাত বা অ্যাসাইনমেন্টটি আপনাকে বরাদ্দ করা নেই।" };
+      }
+      if (!canTeacherTeachAssignmentSubject(teacher, cleanClassId, cleanSubjectName)) {
+        return { error: "এই বিষয়টি আপনার বরাদ্দকৃত বিষয়ের অন্তর্ভুক্ত নয়।" };
       }
       if (
         data.target_type === "STUDENT" &&
@@ -307,9 +402,9 @@ export async function saveAssignment(data: {
         student_id: data.target_type === "STUDENT" ? cleanStudentId : null,
         student_name: data.target_type === "STUDENT" ? resolvedStudentName : null,
         student_roll: data.target_type === "STUDENT" ? resolvedStudentRoll : null,
-        subject_name: data.subject_name || existing.subject_name || "",
-        description: String(data.description || ""),
-        image_urls: data.image_urls || existing.image_urls || [],
+        subject_name: cleanSubjectName || existing.subject_name || "",
+        description: cleanDescription,
+        image_urls: safeImageUrls !== undefined ? safeImageUrls : existing.image_urls || [],
         assigned_date: assignedDate,
         due_date: dueDate,
         teacher_name: authorName,
@@ -336,9 +431,9 @@ export async function saveAssignment(data: {
         student_id: data.target_type === "STUDENT" ? cleanStudentId : null,
         student_name: data.target_type === "STUDENT" ? resolvedStudentName : null,
         student_roll: data.target_type === "STUDENT" ? resolvedStudentRoll : null,
-        subject_name: data.subject_name || "",
-        description: String(data.description || ""),
-        image_urls: data.image_urls || [],
+        subject_name: cleanSubjectName,
+        description: cleanDescription,
+        image_urls: safeImageUrls || [],
         assigned_date: assignedDate,
         due_date: dueDate,
         teacher_id: authorId,
@@ -382,6 +477,22 @@ export async function saveAssignment(data: {
     // Persist assignment metadata BEFORE syllabus auto-sync so failed saves never create orphan daily classes
     const saved = await saveMadrasaMetadata(madrasaId, meta);
     if (!saved) return { error: "ডাটা সংরক্ষণ করতে সমস্যা হয়েছে।" };
+
+    await __authz.logAudit({
+      action: data.id ? "ASSIGNMENT_UPDATED" : "ASSIGNMENT_CREATED",
+      module: "syllabus",
+      entityType: "assignment",
+      entityId: savedAssignmentId,
+      entityLabel: cleanTitle,
+      summary: data.id
+        ? `অ্যাসাইনমেন্ট আপডেট করা হয়েছে (${canonicalClassName})।`
+        : `নতুন অ্যাসাইনমেন্ট তৈরি করা হয়েছে (${canonicalClassName})।`,
+      metadata: {
+        class_id: cleanClassId,
+        target_type: data.target_type,
+        subject_name: cleanSubjectName || null,
+      },
+    }).catch(() => {});
 
     // Syllabus auto-sync processing (post-save)
     let syllabusSynced = wasAlreadySynced;
@@ -518,7 +629,7 @@ export async function deleteAssignment(id: string) {
     }
 
     const teacher = await webTeacher();
-    if (teacher && !teacher.scope.classes.some((c: any) => c.id === target.class_id)) {
+    if (teacher && !canTeacherManageAssignment(teacher, user.id, target)) {
       return { error: "অনুমতি নেই।" };
     }
 
@@ -527,6 +638,17 @@ export async function deleteAssignment(id: string) {
     if (!saved) {
       return { error: "অ্যাসাইনমেন্ট মুছে ফেলা সংরক্ষণ করতে সমস্যা হয়েছে।" };
     }
+
+    await __authz.logAudit({
+      action: "ASSIGNMENT_DELETED",
+      module: "syllabus",
+      entityType: "assignment",
+      entityId: id,
+      entityLabel: target.title,
+      summary: `অ্যাসাইনমেন্ট মুছে ফেলা হয়েছে (${target.class_name || target.class_id})।`,
+      metadata: { class_id: target.class_id, teacher_id: target.teacher_id },
+      severity: "WARNING",
+    }).catch(() => {});
 
     revalidatePath("/dashboard/assignments");
     revalidatePath("/teacher-portal/assignments");
@@ -570,7 +692,7 @@ export async function updateAssignmentStatus(
     }
 
     const teacher = await webTeacher();
-    if (teacher && !teacher.scope.classes.some((c: any) => c.id === list[index].class_id)) {
+    if (teacher && !canTeacherManageAssignment(teacher, user.id, list[index])) {
       return { error: "অনুমতি নেই।" };
     }
 
@@ -578,6 +700,7 @@ export async function updateAssignmentStatus(
       return { error: "অ্যাসাইনমেন্টের এই স্ট্যাটাস পরিবর্তন অনুমোদিত নয়।" };
     }
 
+    const previousStatus = list[index].status;
     list[index].status = status;
     list[index].updated_at = new Date().toISOString();
     meta.assignments = list;
@@ -585,6 +708,16 @@ export async function updateAssignmentStatus(
     if (!saved) {
       return { error: "স্ট্যাটাস সংরক্ষণ করতে সমস্যা হয়েছে।" };
     }
+
+    await __authz.logAudit({
+      action: "ASSIGNMENT_STATUS_UPDATED",
+      module: "syllabus",
+      entityType: "assignment",
+      entityId: id,
+      entityLabel: list[index].title,
+      summary: `অ্যাসাইনমেন্ট স্ট্যাটাস ${previousStatus || "ACTIVE"} থেকে ${status}-এ পরিবর্তন করা হয়েছে।`,
+      metadata: { class_id: list[index].class_id, previous_status: previousStatus, status },
+    }).catch(() => {});
 
     revalidatePath("/dashboard/assignments");
     revalidatePath("/teacher-portal/assignments");

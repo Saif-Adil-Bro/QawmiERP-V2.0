@@ -8,7 +8,7 @@ import {
   type TeacherScope,
 } from "./identity";
 import { rows } from "./queries";
-import { selected, studentRoles } from "./rules";
+import { selected, studentRoles, teacherRoles } from "./rules";
 import { getExamSettingsBundle } from "../structured-config";
 import { sanitizeSubParts } from "../exam-subparts";
 
@@ -162,6 +162,34 @@ export async function teacherExamData(
   }
   return { subjects, students: resultStudents, marks };
 }
+const ROSTER_STAFF_ROLES = [
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "attendance_manager",
+  "exam_manager",
+  "office_staff",
+];
+
+const ROSTER_STAFF_PERMISSIONS = [
+  "attendance.create",
+  "attendance.edit",
+  "attendance.approve",
+  "kitab.create",
+  "kitab.edit",
+  "hifz.create",
+  "hifz.edit",
+  "exam.marks.enter",
+  "exam.marks.edit",
+  "academic.manage",
+];
+
+const ROSTER_TENANT_WIDE_PERMISSIONS = [
+  "attendance.approve",
+  "academic.manage",
+];
+
 export async function verifyRoster(
   tenant: string,
   records: any[],
@@ -176,17 +204,55 @@ export async function verifyRoster(
     records.some((r) => !r?.student_id)
   )
     return false;
-  const t = await webTeacher();
+
+  const isStaffRole = hasRole(i, ROSTER_STAFF_ROLES);
+  const isTeacherRole = hasRole(i, teacherRoles);
+
+  // Teacher roles must never fall through to tenant-wide student queries
+  if (isTeacherRole && !isStaffRole) {
+    const t = await webTeacher();
+    if (!t) return false;
+    const members = await teacherStudents(
+      i,
+      t.scope,
+      classId ? [classId] : undefined,
+    );
+    const roster = new Map(members.map((r) => [r.id, r.class_id]));
+    return records.every(
+      (r) =>
+        roster.has(r.student_id) &&
+        (!classId || classId === roster.get(r.student_id)) &&
+        (!r.class_id || r.class_id === roster.get(r.student_id)),
+    );
+  }
+
+  // Non-teacher path: require explicit staff tier; tenant-wide (no classId) strictly requires staff/admin tier
+  const grantedPerms = new Set(i.perms?.summary?.effectivePermissions || []);
+  const deniedPerms = new Set(i.perms?.summary?.deniedPermissions || []);
+  const hasAnyStaffPerm = ROSTER_STAFF_PERMISSIONS.some(
+    (p) => grantedPerms.has(p) && !deniedPerms.has(p),
+  );
+  if (!isStaffRole && !hasAnyStaffPerm) {
+    return false;
+  }
+  if (
+    !classId &&
+    !isStaffRole &&
+    !ROSTER_TENANT_WIDE_PERMISSIONS.some(
+      (p) => grantedPerms.has(p) && !deniedPerms.has(p),
+    )
+  ) {
+    return false;
+  }
+
   const ids = [...new Set(records.map((r) => r.student_id))];
-  const members = t
-    ? await teacherStudents(i, t.scope, classId ? [classId] : undefined)
-    : await rows(() =>
-        i.db
-          .from("students")
-          .select("id,class_id")
-          .eq("madrasa_id", tenant)
-          .in("id", ids),
-      );
+  const members = await rows(() =>
+    i.db
+      .from("students")
+      .select("id,class_id")
+      .eq("madrasa_id", tenant)
+      .in("id", ids),
+  );
   const roster = new Map(members.map((r) => [r.id, r.class_id]));
   return records.every(
     (r) =>

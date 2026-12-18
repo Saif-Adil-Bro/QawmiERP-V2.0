@@ -227,3 +227,51 @@ export function teacherDisplay(teacher: any, staff: any, fallback: string) {
       teacher?.designation || staff?.employment?.designation || "মুদাররিস",
   };
 }
+
+function normalizeIdKeySet(idKeys: Iterable<string | null | undefined>): Set<string> {
+  const out = new Set<string>();
+  for (const raw of idKeys) {
+    const clean = typeof raw === "string" ? raw.trim() : "";
+    if (clean) out.add(clean);
+  }
+  return out;
+}
+
+/**
+ * Matches salary/payroll records strictly by server-owned ID keys (`staff_id`, `teacher_id`, `user_id`).
+ * Never falls back to name comparison so two teachers sharing a name remain isolated.
+ */
+export function matchTeacherSalaryRecordsById<T extends Record<string, any>>(
+  records: T[],
+  idKeys: Iterable<string | null | undefined>,
+): T[] {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  const keys = normalizeIdKeySet(idKeys);
+  if (keys.size === 0) return [];
+
+  return records.filter((rec) => {
+    if (!rec || typeof rec !== "object") return false;
+    if (rec.status === "CANCELLED") return false;
+    const candidates = [rec.staff_id, rec.teacher_id, rec.user_id];
+    return candidates.some((id) => typeof id === "string" && keys.has(id.trim()));
+  });
+}
+
+/**
+ * Matches metadata library loan records strictly by server-owned ID keys (`borrower_id`, `teacher_id`, `staff_id`, `user_id`).
+ * Never falls back to `borrower_name` or `teacher_name` comparison.
+ */
+export function matchTeacherLibraryLoansById<T extends Record<string, any>>(
+  loans: T[],
+  idKeys: Iterable<string | null | undefined>,
+): T[] {
+  if (!Array.isArray(loans) || loans.length === 0) return [];
+  const keys = normalizeIdKeySet(idKeys);
+  if (keys.size === 0) return [];
+
+  return loans.filter((loan) => {
+    if (!loan || typeof loan !== "object") return false;
+    const candidates = [loan.borrower_id, loan.teacher_id, loan.staff_id, loan.user_id];
+    return candidates.some((id) => typeof id === "string" && keys.has(id.trim()));
+  });
+}

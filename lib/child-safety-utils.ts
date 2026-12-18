@@ -543,3 +543,224 @@ export function allocateUniqueDailyGatePassCode(
   return null;
 }
 
+const VALID_BLOOD_GROUPS = new Set([
+  "",
+  "A+",
+  "A-",
+  "B+",
+  "B-",
+  "AB+",
+  "AB-",
+  "O+",
+  "O-",
+]);
+
+const SAFE_PHOTO_URL_RE = /^(https?:\/\/|\/(?!\/))/i;
+
+function isValidSafePhotoUrl(url: string): boolean {
+  if (!url) return true;
+  if (url.length > 500) return false;
+  return SAFE_PHOTO_URL_RE.test(url);
+}
+
+function normalizePhoneDigitsForValidation(phone: string): string {
+  return String(phone || "")
+    .replace(/[০-৯]/g, (d) => BANGLA_DIGITS_MAP[d] ?? d)
+    .replace(/\D/g, "");
+}
+
+/**
+ * Strictly validates and allowlists an array of authorized pickup persons.
+ * Strips unknown properties, enforces caps, validates phone digits and safe photo URLs.
+ */
+export function sanitizeAuthorizedPickups(
+  raw: unknown,
+): { valid: true; pickups: AuthorizedPickupPerson[] } | { valid: false; error: string } {
+  if (!Array.isArray(raw)) {
+    return { valid: false, error: "অনুমোদিত পিক-আপ তালিকা সঠিক ফরম্যাটে নয়।" };
+  }
+  if (raw.length > 10) {
+    return { valid: false, error: "সর্বোচ্চ ১০ জন অনুমোদিত গ্রহণকারী যুক্ত করা যাবে।" };
+  }
+
+  const sanitized: AuthorizedPickupPerson[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { valid: false, error: "গ্রহণকারীর তথ্য সঠিক নয়।" };
+    }
+    const rec = item as Record<string, unknown>;
+    const name = String(rec.name ?? "").trim();
+    const relation = String(rec.relation ?? "").trim();
+    const phone = String(rec.phone ?? "").trim();
+    const phoneDigits = normalizePhoneDigitsForValidation(phone);
+
+    if (!name || name.length > 100) {
+      return { valid: false, error: "গ্রহণকারীর বৈধ নাম (সর্বোচ্চ ১০০ অক্ষর) আবশ্যক।" };
+    }
+    if (!relation || relation.length > 50) {
+      return { valid: false, error: "শিক্ষার্থীর সাথে সম্পর্ক (সর্বোচ্চ ৫০ অক্ষর) আবশ্যক।" };
+    }
+    if (phoneDigits.length < 7 || phoneDigits.length > 20 || phone.length > 30) {
+      return { valid: false, error: "গ্রহণকারীর বৈধ মোবাইল নম্বর আবশ্যক।" };
+    }
+
+    const photoUrl = rec.photoUrl !== undefined && rec.photoUrl !== null
+      ? String(rec.photoUrl).trim()
+      : "";
+    if (!isValidSafePhotoUrl(photoUrl)) {
+      return { valid: false, error: "গ্রহণকারীর ছবির লিংক নিরাপদ নয়।" };
+    }
+
+    const nidOrId = rec.nidOrId !== undefined && rec.nidOrId !== null
+      ? String(rec.nidOrId).trim().slice(0, 40)
+      : undefined;
+    const notes = rec.notes !== undefined && rec.notes !== null
+      ? String(rec.notes).trim().slice(0, 300)
+      : undefined;
+    const rawId = String(rec.id ?? "").trim();
+    const id = rawId ? rawId.slice(0, 80) : `ap-${Date.now()}-${i}`;
+
+    const cleanEntry: AuthorizedPickupPerson = {
+      id,
+      name,
+      relation,
+      phone,
+      ...(nidOrId ? { nidOrId } : {}),
+      ...(photoUrl ? { photoUrl } : {}),
+      isPrimaryEmergency: Boolean(rec.isPrimaryEmergency),
+      ...(notes ? { notes } : {}),
+    };
+    sanitized.push(cleanEntry);
+  }
+
+  return { valid: true, pickups: sanitized };
+}
+
+/**
+ * Strictly validates and allowlists a student's kids health profile.
+ */
+export function sanitizeKidsHealthProfile(
+  raw: unknown,
+): { valid: true; profile: KidsHealthProfile } | { valid: false; error: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { valid: false, error: "স্বাস্থ্য প্রোফাইলের তথ্য সঠিক নয়।" };
+  }
+  const rec = raw as Record<string, unknown>;
+
+  const bloodGroup = rec.bloodGroup !== undefined && rec.bloodGroup !== null
+    ? String(rec.bloodGroup).trim().toUpperCase()
+    : "";
+  if (!VALID_BLOOD_GROUPS.has(bloodGroup)) {
+    return { valid: false, error: "রক্তের গ্রুপ সঠিক নয়।" };
+  }
+
+  const cleanTagList = (val: unknown, label: string): { ok: true; list: string[] } | { ok: false; error: string } => {
+    if (val === undefined || val === null) return { ok: true, list: [] };
+    if (!Array.isArray(val)) return { ok: false, error: `${label} তালিকা সঠিক নয়।` };
+    if (val.length > 25) return { ok: false, error: `${label} সর্বোচ্চ ২৫টি যুক্ত করা যাবে।` };
+    const out: string[] = [];
+    for (const entry of val) {
+      const text = String(entry ?? "").trim();
+      if (!text) continue;
+      if (text.length > 100) {
+        return { ok: false, error: `${label}-এর প্রতিটি আইটেম সর্বোচ্চ ১০০ অক্ষর হতে হবে।` };
+      }
+      if (!out.includes(text)) out.push(text);
+    }
+    return { ok: true, list: out };
+  };
+
+  const allergiesRes = cleanTagList(rec.foodAllergies, "খাবার অ্যালার্জি");
+  if (!allergiesRes.ok) return { valid: false, error: allergiesRes.error };
+
+  const conditionsRes = cleanTagList(rec.chronicConditions, "দীর্ঘমেয়াদী সমস্যা");
+  if (!conditionsRes.ok) return { valid: false, error: conditionsRes.error };
+
+  const regularMedications = String(rec.regularMedications ?? "").trim();
+  const dietaryRestrictions = String(rec.dietaryRestrictions ?? "").trim();
+  const emergencyDoctorPhone = String(rec.emergencyDoctorPhone ?? "").trim();
+
+  if (regularMedications.length > 500 || dietaryRestrictions.length > 500) {
+    return { valid: false, error: "ওষুধ বা খাদ্য বিধিনিষেধের বিবরণ সর্বোচ্চ ৫০০ অক্ষরের মধ্যে হতে হবে।" };
+  }
+  if (emergencyDoctorPhone) {
+    const digits = normalizePhoneDigitsForValidation(emergencyDoctorPhone);
+    if (digits.length < 7 || digits.length > 20 || emergencyDoctorPhone.length > 30) {
+      return { valid: false, error: "জরুরি ডাক্তারের মোবাইল নম্বর সঠিক নয়।" };
+    }
+  }
+
+  return {
+    valid: true,
+    profile: {
+      ...(bloodGroup ? { bloodGroup } : {}),
+      foodAllergies: allergiesRes.list,
+      regularMedications,
+      chronicConditions: conditionsRes.list,
+      emergencyDoctorPhone,
+      dietaryRestrictions,
+      lastUpdated: new Date().toISOString(),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Gate Pass Checkout Brute-Force Rate-Limit & Lockout Store
+// ---------------------------------------------------------------------------
+export const GATE_PASS_CHECKOUT_MAX_FAILED_ATTEMPTS = 5;
+export const GATE_PASS_CHECKOUT_WINDOW_MS = 5 * 60 * 1000;
+export const GATE_PASS_CHECKOUT_LOCKOUT_MS = 15 * 60 * 1000;
+
+type GatePassRateBucket = {
+  failures: number[];
+  lockedUntil: number;
+};
+
+const gatePassCheckoutBuckets = new Map<string, GatePassRateBucket>();
+
+export function checkGatePassCheckoutLockout(
+  key: string,
+  now: number = Date.now(),
+): { locked: boolean; retryAfterSec: number } {
+  const bucket = gatePassCheckoutBuckets.get(key);
+  if (!bucket) return { locked: false, retryAfterSec: 0 };
+  if (bucket.lockedUntil > now) {
+    return {
+      locked: true,
+      retryAfterSec: Math.max(1, Math.ceil((bucket.lockedUntil - now) / 1000)),
+    };
+  }
+  return { locked: false, retryAfterSec: 0 };
+}
+
+export function recordGatePassCheckoutFailure(
+  key: string,
+  now: number = Date.now(),
+): { lockedNow: boolean; failedCount: number; retryAfterSec: number } {
+  const existing = gatePassCheckoutBuckets.get(key) || { failures: [], lockedUntil: 0 };
+  const recent = existing.failures.filter((ts) => now - ts <= GATE_PASS_CHECKOUT_WINDOW_MS);
+  recent.push(now);
+
+  let lockedNow = false;
+  let lockedUntil = existing.lockedUntil > now ? existing.lockedUntil : 0;
+  if (recent.length >= GATE_PASS_CHECKOUT_MAX_FAILED_ATTEMPTS && lockedUntil <= now) {
+    lockedUntil = now + GATE_PASS_CHECKOUT_LOCKOUT_MS;
+    lockedNow = true;
+  }
+
+  gatePassCheckoutBuckets.set(key, { failures: recent, lockedUntil });
+  return {
+    lockedNow,
+    failedCount: recent.length,
+    retryAfterSec: lockedUntil > now ? Math.max(1, Math.ceil((lockedUntil - now) / 1000)) : 0,
+  };
+}
+
+export function clearGatePassCheckoutFailures(key: string): void {
+  gatePassCheckoutBuckets.delete(key);
+}
+
+export function resetGatePassCheckoutRateLimitStore(): void {
+  gatePassCheckoutBuckets.clear();
+}

@@ -18,10 +18,20 @@ export default async function ParentPortalFeedbackPage() {
   // Fetch feedbacks
   const initialFeedbacks = await getParentFeedbacks();
 
+  const safeUserProfile = userData
+    ? {
+        id: userData.id,
+        full_name: userData.full_name ?? null,
+        phone: userData.phone ?? null,
+        email: userData.email ?? null,
+        role: userData.role ?? null,
+      }
+    : null;
+
   return (
     <FeedbackClient
       students={students || []}
-      userProfile={userData}
+      userProfile={safeUserProfile}
       initialFeedbacks={initialFeedbacks}
     />
   );
