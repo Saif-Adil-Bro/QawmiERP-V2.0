@@ -83,8 +83,9 @@ describe("FOLLOWUP 6 — Priority 1 (PB-06) Admin Staff Profile Responsibilities
     const identitySrc = readSource("lib/portal/identity.ts");
 
     expect(profileSrc).toContain("getTeacherAcademicSchedule(staff.id");
-    expect(identitySrc).toContain("madrasa_id.eq.");
-    expect(identitySrc).toContain("madrasa_id.is.null");
+    // FOLLOWUP154b: strict tenant scoping — no madrasa_id IS NULL fallback.
+    expect(identitySrc).toContain('.eq("madrasa_id", tenant)');
+    expect(identitySrc).not.toContain("madrasa_id.is.null");
   });
 });
 
