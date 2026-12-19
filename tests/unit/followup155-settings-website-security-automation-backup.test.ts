@@ -110,7 +110,10 @@ describe("FOLLOWUP155 — Settings, Security, Website, Automation & Backup Harde
 
       const gatewaySrc = readRepoFile("app/actions/payment-gateway.ts");
       expect(gatewaySrc).toContain("convenience_fee_percent");
-      expect(gatewaySrc).toContain("ALLOWED_GATEWAY_PROVIDERS");
+      expect(gatewaySrc).toContain('"SSLCOMMERZ"');
+      expect(gatewaySrc).toContain('"BKASH_CHECKOUT"');
+      expect(gatewaySrc).toContain('"DIRECT_ISLAMI_BANK"');
+      expect(gatewaySrc).toContain("অবৈধ পেমেন্ট প্রোভাইডার।");
       expect(gatewaySrc).toContain("PAYMENT_GATEWAY_CONFIG_UPDATED");
     });
   });
