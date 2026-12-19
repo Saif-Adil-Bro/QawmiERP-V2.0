@@ -88,16 +88,15 @@ export function isStudentPortalEmailFormat(identifier: string): boolean {
 }
 
 /**
- * Searches for a student by any identifier with multi-tenant prefix support:
- * - 6-digit sequential ID (e.g., "480001", "480034", "৪৮০০০১")
- * - Prefixed ID without hyphen (e.g., "AHM480001", "AHH480001", "ahm480001")
- * - Prefixed ID with hyphen (e.g., "AHM-480001", "AHH-480001", "MUSE-480004")
- * - Direct student email (e.g., "muse-480004@qawmi.app", "student_muse480004@qawmi.app")
- * - Parent phone number (e.g., "01600989555", "+8801600989555")
+ * Searches for a student by allowed identifiers with strict multi-tenant prefix support:
+ * - Prefixed student ID (e.g., "MM-480001", "AHM480001", "MUSE-480004", "MM-৪৮০০০১")
+ * - Portal email (e.g., "student_mm480001@qawmi.app", "muse-480004@qawmi.app")
+ * - Parent phone number (e.g., "01600989555", "01711-220011", "+8801600989555") — ONLY if uniquely matching 1 student
  *
- * When `options.subdomainMadrasaId` is provided (tenant subdomain login),
+ * Bare roll numbers and prefixless short numbers (<=6 digits, non-phone) are strictly rejected.
+ * When `options.subdomainMadrasaId` is provided (tenant subdomain login or portal verified-email lookup),
  * lookup is strictly scoped to that madrasa with NO cross-tenant fallback,
- * and explicit prefixes owned by another madrasa are rejected immediately.
+ * and explicit prefixes owned by another madrasa (or unknown prefixes) are rejected immediately.
  */
 export async function findStudentByIdentifier(
   identifier: string,
@@ -112,12 +111,45 @@ export async function findStudentByIdentifier(
     return null;
   }
 
-  const raw = identifier.trim();
+  const raw = String(identifier).trim();
   const enStr = banglaToEnglishDigits(raw);
+  if (!enStr) return null;
 
-  // Check if it's already a portal email format (with or without `student_` prefix)
-  const targetCodeFromEmail = extractStudentPortalEmailCode(enStr);
+  const requireUniqueMatch = options?.requireUniqueMatch !== false;
 
+  // 1. Portal email check (reject arbitrary non-portal @ emails immediately)
+  const isEmailInput = enStr.includes("@");
+  const targetCodeFromEmail = isEmailInput ? extractStudentPortalEmailCode(enStr) : null;
+  if (isEmailInput && !targetCodeFromEmail) {
+    return null;
+  }
+
+  // 2. Parent phone check (10-15 digits with optional leading + / spaces / hyphens; no letters)
+  const digitsOnly = enStr.replace(/\D/g, "");
+  const isParentPhone =
+    !isEmailInput &&
+    /^\+?[\d\s\-()]+$/.test(enStr) &&
+    digitsOnly.length >= 10 &&
+    digitsOnly.length <= 15;
+
+  // 3. Parse identifier; non-email, non-phone inputs MUST carry a valid prefix and >= 4 digit student code
+  const parsed = parseStudentIdentifier(
+    targetCodeFromEmail || (isParentPhone ? digitsOnly : enStr)
+  );
+
+  let kind: "portal_email" | "prefixed_id" | "parent_phone";
+  if (targetCodeFromEmail) {
+    kind = "portal_email";
+  } else if (isParentPhone) {
+    kind = "parent_phone";
+  } else if (parsed.prefix && /^\d{4,}$/.test(parsed.numericCode)) {
+    kind = "prefixed_id";
+  } else {
+    // Reject bare roll numbers, bare short numbers (<=6 digits), and malformed inputs
+    return null;
+  }
+
+  const explicitPrefix = kind === "parent_phone" ? null : parsed.prefix;
   const adminClient = await createAdminClient();
 
   // Load all madrasas with their prefixes
@@ -132,30 +164,64 @@ export async function findStudentByIdentifier(
     }
   });
 
-  // Parse input to see if user entered an explicit prefix (e.g. AHM480001 or MUSE-480004)
-  const parsed = parseStudentIdentifier(targetCodeFromEmail || enStr.replace(/@qawmi\.app$/i, ""));
-  const explicitPrefix = parsed.prefix;
-
-  // Determine tenant scope: subdomain host locks strictly to `scopedMadrasaId`;
-  // otherwise explicit prefix narrows to the matching madrasa (or all tenants for bare ID).
+  // Determine tenant scope:
+  // - Subdomain / caller scope locks strictly to `scopedMadrasaId`.
+  // - Any explicit prefix MUST resolve to an existing madrasa (and match `scopedMadrasaId` when scoped).
   let targetMadrasaId: string | null = null;
   let targetMadrasaInfo: { id: string; name: string; prefix: string } | null = null;
 
   if (scopedMadrasaId) {
-    if (explicitPrefix && prefixToMadrasaMap.has(explicitPrefix)) {
-      const prefixOwner = prefixToMadrasaMap.get(explicitPrefix)!;
-      if (prefixOwner.id !== scopedMadrasaId) {
+    if (explicitPrefix) {
+      const prefixOwner = prefixToMadrasaMap.get(explicitPrefix);
+      if (!prefixOwner || prefixOwner.id !== scopedMadrasaId) {
         return null;
       }
+      targetMadrasaInfo = prefixOwner;
+    } else {
+      targetMadrasaInfo = madrasaMap.get(scopedMadrasaId) || null;
     }
     targetMadrasaId = scopedMadrasaId;
-    targetMadrasaInfo = madrasaMap.get(scopedMadrasaId) || null;
-  } else if (explicitPrefix && prefixToMadrasaMap.has(explicitPrefix)) {
-    targetMadrasaInfo = prefixToMadrasaMap.get(explicitPrefix)!;
-    targetMadrasaId = targetMadrasaInfo.id;
+  } else if (explicitPrefix) {
+    const prefixOwner = prefixToMadrasaMap.get(explicitPrefix);
+    if (!prefixOwner) {
+      return null;
+    }
+    targetMadrasaInfo = prefixOwner;
+    targetMadrasaId = prefixOwner.id;
+  } else if (kind === "portal_email") {
+    // Prefixless legacy portal email on unscoped host (e.g. student_480001@qawmi.app):
+    // Only allow when uniquely attributed to a single madrasa via public.users or single-tenant DB.
+    const cleanEmail = enStr.toLowerCase();
+    try {
+      const { data: emailUsers } = await adminClient
+        .from("users")
+        .select("id, email, madrasa_id, student_id")
+        .eq("email", cleanEmail);
+      const uniqueMadrasas = Array.from(
+        new Set((emailUsers || []).map((u: any) => u?.madrasa_id).filter(Boolean).map(String))
+      );
+      if (uniqueMadrasas.length === 1) {
+        targetMadrasaId = uniqueMadrasas[0];
+        targetMadrasaInfo = madrasaMap.get(targetMadrasaId) || null;
+      } else if (uniqueMadrasas.length > 1) {
+        return null;
+      }
+    } catch {
+      // fall through to tenant count check
+    }
+    if (!targetMadrasaId) {
+      if (madrasaMap.size > 1) {
+        return null;
+      }
+      if (madrasaMap.size === 1) {
+        const only = Array.from(madrasaMap.values())[0];
+        targetMadrasaId = only.id;
+        targetMadrasaInfo = only;
+      }
+    }
   }
 
-  // Query students deterministically sorted
+  // Query students deterministically sorted; NEVER fall back across tenants when targetMadrasaId is resolved.
   let studentQuery = adminClient
     .from("students")
     .select("*, classes(id, name)")
@@ -165,17 +231,7 @@ export async function findStudentByIdentifier(
     studentQuery = studentQuery.eq("madrasa_id", targetMadrasaId);
   }
 
-  let { data: matchedStudents, error } = await studentQuery;
-
-  // Fallback ONLY on unscoped main-domain logins (never when scoped to a tenant subdomain)
-  if ((!matchedStudents || matchedStudents.length === 0) && targetMadrasaId && !scopedMadrasaId) {
-    const fallbackRes = await adminClient
-      .from("students")
-      .select("*, classes(id, name)")
-      .order("created_at", { ascending: true });
-    matchedStudents = fallbackRes.data;
-    error = fallbackRes.error;
-  }
+  const { data: matchedStudents, error } = await studentQuery;
 
   if (error || !matchedStudents || matchedStudents.length === 0) {
     return null;
@@ -188,7 +244,8 @@ export async function findStudentByIdentifier(
     enStr,
     targetCodeFromEmail,
     madrasaMap,
-    Boolean(options?.requireUniqueMatch),
+    kind,
+    requireUniqueMatch,
   );
   if (!result) return null;
 
@@ -200,7 +257,7 @@ export async function findStudentByIdentifier(
   const emailSet = new Set<string>();
   if (enStr.includes("@")) {
     emailSet.add(enStr.toLowerCase());
-  } else {
+  } else if (kind === "prefixed_id") {
     const cleanInput = enStr.toLowerCase().replace(/[^a-z0-9._-]/g, "");
     if (cleanInput) {
       emailSet.add(`${cleanInput}@qawmi.app`);
@@ -245,7 +302,7 @@ export async function findStudentByIdentifier(
 }
 
 /**
- * Helper to match student in a candidate list
+ * Helper to match student in a candidate list (no bare roll or plain sequence matching)
  */
 function searchStudentsList(
   matchedStudents: any[],
@@ -254,104 +311,78 @@ function searchStudentsList(
   enStr: string,
   targetCodeFromEmail: string | null,
   madrasaMap: Map<string, { id: string; name: string; prefix: string }>,
-  requireUniqueMatch = false,
+  kind: "portal_email" | "prefixed_id" | "parent_phone",
+  requireUniqueMatch = true,
 ): ResolvedStudentTarget | null {
   const normDigits = (val: any) => banglaToEnglishDigits(val).replace(/\D/g, "");
 
   let found: any = null;
   let foundIndex = 1;
 
-  // Check 0: Explicit student_id column match (e.g. "MUSE-480004" or "480004")
-  if (parsed.numericCode && parsed.numericCode.length >= 4) {
-    const matches: Array<{ s: any; idx: number }> = [];
-    matchedStudents.forEach((s, idx) => {
-      const explicitCode = normDigits(s.student_id || s.admission_no || s.registration_no || "");
-      if (explicitCode && explicitCode === parsed.numericCode) {
-        matches.push({ s, idx });
-      }
-    });
-    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
-      found = matches[0].s;
-      foundIndex = matches[0].idx + 1;
-    } else if (requireUniqueMatch && matches.length > 1) {
-      return null;
-    }
-  }
-
-  // Check 1: Direct match by sequential 6-digit code (e.g., 480001 -> index 1)
-  if (!found && parsed.numericCode && parsed.numericCode.startsWith("48") && parsed.numericCode.length >= 5) {
-    const seqNum = parseInt(parsed.numericCode.slice(2), 10);
-    if (!isNaN(seqNum) && seqNum >= 1 && seqNum <= matchedStudents.length) {
-      found = matchedStudents[seqNum - 1];
-      foundIndex = seqNum;
-    }
-  }
-
-  // Check 2: Match by plain sequence number (e.g., "1" to "34")
-  if (!found && !requireUniqueMatch && parsed.numericCode && /^[0-9]+$/.test(parsed.numericCode)) {
-    const directNum = parseInt(parsed.numericCode, 10);
-    if (directNum >= 1 && directNum <= matchedStudents.length) {
-      found = matchedStudents[directNum - 1];
-      foundIndex = directNum;
-    }
-  }
-
-  // Check 2b: Match by target code in portal email (e.g., "student_ahm480005@qawmi.app" or "muse-480004@qawmi.app")
-  if (!found && targetCodeFromEmail) {
-    const cleanEmailCode = targetCodeFromEmail.toLowerCase().replace(/[^a-z0-9]/g, "");
-    const matches: Array<{ s: any; idx: number }> = [];
-    matchedStudents.forEach((s, idx) => {
-      const num = `480${String(idx + 1).padStart(3, "0")}`;
-      const pre = ((s.madrasa_id && madrasaMap.get(s.madrasa_id)?.prefix) || "qm").toLowerCase();
-      if (
-        cleanEmailCode === `${pre}${num}` ||
-        cleanEmailCode === num ||
-        cleanEmailCode === `${pre}-${num}` ||
-        cleanEmailCode.endsWith(num)
-      ) {
-        matches.push({ s, idx });
-      }
-    });
-    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
-      found = matches[0].s;
-      foundIndex = matches[0].idx + 1;
-    } else if (requireUniqueMatch && matches.length > 1) {
-      return null;
-    }
-  }
-
-  // Check 3: Match by Parent Phone number
-  if (!found && enStr.length >= 10 && /^\+?[0-9]+$/.test(enStr)) {
+  if (kind === "parent_phone") {
+    // Match by Parent Phone number — strictly require exactly 1 match across candidate scope
     const cleanPhone = enStr.replace(/\D/g, "").slice(-10);
+    if (cleanPhone.length !== 10) return null;
+
     const matches: Array<{ s: any; idx: number }> = [];
     matchedStudents.forEach((s, idx) => {
-      const pPhone = normDigits(s.parent_phone || s.phone || "").slice(-10);
-      if (pPhone && pPhone === cleanPhone) {
+      const rawPhone = normDigits(s.parent_phone || s.phone || "");
+      if (rawPhone.length >= 10 && rawPhone.slice(-10) === cleanPhone) {
         matches.push({ s, idx });
       }
     });
-    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
-      found = matches[0].s;
-      foundIndex = matches[0].idx + 1;
-    } else if (requireUniqueMatch && matches.length > 1) {
+    if (matches.length !== 1) {
       return null;
     }
-  }
-
-  // Check 4: Match by Roll number if single student or first match
-  if (!found && /^[0-9]+$/.test(enStr) && enStr.length <= 4) {
-    const targetRoll = parseInt(enStr, 10);
-    const matches: Array<{ s: any; idx: number }> = [];
-    matchedStudents.forEach((s, idx) => {
-      if (parseInt(normDigits(s.roll_number || ""), 10) === targetRoll) {
-        matches.push({ s, idx });
+    found = matches[0].s;
+    foundIndex = matches[0].idx + 1;
+  } else {
+    // Check 0: Explicit student_id column match (e.g. "MUSE-480004")
+    if (parsed.numericCode && parsed.numericCode.length >= 4) {
+      const matches: Array<{ s: any; idx: number }> = [];
+      matchedStudents.forEach((s, idx) => {
+        const explicitCode = normDigits(s.student_id || s.admission_no || s.registration_no || "");
+        if (explicitCode && explicitCode === parsed.numericCode) {
+          matches.push({ s, idx });
+        }
+      });
+      if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
+        found = matches[0].s;
+        foundIndex = matches[0].idx + 1;
+      } else if (matches.length > 1) {
+        return null;
       }
-    });
-    if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
-      found = matches[0].s;
-      foundIndex = matches[0].idx + 1;
-    } else if (requireUniqueMatch && matches.length > 1) {
-      return null;
+    }
+
+    // Check 1: Direct match by sequential 6-digit code (e.g., 480001 -> index 1)
+    if (!found && parsed.numericCode && parsed.numericCode.startsWith("48") && parsed.numericCode.length >= 5) {
+      const seqNum = parseInt(parsed.numericCode.slice(2), 10);
+      if (!isNaN(seqNum) && seqNum >= 1 && seqNum <= matchedStudents.length) {
+        found = matchedStudents[seqNum - 1];
+        foundIndex = seqNum;
+      }
+    }
+
+    // Check 2b: Match by target code in portal email (e.g., "student_ahm480005@qawmi.app" or "muse-480004@qawmi.app")
+    if (!found && kind === "portal_email" && targetCodeFromEmail) {
+      const cleanEmailCode = targetCodeFromEmail.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const matches: Array<{ s: any; idx: number }> = [];
+      matchedStudents.forEach((s, idx) => {
+        const num = `480${String(idx + 1).padStart(3, "0")}`;
+        const pre = ((s.madrasa_id && madrasaMap.get(s.madrasa_id)?.prefix) || "qm").toLowerCase();
+        if (
+          cleanEmailCode === `${pre}${num}` ||
+          (!parsed.prefix && cleanEmailCode === num)
+        ) {
+          matches.push({ s, idx });
+        }
+      });
+      if (matches.length === 1 || (!requireUniqueMatch && matches.length > 0)) {
+        found = matches[0].s;
+        foundIndex = matches[0].idx + 1;
+      } else if (matches.length > 1) {
+        return null;
+      }
     }
   }
 

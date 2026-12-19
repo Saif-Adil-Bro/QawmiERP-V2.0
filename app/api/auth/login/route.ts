@@ -59,14 +59,15 @@ export async function POST(req: NextRequest) {
           : candidateEmails[0] || resolved.portalEmail;
       } else if (
         !rawIdentifier.includes("@") ||
-        (subdomainScope.isTenantSubdomain && isStudentPortalEmailFormat(rawIdentifier))
+        isStudentPortalEmailFormat(rawIdentifier)
       ) {
-        await recordFailedLogin(rawIdentifier,"web");
+        await recordFailedLogin(rawIdentifier, "web", subdomainScope.madrasaId);
         return NextResponse.json(
           {
-            error: `প্রদত্ত আইডি বা রোল (${rawIdentifier}) অনুযায়ী কোনো শিক্ষার্থী খুঁজে পাওয়া যায়নি। আপনার সঠিক শিক্ষার্থী আইডি (যেমন: QM-480001 বা 480001) অথবা ইমেইল প্রদান করুন।`,
+            error:
+              "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে পুনরায় চেষ্টা করুন।",
           },
-          { status: 404 }
+          { status: 401, headers: privateResponseHeaders }
         );
       }
     }

@@ -298,11 +298,17 @@ describe("FOLLOWUP86 — Optional Student-ID prefix display toggle & subdomain-s
       mocks.getAllMadrasasWithPrefixes.mockResolvedValue([mAhm, mMuse]);
     });
 
-    it("scopes bare-number (English & Bengali digits) strictly to subdomainMadrasaId without colliding with other tenants", async () => {
+    it("rejects bare numbers (English & Bengali digits) while scoping prefixed IDs strictly to subdomainMadrasaId", async () => {
       const db = makeFakeStudentAuthDb({ students: testStudents });
       mocks.createAdminClient.mockResolvedValue(db);
 
-      const resEn = await findStudentByIdentifier("480002", { subdomainMadrasaId: "m-muse" });
+      // FOLLOWUP156: bare numbers without prefix are rejected even on a tenant subdomain
+      expect(await findStudentByIdentifier("480002", { subdomainMadrasaId: "m-muse" })).toBeNull();
+      expect(await findStudentByIdentifier("৪৮০০০২", { subdomainMadrasaId: "m-muse" })).toBeNull();
+      expect(db.studentQueries).toHaveLength(0);
+
+      // Prefixed ID (English & Bengali digits) resolves strictly within subdomainMadrasaId
+      const resEn = await findStudentByIdentifier("MUSE-480002", { subdomainMadrasaId: "m-muse" });
       expect(resEn).not.toBeNull();
       expect(resEn?.madrasaId).toBe("m-muse");
       expect(resEn?.student.id).toBe("muse-s2");
@@ -312,7 +318,7 @@ describe("FOLLOWUP86 — Optional Student-ID prefix display toggle & subdomain-s
 
       const dbBn = makeFakeStudentAuthDb({ students: testStudents });
       mocks.createAdminClient.mockResolvedValue(dbBn);
-      const resBn = await findStudentByIdentifier("৪৮০০০২", { subdomainMadrasaId: "m-muse" });
+      const resBn = await findStudentByIdentifier("MUSE-৪৮০০০২", { subdomainMadrasaId: "m-muse" });
       expect(resBn?.madrasaId).toBe("m-muse");
       expect(resBn?.student.id).toBe("muse-s2");
     });
@@ -361,12 +367,12 @@ describe("FOLLOWUP86 — Optional Student-ID prefix display toggle & subdomain-s
       expect(db.studentQueries).toHaveLength(0);
     });
 
-    it("NEVER falls back to an all-tenants scan when a bare number does not exist in the subdomain tenant", async () => {
+    it("NEVER falls back to an all-tenants scan when a prefixed ID does not exist in the subdomain tenant", async () => {
       // Student #3 (480003) exists in m-ahm, NOT in m-muse (which only has 2 students)
       const db = makeFakeStudentAuthDb({ students: testStudents });
       mocks.createAdminClient.mockResolvedValue(db);
 
-      const res = await findStudentByIdentifier("480003", { subdomainMadrasaId: "m-muse" });
+      const res = await findStudentByIdentifier("MUSE-480003", { subdomainMadrasaId: "m-muse" });
       expect(res).toBeNull();
       // Only queried m-muse; never ran an unfiltered fallback query
       expect(db.studentQueries).toEqual([{ filteredMadrasaId: "m-muse" }]);

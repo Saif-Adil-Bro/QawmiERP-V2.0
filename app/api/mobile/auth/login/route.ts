@@ -66,13 +66,13 @@ export async function POST(req: NextRequest) {
           : candidateEmails[0] || canonicalEmail;
       } else if (
         !rawIdentifier.includes("@") ||
-        (subdomainScope.isTenantSubdomain && isStudentPortalEmailFormat(rawIdentifier))
+        isStudentPortalEmailFormat(rawIdentifier)
       ) {
-        await recordFailedLogin(rawIdentifier,"mobile");
+        await recordFailedLogin(rawIdentifier, "mobile", subdomainScope.madrasaId);
         return mobileError(
-          `প্রদত্ত আইডি বা রোল (${rawIdentifier}) অনুযায়ী কোনো শিক্ষার্থী খুঁজে পাওয়া যায়নি।`,
-          404,
-          "STUDENT_NOT_FOUND"
+          "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়।",
+          401,
+          "INVALID_CREDENTIALS"
         );
       }
     }
