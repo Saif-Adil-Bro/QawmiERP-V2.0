@@ -101,7 +101,12 @@ describe("FOLLOWUP155 — Settings, Security, Website, Automation & Backup Harde
 
       const sessionsSrc = readRepoFile("app/actions/sessions.ts");
       expect(sessionsSrc).toContain("httpOnly: true");
-      expect(sessionsSrc).toContain("eq(\"madrasa_id\", finalMadrasaId)");
+      expect(sessionsSrc).toContain("getMadrasaMetadata(identity.tenant, true)");
+      expect(sessionsSrc).toContain('.eq("madrasa_id", madrasaId)');
+      expect(sessionsSrc).toContain('.eq("madrasa_id", i.tenant)');
+      expect(sessionsSrc).toContain(
+        "if (!madrasaId || (targetMadrasaId && targetMadrasaId !== madrasaId)) return [];",
+      );
 
       const gatewaySrc = readRepoFile("app/actions/payment-gateway.ts");
       expect(gatewaySrc).toContain("convenience_fee_percent");

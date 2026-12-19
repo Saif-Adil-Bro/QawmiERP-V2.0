@@ -445,7 +445,10 @@ export async function getBranchReconciliationAction(): Promise<{
 
   const isAuthorized =
     !hasRole(identity, [...studentRoles, ...teacherRoles]) &&
-    (canReadSchoolFinance(identity.perms.summary.effectivePermissions) ||
+    (canReadSchoolFinance(
+      [identity.userRow.role, identity.perms.profile.primaryRole, ...identity.perms.roles],
+      identity.perms.summary.effectivePermissions,
+    ) ||
       hasRole(identity, ["super_admin", "admin", "muhtamim", "naib_muhtamim", "accountant"]));
   if (!isAuthorized) {
     return { success: false, error: "শাখা রিকনসিলিয়েশন দেখার অনুমতি আপনার নেই।" };

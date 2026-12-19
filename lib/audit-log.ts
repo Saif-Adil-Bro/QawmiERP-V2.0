@@ -99,7 +99,7 @@ export const AUDIT_MODULE_LABELS_BN: Record<string, string> = {
   generic: "সিস্টেম",
 };
 
-function sanitizeJsonValue(val: unknown): unknown {
+export function sanitizeJsonValue(val: unknown): unknown {
   if (val === undefined) return null;
   if (val === null) return null;
   try {
