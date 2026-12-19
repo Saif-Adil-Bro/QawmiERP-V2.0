@@ -1477,6 +1477,7 @@ export function projectPublicWebsiteData(params: {
   const notices: PublicNoticeItem[] = config.show_notices
     ? rawNotices
         .filter(belongsToTenant)
+        .filter((n) => n?.is_published !== false && n?.is_active !== false)
         .filter(
           (n) =>
             n?.target_audience === undefined ||
@@ -1744,7 +1745,7 @@ export function projectSinglePublicNotice(
   if (!rowMadrasaId || rowMadrasaId !== tenantId) return null;
 
   if (String(rawNotice.target_audience || "") !== "All") return null;
-  if (rawNotice.is_published === false) return null;
+  if (rawNotice.is_published === false || rawNotice.is_active === false) return null;
 
   const id = String(rawNotice.id || "").trim();
   const title = String(rawNotice.title || "").trim();

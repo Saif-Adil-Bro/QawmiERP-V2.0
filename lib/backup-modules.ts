@@ -444,3 +444,53 @@ export function resolveLatestBackupSummary(
 
   return null;
 }
+
+export const MAX_BACKUP_BYTES = 25 * 1024 * 1024; // 25 MiB
+
+const BACKUP_SENSITIVE_ROOT_KEYS = new Set([
+  "security_metadata",
+  "user_mfa_settings_fallback",
+  "step_up_verifications_fallback",
+  "security_audit_secrets",
+]);
+
+const BACKUP_SENSITIVE_FIELD_REGEX =
+  /^(password_hash|totp_secret_encrypted|totp_secret|recovery_codes_hashes|recovery_codes|mfa_secret|sslcommerz_store_pass|bkash_password|bkash_app_secret|shurjopay_password|aamarpay_signature_key|apiKey|api_key|signing_secret|webhook_secret|client_secret|private_key|signature_key|access_key|secret_key|auth_token|refresh_token)$/i;
+
+function sanitizeBackupValue(value: unknown, keyName?: string): unknown {
+  if (keyName && BACKUP_SENSITIVE_ROOT_KEYS.has(keyName)) {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    const items =
+      keyName === "madrasa_settings"
+        ? value.filter((row: any) => String(row?.namespace || "") !== "security")
+        : value;
+    return items.map((item) => sanitizeBackupValue(item));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (BACKUP_SENSITIVE_ROOT_KEYS.has(k) || BACKUP_SENSITIVE_FIELD_REGEX.test(k)) {
+        continue;
+      }
+      const cleaned = sanitizeBackupValue(v, k);
+      if (cleaned !== undefined) {
+        out[k] = cleaned;
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Strips secrets, password/recovery hashes, MFA tokens, payment/SMS credentials,
+ * and `security` namespace setting rows from backup export payloads BEFORE checksum calculation.
+ */
+export function sanitizeBackupExportData<T extends Record<string, any>>(data: T): T {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return data;
+  }
+  return sanitizeBackupValue(data) as T;
+}

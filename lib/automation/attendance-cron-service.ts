@@ -14,6 +14,12 @@ import { resolveStudentClassName } from "@/lib/attendance-truth";
 import { holidayApplies, validDate } from "@/lib/portal/rules";
 import { isStudentExcludedFromSessionOps } from "@/lib/admission-session";
 
+import {
+  getStructuredMadrasaSetting,
+  saveStructuredMadrasaSetting,
+} from "@/lib/structured-config";
+import { rows } from "@/lib/portal/queries";
+
 export const AUTO_HOLIDAY_WEEKEND_NOTE_BN = "স্বয়ংক্রিয় ছুটি — সাপ্তাহিক ছুটি";
 
 export function formatAutoHolidayNote(holidayTitle?: string | null): string {
@@ -25,7 +31,7 @@ export function formatAutoHolidayNote(holidayTitle?: string | null): string {
 async function getTargetMadrasaIds(madrasaId?: string | null): Promise<string[]> {
   if (madrasaId) return [madrasaId];
   const admin = await createAdminClient();
-  const { data } = await admin.from("madrasas").select("id");
+  const data = await rows(() => admin.from("madrasas").select("id"));
   return (data || []).map((m: any) => String(m.id)).filter(Boolean);
 }
 
@@ -39,10 +45,19 @@ async function isRuleEnabled(madrasaId: string, ruleKey: string): Promise<boolea
       .eq("rule_key", ruleKey)
       .maybeSingle();
 
-    if (!error && data) {
-      return data.is_enabled !== false;
+    if (!error) {
+      return data?.is_enabled !== false;
     }
-    if (error && !isMissingTableError(error)) {
+    if (isMissingTableError(error)) {
+      const fb = await getStructuredMadrasaSetting<any[]>(
+        madrasaId,
+        "automation",
+        "automation_rules",
+        true
+      );
+      if (Array.isArray(fb?.value)) {
+        return fb.value.find((r) => r?.rule_key === ruleKey)?.is_enabled !== false;
+      }
       return true;
     }
   } catch {
@@ -735,14 +750,40 @@ export async function runAbsenceAlertsCron(opts: {
           studentMap.set(String(s.id), s);
         }
 
+        let alertHistory: Record<string, string[]> = {};
+        try {
+          const histRes = await getStructuredMadrasaSetting<Record<string, string[]>>(
+            madrasaId,
+            "automation",
+            "absence_alert_history",
+            true
+          );
+          if (histRes?.value && typeof histRes.value === "object" && !Array.isArray(histRes.value)) {
+            alertHistory = histRes.value;
+          }
+        } catch {
+          alertHistory = {};
+        }
+        const alreadyAlerted = new Set<string>(
+          Array.isArray(alertHistory[targetDate])
+            ? alertHistory[targetDate].map((id) => String(id))
+            : []
+        );
+
         let processedCount = 0;
         let successCount = 0;
         let failedCount = 0;
+        let skippedDuplicate = 0;
 
         for (const att of attRes.data || []) {
           if (String(att.status) !== "Absent") continue;
-          const student = studentMap.get(String(att.student_id));
+          const studentIdStr = String(att.student_id || "");
+          const student = studentMap.get(studentIdStr);
           if (!student) continue;
+          if (alreadyAlerted.has(studentIdStr)) {
+            skippedDuplicate++;
+            continue;
+          }
 
           processedCount++;
           const fullName =
@@ -768,8 +809,36 @@ export async function runAbsenceAlertsCron(opts: {
             },
           });
 
-          if (dispatchRes.ok) successCount++;
-          else failedCount++;
+          if (dispatchRes.ok) {
+            successCount++;
+            alreadyAlerted.add(studentIdStr);
+          } else {
+            failedCount++;
+          }
+        }
+
+        if (successCount > 0) {
+          try {
+            const recentDates = Object.keys(alertHistory)
+              .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== targetDate)
+              .sort()
+              .slice(-13);
+            const nextHistory: Record<string, string[]> = {};
+            for (const d of recentDates) {
+              if (Array.isArray(alertHistory[d])) {
+                nextHistory[d] = alertHistory[d];
+              }
+            }
+            nextHistory[targetDate] = Array.from(alreadyAlerted);
+            await saveStructuredMadrasaSetting(
+              madrasaId,
+              "automation",
+              "absence_alert_history",
+              nextHistory
+            );
+          } catch {
+            // fail-soft if settings persistence is unavailable
+          }
         }
 
         return {
@@ -781,6 +850,7 @@ export async function runAbsenceAlertsCron(opts: {
             skippedHolidayOrWeekend: false,
             absentCount: processedCount,
             notifiedCount: successCount,
+            skippedDuplicate,
           },
         };
       }

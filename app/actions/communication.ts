@@ -21,10 +21,8 @@ import {
 export async function addNotice(formData: FormData) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
 
   const supabase = await createClient();
   const user = await getAuthUser(supabase);
@@ -33,23 +31,34 @@ export async function addNotice(formData: FormData) {
   const finalMadrasaId = await getAuthMadrasaId(supabase, user);
   if (!finalMadrasaId) throw new Error("Madrasa ID not found");
 
-  const title = formData.get("title") as string;
-  const content = formData.get("content") as string;
-  const target_audience = formData.get("target_audience") as string;
+  const title = String(formData.get("title") || "").trim().slice(0, 250);
+  const content = String(formData.get("content") || "").trim().slice(0, 5000);
+  const target_audience = String(formData.get("target_audience") || "").trim();
+  if (!title || !content) throw new Error("শিরোনাম ও বিবরণ আবশ্যক।");
 
   const class_id = String(formData.get('class_id') || '') || null;
   if (!['All','Teachers','Students'].includes(target_audience)) throw new Error('প্রাপক নির্বাচন করুন।');
   if (class_id && !(await supabase.from('classes').select('id').eq('madrasa_id',finalMadrasaId).eq('id',class_id).maybeSingle()).data) throw new Error('অবৈধ জামাত।');
-  const { error } = await supabase.from("notices").insert({
+  const { data: insertedNotice, error } = await supabase.from("notices").insert({
     madrasa_id: finalMadrasaId,
     title,
     content,
     target_audience, class_id,
-  });
+  }).select("id").maybeSingle();
 
   if (error) {
     throw new Error(error.message);
   }
+
+  await __authz.logAudit?.({
+    module: "communication",
+    action: "NOTICE_CREATED",
+    entityType: "notices",
+    entityId: insertedNotice?.id || null,
+    entityLabel: title,
+    summary: `নতুন নোটিশ '${title}' (${target_audience}) প্রকাশিত হয়েছে`,
+    newValue: { title, target_audience, class_id },
+  });
 
   revalidatePath("/dashboard/communication/notices");
   revalidatePath("/portal/notices");
@@ -61,17 +70,27 @@ export async function addNotice(formData: FormData) {
 export async function deleteNotice(id: string) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("communication");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("communication");
+  if (!__authz.allowed) return __authz.fallback;
+
+  const finalMadrasaId = __authz.madrasaId || (await getAuthMadrasaId());
+  if (!finalMadrasaId) throw new Error("Madrasa ID not found");
 
   const supabase = await createClient();
-  const { error } = await supabase.from("notices").delete().eq("madrasa_id",await getAuthMadrasaId()).eq("id", id);
+  const { error } = await supabase.from("notices").delete().eq("madrasa_id", finalMadrasaId).eq("id", id);
   
   if (error) {
     throw new Error(error.message);
   }
+
+  await __authz.logAudit?.({
+    module: "communication",
+    action: "NOTICE_DELETED",
+    entityType: "notices",
+    entityId: id,
+    summary: `নোটিশ (ID: ${id}) মুছে ফেলা হয়েছে`,
+    severity: "WARNING",
+  });
 
   revalidatePath("/dashboard/communication/notices");
   revalidatePath("/portal/notices");
@@ -158,10 +177,10 @@ export async function saveSMSTemplate(formData: FormData) {
   if (!finalMadrasaId) return { error: "মাদ্রাসা আইডি পাওয়া যায়নি।" };
 
   const id = (formData.get("id") as string)?.trim() || "";
-  const title = (formData.get("title") as string)?.trim();
-  const category = (formData.get("category") as string) || "Custom";
-  const category_bangla = (formData.get("category_bangla") as string) || "সাধারণ";
-  const message_template = (formData.get("message_template") as string)?.trim();
+  const title = String(formData.get("title") || "").trim().slice(0, 150);
+  const category = String(formData.get("category") || "Custom").trim().slice(0, 60) || "Custom";
+  const category_bangla = String(formData.get("category_bangla") || "সাধারণ").trim().slice(0, 60) || "সাধারণ";
+  const message_template = String(formData.get("message_template") || "").trim().slice(0, 1000);
 
   if (!title || !message_template) {
     return { error: "টেমপ্লেট শিরোনাম এবং মেসেজ কন্টেন্ট আবশ্যক" };
@@ -253,10 +272,30 @@ export async function saveSMSTemplate(formData: FormData) {
         return { error: "টেমপ্লেট সংরক্ষণ করা সম্ভব হয়নি। আবার চেষ্টা করুন।" };
       }
 
+      await __authz.logAudit?.({
+        module: "communication",
+        action: "SMS_TEMPLATE_SAVED",
+        entityType: "sms_templates",
+        entityId: savedItem.id,
+        entityLabel: title,
+        summary: `এসএমএস টেমপ্লেট '${title}' সংরক্ষণ করা হয়েছে`,
+        newValue: { title, category, category_bangla },
+      });
+
       revalidatePath("/dashboard/communication/sms");
       revalidatePath("/dashboard/communication/templates");
       return { success: true, template: savedItem };
     }
+
+    await __authz.logAudit?.({
+      module: "communication",
+      action: "SMS_TEMPLATE_SAVED",
+      entityType: "sms_templates",
+      entityId: id || null,
+      entityLabel: title,
+      summary: `এসএমএস টেমপ্লেট '${title}' সংরক্ষণ করা হয়েছে`,
+      newValue: { title, category, category_bangla },
+    });
 
     revalidatePath("/dashboard/communication/sms");
     revalidatePath("/dashboard/communication/templates");
@@ -304,6 +343,15 @@ export async function deleteSMSTemplate(id: string) {
         return { error: `টেমপ্লেট মুছে ফেলা যায়নি: ${error.message}` };
       }
     }
+
+    await __authz.logAudit?.({
+      module: "communication",
+      action: "SMS_TEMPLATE_DELETED",
+      entityType: "sms_templates",
+      entityId: id,
+      summary: `এসএমএস টেমপ্লেট (ID: ${id}) মুছে ফেলা হয়েছে`,
+      severity: "WARNING",
+    });
 
     revalidatePath("/dashboard/communication/sms");
     revalidatePath("/dashboard/communication/templates");
@@ -399,6 +447,17 @@ export async function saveSMSGatewayConfig(
     if (!saved) {
       return { error: "গেটওয়ে কনফিগারেশন সংরক্ষণ করা যায়নি।" };
     }
+
+    await __authz.logAudit?.({
+      module: "communication",
+      action: "SMS_GATEWAY_CONFIG_UPDATED",
+      entityType: "sms_gateway",
+      entityId: madrasaId,
+      summary: `এসএমএস গেটওয়ে কনফিগারেশন আপডেট (${nextProvider})`,
+      oldValue: sanitizeSMSGatewayConfigForClient(currentGateway),
+      newValue: sanitizeSMSGatewayConfigForClient(mergedGateway),
+      severity: "WARNING",
+    });
 
     revalidatePath("/dashboard/communication/sms");
     return {
@@ -684,10 +743,10 @@ export async function sendSMS(formData: FormData) {
 
   const supabase = await createClient();
 
-  const recipient_name = formData.get("recipient_name") as string;
-  const recipient_phone = formData.get("recipient_phone") as string;
-  const message = formData.get("message") as string;
-  const message_type = (formData.get("message_type") as string) || "General";
+  const recipient_name = String(formData.get("recipient_name") || "অজ্ঞাত").trim().slice(0, 120) || "অজ্ঞাত";
+  const recipient_phone = String(formData.get("recipient_phone") || "").trim().slice(0, 30);
+  const message = String(formData.get("message") || "").trim().slice(0, 1000);
+  const message_type = String(formData.get("message_type") || "General").trim().slice(0, 60) || "General";
 
   if (!recipient_phone || !message) {
     throw new Error("মোবাইল নম্বর ও মেসেজ আবশ্যক");
@@ -732,6 +791,19 @@ export async function sendSMS(formData: FormData) {
     console.error("SMS log error:", error.message);
   }
 
+  await __authz.logAudit?.({
+    module: "communication",
+    action: "SMS_SENT",
+    entityType: "sms_logs",
+    entityId: finalMadrasaId,
+    summary: `এসএমএস পাঠানো হয়েছে (${deliveryStatus}, ধরন: ${message_type})`,
+    newValue: {
+      message_type,
+      status: deliveryStatus,
+      recipient_phone_masked: recipient_phone.length > 4 ? `****${recipient_phone.slice(-4)}` : "****",
+    },
+  });
+
   revalidatePath("/dashboard/communication/sms");
   revalidatePath("/dashboard/communication/logs");
   return {
@@ -758,8 +830,11 @@ export async function sendBulkSMS(
 
   const supabase = await createClient();
 
-  if (!messages || messages.length === 0) {
+  if (!Array.isArray(messages) || messages.length === 0) {
     return { error: "প্রাপকের তালিকা পাওয়া যায়নি" };
+  }
+  if (messages.length > 500) {
+    return { error: "একবারে সর্বোচ্চ ৫০০ জনকে বাল্ক এসএমএস পাঠানো যাবে।" };
   }
 
   const gatewayConfig = await readInternalSMSGatewayConfig(finalMadrasaId);
@@ -775,9 +850,14 @@ export async function sendBulkSMS(
   for (const m of messages) {
     let itemStatus: "Sent" | "Failed" | "Simulated" = "Simulated";
 
-    if (isGatewayActive) {
+    const safePhone = String(m.recipient_phone || "").trim().slice(0, 30);
+    const safeMsg = String(m.message || "").trim().slice(0, 1000);
+    const safeName = String(m.recipient_name || "অজ্ঞাত").trim().slice(0, 120) || "অজ্ঞাত";
+    const safeType = String(m.message_type || "Bulk").trim().slice(0, 60) || "Bulk";
+
+    if (isGatewayActive && safePhone && safeMsg) {
       try {
-        const res = await dispatchSMSGatewayRequest(gatewayConfig, m.recipient_phone, m.message);
+        const res = await dispatchSMSGatewayRequest(gatewayConfig, safePhone, safeMsg);
         if (res.success) {
           successCount++;
           itemStatus = "Sent";
@@ -798,10 +878,10 @@ export async function sendBulkSMS(
 
     logsToInsert.push({
       madrasa_id: finalMadrasaId,
-      recipient_name: m.recipient_name || "অজ্ঞাত",
-      recipient_phone: m.recipient_phone,
-      message: m.message,
-      message_type: m.message_type || "Bulk",
+      recipient_name: safeName,
+      recipient_phone: safePhone,
+      message: safeMsg,
+      message_type: safeType,
       status: itemStatus,
     });
   }
@@ -811,6 +891,21 @@ export async function sendBulkSMS(
   } catch (err) {
     console.error("Bulk SMS log insert error:", err);
   }
+
+  await __authz.logAudit?.({
+    module: "communication",
+    action: "BULK_SMS_DISPATCHED",
+    entityType: "sms_logs",
+    entityId: finalMadrasaId,
+    summary: `বাল্ক এসএমএস প্রেরণ: মোট ${messages.length} (সফল: ${successCount}, ব্যর্থ: ${failCount}, সিমুলেটেড: ${simulatedCount})`,
+    newValue: {
+      total: messages.length,
+      successCount,
+      failCount,
+      simulatedCount,
+      mode: isGatewayActive ? "Live Gateway" : "Simulated",
+    },
+  });
 
   revalidatePath("/dashboard/communication/sms");
   revalidatePath("/dashboard/communication/logs");

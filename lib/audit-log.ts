@@ -106,7 +106,7 @@ function sanitizeJsonValue(val: unknown): unknown {
     // Strip undefined / circular references / functions safely and mask secrets
     const seen = new WeakSet();
     const raw = JSON.stringify(val, (key, value) => {
-      if (/password|secret|token|api_key|private_key/i.test(key)) {
+      if (/password|passwd|secret|token|api_?key|private_?key|signature_?key|signing_?key|access_?key|recovery_codes|store_?pass/i.test(key)) {
         return "[REDACTED]";
       }
       if (typeof value === "object" && value !== null) {

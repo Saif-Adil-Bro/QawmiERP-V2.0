@@ -14,9 +14,11 @@ import type { BackupModuleKey } from "@/lib/backup-modules";
 import {
   ALL_BACKUP_MODULE_KEYS,
   HIFZ_ARCHIVE_SETTING_NAMESPACES,
+  MAX_BACKUP_BYTES,
   resolveBackupSelection,
   isMetadataKeySelected,
   isTableSelected,
+  sanitizeBackupExportData,
 } from "@/lib/backup-modules";
 
 export type { BackupModuleKey } from "@/lib/backup-modules";
@@ -816,8 +818,9 @@ export async function generateBackupExport(options?: {
     const safeMadrasaName = (madrasaData?.name || "madrasa").replace(/[^a-zA-Z0-9\u0980-\u09FF]/g, "_");
     const filename = `Qawmi_Backup_${safeMadrasaName}_${dateFormatted}_${Math.floor(Date.now() / 1000)}.json`;
 
-    // Stringify data to compute checksum
-    const rawDataString = JSON.stringify(payloadData);
+    // Stringify sanitized data (secrets/hashes stripped) BEFORE computing checksum
+    const sanitizedPayloadData = sanitizeBackupExportData(payloadData);
+    const rawDataString = JSON.stringify(sanitizedPayloadData);
     const checksum = "sha256:"+createHash("sha256").update(rawDataString).digest("hex");
 
     const manifest: BackupManifest = {
@@ -845,7 +848,7 @@ export async function generateBackupExport(options?: {
 
     const finalPayload: BackupPayload = {
       manifest,
-      data: payloadData,
+      data: sanitizedPayloadData,
     };
 
     const jsonOutput =
@@ -903,8 +906,17 @@ export async function analyzeBackupFile(fileContent: string): Promise<{
   parsedPayload?: BackupPayload;
 }> {
   try {
+    const authz = await writeGuard("backup");
+    if (!authz.allowed) {
+      return { isValid: false, error: authz.error || "অনুমতি নেই।" };
+    }
+
     if (!fileContent || typeof fileContent !== "string") {
       return { isValid: false, error: "ব্যাকআপ ফাইলটি খালি বা অকার্যকর।" };
+    }
+
+    if (Buffer.byteLength(fileContent, "utf8") > MAX_BACKUP_BYTES) {
+      return { isValid: false, error: "ব্যাকআপ ফাইলের আকার ২৫ মেগাবাইটের বেশি হতে পারবে না।" };
     }
 
     let parsed: any;
@@ -914,18 +926,21 @@ export async function analyzeBackupFile(fileContent: string): Promise<{
       return { isValid: false, error: "ফাইলটি বৈধ JSON ফরম্যাট নয়।" };
     }
 
-    if (!parsed || typeof parsed !== "object") {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { isValid: false, error: "অবৈধ ব্যাকআপ স্ট্রাকচার।" };
     }
 
     let manifest: BackupManifest;
     let dataObj: any;
 
-    if (parsed.manifest && parsed.data) {
+    if (parsed.manifest && parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)) {
       manifest = parsed.manifest;
       dataObj = parsed.data;
     } else if (parsed.data || parsed.students || parsed.classes) {
       dataObj = parsed.data || parsed;
+      if (!dataObj || typeof dataObj !== "object" || Array.isArray(dataObj)) {
+        return { isValid: false, error: "অবৈধ ব্যাকআপ ডেটা স্ট্রাকচার।" };
+      }
       manifest = {
         app_name: parsed.app_name || "QawmiManager",
         version: parsed.version || "1.0.0",
@@ -1045,7 +1060,7 @@ export async function analyzeBackupFile(fileContent: string): Promise<{
 
     if (manifest.madrasa_id && manifest.madrasa_id !== "portable" && manifest.madrasa_id !== currentMadrasaId) {
       warnings.push(
-        `সতর্কবার্তা: এই ব্যাকআপটি অন্য মাদরাসা ("${manifest.madrasa_name || manifest.madrasa_id}") থেকে তৈরি হয়েছিল। রিস্টোর করার সময় ডাটা স্বয়ংক্রিয়ভাবে আপনার বর্তমান মাদরাসায় নিরাপদে রি-ম্যাপ (Re-map) করা হবে।`
+        `সতর্কবার্তা: এই ব্যাকআপটি অন্য মাদরাসা ("${manifest.madrasa_name || manifest.madrasa_id}") থেকে তৈরি হয়েছিল। নিরাপত্তার স্বার্থে অন্য প্রতিষ্ঠানের ব্যাকআপ ফাইল এখানে রিস্টোর করা যাবে না।`
       );
     }
 
@@ -1121,15 +1136,18 @@ export async function executeDataRestore({
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     const madrasaId = await getAuthMadrasaId(supabase, user);
-    if (!backupPayload || !backupPayload.data) {
+    if (!backupPayload || !backupPayload.data || typeof backupPayload.data !== "object" || Array.isArray(backupPayload.data)) {
       return { success: false, message: "অবৈধ ব্যাকআপ ডেটা লোড হয়েছে।", error: "Missing data payload" };
     }
 
     // ⛔ P2-Fix: রিস্টোরের আগে checksum verify — নষ্ট/পরিবর্তিত ফাইল DB-তে
     // লেখা যাবে না। (legacy format ফাইল-এর checksum "legacy_format" হলে skip)
+    const raw=JSON.stringify(backupPayload.data);
+    if (Buffer.byteLength(raw, "utf8") > MAX_BACKUP_BYTES) {
+      return { success: false, message: "ব্যাকআপ ফাইলের আকার অনুমোদিত সীমা (২৫ মেগাবাইট) অতিক্রম করেছে।", error: "PAYLOAD_TOO_LARGE" };
+    }
     const declaredChecksum = (backupPayload as any)?.manifest?.checksum;
     if (declaredChecksum && declaredChecksum !== "legacy_format") {
-      const raw=JSON.stringify(backupPayload.data);
       const recomputed = String(declaredChecksum).startsWith("sha256:") ? "sha256:"+createHash("sha256").update(raw).digest("hex") : generateSimpleChecksum(raw);
       if (declaredChecksum !== recomputed) {
         return {

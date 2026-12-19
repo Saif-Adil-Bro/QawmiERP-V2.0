@@ -1079,18 +1079,118 @@ export async function confirmTotpEnrollment(params: {
 }
 
 /**
- * Disables TOTP Authenticator for a user.
+ * Disables TOTP Authenticator for a user after verifying current TOTP/recovery code or a valid Step-Up token.
  */
 export async function disableTotp(params: {
   userId: string;
   madrasaId: string;
-}): Promise<{ success: boolean; error?: string }> {
+  code?: string;
+  stepUpToken?: string;
+  actorName?: string;
+  actorEmail?: string;
+  actorRole?: string;
+}): Promise<{ success: boolean; error?: string; locked?: boolean; remainingAttempts?: number }> {
   const existing = await getUserMfaSettings(params.userId, params.madrasaId);
+
+  if (existing.totp_enabled && existing.totp_secret_encrypted) {
+    let verified = false;
+
+    if (params.stepUpToken) {
+      const tokenCheck = verifySignedStepUpToken(params.stepUpToken, {
+        userId: params.userId,
+        madrasaId: params.madrasaId,
+        actionScope: "security.mfa.disable",
+      });
+      verified = tokenCheck.valid;
+    }
+
+    const code = String(params.code || "").trim();
+    if (!verified) {
+      const preCheck = evaluateTotpLockout(
+        {
+          failedAttempts: existing.totp_failed_attempts,
+          lockedUntil: existing.totp_locked_until,
+        },
+        false
+      );
+      if (
+        existing.totp_locked_until &&
+        new Date(existing.totp_locked_until).getTime() > Date.now() &&
+        preCheck.locked
+      ) {
+        return {
+          success: false,
+          locked: true,
+          remainingAttempts: 0,
+          error: "অতিরিক্ত ভুল কোডের কারণে Authenticator যাচাইকরণ সাময়িকভাবে লক করা হয়েছে। ৫ মিনিট পর আবার চেষ্টা করুন।",
+        };
+      }
+
+      if (!code) {
+        return {
+          success: false,
+          error: "Authenticator App নিষ্ক্রিয় করতে বর্তমান ৬-অঙ্কের কোড বা রিকভারি কোড দিন।",
+        };
+      }
+
+      try {
+        const secret = decryptTotpSecret(existing.totp_secret_encrypted);
+        verified = verifyTotpCode(secret, code);
+      } catch {
+        verified = false;
+      }
+
+      if (!verified && Array.isArray(existing.recovery_codes_hashes) && existing.recovery_codes_hashes.length > 0) {
+        const candidateHash = hashOtpCode(code.toUpperCase(), params.userId);
+        verified = existing.recovery_codes_hashes.some((h) => constantTimeStringEqual(h, candidateHash));
+      }
+
+      if (!verified) {
+        const evalRes = evaluateTotpLockout(
+          {
+            failedAttempts: existing.totp_failed_attempts,
+            lockedUntil: existing.totp_locked_until,
+          },
+          false
+        );
+        await upsertUserMfaSettings({
+          ...existing,
+          totp_failed_attempts: evalRes.nextFailedAttempts,
+          totp_locked_until: evalRes.nextLockedUntil,
+        });
+        await logAuditEvent({
+          madrasaId: params.madrasaId,
+          actorId: params.userId,
+          actorName: params.actorName,
+          actorEmail: params.actorEmail,
+          actorRole: params.actorRole,
+          module: "security",
+          action: "STEP_UP_FAILED",
+          entityType: "user_mfa_settings",
+          entityId: params.userId,
+          summary: "Authenticator (TOTP 2FA) নিষ্ক্রিয় করার যাচাইকরণ ব্যর্থ হয়েছে।",
+          metadata: { channel: "totp", event: "totp_disable_failed", failed_attempts: evalRes.nextFailedAttempts },
+          severity: "WARNING",
+        });
+        return {
+          success: false,
+          locked: evalRes.locked,
+          remainingAttempts: evalRes.remainingAttempts,
+          error: evalRes.locked
+            ? "অতিরিক্ত ভুল কোডের কারণে সাময়িকভাবে লক করা হয়েছে। ৫ মিনিট পর আবার চেষ্টা করুন।"
+            : `ভুল Authenticator বা রিকভারি কোড। আর ${evalRes.remainingAttempts} বার চেষ্টা করতে পারবেন।`,
+        };
+      }
+    }
+  }
+
   await upsertUserMfaSettings({
     ...existing,
     totp_enabled: false,
     totp_secret_encrypted: null,
     totp_verified_at: null,
+    totp_failed_attempts: 0,
+    totp_locked_until: null,
     recovery_codes_hashes: [],
     preferred_channel: existing.sms_otp_enabled ? "sms" : "email",
   });
@@ -1098,11 +1198,22 @@ export async function disableTotp(params: {
   await logAuditEvent({
     madrasaId: params.madrasaId,
     actorId: params.userId,
+    actorName: params.actorName,
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
     module: "security",
     action: "STEP_UP_VERIFIED",
     entityType: "user_mfa_settings",
     entityId: params.userId,
     summary: "ব্যবহারকারী Authenticator App (TOTP 2FA) নিষ্ক্রিয় করেছেন।",
+    oldValue: {
+      totp_enabled: existing.totp_enabled,
+      preferred_channel: existing.preferred_channel,
+    },
+    newValue: {
+      totp_enabled: false,
+      preferred_channel: existing.sms_otp_enabled ? "sms" : "email",
+    },
     metadata: { channel: "totp", event: "totp_disabled" },
     severity: "WARNING",
   });
@@ -1123,6 +1234,37 @@ export async function updateMfaPreferences(params: {
   emailAddress?: string | null;
   enforceStepUp?: boolean;
 }): Promise<{ success: boolean; settings?: UserMfaSettingsRecord; error?: string }> {
+  if (
+    params.preferredChannel !== undefined &&
+    !["totp", "sms", "email"].includes(params.preferredChannel)
+  ) {
+    return { success: false, error: "অবৈধ ২-ধাপ যাচাইকরণ মাধ্যম।" };
+  }
+
+  let normalizedPhone: string | null | undefined = params.smsPhone;
+  if (typeof params.smsPhone === "string") {
+    const cleaned = params.smsPhone.trim();
+    if (cleaned.length > 30) {
+      return { success: false, error: "ফোন নম্বর সর্বোচ্চ ৩০ অক্ষরের হতে হবে।" };
+    }
+    if (cleaned && !/^[+\d\s()-]{6,30}$/.test(cleaned)) {
+      return { success: false, error: "সঠিক মোবাইল নম্বর দিন।" };
+    }
+    normalizedPhone = cleaned || null;
+  }
+
+  let normalizedEmail: string | null | undefined = params.emailAddress;
+  if (typeof params.emailAddress === "string") {
+    const cleaned = params.emailAddress.trim();
+    if (cleaned.length > 160) {
+      return { success: false, error: "ইমেইল ঠিকানা সর্বোচ্চ ১৬০ অক্ষরের হতে হবে।" };
+    }
+    if (cleaned && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+      return { success: false, error: "সঠিক ইমেইল ঠিকানা দিন।" };
+    }
+    normalizedEmail = cleaned || null;
+  }
+
   const existing = await getUserMfaSettings(params.userId, params.madrasaId);
   const updated = await upsertUserMfaSettings({
     ...existing,
@@ -1133,11 +1275,36 @@ export async function updateMfaPreferences(params: {
       typeof params.emailOtpEnabled === "boolean"
         ? params.emailOtpEnabled
         : existing.email_otp_enabled,
-    sms_phone: params.smsPhone !== undefined ? params.smsPhone : existing.sms_phone,
+    sms_phone: normalizedPhone !== undefined ? normalizedPhone : existing.sms_phone,
     email_address:
-      params.emailAddress !== undefined ? params.emailAddress : existing.email_address,
+      normalizedEmail !== undefined ? normalizedEmail : existing.email_address,
     enforce_step_up:
       typeof params.enforceStepUp === "boolean" ? params.enforceStepUp : existing.enforce_step_up,
+  });
+
+  await logAuditEvent({
+    madrasaId: params.madrasaId,
+    actorId: params.userId,
+    module: "security",
+    action: "MFA_PREFERENCES_UPDATED",
+    entityType: "user_mfa_settings",
+    entityId: params.userId,
+    summary: "ব্যবহারকারীর ২-ধাপ যাচাইকরণ (MFA) পছন্দসমূহ আপডেট করা হয়েছে।",
+    oldValue: {
+      preferred_channel: existing.preferred_channel,
+      sms_otp_enabled: existing.sms_otp_enabled,
+      email_otp_enabled: existing.email_otp_enabled,
+      sms_phone: existing.sms_phone ? maskPhoneNumber(existing.sms_phone) : null,
+      email_address: existing.email_address ? maskEmailAddress(existing.email_address) : null,
+    },
+    newValue: {
+      preferred_channel: updated.preferred_channel,
+      sms_otp_enabled: updated.sms_otp_enabled,
+      email_otp_enabled: updated.email_otp_enabled,
+      sms_phone: updated.sms_phone ? maskPhoneNumber(updated.sms_phone) : null,
+      email_address: updated.email_address ? maskEmailAddress(updated.email_address) : null,
+    },
+    severity: "INFO",
   });
 
   return { success: true, settings: updated };

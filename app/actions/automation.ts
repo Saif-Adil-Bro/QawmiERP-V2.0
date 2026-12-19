@@ -82,6 +82,14 @@ export async function saveAutomationRuleAction(input: {
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই" };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
+  const ruleKey = String(input.rule_key || "").trim();
+  if (!ruleKey || ruleKey.length > 80 || !/^[a-z0-9_.-]+$/i.test(ruleKey)) {
+    return { error: "অবৈধ অটোমেশন রুল কী।" };
+  }
+  const name = String(input.name || ruleKey).trim().slice(0, 160);
+  const nameBn = String(input.name_bn || name).trim().slice(0, 160);
+  const description = input.description ? String(input.description).trim().slice(0, 500) : null;
+
   const cronExpr = String(input.cron_expression || "0 9 * * *").trim();
   if (!isValidCronExpression(cronExpr)) {
     return { error: `সঠিক Cron ফরম্যাট নয়: "${cronExpr}" (উদাহরণ: 0 9 * * *)` };
@@ -89,17 +97,17 @@ export async function saveAutomationRuleAction(input: {
 
   const now = new Date();
   const nowIso = now.toISOString();
-  const tz = String((input.config as any)?.timezone || DEFAULT_CRON_TIMEZONE);
+  const tz = String((input.config as any)?.timezone || DEFAULT_CRON_TIMEZONE).trim().slice(0, 64) || DEFAULT_CRON_TIMEZONE;
   const nextRun = input.is_enabled ? computeNextRunAt(cronExpr, now, tz) : null;
 
   const record = {
     madrasa_id: authz.madrasaId,
-    rule_key: String(input.rule_key).trim(),
-    name: String(input.name || input.rule_key).trim(),
-    name_bn: input.name_bn || input.name,
-    description: input.description || null,
+    rule_key: ruleKey,
+    name,
+    name_bn: nameBn,
+    description,
     cron_expression: cronExpr,
-    is_enabled: input.is_enabled,
+    is_enabled: Boolean(input.is_enabled),
     config: { ...(input.config || {}), timezone: tz },
     next_run_at: nextRun ? nextRun.toISOString() : null,
     created_by: authz.userId || null,
@@ -132,6 +140,14 @@ export async function saveAutomationRuleAction(input: {
       if(idx<0)list.push(record);else list[idx]={...list[idx],...record};
       return list;
     });
+    await authz.logAudit?.({
+      module: "automation",
+      action: "AUTOMATION_RULE_UPDATED",
+      entityType: "automation_rules",
+      entityId: record.rule_key,
+      entityLabel: record.name_bn || record.name,
+      summary: `অটোমেশন রুল '${record.name_bn || record.name}' আপডেট (${record.is_enabled ? "চালু" : "বন্ধ"}, সময়সূচি: ${cronExpr})`,
+    });
     revalidatePath("/dashboard/settings/automation");
     return { success: true, rule: record };
   }
@@ -144,6 +160,7 @@ export async function getJobExecutionLogsAction(limit = 50) {
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", logs: [] };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি", logs: [] };
 
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
   const admin = await createAdminClient();
   const [sqlRes, fbRes] = await Promise.all([
     admin
@@ -151,7 +168,7 @@ export async function getJobExecutionLogsAction(limit = 50) {
       .select("*")
       .eq("madrasa_id", authz.madrasaId)
       .order("created_at", { ascending: false })
-      .limit(limit),
+      .limit(safeLimit),
     getStructuredMadrasaSetting<any[]>(
       authz.madrasaId,
       "automation",
@@ -174,28 +191,51 @@ export async function getJobExecutionLogsAction(limit = 50) {
         String(a.started_at || a.created_at || "")
       )
     );
-    return { logs: merged.slice(0, limit) };
+    return { logs: merged.slice(0, safeLimit) };
   }
 
   if (isMissingTableError(sqlRes.error)) {
-    return { logs: fbLogs.slice(0, limit) };
+    return { logs: fbLogs.slice(0, safeLimit) };
   }
 
   if (fbLogs.length > 0) {
-    return { logs: fbLogs.slice(0, limit) };
+    return { logs: fbLogs.slice(0, safeLimit) };
   }
 
   return { error: sqlRes.error.message, logs: [] };
 }
+
+const ALLOWED_AUTOMATION_JOBS = new Set<string>([
+  "monthly_fee_generation",
+  "overdue_reminders",
+  "absence_alerts",
+  "auto_holiday_attendance",
+  "scheduled_backup",
+  "notification_queue",
+  "webhook_retries",
+]);
 
 export async function triggerAutomationJobAction(jobKey: AutomationJobKey) {
   const authz = await writeGuard("automation");
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই" };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
+  if (!ALLOWED_AUTOMATION_JOBS.has(String(jobKey || ""))) {
+    return { error: "অবৈধ অটোমেশন জব কী।" };
+  }
+
   const res: any = await executeAutomationJob(jobKey, authz.madrasaId, "manual");
   const ok=jobSucceeded(res);
   if(ok)await recordManualRuleExecution(authz.madrasaId,jobKey);
+  await authz.logAudit?.({
+    module: "automation",
+    action: "AUTOMATION_JOB_TRIGGERED",
+    entityType: "automation_rules",
+    entityId: jobKey,
+    entityLabel: jobKey,
+    summary: `অটোমেশন জব '${jobKey}' ম্যানুয়ালি চালানো হয়েছে (${ok ? "সফল" : "ব্যর্থ"})`,
+    newValue: { jobKey, ok },
+  });
   revalidatePath("/dashboard/settings/automation");
   return { success:ok, result:res, ...(ok?{}:{error:"কাজ সম্পূর্ণ হয়নি। এক্সিকিউশন লগ যাচাই করুন।"}) };
 }

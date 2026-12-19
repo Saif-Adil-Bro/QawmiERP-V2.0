@@ -148,6 +148,8 @@ export type ModuleKey =
   | "approvalsRead"
   | "approvals"
   | "security"
+  | "settingsRead"
+  | "settings"
   | "automationRead"
   | "automation"
   | "webhooksRead"
@@ -748,6 +750,18 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     roles: ["super_admin", "admin", "muhtamim"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "নিরাপত্তা সেটিংস পরিচালনার অনুমতি আপনার নেই।",
+  },
+  settingsRead: {
+    permissions: ["settings.view", "settings.edit", "settings.manage", "audit.view"],
+    roles: ["super_admin", "admin", "muhtamim"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "প্রতিষ্ঠানের সেটিংস ও অডিট লগ দেখার অনুমতি আপনার নেই।",
+  },
+  settings: {
+    permissions: ["settings.edit", "settings.manage"],
+    roles: ["super_admin", "admin", "muhtamim"],
+    denyRoles: PORTAL_ROLES,
+    errorMessage: "প্রতিষ্ঠানের সেটিংস পরিবর্তনের অনুমতি কেবল প্রশাসনের আছে।",
   },
   automationRead: {
     permissions: ["automation.manage", "automation.view", "settings.edit"],

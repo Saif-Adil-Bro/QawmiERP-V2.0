@@ -225,14 +225,23 @@ export async function confirmTotpSetupAction(code: string) {
   });
 }
 
-export async function disableTotpAction() {
+export async function disableTotpAction(
+  input?: string | { code?: string; stepUpToken?: string }
+) {
   const res = await getAuthenticatedSecurityActor();
   if ("error" in res && res.error) return { success: false, error: res.error };
   const { actor } = res;
 
+  const opts = typeof input === "string" ? { code: input } : input || {};
+
   return disableTotp({
     userId: actor.userId,
     madrasaId: actor.madrasaId,
+    code: opts.code,
+    stepUpToken: opts.stepUpToken,
+    actorName: actor.fullName,
+    actorEmail: actor.email,
+    actorRole: actor.role,
   });
 }
 
@@ -260,6 +269,7 @@ export async function updateMfaPreferencesAction(input: {
   const updated = result.settings;
   return {
     success: result.success,
+    error: result.error,
     mfa: updated
       ? {
           totp_enabled: updated.totp_enabled,
@@ -300,6 +310,11 @@ export async function updateTenantSecurityPolicyAction(input: {
     return { success: false, error: "মাদ্রাসা তথ্য পাওয়া যায়নি।" };
   }
 
+  const [prevStepUpPolicy, prevMaskingPolicy] = await Promise.all([
+    getTenantStepUpPolicy(guard.madrasaId),
+    getTenantMaskingPolicy(guard.madrasaId),
+  ]);
+
   const { stepUpPolicy, maskingPolicy } = await saveTenantSecurityPolicies(
     guard.madrasaId,
     {
@@ -313,6 +328,8 @@ export async function updateTenantSecurityPolicyAction(input: {
     action: "ROLE_UPDATED",
     entityType: "security_policy",
     summary: "প্রতিষ্ঠানের Step-Up 2FA ও PII মাস্কিং নিরাপত্তা নীতিমালা আপডেট করা হয়েছে।",
+    oldValue: { stepUpPolicy: prevStepUpPolicy, maskingPolicy: prevMaskingPolicy },
+    newValue: { stepUpPolicy, maskingPolicy },
     metadata: { stepUpPolicy, maskingPolicy },
     severity: "WARNING",
   });

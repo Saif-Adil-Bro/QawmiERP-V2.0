@@ -18,7 +18,7 @@ export async function getWebsiteSettingsAction(): Promise<{
   baseDomain?: string | null;
   error?: string;
 }> {
-  const authz = await writeGuard("sessions");
+  const authz = await writeGuard("settingsRead");
   if (!authz.allowed) return { success: false, error: authz.error || "অনুমতি নেই।" };
   if (!authz.madrasaId) return { success: false, error: "মাদরাসা পাওয়া যায়নি।" };
 
@@ -45,7 +45,7 @@ export async function checkWebsiteSlugAvailabilityAction(slug: string): Promise<
   reason?: "invalid" | "reserved" | "taken";
   suggestions?: string[];
 }> {
-  const authz = await writeGuard("sessions");
+  const authz = await writeGuard("settingsRead");
   if (!authz.allowed || !authz.madrasaId) {
     return { available: false, normalized: "", error: "অনুমতি নেই।" };
   }
@@ -60,7 +60,7 @@ export async function saveWebsiteSettingsAction(
   config?: PublicWebsiteConfig;
   error?: string;
 }> {
-  const authz = await writeGuard("sessions");
+  const authz = await writeGuard("settings");
   if (!authz.allowed) return { success: false, error: authz.error || "অনুমতি নেই।" };
   if (!authz.madrasaId) return { success: false, error: "মাদরাসা পাওয়া যায়নি।" };
 

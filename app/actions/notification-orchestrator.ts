@@ -26,6 +26,7 @@ export interface NotificationTemplateInput {
 
 const FALLBACK_TEMPLATES_KEY = "notification_templates";
 const FALLBACK_QUEUE_KEY = "notification_queue";
+const ALLOWED_CHANNELS = new Set<NotificationChannel>(["push", "whatsapp", "sms", "email", "in_app"]);
 
 export async function getNotificationTemplatesAction() {
   const authz = await writeGuard("communication");
@@ -60,13 +61,17 @@ export async function saveNotificationTemplateAction(input: NotificationTemplate
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই" };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
-  const templateKey = String(input.template_key || "").trim();
-  const eventName = String(input.event_name || "").trim();
-  const title = String(input.title || "").trim();
-  const body = String(input.body || "").trim();
+  const templateKey = String(input.template_key || "").trim().slice(0, 120);
+  const eventName = String(input.event_name || "").trim().slice(0, 120);
+  const title = String(input.title || "").trim().slice(0, 200);
+  const body = String(input.body || "").trim().slice(0, 2000);
+  const channel = (input.channel || "sms") as NotificationChannel;
 
   if (!templateKey || !eventName || !title || !body) {
     return { error: "টেমপ্লেট কী, ইভেন্ট, শিরোনাম এবং বার্তা আবশ্যক।" };
+  }
+  if (!ALLOWED_CHANNELS.has(channel)) {
+    return { error: "অবৈধ নোটিফিকেশন চ্যানেল।" };
   }
 
   const nowIso = new Date().toISOString();
@@ -75,11 +80,13 @@ export async function saveNotificationTemplateAction(input: NotificationTemplate
     template_key: templateKey,
     event_name: eventName,
     title,
-    title_bn: input.title_bn || title,
-    channel: input.channel || "sms",
-    subject: input.subject || title,
+    title_bn: (input.title_bn ? String(input.title_bn).trim() : title).slice(0, 200),
+    channel,
+    subject: (input.subject ? String(input.subject).trim() : title).slice(0, 200),
     body,
-    variables: Array.isArray(input.variables) ? input.variables : [],
+    variables: Array.isArray(input.variables)
+      ? input.variables.map((v) => String(v || "").trim().slice(0, 60)).filter(Boolean).slice(0, 30)
+      : [],
     is_active: input.is_active !== false,
     created_by: authz.userId || null,
     updated_at: nowIso,
@@ -134,6 +141,15 @@ export async function saveNotificationTemplateAction(input: NotificationTemplate
       list,
       authz.userId
     );
+    await authz.logAudit?.({
+      module: "notifications",
+      action: "NOTIFICATION_TEMPLATE_SAVED",
+      entityType: "notification_templates",
+      entityId: saved.id,
+      entityLabel: title,
+      summary: `নোটিফিকেশন টেমপ্লেট '${title}' (${record.channel}) সংরক্ষণ করা হয়েছে`,
+      newValue: record,
+    });
     revalidatePath("/dashboard/communication/orchestrator");
     return { success: true, template: saved };
   }
@@ -147,13 +163,25 @@ export async function deleteNotificationTemplateAction(id: string) {
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
   const admin = await createAdminClient();
-  const { error } = await admin
+  const { data: deleted, error } = await admin
     .from("notification_templates")
     .delete()
     .eq("id", id)
-    .eq("madrasa_id", authz.madrasaId);
+    .eq("madrasa_id", authz.madrasaId)
+    .select("id, title")
+    .maybeSingle();
 
   if (!error) {
+    if (!deleted) return { error: "টেমপ্লেট পাওয়া যায়নি।" };
+    await authz.logAudit?.({
+      module: "notifications",
+      action: "NOTIFICATION_TEMPLATE_DELETED",
+      entityType: "notification_templates",
+      entityId: id,
+      entityLabel: deleted.title || id,
+      summary: `নোটিফিকেশন টেমপ্লেট '${deleted.title || id}' মুছে ফেলা হয়েছে`,
+      severity: "WARNING",
+    });
     revalidatePath("/dashboard/communication/orchestrator");
     return { success: true };
   }
@@ -164,7 +192,10 @@ export async function deleteNotificationTemplateAction(id: string) {
       "notifications",
       FALLBACK_TEMPLATES_KEY
     );
-    const list = (Array.isArray(fb.value) ? fb.value : []).filter((t) => t.id !== id);
+    const prevList = Array.isArray(fb.value) ? fb.value : [];
+    const target = prevList.find((t) => t.id === id);
+    if (!target) return { error: "টেমপ্লেট পাওয়া যায়নি।" };
+    const list = prevList.filter((t) => t.id !== id);
     await saveStructuredMadrasaSetting(
       authz.madrasaId,
       "notifications",
@@ -172,6 +203,15 @@ export async function deleteNotificationTemplateAction(id: string) {
       list,
       authz.userId
     );
+    await authz.logAudit?.({
+      module: "notifications",
+      action: "NOTIFICATION_TEMPLATE_DELETED",
+      entityType: "notification_templates",
+      entityId: id,
+      entityLabel: target.title || id,
+      summary: `নোটিফিকেশন টেমপ্লেট '${target.title || id}' মুছে ফেলা হয়েছে`,
+      severity: "WARNING",
+    });
     revalidatePath("/dashboard/communication/orchestrator");
     return { success: true };
   }
@@ -184,13 +224,14 @@ export async function getNotificationQueueAction(limit = 50) {
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", items: [] };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি", items: [] };
 
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
   const admin = await createAdminClient();
   const { data, error } = await admin
     .from("notification_queue")
     .select("*")
     .eq("madrasa_id", authz.madrasaId)
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .limit(safeLimit);
 
   if (!error) {
     return { items: data || [], source: "sql" as const };
@@ -203,7 +244,7 @@ export async function getNotificationQueueAction(limit = 50) {
       FALLBACK_QUEUE_KEY
     );
     return {
-      items: (Array.isArray(fb.value) ? fb.value : []).slice(0, limit),
+      items: (Array.isArray(fb.value) ? fb.value : []).slice(0, safeLimit),
       source: "fallback" as const,
     };
   }
@@ -216,7 +257,16 @@ export async function processNotificationQueueAction(limit = 50) {
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই" };
   if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
 
-  const summary = await processNotificationQueue(limit, authz.madrasaId);
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
+  const summary = await processNotificationQueue(safeLimit, authz.madrasaId);
+  await authz.logAudit?.({
+    module: "notifications",
+    action: "NOTIFICATION_QUEUE_PROCESSED",
+    entityType: "notification_queue",
+    entityId: authz.madrasaId,
+    summary: `নোটিফিকেশন কিউ প্রসেস করা হয়েছে (মোট: ${summary.processed}, প্রেরিত: ${summary.sent})`,
+    newValue: summary,
+  });
   revalidatePath("/dashboard/communication/orchestrator");
   return { success: true, summary };
 }

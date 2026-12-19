@@ -5,6 +5,7 @@ import { getAuthMadrasaId } from "@/app/actions/students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { StudentCertificate } from "@/lib/certificates";
 import { StudentIDCard } from "@/lib/id-card-management";
+import { writeGuard } from "@/lib/action-authorization";
 
 export interface VerificationHistoryEntry {
   verified_at: string;
@@ -64,21 +65,28 @@ export async function getVerificationAuditData(filters?: {
   search?: string;
   only_verified?: boolean;
 }): Promise<VerificationAuditSummary> {
+  const emptySummary: VerificationAuditSummary = {
+    totalVerifications: 0,
+    totalVerifiedDocuments: 0,
+    totalCardsVerified: 0,
+    totalCertsVerified: 0,
+    documents: [],
+    recentLogs: [],
+    mostVerifiedDoc: null,
+  };
+
   try {
+    const authz = await writeGuard("id_cardsRead");
+    if (!authz.allowed) {
+      return emptySummary;
+    }
+
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = authz.madrasaId || (await getAuthMadrasaId(supabase, user));
 
     if (!madrasaId) {
-      return {
-        totalVerifications: 0,
-        totalVerifiedDocuments: 0,
-        totalCardsVerified: 0,
-        totalCertsVerified: 0,
-        documents: [],
-        recentLogs: [],
-        mostVerifiedDoc: null,
-      };
+      return emptySummary;
     }
 
     const meta = await getMadrasaMetadata(madrasaId);

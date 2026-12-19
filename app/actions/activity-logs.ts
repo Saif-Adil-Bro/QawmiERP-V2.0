@@ -168,9 +168,7 @@ export async function getActivityLogs(filters?: ActivityLogFilters): Promise<{
   error?: string;
 }> {
   try {
-    // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-    // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-    const __authz = await writeGuard("generic");
+    const __authz = await writeGuard("settingsRead");
     if (!__authz.allowed) {
       return {
         success: false,
@@ -693,7 +691,7 @@ export async function getActivityLogs(filters?: ActivityLogFilters): Promise<{
       });
     }
 
-    const limit = filters?.limit || 150;
+    const limit = Math.min(500, Math.max(1, Math.floor(Number(filters?.limit) || 150)));
 
     return {
       success: true,
@@ -729,49 +727,67 @@ export async function recordActivityLog(entry: {
   entity_id?: string;
   entity_type?: string;
 }): Promise<{ success: boolean; log?: GlobalActivityLogItem; error?: string }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("settings");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
 
     if (!madrasaId) {
       return { success: false, error: "মাদরাসা আইডি পাওয়া যায়নি।" };
     }
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const cleanTitle = safeString(entry.title).trim().slice(0, 200);
+    const cleanDesc = safeString(entry.description).trim().slice(0, 2000);
+    if (!cleanTitle) {
+      return { success: false, error: "লগ শিরোনাম আবশ্যক।" };
+    }
+    const actionType: ActivityActionType = VALID_ACTION_TYPES.has(entry.action_type)
+      ? entry.action_type
+      : "UPDATE";
+    const mod: ActivityModule = VALID_ACTIVITY_MODULES.has(entry.module)
+      ? entry.module
+      : "SETTINGS";
+    const severity = VALID_SEVERITIES.has(String(entry.severity || "SUCCESS"))
+      ? (entry.severity as "SUCCESS" | "INFO" | "WARNING" | "CRITICAL")
+      : "INFO";
+    const cleanLink =
+      typeof entry.link === "string" &&
+      entry.link.trim().startsWith("/") &&
+      !entry.link.trim().startsWith("//")
+        ? entry.link.trim().slice(0, 300)
+        : undefined;
+
+    const meta = await getMadrasaMetadata(madrasaId, true);
     if (!meta.activity_logs) {
       meta.activity_logs = [];
     }
 
     const newLog: GlobalActivityLogItem = {
       id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      action_type: entry.action_type,
-      module: entry.module,
-      module_name_bn: MODULE_BANGLA_NAMES[entry.module] || entry.module,
-      title: entry.title,
-      description: entry.description,
+      action_type: actionType,
+      module: mod,
+      module_name_bn: MODULE_BANGLA_NAMES[mod] || mod,
+      title: cleanTitle,
+      description: cleanDesc,
       actor_name:
+        __authz.actorName ||
         entry.actor_name ||
         user?.user_metadata?.full_name ||
         user?.email?.split("@")[0] ||
         "প্রধান অ্যাডমিন",
-      actor_role: entry.actor_role || "মুহতামিম / অ্যাডমিন",
-      actor_email: user?.email || undefined,
+      actor_role: __authz.actorRole || entry.actor_role || "মুহতামিম / অ্যাডমিন",
+      actor_email: __authz.actorEmail || user?.email || undefined,
       timestamp: new Date().toISOString(),
-      severity: entry.severity || "SUCCESS",
-      link: entry.link,
+      severity,
+      link: cleanLink,
       metadata: entry.metadata,
-      device: entry.device || "ওয়েব ড্যাশবোর্ড",
-      ip_address: entry.ip_address || "লোকাল ক্লায়েন্ট",
-      entity_id: entry.entity_id,
-      entity_type: entry.entity_type,
+      device: safeString(entry.device, "ওয়েব ড্যাশবোর্ড").slice(0, 120),
+      ip_address: safeString(entry.ip_address, "লোকাল ক্লায়েন্ট").slice(0, 80),
+      entity_id: entry.entity_id ? String(entry.entity_id).slice(0, 120) : undefined,
+      entity_type: entry.entity_type ? String(entry.entity_type).slice(0, 80) : undefined,
     };
 
     meta.activity_logs.unshift(newLog);
@@ -799,24 +815,21 @@ export async function clearOldActivityLogs(olderThanDays = 30): Promise<{
   clearedCount?: number;
   error?: string;
 }> {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("settings");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
-    const madrasaId = await getAuthMadrasaId(supabase, user);
+    const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
 
     if (!madrasaId) return { success: false, error: "মাদরাসা পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const safeDays = Math.min(3650, Math.max(1, Math.floor(Number(olderThanDays) || 30)));
+    const meta = await getMadrasaMetadata(madrasaId, true);
     const existingLogs: GlobalActivityLogItem[] = meta.activity_logs || [];
 
-    const cutoffTime = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
+    const cutoffTime = Date.now() - safeDays * 24 * 60 * 60 * 1000;
     const remainingLogs = existingLogs.filter(
       (log) => new Date(log.timestamp).getTime() > cutoffTime
     );
@@ -831,10 +844,10 @@ export async function clearOldActivityLogs(olderThanDays = 30): Promise<{
       module: "SETTINGS",
       module_name_bn: "সিস্টেম ও সেটিংস",
       title: "পুরোনো অডিট ও অ্যাক্টিভিটি লগ ক্লিনআপ",
-      description: `${olderThanDays} দিনের পুরোনো মোট ${clearedCount} টি লগ সফলভাবে আর্কাইভ ও ক্লিনআপ করা হয়েছে।`,
-      actor_name: user?.user_metadata?.full_name || "প্রধান অ্যাডমিন",
-      actor_role: "মুহতামিম / অ্যাডমিন",
-      actor_email: user?.email,
+      description: `${safeDays} দিনের পুরোনো মোট ${clearedCount} টি লগ সফলভাবে আর্কাইভ ও ক্লিনআপ করা হয়েছে।`,
+      actor_name: __authz.actorName || user?.user_metadata?.full_name || "প্রধান অ্যাডমিন",
+      actor_role: __authz.actorRole || "মুহতামিম / অ্যাডমিন",
+      actor_email: __authz.actorEmail || user?.email,
       timestamp: new Date().toISOString(),
       severity: "INFO",
       device: "ওয়েব ব্রাউজার",
@@ -843,6 +856,15 @@ export async function clearOldActivityLogs(olderThanDays = 30): Promise<{
     meta.activity_logs.unshift(clearAuditLog);
 
     await saveMadrasaMetadata(madrasaId, meta);
+    await __authz.logAudit({
+      module: "settings",
+      action: "ACTIVITY_LOGS_CLEARED",
+      entityType: "activity_logs",
+      entityId: madrasaId,
+      summary: `${safeDays} দিনের পুরোনো ${clearedCount}টি অ্যাক্টিভিটি লগ ক্লিয়ার করা হয়েছে`,
+      metadata: { olderThanDays: safeDays, clearedCount },
+      severity: "WARNING",
+    });
     revalidatePath("/dashboard/notifications");
 
     return { success: true, clearedCount };

@@ -113,12 +113,20 @@ export async function updateWidgetLayoutAction(
   const ctx = await resolveWidgetAdmin();
   if ("error" in ctx) return ctx;
 
+  if (updates.size !== undefined && updates.size !== "half" && updates.size !== "full") {
+    return { error: "উইজেটের আকার কেবল half বা full হতে পারে।" };
+  }
+  if (updates.direction !== undefined && updates.direction !== "up" && updates.direction !== "down") {
+    return { error: "অবৈধ লেআউট দিকনির্দেশনা।" };
+  }
+
   const current = [...(await getTenantWidgets(ctx.madrasaId))];
   const idx = current.findIndex((w) => w.id === widgetId);
   if (idx === -1) {
     return { error: "উইজেটটি খুঁজে পাওয়া যায়নি।" };
   }
 
+  const targetBefore = current[idx];
   if (updates.size) {
     current[idx] = { ...current[idx], size: updates.size };
   }
@@ -135,6 +143,22 @@ export async function updateWidgetLayoutAction(
 
   const reordered = current.map((w, i) => ({ ...w, order: i + 1 }));
   const saved = await saveTenantWidgets(ctx.madrasaId, reordered, ctx.user.id);
+
+  await logAuditEvent({
+    madrasaId: ctx.madrasaId,
+    actorId: ctx.user.id,
+    actorName: ctx.actorName,
+    actorEmail: ctx.actorEmail,
+    actorRole: ctx.actorRole,
+    module: "settings",
+    action: "WIDGET_LAYOUT_UPDATED",
+    entityType: "dashboard_widget",
+    entityId: widgetId,
+    entityLabel: targetBefore.title,
+    summary: `ড্যাশবোর্ড উইজেট "${targetBefore.title}" এর লেআউট আপডেট করা হয়েছে।`,
+    oldValue: { size: targetBefore.size, order: targetBefore.order },
+    newValue: { size: current.find((w) => w.id === widgetId)?.size, direction: updates.direction || null },
+  });
 
   revalidatePath("/dashboard");
   revalidatePath("/dashboard/settings/widgets");

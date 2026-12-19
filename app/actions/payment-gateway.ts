@@ -47,6 +47,42 @@ export async function savePaymentGatewayConfig(config: Partial<PaymentGatewayCon
     const currentMeta = await getMadrasaMetadata(madrasaId, true);
     const existingConfig = currentMeta.payment_gateway_config || DEFAULT_GATEWAY_CONFIG;
 
+    if (
+      config.convenience_fee_percent !== undefined &&
+      (!Number.isFinite(Number(config.convenience_fee_percent)) ||
+        Number(config.convenience_fee_percent) < 0 ||
+        Number(config.convenience_fee_percent) > 100)
+    ) {
+      return { error: "গেটওয়ে চার্জের হার ০% থেকে ১০০%-এর মধ্যে হতে হবে।" };
+    }
+
+    const stringFieldKeys = [
+      "sslcommerz_store_id",
+      "sslcommerz_store_pass",
+      "bkash_app_key",
+      "bkash_app_secret",
+      "bkash_username",
+      "bkash_password",
+      "shurjopay_username",
+      "shurjopay_password",
+      "shurjopay_prefix",
+      "aamarpay_store_id",
+      "aamarpay_signature_key",
+    ] as const;
+    for (const k of stringFieldKeys) {
+      const val = (config as any)[k];
+      if (typeof val === "string" && val.length > 250) {
+        return { error: "গেটওয়ে ক্রেডেনশিয়াল ফিল্ড সর্বোচ্চ ২৫০ অক্ষরের হতে হবে।" };
+      }
+    }
+    if (config.islami_bank) {
+      for (const v of Object.values(config.islami_bank)) {
+        if (typeof v === "string" && v.length > 250) {
+          return { error: "ইসলামী ব্যাংক কনফিগারেশন ফিল্ড সর্বোচ্চ ২৫০ অক্ষরের হতে হবে।" };
+        }
+      }
+    }
+
     const mergedConfig: PaymentGatewayConfig = {
       ...existingConfig,
       ...config,
@@ -60,6 +96,18 @@ export async function savePaymentGatewayConfig(config: Partial<PaymentGatewayCon
       },
       updated_at: new Date().toISOString(),
     };
+
+    if (
+      ![
+        "SSLCOMMERZ",
+        "BKASH_CHECKOUT",
+        "SHURJOPAY",
+        "AAMARPAY",
+        "DIRECT_ISLAMI_BANK",
+      ].includes(mergedConfig.active_provider)
+    ) {
+      return { error: "অবৈধ পেমেন্ট প্রোভাইডার।" };
+    }
 
     if (
       mergedConfig.is_enabled &&
@@ -87,9 +135,18 @@ export async function savePaymentGatewayConfig(config: Partial<PaymentGatewayCon
       entityType: "payment_gateway",
       entityId: mergedConfig.active_provider,
       summary: `অনলাইন পেমেন্ট গেটওয়ে কনফিগারেশন আপডেট করা হয়েছে (${mergedConfig.active_provider}, সক্রিয়: ${mergedConfig.is_enabled ? "হ্যাঁ" : "না"})`,
+      oldValue: {
+        is_enabled: existingConfig.is_enabled,
+        active_provider: existingConfig.active_provider,
+        environment: existingConfig.environment,
+        convenience_fee_percent: existingConfig.convenience_fee_percent ?? 0,
+        enabled_methods: existingConfig.enabled_methods,
+      },
       newValue: {
         is_enabled: mergedConfig.is_enabled,
         active_provider: mergedConfig.active_provider,
+        environment: mergedConfig.environment,
+        convenience_fee_percent: mergedConfig.convenience_fee_percent ?? 0,
         enabled_methods: mergedConfig.enabled_methods,
       },
     });
@@ -544,9 +601,13 @@ export async function rejectOnlineTransactionAsAdmin(transactionId: string, reas
   try {
     const i = await webIdentity();
     if (!i || hasRole(i, [...studentRoles, ...teacherRoles])) return { error: "অনুমতি নেই।" };
+    const cleanReason =
+      typeof reason === "string" && reason.trim()
+        ? reason.trim().slice(0, 300)
+        : "প্রশাসন কর্তৃক বাতিল";
     const { error } = await i.db.rpc("write_portal_fee_intent", {
       p_tenant: i.tenant,
-      p_txn: { madrasa_id: i.tenant, transaction_id: transactionId, notes: reason || "প্রশাসন কর্তৃক বাতিল" },
+      p_txn: { madrasa_id: i.tenant, transaction_id: transactionId, notes: cleanReason },
       p_cancel: true,
     });
     if (error) return { error: "অপেক্ষমাণ ট্রানজেকশন পাওয়া যায়নি।" };

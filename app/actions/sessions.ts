@@ -44,13 +44,28 @@ export async function getSelectedSessionId(): Promise<string | null> {
 }
 
 /**
- * Set the selected session ID in cookie
+ * Set the selected session ID in cookie (tenant-verified & HttpOnly)
  */
 export async function setSelectedSessionCookie(sessionId: string) {
   try {
+    const identity = await webIdentity();
+    if (!identity) {
+      return { error: "অননুমোদিত অ্যাক্সেস।" };
+    }
+    const cleanId = String(sessionId || "").trim();
+    if (!cleanId || cleanId.length > 120 || !/^[a-zA-Z0-9_-]+$/.test(cleanId)) {
+      return { error: "অবৈধ সেশন আইডি।" };
+    }
+    const meta = await getMadrasaMetadata(identity.tenant, true);
+    const sessions = meta.sessions || [];
+    if (!sessions.some((s) => s.id === cleanId)) {
+      return { error: "নির্বাচিত শিক্ষাবর্ষটি এই মাদরাসায় পাওয়া যায়নি।" };
+    }
+
     const cookieStore = await cookies();
-    cookieStore.set(COOKIE_NAME, sessionId, {
+    cookieStore.set(COOKIE_NAME, cleanId, {
       path: "/",
+      httpOnly: true,
       maxAge: 60 * 60 * 24 * 365, // 1 year
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
@@ -146,6 +161,9 @@ export async function createAcademicSession(prevState: any, formData: FormData) 
 
     if (!name) return { error: "শিক্ষাবর্ষের নাম আবশ্যক।" };
     if (!academicYear) return { error: "ইংরেজি শিক্ষাবর্ষ (Academic Year) আবশ্যক।" };
+    if (name.length > 120 || academicYear.length > 60 || (hijriYear && hijriYear.length > 60) || description.length > 1000) {
+      return { error: "শিক্ষাবর্ষের তথ্যের দৈর্ঘ্য নির্ধারিত সীমা অতিক্রম করেছে।" };
+    }
     if (!startDate) return { error: "শুরুর তারিখ আবশ্যক।" };
     if (!endDate) return { error: "শেষের তারিখ আবশ্যক।" };
 
@@ -207,6 +225,16 @@ export async function createAcademicSession(prevState: any, formData: FormData) 
       await setSelectedSessionCookie(newSession.id);
     }
 
+    await __authz.logAudit({
+      module: "sessions",
+      action: "SESSION_CREATED",
+      entityType: "academic_session",
+      entityId: newSession.id,
+      entityLabel: newSession.name,
+      summary: `নতুন শিক্ষাবর্ষ তৈরি করা হয়েছে: ${newSession.name} (${newSession.academic_year})`,
+      newValue: newSession,
+    });
+
     revalidatePath("/dashboard/academic/sessions");
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard");
@@ -247,6 +275,9 @@ export async function updateAcademicSession(prevState: any, formData: FormData) 
     if (!sessionId) return { error: "সেশন আইডি পাওয়া যায়নি।" };
     if (!name) return { error: "শিক্ষাবর্ষের নাম আবশ্যক।" };
     if (!academicYear) return { error: "ইংরেজি শিক্ষাবর্ষ আবশ্যক।" };
+    if (name.length > 120 || academicYear.length > 60 || (hijriYear && hijriYear.length > 60) || description.length > 1000) {
+      return { error: "শিক্ষাবর্ষের তথ্যের দৈর্ঘ্য নির্ধারিত সীমা অতিক্রম করেছে।" };
+    }
     if (!startDate || !endDate) return { error: "শুরু এবং শেষের তারিখ আবশ্যক।" };
     if (rawStatus !== "ACTIVE" && rawStatus !== "ARCHIVED") {
       return { error: "শিক্ষাবর্ষের স্ট্যাটাস কেবল ACTIVE বা ARCHIVED হতে পারে।" };
@@ -313,9 +344,21 @@ export async function updateAcademicSession(prevState: any, formData: FormData) 
     const saved = await persistSessionActivation(madrasaId, before, meta, isCurrent ? sessionId : null);
     if (!saved) return { error: "ডাটাবেসে আপডেট ব্যর্থ হয়েছে।" };
 
+    const prevSessionSnapshot = structuredClone(before.sessions?.find((s: AcademicSession) => s.id === sessionId) || null);
     if (isCurrent) {
       await setSelectedSessionCookie(sessionId);
     }
+
+    await __authz.logAudit({
+      module: "sessions",
+      action: "SESSION_UPDATED",
+      entityType: "academic_session",
+      entityId: sessionId,
+      entityLabel: name,
+      summary: `শিক্ষাবর্ষ '${name}' আপডেট করা হয়েছে`,
+      oldValue: prevSessionSnapshot,
+      newValue: sessions.find((s) => s.id === sessionId) || null,
+    });
 
     revalidatePath("/dashboard/academic/sessions");
     revalidatePath("/dashboard/settings");
@@ -367,6 +410,18 @@ export async function setCurrentAcademicSession(sessionId: string, stepUpToken?:
     if (!saved) return { error: "ডাটাবেসে সংরক্ষণ ব্যর্থ হয়েছে।" };
 
     await setSelectedSessionCookie(sessionId);
+
+    await __authz.logAudit({
+      module: "sessions",
+      action: "SESSION_SET_CURRENT",
+      entityType: "academic_session",
+      entityId: sessionId,
+      entityLabel: target.name,
+      summary: `'${target.name}'-কে বর্তমান সক্রিয় শিক্ষাবর্ষ হিসেবে নির্ধারণ করা হয়েছে`,
+      oldValue: { is_current: Boolean(target.is_current) },
+      newValue: { is_current: true },
+      severity: "WARNING",
+    });
 
     revalidatePath("/dashboard/academic/sessions");
     revalidatePath("/dashboard/settings");
@@ -430,6 +485,18 @@ export async function archiveAcademicSession(sessionId: string, stepUpToken?: st
     const saved = await saveMadrasaMetadata(madrasaId, meta);
     if (!saved) return { error: "আর্কাইভ ব্যর্থ হয়েছে।" };
 
+    await __authz.logAudit({
+      module: "sessions",
+      action: "SESSION_ARCHIVED",
+      entityType: "academic_session",
+      entityId: sessionId,
+      entityLabel: target.name,
+      summary: `শিক্ষাবর্ষ '${target.name}' আর্কাইভ করা হয়েছে`,
+      oldValue: { status: target.status, is_current: target.is_current },
+      newValue: { status: "ARCHIVED", is_current: false, next_current_id: nextCurrentId },
+      severity: "WARNING",
+    });
+
     revalidatePath("/dashboard/academic/sessions");
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard");
@@ -475,6 +542,17 @@ export async function unarchiveAcademicSession(sessionId: string) {
     if (!saved) {
       return { error: "শিক্ষাবর্ষ পুনরায় সক্রিয় করার তথ্য ডেটাবেজে সংরক্ষণ করা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
     }
+
+    await __authz.logAudit({
+      module: "sessions",
+      action: "SESSION_UNARCHIVED",
+      entityType: "academic_session",
+      entityId: sessionId,
+      entityLabel: target.name,
+      summary: `শিক্ষাবর্ষ '${target.name}' পুনরায় সক্রিয় করা হয়েছে`,
+      oldValue: { status: target.status },
+      newValue: { status: "ACTIVE" },
+    });
 
     revalidatePath("/dashboard/academic/sessions");
     return { success: true, message: `"${target.name}" পুনরায় সক্রিয় করা হয়েছে।` };
@@ -540,6 +618,17 @@ export async function deleteAcademicSession(sessionId: string, stepUpToken?: str
     if (!saved) {
       return { error: "শিক্ষাবর্ষ ডিলিট করার তথ্য ডেটাবেজে সংরক্ষণ করা সম্ভব হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।" };
     }
+
+    await __authz.logAudit({
+      module: "sessions",
+      action: "SESSION_DELETED",
+      entityType: "academic_session",
+      entityId: sessionId,
+      entityLabel: target.name,
+      summary: `শিক্ষাবর্ষ '${target.name}' (${target.academic_year}) মুছে ফেলা হয়েছে`,
+      oldValue: target,
+      severity: "CRITICAL",
+    });
 
     revalidatePath("/dashboard/academic/sessions");
     return { success: true, message: "শিক্ষাবর্ষটি ডিলিট করা হয়েছে।" };

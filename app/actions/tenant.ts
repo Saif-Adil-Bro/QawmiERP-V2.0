@@ -22,6 +22,30 @@ import { logAuditEvent } from "@/lib/audit-log";
 import { submitMadrasaSignupApplication } from "@/lib/signup-applications-server";
 import { suggestWebsiteSlug } from "@/lib/public-website";
 import { REGISTRATION_PENDING_NOTICE_BN } from "@/lib/platform-admin";
+import { validateWebhookUrl } from "@/lib/webhooks/signer";
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/svg+xml",
+]);
+const MAX_UPLOAD_IMAGE_BYTES = 5 * 1024 * 1024;
+const VALID_WEEKEND_DAYS = new Set([
+  "Saturday",
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+]);
+const VALID_ID_YEAR_FORMATS = new Set(["hijri", "gregorian", "auto"]);
+
+function isSafeExternalHttpUrl(rawUrl: string): boolean {
+  return validateWebhookUrl(rawUrl, { allowHttpInDev: false }).valid;
+}
 
 export async function registerMadrasa(formData: FormData) {
   const madrasaName = (formData.get("madrasaName") as string) || "";
@@ -209,34 +233,32 @@ export async function getMadrasaProfileWithLogo() {
 }
 
 export async function updateMadrasaDetails(formData: FormData) {
-  // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
-  // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
-  {
-    const __authz = await writeGuard("generic");
-    if (!__authz.allowed) return __authz.fallback;
-  }
+  const __authz = await writeGuard("settings");
+  if (!__authz.allowed) return __authz.fallback;
 
   try {
     const adminClient = await createAdminClient();
-    let madrasaId: string | null = null;
-    let authUser: { id?: string; email?: string | null } | null = null;
+    let madrasaId: string | null = __authz.madrasaId || null;
+    let authUser: { id?: string; email?: string | null } | null = __authz.userId
+      ? { id: __authz.userId, email: __authz.actorEmail || null }
+      : null;
 
-    try {
-      const supabase = await createClient();
-      const user = await getAuthUser(supabase);
-      if (user) {
-        authUser = user;
-        madrasaId = await getAuthMadrasaId(supabase, user);
+    if (!madrasaId) {
+      try {
+        const supabase = await createClient();
+        const user = await getAuthUser(supabase);
+        if (user) {
+          authUser = user;
+          madrasaId = await getAuthMadrasaId(supabase, user);
+        }
+      } catch {
+        // Auth check failed
       }
-    } catch {
-      // Auth check failed
     }
 
-    // P2-Fix: first-madrasa fallback সরানো — নিজের মাদরাসা না পেলে fail-closed
-
     if (!madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি" };
-    
-    const name = (formData.get("name") as string)?.trim();
+
+    const name = (formData.get("name") as string)?.trim() || "";
     const prefixRaw = (formData.get("prefix") as string)?.trim().toUpperCase() || "";
     const address = (formData.get("address") as string)?.trim() || "";
     const phone = (formData.get("phone") as string)?.trim() || "";
@@ -247,14 +269,20 @@ export async function updateMadrasaDetails(formData: FormData) {
     const eiinCode = (formData.get("eiinCode") as string)?.trim() || "";
     const slogan = (formData.get("slogan") as string)?.trim() || "";
     const website = (formData.get("website") as string)?.trim() || "";
-    const idYearFormat = (formData.get("idYearFormat") as string)?.trim() || "hijri";
+    const rawIdYearFormat = (formData.get("idYearFormat") as string)?.trim().toLowerCase() || "hijri";
+    const idYearFormat = VALID_ID_YEAR_FORMATS.has(rawIdYearFormat) ? rawIdYearFormat : "hijri";
     const weekendDaysRaw = formData.get("weekendDays") as string;
     let weekendDays: string[] = ["Friday"];
     if (weekendDaysRaw) {
       try {
         const parsed = JSON.parse(weekendDaysRaw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          weekendDays = parsed;
+          const validDays = parsed
+            .map((d) => String(d || "").trim())
+            .filter((d) => VALID_WEEKEND_DAYS.has(d));
+          if (validDays.length > 0) {
+            weekendDays = Array.from(new Set(validDays));
+          }
         }
       } catch {
         // Fallback
@@ -265,9 +293,43 @@ export async function updateMadrasaDetails(formData: FormData) {
     const logoUrl = (formData.get("logoUrl") as string)?.trim() || "";
     const signatureFile = formData.get("signature") as File | null;
     const signatureUrl = (formData.get("signatureUrl") as string)?.trim() || "";
-    
+
     if (!name) {
       return { error: "মাদরাসার নাম অবশ্যই দিতে হবে" };
+    }
+    if (name.length > 200) {
+      return { error: "মাদরাসার নাম সর্বোচ্চ ২০০ অক্ষরের মধ্যে হতে হবে।" };
+    }
+    if (address.length > 500 || principalName.length > 150 || slogan.length > 250 || website.length > 250) {
+      return { error: "প্রতিষ্ঠানের বিবরণের কোনো ফিল্ড নির্ধারিত দৈর্ঘ্যসীমা অতিক্রম করেছে।" };
+    }
+    if (phone.length > 30 || registrationNo.length > 80 || eiinCode.length > 40 || establishedYear.length > 20) {
+      return { error: "যোগাযোগ বা নিবন্ধন তথ্যের দৈর্ঘ্য সঠিক নয়।" };
+    }
+    if (email && (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+      return { error: "ইমেইল ঠিকানা সঠিক নয়।" };
+    }
+    if (/^(javascript|vbscript|data):/i.test(website)) {
+      return { error: "ওয়েবসাইট লিংক নিরাপদ নয়।" };
+    }
+    if (/^(javascript|vbscript):/i.test(logoUrl) || /^(javascript|vbscript):/i.test(signatureUrl)) {
+      return { error: "ছবির লিংক নিরাপদ নয়।" };
+    }
+    if (logoFile && logoFile.size > 0) {
+      if (logoFile.size > MAX_UPLOAD_IMAGE_BYTES) {
+        return { error: "লোগো ছবির আকার সর্বোচ্চ ৫ মেগাবাইটের মধ্যে হতে হবে।" };
+      }
+      if (logoFile.type && !ALLOWED_IMAGE_MIME_TYPES.has(logoFile.type.toLowerCase())) {
+        return { error: "লোগো হিসেবে কেবল PNG, JPG, WEBP বা SVG ছবি আপলোড করা যাবে।" };
+      }
+    }
+    if (signatureFile && signatureFile.size > 0) {
+      if (signatureFile.size > MAX_UPLOAD_IMAGE_BYTES) {
+        return { error: "স্বাক্ষর ছবির আকার সর্বোচ্চ ৫ মেগাবাইটের মধ্যে হতে হবে।" };
+      }
+      if (signatureFile.type && !ALLOWED_IMAGE_MIME_TYPES.has(signatureFile.type.toLowerCase())) {
+        return { error: "স্বাক্ষর হিসেবে কেবল PNG, JPG, WEBP বা SVG ছবি আপলোড করা যাবে।" };
+      }
     }
 
     // Ensure buckets exist safely
@@ -293,7 +355,7 @@ export async function updateMadrasaDetails(formData: FormData) {
     let finalLogoUrl = logoUrl;
     let finalSignatureUrl = signatureUrl;
 
-    const FREEIMAGE_API_KEY = "6d207e02198a847aa98d0a2a901485a5";
+    const freeimageApiKey = process.env.FREEIMAGE_API_KEY?.trim() || "";
 
     // 1. Handle Logo Upload if File provided
     if (logoFile && logoFile.size > 0) {
@@ -301,71 +363,49 @@ export async function updateMadrasaDetails(formData: FormData) {
       const arrayBuffer = await logoFile.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
       const base64 = buffer.toString("base64");
-      
-      // Try uploading to Freeimage / iili.io
+
       let cloudUrl: string | null = null;
-      try {
-        const iiliFormData = new FormData();
-        iiliFormData.append("key", FREEIMAGE_API_KEY);
-        iiliFormData.append("action", "upload");
-        iiliFormData.append("source", base64);
-        iiliFormData.append("format", "json");
-
-        const iiliRes = await fetch("https://freeimage.host/api/1/upload", {
-          method: "POST",
-          headers: { "User-Agent": "Mozilla/5.0" },
-          body: iiliFormData,
-          signal: AbortSignal.timeout(4000),
-        });
-        if (iiliRes.ok) {
-          const data = await iiliRes.json();
-          if (data?.image?.url || data?.image?.display_url) {
-            cloudUrl = data.image.url || data.image.display_url;
-          }
-        }
-      } catch {
-        // Continue to Catbox / Supabase
-      }
-
-      // Try Catbox if iili failed
-      if (!cloudUrl) {
+      if (freeimageApiKey) {
         try {
-          const catboxFormData = new FormData();
-          catboxFormData.append("reqtype", "fileupload");
-          const blob = new Blob([buffer], { type: logoFile.type || "image/png" });
-          catboxFormData.append("fileToUpload", blob, logoFile.name || "logo.png");
+          const iiliFormData = new FormData();
+          iiliFormData.append("key", freeimageApiKey);
+          iiliFormData.append("action", "upload");
+          iiliFormData.append("source", base64);
+          iiliFormData.append("format", "json");
 
-          const catboxRes = await fetch("https://catbox.moe/user/api.php", {
+          const iiliRes = await fetch("https://freeimage.host/api/1/upload", {
             method: "POST",
-            body: catboxFormData,
+            headers: { "User-Agent": "Mozilla/5.0" },
+            body: iiliFormData,
+            redirect: "error",
             signal: AbortSignal.timeout(4000),
           });
-          if (catboxRes.ok) {
-            const text = (await catboxRes.text()).trim();
-            if (text.startsWith("http://") || text.startsWith("https://")) {
-              cloudUrl = text;
+          if (iiliRes.ok) {
+            const data = await iiliRes.json();
+            if (data?.image?.url || data?.image?.display_url) {
+              cloudUrl = data.image.url || data.image.display_url;
             }
           }
         } catch {
-          // Continue to storage
+          // Fall through to Supabase Storage
         }
       }
 
-      // Also persist to Supabase Storage
+      // Persist to Supabase Storage
       let storageUploadOk = false;
       try {
         const { error: uploadErr } = await adminClient.storage
-          .from('logos')
+          .from("logos")
           .upload(filePath, buffer, {
             contentType: logoFile.type || "image/png",
-            upsert: true
+            upsert: true,
           });
         storageUploadOk = !uploadErr;
       } catch {
         // Ignore storage error if cloudUrl is present
       }
 
-      const { data: pubLogo } = adminClient.storage.from('logos').getPublicUrl(filePath);
+      const { data: pubLogo } = adminClient.storage.from("logos").getPublicUrl(filePath);
       finalLogoUrl = cloudUrl || (storageUploadOk ? pubLogo.publicUrl : "") || finalLogoUrl;
     } else if (logoUrl && logoUrl.startsWith("http")) {
       let fetchUrl = logoUrl;
@@ -379,21 +419,30 @@ export async function updateMadrasaDetails(formData: FormData) {
           finalLogoUrl = fetchUrl;
         }
       }
-      
-      try {
-        const fetchRes = await fetch(fetchUrl, { signal: AbortSignal.timeout(3000) });
-        if (fetchRes.ok) {
-          const contentType = fetchRes.headers.get("content-type") || "image/png";
-          const arrayBuffer = await fetchRes.arrayBuffer();
-          const buffer = Buffer.from(arrayBuffer);
-          const filePath = `madrasa_logo_${madrasaId}.png`;
-          await adminClient.storage.from('logos').upload(filePath, buffer, {
-            contentType,
-            upsert: true
+
+      if (isSafeExternalHttpUrl(fetchUrl)) {
+        try {
+          const fetchRes = await fetch(fetchUrl, {
+            redirect: "error",
+            signal: AbortSignal.timeout(3000),
           });
+          if (fetchRes.ok) {
+            const contentType = (fetchRes.headers.get("content-type") || "image/png").split(";")[0].trim().toLowerCase();
+            if (ALLOWED_IMAGE_MIME_TYPES.has(contentType)) {
+              const arrayBuffer = await fetchRes.arrayBuffer();
+              if (arrayBuffer.byteLength <= MAX_UPLOAD_IMAGE_BYTES) {
+                const buffer = Buffer.from(arrayBuffer);
+                const filePath = `madrasa_logo_${madrasaId}.png`;
+                await adminClient.storage.from("logos").upload(filePath, buffer, {
+                  contentType,
+                  upsert: true,
+                });
+              }
+            }
+          }
+        } catch {
+          // Fall back to direct external URL
         }
-      } catch {
-        // Fall back to direct external URL
       }
     }
 
@@ -403,69 +452,49 @@ export async function updateMadrasaDetails(formData: FormData) {
       const arrayBuffer = await signatureFile.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
       const base64 = buffer.toString("base64");
-      
-      // Try uploading to Freeimage / iili.io
+
       let cloudSigUrl: string | null = null;
-      try {
-        const iiliFormData = new FormData();
-        iiliFormData.append("key", FREEIMAGE_API_KEY);
-        iiliFormData.append("action", "upload");
-        iiliFormData.append("source", base64);
-        iiliFormData.append("format", "json");
-
-        const iiliRes = await fetch("https://freeimage.host/api/1/upload", {
-          method: "POST",
-          headers: { "User-Agent": "Mozilla/5.0" },
-          body: iiliFormData,
-          signal: AbortSignal.timeout(4000),
-        });
-        if (iiliRes.ok) {
-          const data = await iiliRes.json();
-          if (data?.image?.url || data?.image?.display_url) {
-            cloudSigUrl = data.image.url || data.image.display_url;
-          }
-        }
-      } catch {
-        // Continue to Catbox / Supabase
-      }
-
-      // Try Catbox if iili failed
-      if (!cloudSigUrl) {
+      if (freeimageApiKey) {
         try {
-          const catboxFormData = new FormData();
-          catboxFormData.append("reqtype", "fileupload");
-          const blob = new Blob([buffer], { type: signatureFile.type || "image/png" });
-          catboxFormData.append("fileToUpload", blob, signatureFile.name || "signature.png");
+          const iiliFormData = new FormData();
+          iiliFormData.append("key", freeimageApiKey);
+          iiliFormData.append("action", "upload");
+          iiliFormData.append("source", base64);
+          iiliFormData.append("format", "json");
 
-          const catboxRes = await fetch("https://catbox.moe/user/api.php", {
+          const iiliRes = await fetch("https://freeimage.host/api/1/upload", {
             method: "POST",
-            body: catboxFormData,
+            headers: { "User-Agent": "Mozilla/5.0" },
+            body: iiliFormData,
+            redirect: "error",
             signal: AbortSignal.timeout(4000),
           });
-          if (catboxRes.ok) {
-            const text = (await catboxRes.text()).trim();
-            if (text.startsWith("http://") || text.startsWith("https://")) {
-              cloudSigUrl = text;
+          if (iiliRes.ok) {
+            const data = await iiliRes.json();
+            if (data?.image?.url || data?.image?.display_url) {
+              cloudSigUrl = data.image.url || data.image.display_url;
             }
           }
         } catch {
-          // Continue to storage
+          // Fall through to Supabase Storage
         }
       }
 
+      let sigUploadOk = false;
       try {
-        await adminClient.storage
-          .from('signatures')
+        const { error: sigErr } = await adminClient.storage
+          .from("signatures")
           .upload(filePath, buffer, {
             contentType: signatureFile.type || "image/png",
-            upsert: true
+            upsert: true,
           });
+        sigUploadOk = !sigErr;
       } catch {
         // ignore storage error if cloud link available
       }
-        
-      const { data: pubSig } = adminClient.storage.from('signatures').getPublicUrl(filePath);
-      finalSignatureUrl = cloudSigUrl || pubSig.publicUrl || finalSignatureUrl;
+
+      const { data: pubSig } = adminClient.storage.from("signatures").getPublicUrl(filePath);
+      finalSignatureUrl = cloudSigUrl || (sigUploadOk ? pubSig.publicUrl : "") || finalSignatureUrl;
     } else if (signatureUrl && signatureUrl.startsWith("http")) {
       let fetchUrl = signatureUrl;
       if (fetchUrl.includes("drive.google.com")) {
@@ -478,34 +507,38 @@ export async function updateMadrasaDetails(formData: FormData) {
           finalSignatureUrl = fetchUrl;
         }
       }
-      
-      try {
-        const fetchRes = await fetch(fetchUrl, { signal: AbortSignal.timeout(3000) });
-        if (fetchRes.ok) {
-          const contentType = fetchRes.headers.get("content-type") || "image/png";
-          const arrayBuffer = await fetchRes.arrayBuffer();
-          const buffer = Buffer.from(arrayBuffer);
-          const filePath = `madrasa_signature_${madrasaId}.png`;
-          await adminClient.storage.from('signatures').upload(filePath, buffer, {
-            contentType,
-            upsert: true
+
+      if (isSafeExternalHttpUrl(fetchUrl)) {
+        try {
+          const fetchRes = await fetch(fetchUrl, {
+            redirect: "error",
+            signal: AbortSignal.timeout(3000),
           });
+          if (fetchRes.ok) {
+            const contentType = (fetchRes.headers.get("content-type") || "image/png").split(";")[0].trim().toLowerCase();
+            if (ALLOWED_IMAGE_MIME_TYPES.has(contentType)) {
+              const arrayBuffer = await fetchRes.arrayBuffer();
+              if (arrayBuffer.byteLength <= MAX_UPLOAD_IMAGE_BYTES) {
+                const buffer = Buffer.from(arrayBuffer);
+                const filePath = `madrasa_signature_${madrasaId}.png`;
+                await adminClient.storage.from("signatures").upload(filePath, buffer, {
+                  contentType,
+                  upsert: true,
+                });
+              }
+            }
+          }
+        } catch {
+          // Fall back to direct external URL
         }
-      } catch {
-        // Fall back to direct external URL
       }
     }
 
     // 3. Serialize metadata to registration_no
-    // IMPORTANT: registration_no is a shared JSON blob also used by
-    // fee-management (lib/sessions.ts), zakat funds (app/actions/zakat.ts),
-    // sessions & enrollments. We MUST read the existing value first and merge
-    // into it — never overwrite it wholesale — or every Settings save wipes
-    // out all fee/zakat/session data for the madrasa.
     let existingMeta: Record<string, any> = {};
     const { data: existingRow } = await adminClient
       .from("madrasas")
-      .select("registration_no")
+      .select("name, contact_phone, contact_email, registration_no")
       .eq("id", madrasaId)
       .single();
 
@@ -531,7 +564,7 @@ export async function updateMadrasaDetails(formData: FormData) {
 
     if (duplicate) {
       return {
-        error: `এই প্রিফিক্স কোডটি (${cleanPrefix}) ইতোমধ্যে "${duplicate.name}" মাদ্রাসায় ব্যবহৃত হয়েছে। অনুগ্রহ করে অন্য প্রিফিক্স বেছে নিন বা স্বয়ংক্রিয় সাজেস্ট বাটনে ক্লিক করুন।`,
+        error: `এই প্রিফিক্স কোডটি (${cleanPrefix}) ইতোমধ্যে অন্য একটি মাদরাসায় ব্যবহৃত হয়েছে। অনুগ্রহ করে অন্য প্রিফিক্স বেছে নিন বা স্বয়ংক্রিয় সাজেস্ট বাটনে ক্লিক করুন।`,
       };
     }
 
@@ -637,12 +670,20 @@ export async function updateMadrasaDetails(formData: FormData) {
       madrasaId,
       actorId: authUser?.id || null,
       actorEmail: authUser?.email || null,
+      actorRole: __authz.actorRole || null,
       module: "settings",
       action: "MADRASA_SETTINGS_UPDATED",
       entityType: "madrasa",
       entityId: madrasaId,
       entityLabel: name,
       summary: `মাদ্রাসার প্রাতিষ্ঠানিক সেটিংস আপডেট করা হয়েছে (${name})`,
+      oldValue: {
+        name: existingRow?.name || null,
+        prefix: existingMeta.prefix || existingMeta.short_code || null,
+        phone: existingRow?.contact_phone || null,
+        email: existingRow?.contact_email || null,
+        default_monthly_fee: existingMeta.default_monthly_fee ?? null,
+      },
       newValue: { name, prefix: cleanPrefix, phone, email, default_monthly_fee: parsedDefaultMonthly },
     });
     
@@ -702,7 +743,7 @@ export async function checkPrefixAvailabilityAction(
     const suggested = findUniquePrefix(cleanPrefix, existingPrefixes);
     return {
       available: false,
-      message: `এই প্রিফিক্সটি "${duplicate.name}" মাদ্রাসায় ব্যবহৃত হয়েছে।`,
+      message: `এই প্রিফিক্সটি (${cleanPrefix}) ইতোমধ্যে ব্যবহৃত হয়েছে।`,
       suggested,
     };
   }

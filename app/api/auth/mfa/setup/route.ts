@@ -12,6 +12,7 @@ import {
   saveTenantSecurityPolicies,
   updateMfaPreferences,
 } from "@/lib/step-up-auth";
+import { logAuditEvent } from "@/lib/audit-log";
 
 async function resolveMfaActor() {
   const supabase = await createClient();
@@ -93,7 +94,11 @@ export async function POST(req: NextRequest) {
 
   let body: Record<string, any> = {};
   try {
-    body = await req.json();
+    const parsed = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
+    body = parsed;
   } catch {
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
@@ -127,8 +132,13 @@ export async function POST(req: NextRequest) {
     const res = await disableTotp({
       userId: actor.userId,
       madrasaId: actor.madrasaId,
+      code: typeof body.code === "string" ? body.code : undefined,
+      stepUpToken: typeof body.stepUpToken === "string" ? body.stepUpToken : undefined,
+      actorName: actor.fullName,
+      actorEmail: actor.email,
+      actorRole: actor.role,
     });
-    return NextResponse.json(res, { status: res.success ? 200 : 400 });
+    return NextResponse.json(res, { status: res.success ? 200 : res.locked ? 403 : 400 });
   }
 
   if (action === "update_preferences") {
@@ -142,25 +152,33 @@ export async function POST(req: NextRequest) {
       preferredChannel: body.preferredChannel,
     });
     const updated = result.settings;
-    return NextResponse.json({
-      success: result.success,
-      mfa: updated
-        ? {
-            totp_enabled: updated.totp_enabled,
-            sms_enabled: updated.sms_otp_enabled,
-            sms_phone: updated.sms_phone || null,
-            email_enabled: updated.email_otp_enabled,
-            email_address: updated.email_address || null,
-            preferred_channel: updated.preferred_channel,
-          }
-        : undefined,
-    });
+    return NextResponse.json(
+      {
+        success: result.success,
+        error: result.error,
+        mfa: updated
+          ? {
+              totp_enabled: updated.totp_enabled,
+              sms_enabled: updated.sms_otp_enabled,
+              sms_phone: updated.sms_phone || null,
+              email_enabled: updated.email_otp_enabled,
+              email_address: updated.email_address || null,
+              preferred_channel: updated.preferred_channel,
+            }
+          : undefined,
+      },
+      { status: result.success ? 200 : 400 }
+    );
   }
 
   if (action === "update_tenant_policy") {
     if (!actor.canManageTenantPolicy) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    const [prevStepUpPolicy, prevMaskingPolicy] = await Promise.all([
+      getTenantStepUpPolicy(actor.madrasaId),
+      getTenantMaskingPolicy(actor.madrasaId),
+    ]);
     const { stepUpPolicy, maskingPolicy } = await saveTenantSecurityPolicies(
       actor.madrasaId,
       {
@@ -168,6 +186,21 @@ export async function POST(req: NextRequest) {
         maskingPolicy: body.maskingPolicy,
       },
     );
+    await logAuditEvent({
+      madrasaId: actor.madrasaId,
+      actorId: actor.userId,
+      actorName: actor.fullName,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      module: "security",
+      action: "ROLE_UPDATED",
+      entityType: "security_policy",
+      entityId: actor.madrasaId,
+      summary: "প্রতিষ্ঠানের Step-Up 2FA ও PII মাস্কিং নিরাপত্তা নীতিমালা আপডেট করা হয়েছে।",
+      oldValue: { stepUpPolicy: prevStepUpPolicy, maskingPolicy: prevMaskingPolicy },
+      newValue: { stepUpPolicy, maskingPolicy },
+      severity: "WARNING",
+    });
     return NextResponse.json({ success: true, stepUpPolicy, maskingPolicy });
   }
 

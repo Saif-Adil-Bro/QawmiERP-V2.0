@@ -2,9 +2,10 @@
 
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
-import { writeGuard } from "@/lib/action-authorization";
+import { canReadSchoolFinance, writeGuard } from "@/lib/action-authorization";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { webIdentity } from "@/lib/portal/identity";
+import { hasRole, webIdentity } from "@/lib/portal/identity";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 import { toDhakaDateString } from "@/lib/date-utils";
 import {
   ALL_BRANCHES_ID,
@@ -112,8 +113,14 @@ export async function createBranchAction(input: {
   if (!authz.madrasaId) return { success: false, error: "মাদরাসা পাওয়া যায়নি।" };
 
   const nameBn = String(input.name_bn || "").trim();
+  const nameEn = String(input.name_en || "").trim();
+  const address = String(input.address || "").trim();
+  const phone = String(input.phone || "").trim();
   if (!nameBn) {
     return { success: false, error: "শাখার বাংলা নাম আবশ্যক।" };
+  }
+  if (nameBn.length > 120 || nameEn.length > 120 || address.length > 400 || phone.length > 30) {
+    return { success: false, error: "শাখার তথ্যের দৈর্ঘ্য নির্ধারিত সীমা অতিক্রম করেছে।" };
   }
 
   const admin = await createAdminClient();
@@ -204,16 +211,29 @@ export async function updateBranchAction(
   if (!authz.madrasaId) return { success: false, error: "মাদরাসা পাওয়া যায়নি।" };
 
   const nameBn = String(input.name_bn || "").trim();
+  const nameEn = String(input.name_en || "").trim();
+  const address = String(input.address || "").trim();
+  const phone = String(input.phone || "").trim();
   if (!nameBn) return { success: false, error: "শাখার নাম খালি রাখা যাবে না।" };
+  if (nameBn.length > 120 || nameEn.length > 120 || address.length > 400 || phone.length > 30) {
+    return { success: false, error: "শাখার তথ্যের দৈর্ঘ্য নির্ধারিত সীমা অতিক্রম করেছে।" };
+  }
 
   const admin = await createAdminClient();
+  const { data: prevBranch } = await admin
+    .from("branches")
+    .select("id, name_bn, name_en, address, phone")
+    .eq("id", branchId)
+    .eq("madrasa_id", authz.madrasaId)
+    .maybeSingle();
+
   const { data, error } = await admin
     .from("branches")
     .update({
       name_bn: nameBn,
-      name_en: String(input.name_en || "").trim() || null,
-      address: String(input.address || "").trim() || null,
-      phone: String(input.phone || "").trim() || null,
+      name_en: nameEn || null,
+      address: address || null,
+      phone: phone || null,
       updated_by: authz.userId || null,
       updated_at: new Date().toISOString(),
     })
@@ -232,6 +252,7 @@ export async function updateBranchAction(
     entityId: data.id,
     entityLabel: data.name_bn,
     summary: `শাখার তথ্য আপডেট করা হয়েছে: ${data.name_bn}`,
+    oldValue: prevBranch || null,
     newValue: data,
   });
 
@@ -344,8 +365,24 @@ export async function assignUserBranchAccessAction(input: {
   if (!authz.allowed) return { success: false, error: authz.error || "অনুমতি নেই।" };
   if (!authz.madrasaId) return { success: false, error: "মাদরাসা পাওয়া যায়নি।" };
 
+  const targetUserId = String(input.userId || "").trim();
+  if (!targetUserId) {
+    return { success: false, error: "ব্যবহারকারী নির্বাচন করুন।" };
+  }
+
   const admin = await createAdminClient();
   const cleanBranchId = input.branchId ? String(input.branchId).trim() : null;
+
+  const { data: prevUser } = await admin
+    .from("users")
+    .select("id, branch_id, multi_branch_access")
+    .eq("id", targetUserId)
+    .eq("madrasa_id", authz.madrasaId)
+    .maybeSingle();
+
+  if (!prevUser) {
+    return { success: false, error: "এই মাদরাসায় ব্যবহারকারী পাওয়া যায়নি।" };
+  }
 
   if (cleanBranchId) {
     const { data: validBranch } = await admin
@@ -365,7 +402,7 @@ export async function assignUserBranchAccessAction(input: {
       branch_id: cleanBranchId,
       multi_branch_access: Boolean(input.multiBranchAccess),
     })
-    .eq("id", input.userId)
+    .eq("id", targetUserId)
     .eq("madrasa_id", authz.madrasaId);
 
   if (error) {
@@ -382,8 +419,12 @@ export async function assignUserBranchAccessAction(input: {
     module: "settings",
     action: "USER_BRANCH_ACCESS_UPDATED",
     entityType: "users",
-    entityId: input.userId,
+    entityId: targetUserId,
     summary: `ব্যবহারকারীর শাখা অনুমতি আপডেট (multi_branch_access=${Boolean(input.multiBranchAccess)})`,
+    oldValue: {
+      branch_id: prevUser.branch_id ?? null,
+      multi_branch_access: Boolean(prevUser.multi_branch_access),
+    },
     newValue: {
       branch_id: cleanBranchId,
       multi_branch_access: Boolean(input.multiBranchAccess),
@@ -401,6 +442,14 @@ export async function getBranchReconciliationAction(): Promise<{
 }> {
   const identity = await webIdentity();
   if (!identity) return { success: false, error: "অনুমতি নেই।" };
+
+  const isAuthorized =
+    !hasRole(identity, [...studentRoles, ...teacherRoles]) &&
+    (canReadSchoolFinance(identity.perms.summary.effectivePermissions) ||
+      hasRole(identity, ["super_admin", "admin", "muhtamim", "naib_muhtamim", "accountant"]));
+  if (!isAuthorized) {
+    return { success: false, error: "শাখা রিকনসিলিয়েশন দেখার অনুমতি আপনার নেই।" };
+  }
 
   try {
     const { branches } = await loadMadrasaBranches(identity.tenant, identity.db);

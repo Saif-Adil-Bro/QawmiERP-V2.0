@@ -11,6 +11,7 @@ import {
 import {
   ALL_BACKUP_MODULE_KEYS,
   resolveBackupSelection,
+  sanitizeBackupExportData,
   type BackupModuleKey,
 } from "@/lib/backup-modules";
 import type { BackupManifest, BackupPayload } from "@/app/actions/backup";
@@ -429,7 +430,8 @@ export async function buildScheduledBackupExport(madrasaId: string): Promise<{
     .slice(0, 40) || "madrasa";
   const filename = `Qawmi_Scheduled_Backup_${safeName}_${dateFormatted}_${Math.floor(now.getTime() / 1000)}.json`;
 
-  const rawDataString = JSON.stringify(payloadData);
+  const sanitizedPayloadData = sanitizeBackupExportData(payloadData);
+  const rawDataString = JSON.stringify(sanitizedPayloadData);
   const checksum = "sha256:" + createHash("sha256").update(rawDataString).digest("hex");
 
   const manifest: BackupManifest = {
@@ -452,7 +454,7 @@ export async function buildScheduledBackupExport(madrasaId: string): Promise<{
 
   const payload: BackupPayload = {
     manifest,
-    data: payloadData,
+    data: sanitizedPayloadData,
   };
 
   return {

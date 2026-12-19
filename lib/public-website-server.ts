@@ -417,6 +417,24 @@ export async function saveMadrasaWebsiteConfig(
       ? normalizeWebsiteLayoutTheme(input.layout_theme)
       : normalizeWebsiteLayoutTheme(current.layout_theme);
 
+  if (input.contact_email !== undefined) {
+    const emailCandidate = String(input.contact_email || "").trim().slice(0, 120);
+    if (emailCandidate && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailCandidate)) {
+      throw new Error("সঠিক ইমেইল ঠিকানা দিন।");
+    }
+  }
+  for (const [label, rawUrl] of [
+    ["লোগো URL", input.logo_url],
+    ["ব্যানার URL", input.banner_url],
+  ] as const) {
+    if (rawUrl !== undefined) {
+      const s = String(rawUrl || "").trim();
+      if (s && /^(javascript|vbscript|data):/i.test(s)) {
+        throw new Error(`${label} নিরাপদ নয়।`);
+      }
+    }
+  }
+
   const next: PublicWebsiteConfig = {
     enabled: input.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
     slug: slugCheck.normalized,
@@ -763,15 +781,20 @@ export async function resolvePublicWebsiteBySlug(
     ? normalizeCommitteeStore(sharedMeta?.committees).committees
     : [];
 
+  const strictTenantRows = (list: unknown) =>
+    Array.isArray(list)
+      ? list.filter((r: any) => Boolean(r?.madrasa_id) && String(r.madrasa_id) === madrasaId)
+      : [];
+
   return projectPublicWebsiteData({
     madrasaId,
     madrasaName,
     config,
-    rawClasses: Array.isArray(classesRes?.data) ? classesRes.data : [],
-    rawNotices: Array.isArray(noticesRes?.data) ? noticesRes.data : [],
-    rawTeachers: Array.isArray(teachersRes?.data) ? teachersRes.data : [],
+    rawClasses: strictTenantRows(classesRes?.data),
+    rawNotices: strictTenantRows(noticesRes?.data),
+    rawTeachers: strictTenantRows(teachersRes?.data),
     rawCommittees,
-    rawStudents: studentsRes.rows,
+    rawStudents: strictTenantRows(studentsRes.rows),
     rawStudentCount: studentsRes.count,
     rawRegistrationNo: registrationNo,
     rawPublishedExams: publishedExamsRes,
@@ -1048,7 +1071,7 @@ export async function lookupPublicStudentExamResult(params: {
       ? (meta.student_profiles as Record<string, any>)
       : {};
   const hydratedStudents = studentRows
-    .filter((s) => !s?.madrasa_id || String(s.madrasa_id) === String(site.madrasaId))
+    .filter((s) => Boolean(s?.madrasa_id) && String(s.madrasa_id) === String(site.madrasaId))
     .map((s) => {
       const p = s?.id ? profilesMap[String(s.id)] : undefined;
       if (!p) return s;

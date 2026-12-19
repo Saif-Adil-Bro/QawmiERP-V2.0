@@ -1,4 +1,7 @@
-import {getStructuredMadrasaSetting} from "@/lib/structured-config";
+import {
+  getStructuredMadrasaSetting,
+  saveStructuredMadrasaSetting,
+} from "@/lib/structured-config";
 import {getMadrasaMetadata} from "@/lib/sessions";
 import {getFeeMetadata} from "@/lib/fee-store";
 import {billPeriodKey} from '@/lib/finance/bill-period';
@@ -7,7 +10,7 @@ import {monthlyCharges} from '@/lib/finance/monthly-charges';
 import {rows} from "@/lib/portal/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logAuditEvent } from "@/lib/audit-log";
-import { toDhakaMonthString } from "@/lib/date-utils";
+import { toDhakaDateString, toDhakaMonthString } from "@/lib/date-utils";
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import { runTrackedCronJob } from "@/lib/automation/cron-auth";
@@ -277,14 +280,40 @@ export async function runOverdueRemindersCron(opts: {
           dueByStudent.set(sid, curr);
         }
 
+        const todayDate = toDhakaDateString();
+        let reminderHistory: Record<string, string[]> = {};
+        try {
+          const histRes = await getStructuredMadrasaSetting<Record<string, string[]>>(
+            madrasaId,
+            "automation",
+            "overdue_reminder_history",
+            true
+          );
+          if (histRes?.value && typeof histRes.value === "object" && !Array.isArray(histRes.value)) {
+            reminderHistory = histRes.value;
+          }
+        } catch {
+          reminderHistory = {};
+        }
+        const alreadySentToday = new Set<string>(
+          Array.isArray(reminderHistory[todayDate])
+            ? reminderHistory[todayDate].map((id) => String(id))
+            : []
+        );
+
         let processedCount = 0;
         let successCount = 0;
         let failedCount = 0;
+        let skippedDuplicate = 0;
 
         for (const [studentId, dueInfo] of dueByStudent.entries()) {
           if (dueInfo.totalDue <= 0) continue;
           const student = studentMap.get(studentId);
           if (!student) continue;
+          if (alreadySentToday.has(studentId)) {
+            skippedDuplicate++;
+            continue;
+          }
 
           processedCount++;
           const fullName =
@@ -312,8 +341,36 @@ export async function runOverdueRemindersCron(opts: {
             },
           });
 
-          if (dispatchRes.ok) successCount++;
-          else failedCount++;
+          if (dispatchRes.ok) {
+            successCount++;
+            alreadySentToday.add(studentId);
+          } else {
+            failedCount++;
+          }
+        }
+
+        if (successCount > 0) {
+          try {
+            const recentDates = Object.keys(reminderHistory)
+              .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== todayDate)
+              .sort()
+              .slice(-13);
+            const nextHistory: Record<string, string[]> = {};
+            for (const d of recentDates) {
+              if (Array.isArray(reminderHistory[d])) {
+                nextHistory[d] = reminderHistory[d];
+              }
+            }
+            nextHistory[todayDate] = Array.from(alreadySentToday);
+            await saveStructuredMadrasaSetting(
+              madrasaId,
+              "automation",
+              "overdue_reminder_history",
+              nextHistory
+            );
+          } catch {
+            // fail-soft if settings persistence is unavailable
+          }
         }
 
         return {
@@ -321,8 +378,10 @@ export async function runOverdueRemindersCron(opts: {
           successCount,
           failedCount,
           summary: {
+            date: todayDate,
             studentsWithDue: dueByStudent.size,
             notifiedCount: successCount,
+            skippedDuplicate,
           },
         };
       }

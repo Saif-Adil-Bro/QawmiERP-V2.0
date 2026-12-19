@@ -186,7 +186,7 @@ export async function dispatchNotification(
 
   if (payload.confidential) return { ok: !!deliveredChannel, status: deliveredChannel ? "SENT" : "FAILED", deliveredChannel, attemptedChannels, renderedBody };
 
-  const maxAttempts = Math.max(1, payload.maxAttempts ?? 3);
+  const maxAttempts = Math.max(1, Math.min(10, Math.floor(Number(payload.maxAttempts ?? 3))));
   const lastError =
     attemptedChannels.length > 0
       ? attemptedChannels.map((a) => `${a.channel}: ${a.error || "failed"}`).join("; ")
@@ -306,6 +306,7 @@ export async function processNotificationQueue(
   limit = 50,
   madrasaIdFilter?: string
 ): Promise<QueueProcessSummary> {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
   const admin = await createAdminClient();
   const nowIso = new Date().toISOString();
 
@@ -314,7 +315,7 @@ export async function processNotificationQueue(
     .select(NOTIFICATION_QUEUE_PROCESS_COLUMNS)
     .in("status", ["PENDING", "RETRYING"])
     .order("created_at", { ascending: true })
-    .limit(limit);
+    .limit(safeLimit);
 
   if (madrasaIdFilter) {
     query = query.eq("madrasa_id", madrasaIdFilter);
@@ -340,9 +341,12 @@ export async function processNotificationQueue(
       let failed = 0;
 
       const updatedItems = [...items];
-      for (let i = 0; i < updatedItems.length && processed < limit; i++) {
+      for (let i = 0; i < updatedItems.length && processed < safeLimit; i++) {
         const item = updatedItems[i];
         if (!["PENDING", "RETRYING"].includes(String(item.status))) continue;
+        if (item.next_retry_at && new Date(item.next_retry_at).getTime() > Date.now()) {
+          continue;
+        }
         processed++;
         const chain: NotificationChannel[] =
           Array.isArray(item.fallback_channels) && item.fallback_channels.length > 0
@@ -371,16 +375,37 @@ export async function processNotificationQueue(
         }
 
         const nextAttempts = Number(item.attempts || 0) + 1;
-        const maxAttempts = Number(item.max_attempts || 3);
+        const maxAttempts = Math.max(1, Math.min(10, Number(item.max_attempts || 3)));
         if (delivered) {
           sent++;
-          updatedItems[i] = { ...item, status: "SENT", channel: delivered, attempts: nextAttempts, sent_at: nowIso };
+          updatedItems[i] = {
+            ...item,
+            status: "SENT",
+            channel: delivered,
+            attempts: nextAttempts,
+            sent_at: nowIso,
+            updated_at: nowIso,
+          };
         } else if (nextAttempts >= maxAttempts) {
           failed++;
-          updatedItems[i] = { ...item, status: "FAILED", attempts: nextAttempts, last_error: lastErr };
+          updatedItems[i] = {
+            ...item,
+            status: "FAILED",
+            attempts: nextAttempts,
+            last_error: lastErr,
+            updated_at: nowIso,
+          };
         } else {
           retrying++;
-          updatedItems[i] = { ...item, status: "RETRYING", attempts: nextAttempts, last_error: lastErr };
+          const backoffMs = Math.min(60 * 60 * 1000, Math.pow(2, nextAttempts) * 60 * 1000);
+          updatedItems[i] = {
+            ...item,
+            status: "RETRYING",
+            attempts: nextAttempts,
+            next_retry_at: new Date(Date.now() + backoffMs).toISOString(),
+            last_error: lastErr,
+            updated_at: nowIso,
+          };
         }
       }
 
@@ -438,7 +463,7 @@ export async function processNotificationQueue(
     }
 
     const nextAttempts = Number(row.attempts || 0) + 1;
-    const maxAttempts = Number(row.max_attempts || 3);
+    const maxAttempts = Math.max(1, Math.min(10, Number(row.max_attempts || 3)));
     const lastError = attemptsList.map((a) => `${a.channel}: ${a.error || "failed"}`).join("; ");
 
     if (delivered) {
@@ -455,7 +480,9 @@ export async function processNotificationQueue(
           updated_at: nowIso,
         })
         .eq("id", row.id)
-        .eq("madrasa_id", row.madrasa_id);
+        .eq("madrasa_id", row.madrasa_id)
+        .in("status", ["PENDING", "RETRYING"])
+        .eq("attempts", row.attempts || 0);
     } else if (nextAttempts >= maxAttempts) {
       failed++;
       await admin
@@ -468,7 +495,9 @@ export async function processNotificationQueue(
           updated_at: nowIso,
         })
         .eq("id", row.id)
-        .eq("madrasa_id", row.madrasa_id);
+        .eq("madrasa_id", row.madrasa_id)
+        .in("status", ["PENDING", "RETRYING"])
+        .eq("attempts", row.attempts || 0);
     } else {
       retrying++;
       const backoffMs = Math.min(60 * 60 * 1000, Math.pow(2, nextAttempts) * 60 * 1000);
@@ -483,7 +512,9 @@ export async function processNotificationQueue(
           updated_at: nowIso,
         })
         .eq("id", row.id)
-        .eq("madrasa_id", row.madrasa_id);
+        .eq("madrasa_id", row.madrasa_id)
+        .in("status", ["PENDING", "RETRYING"])
+        .eq("attempts", row.attempts || 0);
     }
   }
 

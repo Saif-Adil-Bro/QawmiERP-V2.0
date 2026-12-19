@@ -531,6 +531,10 @@ export default function BackupClient({
       alert("অনুগ্রহ করে শুধুমাত্র বৈধ কওমি ব্যাকআপ .json ফাইল আপলোড করুন।");
       return;
     }
+    if (file.size > 25 * 1024 * 1024) {
+      alert("ব্যাকআপ ফাইলের আকার সর্বোচ্চ ২৫ মেগাবাইট হতে পারবে।");
+      return;
+    }
 
     setUploadedFile(file);
     setAnalyzingFile(true);

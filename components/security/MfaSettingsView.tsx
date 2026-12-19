@@ -43,6 +43,8 @@ export default function MfaSettingsView({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
   const [totpCode, setTotpCode] = useState("");
+  const [showDisableConfirm, setShowDisableConfirm] = useState(false);
+  const [disableTotpCode, setDisableTotpCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
 
   const [smsEnabled, setSmsEnabled] = useState(mfa.sms_enabled);
@@ -106,14 +108,22 @@ export default function MfaSettingsView({
     }
   };
 
-  const handleDisableTotp = async () => {
+  const handleDisableTotp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = disableTotpCode.trim();
+    if (!trimmed) {
+      setErrorMsg("Authenticator App নিষ্ক্রিয় করতে বর্তমান ৬-অঙ্কের কোড বা রিকভারি কোড দিন।");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     try {
-      const { ok, data } = await callMfaApi({ action: "disable_totp" });
+      const { ok, data } = await callMfaApi({ action: "disable_totp", code: trimmed });
       if (!ok || !data.success) {
         setErrorMsg(data.error || "TOTP বন্ধ করা যায়নি।");
       } else {
+        setShowDisableConfirm(false);
+        setDisableTotpCode("");
         setStatusMsg("Authenticator App (TOTP) নিষ্ক্রিয় করা হয়েছে।");
         onRefresh();
       }
@@ -210,7 +220,10 @@ export default function MfaSettingsView({
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleDisableTotp}
+                onClick={() => {
+                  setShowDisableConfirm((prev) => !prev);
+                  setErrorMsg(null);
+                }}
                 className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
               >
                 নিষ্ক্রিয় করুন
@@ -228,6 +241,44 @@ export default function MfaSettingsView({
             </button>
           )}
         </div>
+
+        {mfa.totp_enabled && showDisableConfirm && (
+          <form
+            onSubmit={handleDisableTotp}
+            className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 p-4 space-y-3"
+          >
+            <p className="text-xs font-medium text-rose-800 dark:text-rose-200">
+              Authenticator App নিষ্ক্রিয় করতে অ্যাপের বর্তমান ৬-অঙ্কের কোড অথবা একটি জরুরি রিকভারি কোড দিন:
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={disableTotpCode}
+                onChange={(e) => setDisableTotpCode(e.target.value)}
+                placeholder="৬-অঙ্কের TOTP বা রিকভারি কোড"
+                className="flex-1 min-w-[200px] rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50"
+              >
+                নিশ্চিত করে বন্ধ করুন
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setShowDisableConfirm(false);
+                  setDisableTotpCode("");
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                বাতিল
+              </button>
+            </div>
+          </form>
+        )}
 
         {qrDataUrl && totpSecret && (
           <form

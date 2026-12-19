@@ -1,13 +1,9 @@
 import { apiUrl } from "./api-url";
 export const FREEIMAGE_API_KEY =
-  process.env.NEXT_PUBLIC_FREEIMAGE_API_KEY ||
-  process.env.FREEIMAGE_API_KEY ||
-  "6d207e02198a847aa98d0a2a901485a5";
+  process.env.NEXT_PUBLIC_FREEIMAGE_API_KEY || "";
 
 export const IMGBB_API_KEY =
-  process.env.NEXT_PUBLIC_IMGBB_API_KEY ||
-  process.env.IMGBB_API_KEY ||
-  "f68764a897def42cdf7b39a839307ef8";
+  process.env.NEXT_PUBLIC_IMGBB_API_KEY || "";
 
 export interface UploadResult {
   success: boolean;
@@ -123,6 +119,7 @@ async function compressImageFile(
  * Upload directly from client to iili.io (Freeimage.host)
  */
 async function uploadDirectIili(base64Clean: string): Promise<UploadResult | null> {
+  if (!FREEIMAGE_API_KEY) return null;
   try {
     const formData = new FormData();
     formData.append("key", FREEIMAGE_API_KEY);
@@ -158,6 +155,7 @@ async function uploadDirectIili(base64Clean: string): Promise<UploadResult | nul
  * Upload directly from client to ImgBB (api.imgbb.com)
  */
 async function uploadDirectImgbb(base64Clean: string): Promise<UploadResult | null> {
+  if (!IMGBB_API_KEY) return null;
   try {
     const formData = new FormData();
     formData.append("image", base64Clean);
