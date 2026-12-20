@@ -1,4 +1,8 @@
-import { auditMobileExamRoutineEvent, guardMobileExamRoutine } from "@/lib/mobile-exam-guard";
+import {
+  auditMobileExamRoutineEvent,
+  guardMobileExamRoutine,
+  promoteLegacyExamRoutines,
+} from "@/lib/mobile-exam-guard";
 import { createMobileTableHandlers } from "@/lib/mobile-api";
 
 export const dynamic = "force-dynamic";
@@ -8,7 +12,14 @@ const { GET, POST } = createMobileTableHandlers({
   module: "exams",
   writeModule: "examsAdmin",
   allowPortalRead: false,
-  beforeWrite: guardMobileExamRoutine,
+  beforeRead: async ({ db, tenant }) => {
+    await promoteLegacyExamRoutines(tenant, db);
+    return undefined;
+  },
+  beforeWrite: async (input) => {
+    await promoteLegacyExamRoutines(input.tenant, input.db);
+    return guardMobileExamRoutine(input);
+  },
   afterCreate: async (row, ctx) => {
     await auditMobileExamRoutineEvent("EXAM_ROUTINE_CREATED", row.id, ctx, row);
   },

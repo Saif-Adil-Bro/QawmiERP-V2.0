@@ -396,15 +396,15 @@ export async function authenticateMobileRequest(
             : policy.permissions || [];
 
         const shouldCheckPolicyAccess =
-          !isSuperAdmin &&
           !(options.allowPortalRoles && isPortalUser && !options.requireWrite) &&
           !(isFinanceModule && !options.requireWrite) &&
           Boolean((policy.roles && policy.roles.length > 0) || opPerms.length > 0);
 
         if (shouldCheckPolicyAccess) {
           const hasRole =
-            policy.roles?.some((r) => allUserRoles.includes(r.toLowerCase())) ?? false;
-          const hasWritePerm = opPerms.some((p) => permissions.includes(p));
+            isSuperAdmin ||
+            (policy.roles?.some((r) => allUserRoles.includes(r.toLowerCase())) ?? false);
+          const hasWritePerm = opPerms.some((p) => permissions.includes(p) && !deniedPermSet.has(p));
           let hasReadPerm = false;
           let readPermsForDenyCheck: string[] = [];
           if (!options.requireWrite && opPerms.length > 0) {
@@ -414,7 +414,7 @@ export async function authenticateMobileRequest(
               if (prefix) readPerms.add(`${prefix}.view`);
             }
             readPermsForDenyCheck = Array.from(readPerms);
-            hasReadPerm = permissions.some((p) => readPerms.has(p));
+            hasReadPerm = permissions.some((p) => readPerms.has(p) && !deniedPermSet.has(p));
           }
 
           const checkedPerms = options.requireWrite
@@ -425,7 +425,7 @@ export async function authenticateMobileRequest(
           const anyMatchedPermAllowed = options.requireWrite
             ? hasWritePerm
             : options.requiredPermissions && options.requiredPermissions.length > 0
-              ? opPerms.some((p) => permissions.includes(p))
+              ? opPerms.some((p) => permissions.includes(p) && !deniedPermSet.has(p))
               : hasWritePerm || hasReadPerm;
           const allExplicitlyDenied =
             checkedPerms.length > 0 &&
@@ -435,11 +435,13 @@ export async function authenticateMobileRequest(
           const hasExplicitOpPerms = Boolean(
             options.requiredPermissions && options.requiredPermissions.length > 0
           );
-          const authorized = hasExplicitOpPerms
-            ? options.requireWrite
-              ? hasWritePerm
-              : hasWritePerm || hasReadPerm
-            : hasRole || hasWritePerm || hasReadPerm;
+          const authorized = isSuperAdmin
+            ? true
+            : hasExplicitOpPerms
+              ? options.requireWrite
+                ? hasWritePerm
+                : hasWritePerm || hasReadPerm
+              : hasRole || hasWritePerm || hasReadPerm;
 
           if (allExplicitlyDenied || !authorized) {
             return {
@@ -453,10 +455,14 @@ export async function authenticateMobileRequest(
           }
         }
       }
-    } else if (options.requiredPermissions && options.requiredPermissions.length > 0 && !isSuperAdmin) {
-      const allDenied = options.requiredPermissions.every((p) => deniedPermSet.has(p));
-      const hasAny = options.requiredPermissions.some((p) => permissions.includes(p));
-      if (allDenied || !hasAny) {
+    } else if (options.requiredPermissions && options.requiredPermissions.length > 0) {
+      const hasAny = options.requiredPermissions.some(
+        (p) => permissions.includes(p) && !deniedPermSet.has(p)
+      );
+      const allDenied =
+        options.requiredPermissions.every((p) => deniedPermSet.has(p)) ||
+        (!hasAny && options.requiredPermissions.some((p) => deniedPermSet.has(p)));
+      if (allDenied || (!isSuperAdmin && !hasAny)) {
         return {
           ok: false,
           response: mobileError("এই কাজটি করার অনুমতি আপনার নেই।", 403, "PERMISSION_DENIED"),

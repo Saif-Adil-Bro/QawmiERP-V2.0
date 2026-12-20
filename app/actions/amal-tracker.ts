@@ -27,7 +27,7 @@ import {
 } from "@/lib/amal-tracker";
 import { revalidatePath } from "next/cache";
 
-const AMAL_ADMIN_ROLES = ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"];
+const AMAL_ADMIN_ROLES = ["super_admin", "admin", "muhtamim", "naib_muhtamim"];
 
 /**
  * Fetch all necessary initial data for the Amal Tracker module
@@ -62,6 +62,18 @@ export async function getAmalTrackerData() {
       getCurrentUserMaskingContext("students", "phone"),
     ]);
 
+    const effectivePerms = Array.isArray(identity.perms?.summary?.effectivePermissions)
+      ? identity.perms.summary.effectivePermissions
+      : [];
+    const deniedPerms = new Set(
+      Array.isArray(identity.perms?.summary?.deniedPermissions)
+        ? identity.perms.summary.deniedPermissions
+        : []
+    );
+    const hasAcademicManage =
+      effectivePerms.includes("academic.manage") && !deniedPerms.has("academic.manage");
+    const isTenantWideAuthorized = isAdmin || hasAcademicManage;
+
     if (isPortal) {
       const linked = await linkedStudents(identity);
       studentsList = linked.students || [];
@@ -79,15 +91,47 @@ export async function getAmalTrackerData() {
       const scope = await teacherScope(identity);
       classesList = scope.classes || [];
       studentsList = await teacherStudents(identity, scope);
-    } else if (
-      isAdmin ||
-      identity.perms.summary.effectivePermissions.some((p) =>
-        ["student.view", "academic.view", "academic.manage", "hifz.view"].includes(p)
-      )
-    ) {
+    } else if (isTenantWideAuthorized) {
       const [cls, sts] = await Promise.all([getClasses(), getStudents()]);
       classesList = cls || [];
       studentsList = sts || [];
+    } else if (
+      effectivePerms.some(
+        (p) => ["student.view", "academic.view", "hifz.view"].includes(p) && !deniedPerms.has(p)
+      )
+    ) {
+      // Non-admin-tier, non-teacher staff (e.g. office_staff or view-only roles):
+      // restrict to explicitly assigned classes/students — NEVER tenant-wide.
+      const assignedClassIds = Array.isArray(identity.perms?.profile?.assignedClassIds)
+        ? identity.perms.profile.assignedClassIds
+            .map((id) => String(id || "").trim())
+            .filter(Boolean)
+        : [];
+      const assignedStudentIds = Array.isArray(identity.perms?.profile?.assignedStudentIds)
+        ? identity.perms.profile.assignedStudentIds
+            .map((id) => String(id || "").trim())
+            .filter(Boolean)
+        : [];
+
+      if (assignedClassIds.length > 0 || assignedStudentIds.length > 0) {
+        const [cls, sts] = await Promise.all([getClasses(), getStudents()]);
+        const classSet = new Set(assignedClassIds);
+        const studentSet = new Set(assignedStudentIds);
+        studentsList = (sts || []).filter(
+          (s: any) =>
+            (s.class_id && classSet.has(String(s.class_id))) ||
+            (s.id && studentSet.has(String(s.id)))
+        );
+        const studentClassIds = new Set(
+          studentsList.map((s: any) => String(s.class_id || "")).filter(Boolean)
+        );
+        classesList = (cls || []).filter(
+          (c: any) => classSet.has(String(c.id)) || studentClassIds.has(String(c.id))
+        );
+      } else {
+        classesList = [];
+        studentsList = [];
+      }
     } else {
       return {
         success: false,
@@ -114,7 +158,7 @@ export async function getAmalTrackerData() {
     const allowUnmasked = masking.allowUnmasked === true;
 
     const scopedLogs =
-      isPortal || isTeacher || !isAdmin
+      isPortal || isTeacher || !isTenantWideAuthorized
         ? rawEvaluationLogs.filter((l) => l.studentId && allowedStudentIds.has(String(l.studentId)))
         : rawEvaluationLogs;
 

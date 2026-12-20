@@ -8,7 +8,7 @@ import { writeGuard } from "@/lib/action-authorization";
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId, getClasses } from "@/app/actions/students";
-import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { getMadrasaMetadata, getMadrasaMetadataWithRevision, saveMadrasaMetadata } from "@/lib/sessions";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import {
   AssignmentItem,
@@ -326,7 +326,7 @@ export async function saveAssignment(data: {
       resolvedStudentRoll = studentRow.roll_number || data.student_roll || null;
     }
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const { meta, revision: metaRevision } = await getMadrasaMetadataWithRevision(madrasaId, true);
     if (!meta.assignments) {
       meta.assignments = [];
     }
@@ -481,8 +481,12 @@ export async function saveAssignment(data: {
     }
 
     // Persist assignment metadata BEFORE syllabus auto-sync so failed saves never create orphan daily classes
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
-    if (!saved) return { error: "ডাটা সংরক্ষণ করতে সমস্যা হয়েছে।" };
+    const saved = await saveMadrasaMetadata(madrasaId, meta, { expectedRevision: metaRevision });
+    if (!saved) {
+      return {
+        error: "অন্য কোনো পরিবর্তনের সাথে সংঘর্ষ হয়েছে বা ডাটা সংরক্ষণ ব্যর্থ হয়েছে। অনুগ্রহ করে রিফ্রেশ করে আবার চেষ্টা করুন।",
+      };
+    }
 
     await __authz.logAudit({
       action: data.id ? "ASSIGNMENT_UPDATED" : "ASSIGNMENT_CREATED",
@@ -498,7 +502,9 @@ export async function saveAssignment(data: {
         target_type: data.target_type,
         subject_name: cleanSubjectName || null,
       },
-    }).catch(() => {});
+    }).catch((err) => {
+      console.error("[AUDIT_FAIL][assignments]", err);
+    });
 
     // Syllabus auto-sync processing (post-save)
     let syllabusSynced = wasAlreadySynced;
@@ -571,7 +577,10 @@ export async function saveAssignment(data: {
 
             if (syncRes && syncRes.success) {
               syllabusSynced = true;
-              const freshMeta = await getMadrasaMetadata(madrasaId);
+              const { meta: freshMeta, revision: freshRev } = await getMadrasaMetadataWithRevision(
+                madrasaId,
+                true
+              );
               const idx = (freshMeta.assignments || []).findIndex(
                 (a: AssignmentItem) => a.id === savedAssignmentId
               );
@@ -582,7 +591,7 @@ export async function saveAssignment(data: {
                   syllabus_book_name: targetSyllabus.book_name || targetSyllabus.subject_name,
                   is_syllabus_synced: true,
                 };
-                await saveMadrasaMetadata(madrasaId, freshMeta);
+                await saveMadrasaMetadata(madrasaId, freshMeta, { expectedRevision: freshRev });
               }
             }
           }
@@ -627,7 +636,7 @@ export async function deleteAssignment(id: string) {
     const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const { meta, revision: metaRevision } = await getMadrasaMetadataWithRevision(madrasaId, true);
     const list: AssignmentItem[] = Array.isArray(meta.assignments) ? meta.assignments : [];
     const target = list.find((a) => a.id === id);
     if (!target) {
@@ -640,9 +649,11 @@ export async function deleteAssignment(id: string) {
     }
 
     meta.assignments = list.filter((item) => item.id !== id);
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, { expectedRevision: metaRevision });
     if (!saved) {
-      return { error: "অ্যাসাইনমেন্ট মুছে ফেলা সংরক্ষণ করতে সমস্যা হয়েছে।" };
+      return {
+        error: "অন্য কোনো পরিবর্তনের সাথে সংঘর্ষ হয়েছে বা অ্যাসাইনমেন্ট মুছে ফেলা সংরক্ষণ করতে সমস্যা হয়েছে।",
+      };
     }
 
     await __authz.logAudit({
@@ -654,7 +665,9 @@ export async function deleteAssignment(id: string) {
       summary: `অ্যাসাইনমেন্ট মুছে ফেলা হয়েছে (${target.class_name || target.class_id})।`,
       metadata: { class_id: target.class_id, teacher_id: target.teacher_id },
       severity: "WARNING",
-    }).catch(() => {});
+    }).catch((err) => {
+      console.error("[AUDIT_FAIL][assignments]", err);
+    });
 
     revalidatePath("/dashboard/assignments");
     revalidatePath("/teacher-portal/assignments");
@@ -689,7 +702,7 @@ export async function updateAssignmentStatus(
     const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
 
-    const meta = await getMadrasaMetadata(madrasaId);
+    const { meta, revision: metaRevision } = await getMadrasaMetadataWithRevision(madrasaId, true);
     const list: AssignmentItem[] = Array.isArray(meta.assignments) ? meta.assignments : [];
 
     const index = list.findIndex((item) => item.id === id);
@@ -710,9 +723,11 @@ export async function updateAssignmentStatus(
     list[index].status = status;
     list[index].updated_at = new Date().toISOString();
     meta.assignments = list;
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, { expectedRevision: metaRevision });
     if (!saved) {
-      return { error: "স্ট্যাটাস সংরক্ষণ করতে সমস্যা হয়েছে।" };
+      return {
+        error: "অন্য কোনো পরিবর্তনের সাথে সংঘর্ষ হয়েছে বা স্ট্যাটাস সংরক্ষণ করতে সমস্যা হয়েছে।",
+      };
     }
 
     await __authz.logAudit({
@@ -723,7 +738,9 @@ export async function updateAssignmentStatus(
       entityLabel: list[index].title,
       summary: `অ্যাসাইনমেন্ট স্ট্যাটাস ${previousStatus || "ACTIVE"} থেকে ${status}-এ পরিবর্তন করা হয়েছে।`,
       metadata: { class_id: list[index].class_id, previous_status: previousStatus, status },
-    }).catch(() => {});
+    }).catch((err) => {
+      console.error("[AUDIT_FAIL][assignments]", err);
+    });
 
     revalidatePath("/dashboard/assignments");
     revalidatePath("/teacher-portal/assignments");

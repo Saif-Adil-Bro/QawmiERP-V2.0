@@ -57,6 +57,7 @@ export default function DailyEntry({
       hifz_category: "khatmi",
       previously_memorized_paras: p.previously_memorized_paras,
       default_sabina_partner_id: p.default_sabina_partner_id,
+      ...(p.updated_at ? { expected_updated_at: p.updated_at } : {}),
     });
   return (
     <div className="hz-stack">

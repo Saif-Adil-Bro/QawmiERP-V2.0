@@ -11,6 +11,7 @@ import {
 } from "@/lib/structured-config";
 import { logAuditEvent } from "@/lib/audit-log";
 import { postingFund } from "@/lib/finance/funds";
+import { isRestrictedFund } from "@/lib/fund-utils";
 import {
   computeOverdueFine,
   DEFAULT_LIBRARY_FINE_POLICY,
@@ -678,9 +679,11 @@ async function collectFineInternal(params: {
     const method = String(params.paymentMethod || "Cash").trim() || "Cash";
     const notes = `[লাইব্রেরি জরিমানা] কিতাব: ${bookTitle} | শিক্ষার্থী: ${studentName} | ইস্যু: ${issue.id}`;
 
-    if (currentStatus === "PAID") {
-      // Retry-safe completion: verify BOTH fund donation receipt AND GL entry exist.
-      // Never return silent success on lookup error or missing fund posting.
+    const verifyOrCompletePaidFine = async (
+      paidAtRaw: unknown
+    ): Promise<CollectLibraryFineResult> => {
+      // Retry-safe completion: verify BOTH fund donation receipt (amount + fund) AND GL entry exist.
+      // Never return silent success on lookup error, mismatched amount/fund, or missing fund posting.
       if (!Number.isFinite(fineAmount) || fineAmount <= 0) {
         return {
           success: true,
@@ -692,7 +695,7 @@ async function collectFineInternal(params: {
 
       const baseDonQ = adminClient
         .from("donations")
-        .select("id, receipt_no, notes, status")
+        .select("id, receipt_no, notes, status, amount, fund_id")
         .eq("madrasa_id", params.madrasaId);
       const { data: existingDonations, error: donLookupErr } =
         typeof (baseDonQ as any)?.ilike === "function"
@@ -714,15 +717,44 @@ async function collectFineInternal(params: {
         ? String(validDonation.receipt_no).trim()
         : "";
 
-      if (!validDonation) {
+      if (validDonation) {
+        // Verify recorded amount matches expected fineAmount
+        if (validDonation.amount !== undefined && validDonation.amount !== null) {
+          const recordedAmt = Number(validDonation.amount);
+          if (!Number.isFinite(recordedAmt) || Math.abs(recordedAmt - fineAmount) > 0.01) {
+            return {
+              error: `ফান্ড রসিদের পরিমাণ (৳${recordedAmt}) জরিমানার পরিমাণ (৳${fineAmount})-এর সাথে মিলছে না — অনুগ্রহ করে হিসাব যাচাই করুন।`,
+            };
+          }
+        }
+        // Verify recorded fund is valid (never restricted) and matches the resolved general fund
+        if (validDonation.fund_id !== undefined && validDonation.fund_id !== null && String(validDonation.fund_id).trim() !== "") {
+          const recordedFundId = String(validDonation.fund_id).trim();
+          let expectedFundId: string | null = null;
+          try {
+            const expectedFund = await postingFund(params.madrasaId, "fund-general", "deposit");
+            expectedFundId = expectedFund?.id ? String(expectedFund.id) : null;
+          } catch {
+            expectedFundId = null;
+          }
+          if (
+            isRestrictedFund({ id: recordedFundId, name: recordedFundId }) ||
+            (expectedFundId && recordedFundId !== expectedFundId)
+          ) {
+            return {
+              error: `ফান্ড রসিদটি সঠিক সাধারণ ফান্ডে (${expectedFundId || "fund-general"}) পোস্ট হয়নি — অনুগ্রহ করে হিসাব যাচাই করুন।`,
+            };
+          }
+        }
+      } else {
         // Fund donation was never recorded — resolve fund strictly (no silent fallback) and post ONCE
-        let fund: { id: string; name: string };
+        let resolvedFund: { id: string; name: string };
         try {
           const resolved = await postingFund(params.madrasaId, "fund-general", "deposit");
           if (!resolved?.id) {
             return { error: "জরিমানা জমার জন্য বৈধ সাধারণ ফান্ড পাওয়া যায়নি।" };
           }
-          fund = { id: resolved.id, name: resolved.name };
+          resolvedFund = { id: resolved.id, name: resolved.name };
         } catch (err: any) {
           return {
             error: err?.message || "জরিমানা জমার জন্য বৈধ সাধারণ ফান্ড পাওয়া যায়নি।",
@@ -739,9 +771,9 @@ async function collectFineInternal(params: {
             donor_id: null,
             member_id: null,
             amount: fineAmount,
-            fund_id: fund.id,
-            fund_name: fund.name,
-            donation_date: String(issue.fine_paid_at || today).slice(0, 10),
+            fund_id: resolvedFund.id,
+            fund_name: resolvedFund.name,
+            donation_date: String(paidAtRaw || today).slice(0, 10),
             receipt_no: resolvedReceiptNo,
             notes,
           },
@@ -749,10 +781,6 @@ async function collectFineInternal(params: {
         if (retryFundErr) {
           return { error: `ফান্ড খতিয়ানে জরিমানা পোস্টিং ব্যর্থ: ${retryFundErr.message}` };
         }
-      }
-
-      if (!resolvedReceiptNo || !/^LF-\d{5,}$/.test(resolvedReceiptNo)) {
-        resolvedReceiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
       }
 
       const { data: existingGl, error: glLookupErr } = await adminClient
@@ -769,11 +797,16 @@ async function collectFineInternal(params: {
       }
 
       if (!existingGl) {
+        // Reuse existing donation receipt number (even legacy non-LF) — never burn a fresh LF serial on retry
+        // unless the existing donation had no receipt number at all.
+        if (!resolvedReceiptNo) {
+          resolvedReceiptNo = await nextLibraryFineReceiptNo(adminClient, params.madrasaId);
+        }
         const { postGlForLibraryFine } = await import("@/lib/finance/double-entry-server");
         const retryGl = await postGlForLibraryFine(
           {
             madrasaId: params.madrasaId,
-            date: String(issue.fine_paid_at || today).slice(0, 10),
+            date: String(paidAtRaw || today).slice(0, 10),
             issueId: String(issue.id),
             amount: fineAmount,
             bookTitle,
@@ -793,8 +826,12 @@ async function collectFineInternal(params: {
         alreadyPaid: true,
         fineAmount,
         fineStatus: "PAID" as const,
-        receiptNo: resolvedReceiptNo,
+        receiptNo: resolvedReceiptNo || undefined,
       };
+    };
+
+    if (currentStatus === "PAID") {
+      return await verifyOrCompletePaidFine(issue.fine_paid_at);
     }
 
     if (currentStatus !== "DUE") {
@@ -840,7 +877,7 @@ async function collectFineInternal(params: {
       // Inspect actual post-race state: WAIVED or non-PAID must NOT return alreadyPaid success!
       const { data: latestIssue, error: latestErr } = await adminClient
         .from("book_issues")
-        .select("fine_status")
+        .select("fine_status, fine_paid_at")
         .eq("id", issue.id)
         .eq("madrasa_id", params.madrasaId)
         .maybeSingle();
@@ -849,12 +886,7 @@ async function collectFineInternal(params: {
       }
       const latestStatus = String(latestIssue?.fine_status || "").toUpperCase();
       if (latestStatus === "PAID") {
-        return {
-          success: true,
-          alreadyPaid: true,
-          fineAmount,
-          fineStatus: "PAID" as const,
-        };
+        return await verifyOrCompletePaidFine(latestIssue?.fine_paid_at ?? issue.fine_paid_at);
       }
       return {
         error:

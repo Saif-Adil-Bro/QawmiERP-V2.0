@@ -1,6 +1,7 @@
 // Pre-migration settings may be readable through old tenant-wide RLS. Seal each
 // record separately and authenticate its namespace, tenant and key before use.
 import {
+  createHash,
   createHmac,
   createCipheriv,
   createDecipheriv,
@@ -20,6 +21,23 @@ export type Kind = keyof typeof stores;
 const ns = (k: Kind) => `hifz_${k}_v1`;
 export const schemaMissing = (e: any) =>
   ["42P01", "42703", "PGRST204", "PGRST205"].includes(e?.code);
+
+export function weeklyRevisionToken(w: any): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        sabina_date: w.sabina_date,
+        assigned_para_from: w.assigned_para_from,
+        assigned_para_to: w.assigned_para_to,
+        total_mistakes: w.total_mistakes,
+        status: w.status,
+        remarks: w.remarks || "",
+        listener_student_id: w.listener_student_id || null,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
 function key(tenant: string, k: Kind) {
   const secret =
     process.env.HIFZ_STORAGE_KEY ||
@@ -153,19 +171,42 @@ export type WriteScope = {
   isAdminTier?: boolean;
 };
 /** Only submit whitelisted fields. In particular never upsert another tenant's
- * arbitrary event id. SQL updates are tenant scoped; append is compare-and-swap. */
+ * arbitrary event id. SQL updates are tenant scoped; append and update_cas are compare-and-swap. */
 export async function putRow(
   c: WriteScope,
   k: Kind,
   row: any,
-  mode: "insert" | "upsert" | "append",
+  mode: "insert" | "upsert" | "append" | "update_cas",
   revision?: string,
+  casMatch?: Record<string, any>,
 ) {
   const [table, pk] = stores[k],
     id = row[pk];
   if (row.madrasa_id !== c.tenant) throw new Error("Tenant mismatch");
+
+  const runCasUpdate = (filters: Record<string, any>) => {
+    let q = c.db.from(table).update(row).eq("madrasa_id", c.tenant).eq(pk, id);
+    for (const [col, val] of Object.entries(filters)) {
+      if (val === null) {
+        q = q.is(col, null);
+      } else if (val !== undefined) {
+        q = q.eq(col, val);
+      }
+    }
+    return q;
+  };
+
   const runWrite = (onConflictCols: string) => {
     const q = c.db.from(table);
+    if (mode === "update_cas") {
+      const filters =
+        k === "profile"
+          ? { updated_at: revision }
+          : casMatch && Object.keys(casMatch).length > 0
+            ? casMatch
+            : {};
+      return runCasUpdate(filters);
+    }
     return mode === "insert"
       ? q.insert(row)
       : mode === "append"
@@ -191,13 +232,40 @@ export async function putRow(
     const retry = await runWrite(legacyConflict).select(pk).maybeSingle();
     data = retry.data;
     error = retry.error;
+  } else if (
+    mode === "update_cas" &&
+    k === "weekly" &&
+    error?.code === "42703" &&
+    casMatch &&
+    "updated_at" in casMatch
+  ) {
+    const fallbackFilters = { ...casMatch };
+    delete fallbackFilters.updated_at;
+    const retry = await runCasUpdate(fallbackFilters).select(pk).maybeSingle();
+    data = retry.data;
+    error = retry.error;
   }
   if (!error && data) return;
   if (error && !schemaMissing(error)) throw error;
-  // An event created before migration stays in its original store, including
-  // during concurrent post-migration session appends. Never fork the event.
-  if (!error && mode !== "append") throw new EntryError("সংরক্ষণ হয়নি।", 409);
-  const keyId = settingKey(c.tenant, k, id);
+  // An event/record created before migration stays in its original store, including
+  // during concurrent post-migration updates. Never fork or overwrite stale records.
+  if (!error && mode !== "append" && mode !== "update_cas") {
+    throw new EntryError("সংরক্ষণ হয়নি।", 409);
+  }
+  let keyId: string;
+  try {
+    keyId = settingKey(c.tenant, k, id);
+  } catch (keyErr) {
+    if (!error && (mode === "append" || mode === "update_cas")) {
+      throw new EntryError(
+        mode === "append"
+          ? "অন্য এন্ট্রি এসেছে। আবার চেষ্টা করুন।"
+          : "রেকর্ড ইতিমধ্যে পরিবর্তিত হয়েছে। সর্বশেষ তথ্য দেখে আবার চেষ্টা করুন।",
+        409,
+      );
+    }
+    throw keyErr;
+  }
   const archived = await getStructuredMadrasaSetting<any>(
     c.tenant,
     ns(k),
@@ -205,12 +273,30 @@ export async function putRow(
     true,
   );
   const encrypted = seal(c.tenant, k, keyId, row);
-  if (mode === "append") {
-    if (
-      !archived.value ||
-      unseal(c.tenant, k, keyId, archived.value).revision !== revision
-    )
-      throw new EntryError("অন্য এন্ট্রি এসেছে। আবার চেষ্টা করুন।", 409);
+  if (mode === "append" || mode === "update_cas") {
+    if (!archived.value) {
+      throw new EntryError(
+        mode === "append"
+          ? "অন্য এন্ট্রি এসেছে। আবার চেষ্টা করুন।"
+          : "রেকর্ড ইতিমধ্যে পরিবর্তিত হয়েছে। সর্বশেষ তথ্য দেখে আবার চেষ্টা করুন।",
+        409,
+      );
+    }
+    const currentArchived = unseal(c.tenant, k, keyId, archived.value);
+    const matchesRevision =
+      mode === "append"
+        ? currentArchived.revision === revision
+        : k === "profile"
+          ? currentArchived.updated_at === revision
+          : weeklyRevisionToken(currentArchived) === revision;
+    if (!matchesRevision) {
+      throw new EntryError(
+        mode === "append"
+          ? "অন্য এন্ট্রি এসেছে। আবার চেষ্টা করুন।"
+          : "রেকর্ড ইতিমধ্যে পরিবর্তিত হয়েছে। সর্বশেষ তথ্য দেখে আবার চেষ্টা করুন।",
+        409,
+      );
+    }
     const res = await c.db
       .from("madrasa_settings")
       .update({
@@ -225,7 +311,14 @@ export async function putRow(
       .select("setting_key")
       .maybeSingle();
     if (res.error) throw res.error;
-    if (!res.data) throw new EntryError("সবিনা পরিবর্তিত হয়েছে।", 409);
+    if (!res.data) {
+      throw new EntryError(
+        mode === "append"
+          ? "সবিনা পরিবর্তিত হয়েছে।"
+          : "রেকর্ড ইতিমধ্যে পরিবর্তিত হয়েছে। সর্বশেষ তথ্য দেখে আবার চেষ্টা করুন।",
+        409,
+      );
+    }
   } else if (
     !(
       await saveStructuredMadrasaSetting(

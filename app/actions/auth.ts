@@ -18,6 +18,9 @@ import { logAuditEvent } from "@/lib/audit-log";
 import {recordFailedLogin} from "@/lib/failed-login-audit";
 import { getRequestHostRole, resolveRequestSubdomainScope } from "@/lib/subdomain-server";
 
+const GENERIC_STUDENT_LOGIN_ERROR =
+  "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে পুনরায় চেষ্টা করুন।";
+
 export async function login(prevState: any, formData: FormData) {
   let isSuccess = false;
   let targetRedirectUrl = "/dashboard";
@@ -61,8 +64,7 @@ export async function login(prevState: any, formData: FormData) {
       ) {
         await recordFailedLogin(rawIdentifier, "web_action", subdomainScope.madrasaId);
         return {
-          error:
-            "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে পুনরায় চেষ্টা করুন।",
+          error: GENERIC_STUDENT_LOGIN_ERROR,
         };
       }
     }
@@ -101,8 +103,7 @@ export async function login(prevState: any, formData: FormData) {
     if (error && isStudentLogin) {
       await recordFailedLogin(rawIdentifier, "web_action", resolvedStudentMadrasaId);
       return {
-        error:
-          "পাসওয়ার্ড সঠিক নয়। আপনি যদি পাসওয়ার্ড ভুলে গিয়ে থাকেন, তবে মাদ্রাসা প্রশাসনের সাথে যোগাযোগ করে পাসওয়ার্ড রিসেট করিয়ে নিন।",
+        error: GENERIC_STUDENT_LOGIN_ERROR,
       };
     }
 

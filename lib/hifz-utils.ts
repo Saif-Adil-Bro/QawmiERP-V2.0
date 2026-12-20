@@ -561,6 +561,7 @@ export type WeeklySabina = {
   total_mistakes: number;
   status: "assigned" | "completed";
   remarks: string;
+  revision_token?: string;
 };
 export type Participants = {
   reciter_group_ids: string[];

@@ -35,7 +35,12 @@ import {
   type ShopSale,
   type ShopSaleLine,
 } from "@/lib/shop-pos";
-import { withTenantSerialLock } from "@/lib/document-serials";
+import {
+  allocateLockedTenantSerial,
+  maxSerialForPrefix,
+  withTenantSerialLock,
+} from "@/lib/document-serials";
+import { hydrateCanonicalInventoryItemsInPlace } from "@/lib/inventory";
 
 export interface ShopPosWorkspaceData {
   products: ShopProduct[];
@@ -63,6 +68,7 @@ function revalidateShopPaths() {
 }
 
 function ensureInventoryBucket(meta: Record<string, any>) {
+  hydrateCanonicalInventoryItemsInPlace(meta);
   if (!meta.inventory || typeof meta.inventory !== "object") {
     meta.inventory = { items: [], allocations: [], maintenance: [] };
   }
@@ -279,7 +285,9 @@ export async function createShopProduct(input: {
     };
 
     meta.inventory.shop_products = [product, ...products];
-    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "পণ্য সংরক্ষণ ব্যর্থ হয়েছে।" };
     }
@@ -360,7 +368,9 @@ export async function updateShopProduct(
 
     products[idx] = updated;
     meta.inventory.shop_products = products;
-    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "পণ্য আপডেট সংরক্ষণ ব্যর্থ হয়েছে।" };
     }
@@ -420,7 +430,9 @@ export async function restockShopProduct(
 
     products[idx] = updated;
     meta.inventory.shop_products = products;
-    const saved = await saveMadrasaMetadata(guard.madrasaId, meta);
+    const saved = await saveMadrasaMetadata(guard.madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "রিস্টক সংরক্ষণ ব্যর্থ হয়েছে।" };
     }
@@ -554,6 +566,7 @@ async function collectShopSaleInternal(params: {
     const baseErr = glRes.error || "জেনারেল লেজার পোস্টিং ব্যর্থ হয়েছে।";
     return {
       ok: false,
+      fundReceiptIssued: Boolean(fundReceiptId),
       error: voucherCompFailed
         ? `${baseErr} (সতর্কতা: ফান্ড রসিদ স্বয়ংক্রিয়ভাবে বাতিল করা যায়নি — ম্যানুয়াল সমন্বয় প্রয়োজন।)`
         : baseErr,
@@ -651,9 +664,39 @@ export async function recordShopSale(input: {
         Number(meta.inventory.shop_sale_counter || 0),
         Number(meta.document_counters?.POS || 0),
       );
-      // Compute next candidate receipt number without burning a persistent counter before posting succeeds.
-      const localSerial = nextShopReceiptNo(existingSales, storedCounter);
-      const receiptNo = localSerial.receiptNo;
+      let donationMaxSerial = 0;
+      if (typeof adminClient?.from === "function") {
+        try {
+          const baseDonQ = adminClient
+            .from("donations")
+            ?.select?.("receipt_no")
+            ?.eq?.("madrasa_id", madrasaId);
+          const donRes =
+            typeof (baseDonQ as any)?.ilike === "function"
+              ? await (baseDonQ as any).ilike("receipt_no", "POS-%")
+              : await baseDonQ;
+          if (!donRes?.error && Array.isArray(donRes?.data)) {
+            donationMaxSerial = maxSerialForPrefix(
+              "POS-",
+              donRes.data.map((r: any) => r?.receipt_no),
+            );
+          }
+        } catch {
+          // Fail-soft when donations table/mock does not expose receipt_no scan
+        }
+      }
+      const localSerial = nextShopReceiptNo(existingSales, Math.max(storedCounter, donationMaxSerial));
+      const localFloor = Math.max(0, localSerial.nextCounter - 1);
+      // Allocate monotonic POS serial via Postgres row-locked RPC when available (fail-soft to localFloor + 1).
+      const allocatedSerial = await allocateLockedTenantSerial({
+        adminClient,
+        madrasaId,
+        series: "POS",
+        prefix: "POS-",
+        localFloor,
+        minDigits: 5,
+      });
+      const receiptNo = allocatedSerial.number;
 
       const today = toDhakaDateString();
 
@@ -671,6 +714,28 @@ export async function recordShopSale(input: {
       });
 
       if (!posted.ok) {
+        // If a fund receipt with this serial was already issued (then voided on GL failure),
+        // advance the persisted POS counter so the voided receipt serial is NEVER reused.
+        if ((posted as { fundReceiptIssued?: boolean }).fundReceiptIssued) {
+          try {
+            meta.inventory.shop_sale_counter = Math.max(
+              Number(meta.inventory.shop_sale_counter || 0),
+              allocatedSerial.nextCounter,
+            );
+            meta.document_counters = {
+              ...(meta.document_counters || {}),
+              POS: Math.max(
+                Number(meta.document_counters?.POS || 0),
+                allocatedSerial.nextCounter,
+              ),
+            };
+            await saveMadrasaMetadata(madrasaId, meta, {
+              deleteKeys: ["inventory_items"],
+            });
+          } catch {
+            // Counter will still advance via donations POS-% scan & allocate_tenant_document_serial RPC
+          }
+        }
         // Do NOT change stock or append sale when fund/GL posting fails
         return { error: posted.error };
       }
@@ -702,13 +767,15 @@ export async function recordShopSale(input: {
       meta.inventory.shop_sales = [saleRecord, ...existingSales];
       meta.inventory.shop_sale_counter = Math.max(
         Number(meta.inventory.shop_sale_counter || 0),
-        localSerial.nextCounter,
+        allocatedSerial.nextCounter,
       );
       meta.document_counters = {
         ...(meta.document_counters || {}),
-        POS: Math.max(Number(meta.document_counters?.POS || 0), localSerial.nextCounter),
+        POS: Math.max(Number(meta.document_counters?.POS || 0), allocatedSerial.nextCounter),
       };
-      const saved = await saveMadrasaMetadata(madrasaId, meta);
+      const saved = await saveMadrasaMetadata(madrasaId, meta, {
+        deleteKeys: ["inventory_items"],
+      });
       if (!saved) {
         // Compensate both fund receipt & GL entry so no orphan money remains, and verify compensation results honestly
         let voucherCompOk = true;
@@ -743,6 +810,27 @@ export async function recordShopSale(input: {
           glCompOk = Boolean(revRes?.ok);
         } catch {
           glCompOk = false;
+        }
+        // Best-effort counter-only persistence so the voided receipt serial is never reused on next sale
+        try {
+          const counterMeta = await getMadrasaMetadata(madrasaId, true);
+          ensureInventoryBucket(counterMeta);
+          counterMeta.inventory.shop_sale_counter = Math.max(
+            Number(counterMeta.inventory.shop_sale_counter || 0),
+            allocatedSerial.nextCounter,
+          );
+          counterMeta.document_counters = {
+            ...(counterMeta.document_counters || {}),
+            POS: Math.max(
+              Number(counterMeta.document_counters?.POS || 0),
+              allocatedSerial.nextCounter,
+            ),
+          };
+          await saveMadrasaMetadata(madrasaId, counterMeta, {
+            deleteKeys: ["inventory_items"],
+          });
+        } catch {
+          // Donations POS-% scan & Postgres serial RPC also guard against reuse
         }
         if (voucherCompOk && glCompOk) {
           return {
@@ -798,7 +886,7 @@ export async function recordShopSale(input: {
 export async function voidShopSale(
   saleId: string,
   reason: string
-): Promise<{ success?: boolean; sale?: ShopSale; error?: string }> {
+): Promise<{ success?: boolean; alreadyVoided?: boolean; sale?: ShopSale; error?: string }> {
   const guard = await writeGuard("inventory");
   if (!guard.allowed) return guard.fallback as { error: string };
   if (!guard.madrasaId || !guard.userId) return { error: "অননুমোদিত অ্যাক্সেস।" };
@@ -813,7 +901,7 @@ export async function voidShopSale(
 
   try {
     return await withTenantSerialLock(`${madrasaId}:POS`, async () => {
-      const meta = await getMadrasaMetadata(madrasaId);
+      const meta = await getMadrasaMetadata(madrasaId, true);
       ensureInventoryBucket(meta);
       const products = normalizeShopProducts(meta.inventory.shop_products);
       const sales = normalizeShopSales(meta.inventory.shop_sales);
@@ -823,7 +911,7 @@ export async function voidShopSale(
 
       const sale = sales[idx];
       if (sale.voided) {
-        return { error: "এই বিক্রয় রসিদটি ইতিমধ্যেই বাতিল করা হয়েছে।" };
+        return { success: true, alreadyVoided: true, sale };
       }
       if (!sale.fund_receipt_id) {
         return {
@@ -834,39 +922,74 @@ export async function voidShopSale(
 
       const adminClient = await createAdminClient();
 
-      // 1. Check whether the fund receipt was already voided on a prior retry
-      let voucherAlreadyVoided = false;
-      if (typeof adminClient?.from === "function") {
+      const lookupDonationStatus = async (): Promise<{
+        found: boolean;
+        voided: boolean;
+        error?: string;
+      }> => {
+        if (typeof adminClient?.from !== "function") {
+          return { found: false, voided: false };
+        }
         const lookupQ = adminClient
           .from("donations")
           ?.select?.("id, notes, status")
           ?.eq?.("madrasa_id", madrasaId)
           ?.eq?.("id", sale.fund_receipt_id);
-        if (typeof lookupQ?.maybeSingle === "function") {
-          const { data: donationRow, error: donationLookupErr } = await lookupQ.maybeSingle();
-          if (donationLookupErr) {
-            return {
-              error: `ফান্ড রসিদের অবস্থা যাচাই ব্যর্থ হয়েছে: ${donationLookupErr.message}`,
-            };
-          }
-          if (donationRow && isVoidDonation(donationRow)) {
-            voucherAlreadyVoided = true;
-          }
+        if (typeof lookupQ?.maybeSingle !== "function") {
+          return { found: false, voided: false };
         }
+        const { data: donationRow, error: donationLookupErr } = await lookupQ.maybeSingle();
+        if (donationLookupErr) {
+          return { found: false, voided: false, error: donationLookupErr.message };
+        }
+        if (!donationRow) {
+          return { found: false, voided: false };
+        }
+        return { found: true, voided: isVoidDonation(donationRow) };
+      };
+
+      // 1. Check whether the fund receipt was already voided on a prior retry
+      let voucherAlreadyVoided = false;
+      const preCheck = await lookupDonationStatus();
+      if (preCheck.error) {
+        return {
+          error: `ফান্ড রসিদের অবস্থা যাচাই ব্যর্থ হয়েছে: ${preCheck.error}`,
+        };
+      }
+      if (preCheck.found && preCheck.voided) {
+        voucherAlreadyVoided = true;
       }
 
       if (!voucherAlreadyVoided) {
         // Void the fund receipt in SQL & roll back fund balance
-        const voucherVoided = await changeVoucherStatus(
-          madrasaId,
-          actorId,
-          sale.fund_receipt_id,
-          true,
-          `[দোকান বিক্রয় বাতিল: ${sale.receipt_no}] ${cleanReason}`,
-          true
-        );
-        if (!voucherVoided) {
-          return { error: "ফান্ড খতিয়ানে মূল বিক্রয় রসিদ খুঁজে পাওয়া যায়নি।" };
+        try {
+          const voucherVoided = await changeVoucherStatus(
+            madrasaId,
+            actorId,
+            sale.fund_receipt_id,
+            true,
+            `[দোকান বিক্রয় বাতিল: ${sale.receipt_no}] ${cleanReason}`,
+            true
+          );
+          if (!voucherVoided) {
+            // Re-check once in case the donation was already voided or absent in a retry
+            const postCheck = await lookupDonationStatus();
+            if (postCheck.found && postCheck.voided) {
+              voucherAlreadyVoided = true;
+            } else {
+              return { error: "ফান্ড খতিয়ানে মূল বিক্রয় রসিদ খুঁজে পাওয়া যায়নি।" };
+            }
+          }
+        } catch (voucherErr: any) {
+          // If changeVoucherStatus rejected because the voucher was already voided concurrently or on retry, verify and continue safely
+          const postCheck = await lookupDonationStatus();
+          if (postCheck.found && postCheck.voided) {
+            voucherAlreadyVoided = true;
+          } else {
+            return {
+              error: voucherErr?.message || "ফান্ড রসিদ বাতিল করা যায়নি।",
+            };
+          }
         }
       }
 
@@ -923,7 +1046,9 @@ export async function voidShopSale(
       sales[idx] = updatedSale;
       meta.inventory.shop_products = restockedProducts;
       meta.inventory.shop_sales = sales;
-      const saved = await saveMadrasaMetadata(madrasaId, meta);
+      const saved = await saveMadrasaMetadata(madrasaId, meta, {
+        deleteKeys: ["inventory_items"],
+      });
       if (!saved) {
         return {
           error:

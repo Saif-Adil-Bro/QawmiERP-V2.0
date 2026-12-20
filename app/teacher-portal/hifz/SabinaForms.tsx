@@ -34,6 +34,7 @@ export function ProfileForm({
           hifz_category: p.hifz_category,
           previously_memorized_paras: done,
           default_sabina_partner_id: partner || null,
+          ...(p.updated_at ? { expected_updated_at: p.updated_at } : {}),
         });
       }}
     >
@@ -192,6 +193,9 @@ export function WeeklyForm({
           counts,
           remarks: note,
           status,
+          ...(matchedOld?.revision_token
+            ? { expected_revision: matchedOld.revision_token }
+            : {}),
         });
       }}
     >

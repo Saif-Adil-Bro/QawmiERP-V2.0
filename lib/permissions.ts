@@ -1859,6 +1859,48 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
       },
     ],
   },
+  {
+    id: "transport",
+    title: "পরিবহন ব্যবস্থাপনা",
+    titleEn: "Transport Management",
+    iconName: "Bus",
+    description: "মাদরাসার গাড়ি, রুট, চালক ও শিক্ষার্থীদের পরিবহন বরাদ্দ ব্যবস্থাপনা",
+    permissions: [
+      {
+        id: "transport.view",
+        module: "transport",
+        action: "view",
+        title: "পরিবহন তথ্য দেখা",
+        titleEn: "View Transport",
+        description: "গাড়ি, রুট, বরাদ্দ ও পরিবহন ফি রিপোর্ট দেখা",
+        riskLevel: "LOW",
+        supportedScopes: ["ALL"],
+        defaultScope: "ALL",
+      },
+      {
+        id: "transport.edit",
+        module: "transport",
+        action: "edit",
+        title: "পরিবহন তথ্য সংরক্ষণ ও সম্পাদনা",
+        titleEn: "Edit Transport",
+        description: "গাড়ি যুক্ত/সম্পাদনা ও শিক্ষার্থী বরাদ্দ পরিবর্তন করা",
+        riskLevel: "MEDIUM",
+        supportedScopes: ["ALL"],
+        defaultScope: "ALL",
+      },
+      {
+        id: "transport.manage",
+        module: "transport",
+        action: "manage",
+        title: "পরিবহন সম্পূর্ণ পরিচালনা",
+        titleEn: "Manage Transport",
+        description: "গাড়ি মুছে ফেলা ও পরিবহন ব্যবস্থাপনার পূর্ণ নিয়ন্ত্রণ",
+        riskLevel: "HIGH",
+        supportedScopes: ["ALL"],
+        defaultScope: "ALL",
+      },
+    ],
+  },
 ];
 
 // Flat list of all permission IDs
@@ -2054,6 +2096,9 @@ export const DEFAULT_SYSTEM_ROLES: RoleDefinition[] = [
       "analytics.early_warning.manage",
       "anomaly.view",
       "anomaly.manage",
+      "transport.view",
+      "transport.edit",
+      "transport.manage",
     ],
   },
   {
@@ -2145,6 +2190,9 @@ export const DEFAULT_SYSTEM_ROLES: RoleDefinition[] = [
       "webhook.view",
       "analytics.early_warning",
       "anomaly.view",
+      "transport.view",
+      "transport.edit",
+      "transport.manage",
     ],
   },
   {
@@ -2268,6 +2316,8 @@ export const DEFAULT_SYSTEM_ROLES: RoleDefinition[] = [
       "notification.view",
       "notification.create",
       "approval.view",
+      "transport.view",
+      "transport.edit",
       "security.2fa.manage",
     ],
   },
@@ -2731,23 +2781,30 @@ export function canAccessField(
   module: "staff" | "student" | "finance",
   field: "salary" | "bank_account" | "nid" | "medical" | "fee_discount"
 ): boolean {
+  const deniedSet = new Set(summary.deniedPermissions || []);
+  let requiredPerm: string | null = null;
+  if (module === "staff" && (field === "salary" || field === "bank_account")) {
+    requiredPerm = "staff.salary.view";
+  } else if (module === "student" && (field === "nid" || field === "medical")) {
+    requiredPerm = "student.documents.view";
+  } else if (field === "fee_discount") {
+    requiredPerm = "fee.discount";
+  }
+
+  if (!requiredPerm) {
+    return false;
+  }
+
+  // Explicit denial always wins — even for super_admin and muhtamim
+  if (deniedSet.has(requiredPerm) || deniedSet.has("data.unmask")) {
+    return false;
+  }
+
   if (summary.roles.includes("super_admin") || summary.roles.includes("muhtamim")) {
     return true;
   }
 
-  if (module === "staff" && (field === "salary" || field === "bank_account")) {
-    return summary.effectivePermissions.includes("staff.salary.view");
-  }
-
-  if (module === "student" && (field === "nid" || field === "medical")) {
-    return summary.effectivePermissions.includes("student.documents.view");
-  }
-
-  if (field === "fee_discount") {
-    return summary.effectivePermissions.includes("fee.discount");
-  }
-
-  return false;
+  return summary.effectivePermissions.includes(requiredPerm);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

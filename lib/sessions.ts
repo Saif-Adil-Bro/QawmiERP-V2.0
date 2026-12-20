@@ -358,6 +358,29 @@ export async function getMadrasaMetadata(
 }
 
 /**
+ * Reads madrasa metadata along with its current `meta_revision` (when available)
+ * so callers performing whole-array read-modify-write can pass `expectedRevision`
+ * to `saveMadrasaMetadata` and fail closed on concurrent conflicts instead of silent overwrite.
+ */
+export async function getMadrasaMetadataWithRevision(
+  madrasaId: string,
+  strict = true
+): Promise<{ meta: MadrasaMetaWithSessions; revision: number | null }> {
+  if (!madrasaId) return { meta: {}, revision: null };
+  const { meta, revision } = await readMergedMetaStoreWithRevision(madrasaId, strict, {
+    bypassCache: true,
+  });
+  const cloned = cloneMetadataObject(meta);
+  metadataReadBaselines.set(cloned, { madrasaId, snapshot: meta });
+  try {
+    getRequestMadrasaReadBaselines().set(madrasaId, meta);
+  } catch {
+    // Ignore outside React request context
+  }
+  return { meta: cloned, revision };
+}
+
+/**
  * Invalidate both the per-request madrasa metadata cache and the shared
  * cross-request server cache after direct DB or RPC updates that bypass
  * saveMadrasaMetadata (e.g. payroll RPCs / direct updates).
@@ -394,6 +417,12 @@ export interface SaveMadrasaMetadataOptions {
    * (no diff filtering against prior read baselines).
    */
   partial?: boolean;
+  /**
+   * Optimistic-concurrency guard: when provided (non-null), the write MUST match this
+   * `meta_revision` and fails closed (`false`) on concurrent conflict instead of silently
+   * retrying/overwriting a stale array snapshot.
+   */
+  expectedRevision?: number | null;
 }
 
 /**
@@ -613,10 +642,14 @@ export async function saveMadrasaMetadata(
 
     // -----------------------------------------------------------------------
     // Tier 1: Atomic server-side partial JSONB merge RPC (zero full-blob upload)
+    // Skip Tier 1 when caller requests strict `expectedRevision` CAS conflict check.
     // -----------------------------------------------------------------------
+    const hasExpectedRevision =
+      options?.expectedRevision !== undefined && options.expectedRevision !== null;
     const isTestEnv = Boolean(process.env.VITEST);
     const rpcBackoffActive = !isTestEnv && Date.now() < patchRpcBackoffUntilMs;
     const canTryPatchRpc =
+      !hasExpectedRevision &&
       typeof (adminClient as any)?.rpc === "function" &&
       !clientsWithoutPatchRpc.has(adminClient as unknown as object) &&
       !rpcBackoffActive;
@@ -682,15 +715,28 @@ export async function saveMadrasaMetadata(
     // Attempt 0 reuses warm FOLLOWUP84 cache (0 extra full-blob SELECTs);
     // concurrent conflict retries re-read fresh from DB and re-apply ONLY `patch`.
     // -----------------------------------------------------------------------
-    const MAX_CAS_ATTEMPTS = 5;
+    const MAX_CAS_ATTEMPTS = hasExpectedRevision ? 1 : 5;
     let finalPayload: MadrasaMetaWithSessions | null = null;
     let committed = false;
 
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
-      const { meta: existing, revision: expectedRev } =
+      const { meta: existing, revision: currentRev } =
         await readMergedMetaStoreWithRevision(madrasaId, true, {
-          bypassCache: attempt > 0,
+          bypassCache: hasExpectedRevision || attempt > 0,
         });
+      if (
+        hasExpectedRevision &&
+        currentRev !== null &&
+        currentRev !== options!.expectedRevision
+      ) {
+        // Concurrent write already bumped meta_revision — fail fast instead of silently overwriting
+        invalidateJsonStoreServerCache(madrasaId, "meta");
+        clearLocalKeys();
+        return false;
+      }
+      const expectedRev = hasExpectedRevision
+        ? (currentRev !== null ? options!.expectedRevision! : null)
+        : currentRev;
       const payload = mergeMadrasaMetadataPatch(existing, patch, { deleteKeys });
       const jsonStr = JSON.stringify(payload);
       const eqIdQuery: any = adminClient
@@ -728,9 +774,11 @@ export async function saveMadrasaMetadata(
         }
 
         if (supportsSelect && !casRes?.data) {
-          // Concurrent update bumped meta_revision — invalidate and retry with fresh row.
+          // Concurrent update bumped meta_revision — fail fast when expectedRevision was specified,
+          // otherwise invalidate and retry with fresh row.
           invalidateJsonStoreServerCache(madrasaId, "meta");
           clearLocalKeys();
+          if (hasExpectedRevision) return false;
           continue;
         }
 

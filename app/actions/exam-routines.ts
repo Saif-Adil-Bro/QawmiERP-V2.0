@@ -5,7 +5,8 @@ import { assertExamUnlocked } from "@/lib/lock-guards";
 import { hasRole, webIdentity } from "@/lib/portal/identity";
 import { studentRoles } from "@/lib/portal/rules";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
-import { getMadrasaMetadata } from "@/lib/sessions";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { promoteLegacyExamRoutines } from "@/lib/mobile-exam-guard";
 import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 
@@ -33,6 +34,15 @@ export async function getExamRoutines(examId: string, classId?: string) {
   if (!identity || hasRole(identity, studentRoles)) return [];
 
   const supabase = await createClient();
+  let promotionRemaining: any[] = [];
+  try {
+    const adminClient = await createAdminClient();
+    const promoted = await promoteLegacyExamRoutines(identity.tenant, adminClient);
+    promotionRemaining = promoted.remaining;
+  } catch {
+    // Non-blocking fallback
+  }
+
   let query = supabase
     .from("exam_routines")
     .select(`
@@ -56,18 +66,21 @@ export async function getExamRoutines(examId: string, classId?: string) {
     console.error("Error fetching exam routines:", error);
   }
 
-  // Surface any legacy mobile routines stored in madrasas.metadata.exam_routines so they are not silently lost
+  // Surface any legacy routines that could not yet be promoted to SQL so they are never silently lost
   let legacyRows: any[] = [];
   try {
-    const meta = await getMadrasaMetadata(identity.tenant);
-    if (Array.isArray((meta as any)?.exam_routines)) {
+    const rawLegacy =
+      promotionRemaining.length > 0
+        ? promotionRemaining
+        : (await getMadrasaMetadata(identity.tenant))?.exam_routines;
+    if (Array.isArray(rawLegacy) && rawLegacy.length > 0) {
       const seenKeys = new Set(
         sqlRows.map(
           (r: any) =>
             `${r.exam_id}:${r.class_id}:${r.subject_id || ""}:${r.exam_date}`
         )
       );
-      legacyRows = (meta as any).exam_routines
+      legacyRows = rawLegacy
         .filter((r: any) => {
           if (!r || typeof r !== "object") return false;
           if (String(r.exam_id || "") !== String(examId)) return false;
@@ -192,6 +205,16 @@ export async function saveExamRoutine(data: {
     }
   }
 
+  // Promote any legacy metadata routines into SQL before duplicate/overlap checks
+  let remainingLegacy: any[] = [];
+  try {
+    const adminClient = await createAdminClient();
+    const promoted = await promoteLegacyExamRoutines(madrasaId, adminClient);
+    remainingLegacy = promoted.remaining;
+  } catch {
+    // Non-blocking
+  }
+
   let dupQuery = supabase
     .from("exam_routines")
     .select("id")
@@ -204,7 +227,14 @@ export async function saveExamRoutine(data: {
   }
   const { data: dupRows, error: dupErr } = await dupQuery;
   if (dupErr) return { error: dupErr.message };
-  if (dupRows && dupRows.length > 0) {
+  const legacyDup = remainingLegacy.some(
+    (r: any) =>
+      String(r?.exam_id || "") === examId &&
+      String(r?.class_id || "") === classId &&
+      String(r?.exam_date || "") === examDate &&
+      (!finalSubjectId || String(r?.subject_id || "") === finalSubjectId)
+  );
+  if ((dupRows && dupRows.length > 0) || legacyDup) {
     return { error: "একই পরীক্ষা, জামাত, বিষয় ও তারিখে রুটিন ইতিমধ্যে সংরক্ষিত আছে।" };
   }
 
@@ -216,8 +246,13 @@ export async function saveExamRoutine(data: {
     .eq("exam_date", examDate);
   if (sameDateErr) return { error: sameDateErr.message };
 
+  const allSameDateRows = [
+    ...(sameDateRows || []),
+    ...remainingLegacy.filter((r: any) => String(r?.exam_date || "") === examDate),
+  ];
+
   const normRoom = roomNumber.toLowerCase();
-  for (const row of sameDateRows || []) {
+  for (const row of allSameDateRows) {
     const otherStart = normalizeComparableTime(String(row.start_time || ""));
     const otherEnd = normalizeComparableTime(String(row.end_time || ""));
     if (!otherStart || !otherEnd) continue;
@@ -286,6 +321,13 @@ export async function deleteExamRoutine(id: string, examId: string) {
   const madrasaId = await getAuthMadrasaId(supabase, user);
   if (!madrasaId) return { error: "Madrasa not found" };
 
+  try {
+    const adminClient = await createAdminClient();
+    await promoteLegacyExamRoutines(madrasaId, adminClient);
+  } catch {
+    // Non-blocking
+  }
+
   const { data: existing, error: fetchErr } = await supabase
     .from("exam_routines")
     .select("id, exam_id, exam_date, start_time, end_time")
@@ -294,7 +336,47 @@ export async function deleteExamRoutine(id: string, examId: string) {
     .maybeSingle();
 
   if (fetchErr) return { error: fetchErr.message };
-  if (!existing) return { error: "রুটিনটি খুঁজে পাওয়া যায়নি।" };
+  if (!existing) {
+    // Fallback: delete unpromoted legacy metadata routine if present
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    const legacyList = Array.isArray((meta as any)?.exam_routines)
+      ? (meta as any).exam_routines
+      : [];
+    const legacyTarget = legacyList.find((r: any) => String(r?.id || "") === String(id));
+    if (!legacyTarget) return { error: "রুটিনটি খুঁজে পাওয়া যায়নি।" };
+
+    const legacyExamId = String(legacyTarget.exam_id || examId);
+    const legacyLock = await assertExamUnlocked(
+      madrasaId,
+      legacyExamId,
+      "পরীক্ষার রুটিন মুছে ফেলা"
+    );
+    if (legacyLock.locked) return { error: legacyLock.error, code: legacyLock.code };
+
+    const nextLegacy = legacyList.filter((r: any) => String(r?.id || "") !== String(id));
+    const saved =
+      nextLegacy.length === 0
+        ? (delete (meta as any).exam_routines,
+          await saveMadrasaMetadata(madrasaId, meta, { deleteKeys: ["exam_routines"] }))
+        : ((meta as any).exam_routines = nextLegacy,
+          await saveMadrasaMetadata(madrasaId, meta));
+    if (!saved) return { error: "রুটিনটি মুছে ফেলা যায়নি।" };
+
+    await __authz.logAudit({
+      action: "EXAM_ROUTINE_DELETED",
+      entityType: "exam_routine",
+      entityId: id,
+      entityLabel: legacyTarget.exam_date || id,
+      summary: `পরীক্ষার রুটিন (${legacyTarget.exam_date || id}) মুছে ফেলা হয়েছে।`,
+      oldValue: legacyTarget,
+      severity: "WARNING",
+    });
+
+    revalidatePath("/dashboard/exams");
+    revalidatePath(`/dashboard/exams/${legacyExamId}`);
+    revalidatePath(`/dashboard/exams/${legacyExamId}/routine`);
+    return { success: true };
+  }
 
   const targetExamId = existing.exam_id || examId;
   const lockCheck = await assertExamUnlocked(madrasaId, targetExamId, "পরীক্ষার রুটিন মুছে ফেলা");

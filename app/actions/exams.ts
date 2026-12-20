@@ -43,10 +43,12 @@ import {
   saveStructuredExamGradingConfig,
   getStructuredExamSetting,
   saveStructuredExamSetting,
+  deleteStructuredExamSetting,
   getExamSettingsBundle,
   getStructuredMadrasaSetting,
   saveStructuredMadrasaSetting,
 } from "@/lib/structured-config";
+import { withTenantSerialLock } from "@/lib/document-serials";
 import {
   assertExamUnlocked,
   getExamLockState,
@@ -1424,261 +1426,284 @@ export async function saveExamSubjects(examId: string, classId: string, subjects
     seenSubjectKeys.add(key);
   }
 
-  const { data: previousSubjects, error: snapshotError } = await supabase
-    .from("exam_subjects")
-    .select("madrasa_id, exam_id, class_id, subject_name, total_marks, pass_marks, exam_type")
-    .eq("madrasa_id", finalMadrasaId)
-    .eq("exam_id", examId)
-    .eq("class_id", classId);
-  if (snapshotError) return { error: snapshotError.message };
-
-  // Snapshot existing structured settings & metadata BEFORE mutating SQL so any later failure can roll back cleanly
-  const [existingComp, existingSubParts, existingEvalRule, madrasaMeta] = await Promise.all([
-    getStructuredExamSetting<Record<string, boolean>>(
-      finalMadrasaId,
-      examId,
-      "compulsory_subjects"
-    ),
-    getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(
-      finalMadrasaId,
-      examId,
-      "subject_sub_parts"
-    ),
-    getStructuredExamSetting<{ fail_policy: string; updated_at?: string }>(
-      finalMadrasaId,
-      examId,
-      "evaluation_rules"
-    ),
-    getMadrasaMetadata(finalMadrasaId),
-  ]);
-
-  const restoreExamSubjectsSql = async (): Promise<string | null> => {
-    const delRes = await supabase
-      .from("exam_subjects")
-      .delete()
-      .eq("madrasa_id", finalMadrasaId)
-      .eq("exam_id", examId)
-      .eq("class_id", classId);
-    if (delRes.error) return delRes.error.message;
-    if (previousSubjects && previousSubjects.length > 0) {
-      const insRes = await supabase.from("exam_subjects").insert(previousSubjects);
-      if (insRes.error) return insRes.error.message;
-      const prevSubPartsMap = existingSubParts.value || {};
-      for (const prev of previousSubjects) {
-        const prevParts = prevSubPartsMap[`${classId}:${prev.subject_name}`];
-        if (Array.isArray(prevParts)) {
-          try {
-            await supabase
-              .from("exam_subjects")
-              .update({ sub_parts: prevParts })
-              .eq("madrasa_id", finalMadrasaId)
-              .eq("exam_id", examId)
-              .eq("class_id", classId)
-              .eq("subject_name", prev.subject_name);
-          } catch {
-            // Optional column
-          }
-        }
-      }
-    }
-    return null;
-  };
-
-  const deletion = await supabase
-    .from("exam_subjects")
-    .delete()
-    .eq("madrasa_id", finalMadrasaId)
-    .eq("exam_id", examId)
-    .eq("class_id", classId);
-  if (deletion.error) return { error: deletion.error.message };
-
-  const recordsToInsert = normalizedSubjects.map(record => ({
-    madrasa_id: finalMadrasaId,
-    exam_id: examId,
-    class_id: classId,
-    subject_name: record.subject_name,
-    total_marks: record.total_marks,
-    pass_marks: record.pass_marks,
-    exam_type: record.exam_type || "Written"
-  }));
-
-  if (recordsToInsert.length > 0) {
-    const { error } = await supabase
-      .from("exam_subjects")
-      .insert(recordsToInsert);
-
-    if (error) {
-      console.error("Error saving exam subjects:", error);
-      // Restore previous subjects so a failed insert does not wipe existing configuration
-      const restoreErr = await restoreExamSubjectsSql();
-      if (restoreErr) {
-        return {
-          error: `${error.message} (সতর্কতা: পূর্বের বিষয় তালিকা রোলব্যাক ব্যর্থ: ${restoreErr})`,
-        };
-      }
-      return { error: error.message };
-    }
-  }
-
-  const currentExamCompulsory: Record<string, boolean> = {
-    ...(madrasaMeta.exam_compulsory_subjects?.[examId] || {}),
-    ...(existingComp.value || {}),
-  };
-  const currentSubParts: Record<string, ExamSubjectSubPart[]> = {
-    ...(existingSubParts.value || {}),
-  };
-  // Clear old sub_parts entries for this classId before writing current ones
-  for (const key of Object.keys(currentSubParts)) {
-    if (key.startsWith(`${classId}:`)) {
-      delete currentSubParts[key];
-    }
-  }
-
-  normalizedSubjects.forEach(sub => {
-    currentExamCompulsory[`${classId}:${sub.subject_name}`] = sub.is_compulsory !== false;
-    if (sub.sub_parts.length > 0) {
-      currentSubParts[`${classId}:${sub.subject_name}`] = sub.sub_parts;
-    }
-  });
-
-  const [compSqlRes, subPartsSqlRes] = await Promise.all([
-    saveStructuredExamSetting(
-      finalMadrasaId,
-      examId,
-      "compulsory_subjects",
-      currentExamCompulsory,
-      user.id
-    ),
-    saveStructuredExamSetting(
-      finalMadrasaId,
-      examId,
-      "subject_sub_parts",
-      currentSubParts,
-      user.id
-    ),
-  ]);
-
-  let ruleSqlOk = true;
-  if (failPolicy) {
-    const nextRule = {
-      ...(madrasaMeta.exam_evaluation_rules?.[examId] || {}),
-      fail_policy: failPolicy,
-      updated_at: new Date().toISOString(),
-    };
-    const rRes = await saveStructuredExamSetting(
-      finalMadrasaId,
-      examId,
-      "evaluation_rules",
-      nextRule,
-      user.id
+  const isMissingSubPartsColumnError = (err: unknown): boolean => {
+    if (!err || typeof err !== "object") return false;
+    const e = err as { code?: string; message?: string; details?: string };
+    const code = String(e.code || "");
+    const msg = `${e.message || ""} ${e.details || ""}`.toLowerCase();
+    if (code === "42703" || code === "PGRST204") return true;
+    return (
+      msg.includes("sub_parts") &&
+      (msg.includes("does not exist") || msg.includes("schema cache") || msg.includes("could not find"))
     );
-    ruleSqlOk = rRes.ok;
-  }
-
-  const rollbackSettingsAndSql = async (baseError: string) => {
-    const failures: string[] = [];
-    const sqlRestoreErr = await restoreExamSubjectsSql();
-    if (sqlRestoreErr) failures.push(`exam_subjects রোলব্যাক: ${sqlRestoreErr}`);
-    if (compSqlRes.ok && existingComp.found && existingComp.value) {
-      const r = await saveStructuredExamSetting(
-        finalMadrasaId,
-        examId,
-        "compulsory_subjects",
-        existingComp.value,
-        user.id
-      );
-      if (!r.ok) failures.push("compulsory_subjects রোলব্যাক ব্যর্থ");
-    }
-    if (subPartsSqlRes.ok && existingSubParts.found && existingSubParts.value) {
-      const r = await saveStructuredExamSetting(
-        finalMadrasaId,
-        examId,
-        "subject_sub_parts",
-        existingSubParts.value,
-        user.id
-      );
-      if (!r.ok) failures.push("subject_sub_parts রোলব্যাক ব্যর্থ");
-    }
-    if (failPolicy && ruleSqlOk && existingEvalRule.found && existingEvalRule.value) {
-      const r = await saveStructuredExamSetting(
-        finalMadrasaId,
-        examId,
-        "evaluation_rules",
-        existingEvalRule.value,
-        user.id
-      );
-      if (!r.ok) failures.push("evaluation_rules রোলব্যাক ব্যর্থ");
-    }
-    return {
-      error:
-        failures.length > 0
-          ? `${baseError} (সতর্কতা: ${failures.join("; ")})`
-          : baseError,
-    };
   };
 
-  if (!subPartsSqlRes.ok && normalizedSubjects.some((s) => s.sub_parts.length > 0)) {
-    return rollbackSettingsAndSql("বিষয়ের উপবিভাগ (sub-parts) সংরক্ষণ করা যায়নি।");
-  }
-
-  if (!compSqlRes.ok || !ruleSqlOk) {
-    const compulsoryMeta = { ...(madrasaMeta.exam_compulsory_subjects || {}) };
-    compulsoryMeta[examId] = currentExamCompulsory;
-    const examRules = { ...(madrasaMeta.exam_evaluation_rules || {}) };
-    if (failPolicy) {
-      examRules[examId] = {
-        ...(examRules[examId] || {}),
-        fail_policy: failPolicy,
-        updated_at: new Date().toISOString(),
-      };
-    }
-    const metaSaved = await saveMadrasaMetadata(finalMadrasaId, {
-      ...madrasaMeta,
-      exam_compulsory_subjects: compulsoryMeta,
-      exam_evaluation_rules: examRules,
-    });
-    if (!metaSaved) {
-      return rollbackSettingsAndSql("পরীক্ষার বিষয়ের সেটিংস সংরক্ষণ করা যায়নি।");
-    }
-  }
-
-  // Best-effort sync to SQL exam_subjects.sub_parts column if migrated
-  for (const sub of normalizedSubjects) {
-    try {
-      await supabase
+  return await withTenantSerialLock(
+    `${finalMadrasaId}:exam_subjects:${examId}:${classId}`,
+    async () => {
+      const { data: previousSubjects, error: snapshotError } = await supabase
         .from("exam_subjects")
-        .update({ sub_parts: sub.sub_parts })
+        .select("madrasa_id, exam_id, class_id, subject_name, total_marks, pass_marks, exam_type")
         .eq("madrasa_id", finalMadrasaId)
         .eq("exam_id", examId)
-        .eq("class_id", classId)
-        .eq("subject_name", sub.subject_name);
-    } catch {
-      // Structured setting already persisted safely
+        .eq("class_id", classId);
+      if (snapshotError) return { error: snapshotError.message };
+
+      // Snapshot existing structured settings & metadata BEFORE mutating SQL so any later failure can roll back cleanly
+      const [existingComp, existingSubParts, existingEvalRule, madrasaMeta] = await Promise.all([
+        getStructuredExamSetting<Record<string, boolean>>(
+          finalMadrasaId,
+          examId,
+          "compulsory_subjects"
+        ),
+        getStructuredExamSetting<Record<string, ExamSubjectSubPart[]>>(
+          finalMadrasaId,
+          examId,
+          "subject_sub_parts"
+        ),
+        getStructuredExamSetting<{ fail_policy: string; updated_at?: string }>(
+          finalMadrasaId,
+          examId,
+          "evaluation_rules"
+        ),
+        getMadrasaMetadata(finalMadrasaId, true),
+      ]);
+
+      const restoreExamSubjectsSql = async (): Promise<string | null> => {
+        const delRes = await supabase
+          .from("exam_subjects")
+          .delete()
+          .eq("madrasa_id", finalMadrasaId)
+          .eq("exam_id", examId)
+          .eq("class_id", classId);
+        if (delRes.error) return delRes.error.message;
+        if (previousSubjects && previousSubjects.length > 0) {
+          const insRes = await supabase.from("exam_subjects").insert(previousSubjects);
+          if (insRes.error) return insRes.error.message;
+          const prevSubPartsMap = existingSubParts.value || {};
+          for (const prev of previousSubjects) {
+            const prevParts = prevSubPartsMap[`${classId}:${prev.subject_name}`];
+            if (Array.isArray(prevParts)) {
+              const { error: spRestoreErr } = await supabase
+                .from("exam_subjects")
+                .update({ sub_parts: prevParts })
+                .eq("madrasa_id", finalMadrasaId)
+                .eq("exam_id", examId)
+                .eq("class_id", classId)
+                .eq("subject_name", prev.subject_name);
+              if (spRestoreErr && !isMissingSubPartsColumnError(spRestoreErr)) {
+                return spRestoreErr.message;
+              }
+            }
+          }
+        }
+        return null;
+      };
+
+      const deletion = await supabase
+        .from("exam_subjects")
+        .delete()
+        .eq("madrasa_id", finalMadrasaId)
+        .eq("exam_id", examId)
+        .eq("class_id", classId);
+      if (deletion.error) return { error: deletion.error.message };
+
+      const recordsToInsert = normalizedSubjects.map(record => ({
+        madrasa_id: finalMadrasaId,
+        exam_id: examId,
+        class_id: classId,
+        subject_name: record.subject_name,
+        total_marks: record.total_marks,
+        pass_marks: record.pass_marks,
+        exam_type: record.exam_type || "Written"
+      }));
+
+      if (recordsToInsert.length > 0) {
+        const { error } = await supabase
+          .from("exam_subjects")
+          .insert(recordsToInsert);
+
+        if (error) {
+          console.error("Error saving exam subjects:", error);
+          // Restore previous subjects so a failed insert does not wipe existing configuration
+          const restoreErr = await restoreExamSubjectsSql();
+          if (restoreErr) {
+            return {
+              error: `${error.message} (সতর্কতা: পূর্বের বিষয় তালিকা রোলব্যাক ব্যর্থ: ${restoreErr})`,
+            };
+          }
+          return { error: error.message };
+        }
+      }
+
+      const currentExamCompulsory: Record<string, boolean> = {
+        ...(madrasaMeta.exam_compulsory_subjects?.[examId] || {}),
+        ...(existingComp.value || {}),
+      };
+      const currentSubParts: Record<string, ExamSubjectSubPart[]> = {
+        ...(existingSubParts.value || {}),
+      };
+      // Clear old sub_parts entries for this classId before writing current ones
+      for (const key of Object.keys(currentSubParts)) {
+        if (key.startsWith(`${classId}:`)) {
+          delete currentSubParts[key];
+        }
+      }
+
+      normalizedSubjects.forEach(sub => {
+        currentExamCompulsory[`${classId}:${sub.subject_name}`] = sub.is_compulsory !== false;
+        if (sub.sub_parts.length > 0) {
+          currentSubParts[`${classId}:${sub.subject_name}`] = sub.sub_parts;
+        }
+      });
+
+      const [compSqlRes, subPartsSqlRes] = await Promise.all([
+        saveStructuredExamSetting(
+          finalMadrasaId,
+          examId,
+          "compulsory_subjects",
+          currentExamCompulsory,
+          user.id
+        ),
+        saveStructuredExamSetting(
+          finalMadrasaId,
+          examId,
+          "subject_sub_parts",
+          currentSubParts,
+          user.id
+        ),
+      ]);
+
+      let ruleSqlOk = true;
+      if (failPolicy) {
+        const nextRule = {
+          ...(madrasaMeta.exam_evaluation_rules?.[examId] || {}),
+          fail_policy: failPolicy,
+          updated_at: new Date().toISOString(),
+        };
+        const rRes = await saveStructuredExamSetting(
+          finalMadrasaId,
+          examId,
+          "evaluation_rules",
+          nextRule,
+          user.id
+        );
+        ruleSqlOk = rRes.ok;
+      }
+
+      const rollbackSettingsAndSql = async (baseError: string) => {
+        const failures: string[] = [];
+        const sqlRestoreErr = await restoreExamSubjectsSql();
+        if (sqlRestoreErr) failures.push(`exam_subjects রোলব্যাক: ${sqlRestoreErr}`);
+        if (compSqlRes.ok) {
+          const r = existingComp.found && existingComp.value
+            ? await saveStructuredExamSetting(
+                finalMadrasaId,
+                examId,
+                "compulsory_subjects",
+                existingComp.value,
+                user.id
+              )
+            : await deleteStructuredExamSetting(finalMadrasaId, examId, "compulsory_subjects");
+          if (!r.ok) failures.push("compulsory_subjects রোলব্যাক ব্যর্থ");
+        }
+        if (subPartsSqlRes.ok) {
+          const r = existingSubParts.found && existingSubParts.value
+            ? await saveStructuredExamSetting(
+                finalMadrasaId,
+                examId,
+                "subject_sub_parts",
+                existingSubParts.value,
+                user.id
+              )
+            : await deleteStructuredExamSetting(finalMadrasaId, examId, "subject_sub_parts");
+          if (!r.ok) failures.push("subject_sub_parts রোলব্যাক ব্যর্থ");
+        }
+        if (failPolicy && ruleSqlOk) {
+          const r = existingEvalRule.found && existingEvalRule.value
+            ? await saveStructuredExamSetting(
+                finalMadrasaId,
+                examId,
+                "evaluation_rules",
+                existingEvalRule.value,
+                user.id
+              )
+            : await deleteStructuredExamSetting(finalMadrasaId, examId, "evaluation_rules");
+          if (!r.ok) failures.push("evaluation_rules রোলব্যাক ব্যর্থ");
+        }
+        return {
+          error:
+            failures.length > 0
+              ? `${baseError} (সতর্কতা: ${failures.join("; ")})`
+              : baseError,
+        };
+      };
+
+      if (!subPartsSqlRes.ok && normalizedSubjects.some((s) => s.sub_parts.length > 0)) {
+        return rollbackSettingsAndSql("বিষয়ের উপবিভাগ (sub-parts) সংরক্ষণ করা যায়নি।");
+      }
+
+      if (!compSqlRes.ok || !ruleSqlOk) {
+        const compulsoryMeta = { ...(madrasaMeta.exam_compulsory_subjects || {}) };
+        compulsoryMeta[examId] = currentExamCompulsory;
+        const examRules = { ...(madrasaMeta.exam_evaluation_rules || {}) };
+        if (failPolicy) {
+          examRules[examId] = {
+            ...(examRules[examId] || {}),
+            fail_policy: failPolicy,
+            updated_at: new Date().toISOString(),
+          };
+        }
+        const metaSaved = await saveMadrasaMetadata(finalMadrasaId, {
+          ...madrasaMeta,
+          exam_compulsory_subjects: compulsoryMeta,
+          exam_evaluation_rules: examRules,
+        });
+        if (!metaSaved) {
+          return rollbackSettingsAndSql("পরীক্ষার বিষয়ের সেটিংস সংরক্ষণ করা যায়নি।");
+        }
+      }
+
+      // Sync to SQL exam_subjects.sub_parts column (fail-soft ONLY when the optional column is absent)
+      for (const sub of normalizedSubjects) {
+        const { error: subPartSyncErr } = await supabase
+          .from("exam_subjects")
+          .update({ sub_parts: sub.sub_parts })
+          .eq("madrasa_id", finalMadrasaId)
+          .eq("exam_id", examId)
+          .eq("class_id", classId)
+          .eq("subject_name", sub.subject_name);
+        if (subPartSyncErr && !isMissingSubPartsColumnError(subPartSyncErr)) {
+          return rollbackSettingsAndSql(
+            `বিষয়ের উপবিভাগ SQL সিঙ্ক ব্যর্থ: ${subPartSyncErr.message}`
+          );
+        }
+      }
+
+      await __authz.logAudit({
+        action: "EXAM_SUBJECTS_CONFIGURED",
+        entityType: "exam_subjects",
+        entityId: `${examId}:${classId}`,
+        entityLabel: `${recordsToInsert.length} টি বিষয় কনফিগার করা হয়েছে`,
+        summary: `পরীক্ষার শ্রেণিভিত্তিক বিষয় তালিকা (${recordsToInsert.length} টি বিষয়) সংরক্ষণ করা হয়েছে।`,
+        newValue: {
+          class_id: classId,
+          fail_policy: failPolicy || null,
+          subjects: recordsToInsert.map((r) => ({
+            subject_name: r.subject_name,
+            total_marks: r.total_marks,
+            pass_marks: r.pass_marks,
+          })),
+        },
+        severity: "INFO",
+      });
+
+      revalidatePath(`/dashboard/exams/${examId}/setup`);
+      revalidatePath(`/dashboard/exams/${examId}/results`);
+      revalidatePath(`/dashboard/exams/${examId}/merit-list`);
+      revalidatePath(`/dashboard/exams/${examId}/report-cards`);
+      return { success: true };
     }
-  }
-
-  await __authz.logAudit({
-    action: "EXAM_SUBJECTS_CONFIGURED",
-    entityType: "exam_subjects",
-    entityId: `${examId}:${classId}`,
-    entityLabel: `${recordsToInsert.length} টি বিষয় কনফিগার করা হয়েছে`,
-    summary: `পরীক্ষার শ্রেণিভিত্তিক বিষয় তালিকা (${recordsToInsert.length} টি বিষয়) সংরক্ষণ করা হয়েছে।`,
-    newValue: {
-      class_id: classId,
-      fail_policy: failPolicy || null,
-      subjects: recordsToInsert.map((r) => ({
-        subject_name: r.subject_name,
-        total_marks: r.total_marks,
-        pass_marks: r.pass_marks,
-      })),
-    },
-    severity: "INFO",
-  });
-
-  revalidatePath(`/dashboard/exams/${examId}/setup`);
-  revalidatePath(`/dashboard/exams/${examId}/results`);
-  revalidatePath(`/dashboard/exams/${examId}/merit-list`);
-  revalidatePath(`/dashboard/exams/${examId}/report-cards`);
-  return { success: true };
+  );
 }
 

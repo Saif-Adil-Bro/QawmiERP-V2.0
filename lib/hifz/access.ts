@@ -143,12 +143,12 @@ export function canPerformHifzOperation(
   }
 
   const roles = (scope.roles || []).map((r) => String(r || "").toLowerCase());
-  const isSuperAdmin = roles.includes("super_admin");
-  if (isSuperAdmin) return true;
-
   const permId = `hifz.${op}`;
   const denied = new Set(scope.deniedPermissions || []);
   if (denied.has(permId)) return false;
+
+  const isSuperAdmin = roles.includes("super_admin");
+  if (isSuperAdmin) return true;
 
   const perms = new Set(scope.permissions || []);
   if (perms.has(permId)) return true;
@@ -237,17 +237,21 @@ export async function staffScope(
         : MODULE_POLICIES.hifz;
 
   const deniedSet = new Set(deniedPermissions);
+  const policyPerms = policy.permissions || [];
+  const allPolicyPermsDenied =
+    policyPerms.length > 0 && policyPerms.every((p) => deniedSet.has(p));
   const matchesPolicy =
-    isSuperAdmin ||
-    hasRole(i, policy.roles || []) ||
-    Boolean(policy.permissions?.some((p) => permissions.includes(p) && !deniedSet.has(p)));
+    !allPolicyPermsDenied &&
+    (isSuperAdmin ||
+      hasRole(i, policy.roles || []) ||
+      Boolean(policyPerms.some((p) => permissions.includes(p) && !deniedSet.has(p))));
 
   if (!matchesPolicy) {
     throw new EntryError(policy.errorMessage || "হিফজ নথির অনুমতি নেই।", 403);
   }
 
   if (mode === "read") {
-    if (!isSuperAdmin && deniedSet.has("hifz.view")) {
+    if (deniedSet.has("hifz.view")) {
       throw new EntryError("হিফজ তথ্য দেখার অনুমতি বাতিল করা হয়েছে।", 403);
     }
     const canRead =

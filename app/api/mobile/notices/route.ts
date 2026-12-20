@@ -3,6 +3,7 @@ import {
   mobileError,
   type MobileWriteCheck,
 } from "@/lib/mobile-api";
+import { stripHolidayRefTag } from "@/lib/holidays";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +72,10 @@ const { GET, POST } = createMobileTableHandlers({
   defaultSort: "created_at",
   requiredFields: ["title", "content"],
   beforeWrite: validateNoticeWrite,
+  presentRow: (row) =>
+    row && typeof row === "object" && typeof row.content === "string"
+      ? { ...row, content: stripHolidayRefTag(row.content) }
+      : row,
 });
 
 export { GET, POST };

@@ -32,9 +32,11 @@ import {
   schemaMissing,
   storedRows,
   stores,
+  weeklyRevisionToken,
   type Kind,
   type WriteScope,
 } from "./storage";
+export { weeklyRevisionToken };
 
 export const fullName = (s: any) =>
   [s.first_name, s.last_name].filter(Boolean).join(" ");
@@ -96,21 +98,19 @@ function sameSortedIds(a: string[] | undefined, b: string[] | undefined): boolea
   return true;
 }
 
-function weeklyRevisionToken(w: any): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        sabina_date: w.sabina_date,
-        assigned_para_from: w.assigned_para_from,
-        assigned_para_to: w.assigned_para_to,
-        total_mistakes: w.total_mistakes,
-        status: w.status,
-        remarks: w.remarks || "",
-        listener_student_id: w.listener_student_id || null,
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
+function assertSpecialSabinaOwnerOrAdmin(
+  c: WriteScope,
+  event: any,
+  message: string,
+) {
+  const canOverrideOtherOwner =
+    c.isAdminTier === true || canPerformHifzOperation(c, "approve");
+  const isOwner = Boolean(
+    event?.created_by && c.actor && event.created_by === c.actor,
+  );
+  if (event?.created_by && !isOwner && !canOverrideOtherOwner) {
+    throw new EntryError(message, 403);
+  }
 }
 
 export async function auditHifz(
@@ -194,6 +194,11 @@ export async function removeStoredHifz(c: WriteScope, kind: Kind, id: string) {
     if (!members.every((sid) => c.roster.some((s) => s.id === sid))) {
       throw denied();
     }
+    assertSpecialSabinaOwnerOrAdmin(
+      c,
+      old,
+      "অন্য শিক্ষকের বিশেষ সবিনা মুছে ফেলার অনুমতি নেই।",
+    );
   } else {
     member(c, old.student_id);
   }
@@ -345,7 +350,7 @@ async function saveDaily(
   const newInserts = preparedWrites.filter((item) => !item.old);
   const existingUpdates = preparedWrites.filter((item) => !!item.old);
   const newlyInsertedIds: string[] = [];
-  let updatedCount = 0;
+  const updatedOriginals: Array<{ old: any; studentId: string }> = [];
 
   try {
     // Fast bulk INSERT for all brand-new daily logs (1 query instead of N)
@@ -373,13 +378,14 @@ async function saveDaily(
       }
     }
 
-    // Execute single insert (if exactly 1) and CAS updates (in parallel batches of 10)
+    // Execute single insert (if exactly 1) and CAS updates (in batches of 10 with allSettled so
+    // every fulfilled sibling in a failing batch is tracked and rolled back cleanly)
     const singleWrites =
       newInserts.length === 1 ? [...newInserts, ...existingUpdates] : existingUpdates;
 
     for (let i = 0; i < singleWrites.length; i += 10) {
       const batch = singleWrites.slice(i, i + 10);
-      const batchResults = await Promise.all(
+      const settled = await Promise.allSettled(
         batch.map(async ({ record, old, revision, row }) => {
           const write = (r: any) => {
             const q = c.db.from("hifz_logs");
@@ -405,19 +411,31 @@ async function saveDaily(
           if (result.error?.code === "23505" || (!result.error && !result.data))
             throw stale();
           if (result.error) throw result.error;
-          if (!old && result.data?.id) {
-            newlyInsertedIds.push(result.data.id);
-          } else if (old) {
-            updatedCount++;
-          }
-          return result.data;
+          return { data: result.data, old, studentId: record.student_id };
         }),
       );
-      written.push(...batchResults);
+
+      let firstError: unknown = null;
+      for (const outcome of settled) {
+        if (outcome.status === "fulfilled") {
+          const { data, old, studentId } = outcome.value;
+          if (!old && data?.id) {
+            newlyInsertedIds.push(data.id);
+          } else if (old) {
+            updatedOriginals.push({ old, studentId });
+          }
+          written.push(data);
+        } else if (firstError === null) {
+          firstError = outcome.reason;
+        }
+      }
+      if (firstError !== null) {
+        throw firstError;
+      }
     }
   } catch (err) {
-    // Compensating rollback for newly inserted rows if a later step in the bulk batch failed
-    let rollbackFailed = false;
+    // Compensating rollback for BOTH newly inserted rows AND already-updated rows
+    let insertRollbackFailed = false;
     if (newlyInsertedIds.length > 0) {
       try {
         const rb = await c.db
@@ -425,16 +443,47 @@ async function saveDaily(
           .delete()
           .eq("madrasa_id", c.tenant)
           .in("id", newlyInsertedIds);
-        if (rb?.error) rollbackFailed = true;
+        if (rb?.error) insertRollbackFailed = true;
       } catch {
-        rollbackFailed = true;
+        insertRollbackFailed = true;
       }
     }
-    if (rollbackFailed || updatedCount > 0) {
-      const remaining = (rollbackFailed ? newlyInsertedIds.length : 0) + updatedCount;
-      const baseMsg = err instanceof EntryError ? err.message : "বাল্ক সংরক্ষণ আংশিকভাবে ব্যর্থ হয়েছে।";
+
+    let unrestoredUpdates = 0;
+    for (const { old, studentId } of updatedOriginals) {
+      try {
+        const {
+          id: _id,
+          madrasa_id: _tenant,
+          created_at: _createdAt,
+          ...restorePayload
+        } = old;
+        const doRestore = (payload: Record<string, any>) =>
+          c.db
+            .from("hifz_logs")
+            .update(payload)
+            .eq("id", old.id)
+            .eq("madrasa_id", c.tenant)
+            .eq("student_id", studentId);
+        let rbRes = await doRestore(restorePayload);
+        if (schemaMissing(rbRes?.error)) {
+          rbRes = await doRestore(stripLegacyCols(restorePayload));
+        }
+        if (rbRes?.error) unrestoredUpdates++;
+      } catch {
+        unrestoredUpdates++;
+      }
+    }
+
+    if (insertRollbackFailed || unrestoredUpdates > 0) {
+      const remaining =
+        (insertRollbackFailed ? newlyInsertedIds.length : 0) + unrestoredUpdates;
+      const baseMsg =
+        err instanceof EntryError
+          ? err.message
+          : "বাল্ক সংরক্ষণ আংশিকভাবে ব্যর্থ হয়েছে।";
       throw new EntryError(
-        `${baseMsg} (ইতিমধ্যে সংরক্ষিত সারি: ${remaining}${rollbackFailed ? ", রোলব্যাক অসম্পূর্ণ" : ""})`,
+        `${baseMsg} (ইতিমধ্যে সংরক্ষিত সারি: ${remaining}, রোলব্যাক অসম্পূর্ণ)`,
         err instanceof EntryError ? err.status : 500,
       );
     }
@@ -518,17 +567,22 @@ export async function writeHifz(
       await storedRows(c.db, c.tenant, "profile", [v.student_id])
     ).find((p) => p.student_id === v.student_id);
 
-    if (existingProfile && existingProfile.profile_configured !== false) {
+    const isExistingConfiguredProfile = Boolean(
+      existingProfile && existingProfile.profile_configured !== false,
+    );
+    if (isExistingConfiguredProfile) {
       requireHifzOp(c, "edit", "হিফজ প্রোফাইল পরিবর্তনের অনুমতি নেই।");
-      if (
-        body.expected_updated_at !== undefined &&
-        existingProfile.updated_at &&
-        body.expected_updated_at !== existingProfile.updated_at
-      ) {
-        throw new EntryError(
-          "হিফজ প্রোফাইল ইতিমধ্যে পরিবর্তিত হয়েছে। সর্বশেষ তথ্য দেখে আবার চেষ্টা করুন।",
-          409,
-        );
+      if (existingProfile.updated_at) {
+        const expectedUpdatedAt =
+          typeof body.expected_updated_at === "string"
+            ? body.expected_updated_at.trim()
+            : "";
+        if (!expectedUpdatedAt || expectedUpdatedAt !== existingProfile.updated_at) {
+          throw new EntryError(
+            "হিফজ প্রোফাইল ইতিমধ্যে পরিবর্তিত হয়েছে। সর্বশেষ তথ্য দেখে আবার চেষ্টা করুন।",
+            409,
+          );
+        }
       }
     } else {
       requireHifzOp(c, "create", "হিফজ প্রোফাইল তৈরির অনুমতি নেই।");
@@ -550,7 +604,11 @@ export async function writeHifz(
       profile_configured: true,
       updated_at: new Date().toISOString(),
     };
-    await putRow(c, "profile", nextRow, "upsert");
+    if (isExistingConfiguredProfile && existingProfile?.updated_at) {
+      await putRow(c, "profile", nextRow, "update_cas", existingProfile.updated_at);
+    } else {
+      await putRow(c, "profile", nextRow, "upsert");
+    }
     await auditHifz(c, kind, v.student_id, {
       oldValue: existingProfile || undefined,
       newValue: nextRow,
@@ -568,6 +626,7 @@ export async function writeHifz(
       await storedRows(c.db, c.tenant, "weekly", [v.student_id])
     ).find((w) => w.student_id === v.student_id && w.sabina_date === v.sabina_date);
 
+    let existingWeeklyRevision: string | undefined;
     if (existingWeekly) {
       requireHifzOp(c, "edit", "সাপ্তাহিক সবিনা সম্পাদনার অনুমতি নেই।");
       const canOverrideOtherOwner =
@@ -583,10 +642,10 @@ export async function writeHifz(
       if (!canOverrideOtherOwner && (differentTeacher || differentCreator)) {
         throw new EntryError("অন্য শিক্ষকের সাপ্তাহিক সবিনা পরিবর্তনের অনুমতি নেই।", 403);
       }
-      if (
-        v.expected_revision !== undefined &&
-        v.expected_revision !== weeklyRevisionToken(existingWeekly)
-      ) {
+      existingWeeklyRevision = weeklyRevisionToken(existingWeekly);
+      const expectedRevision =
+        typeof v.expected_revision === "string" ? v.expected_revision.trim() : "";
+      if (!expectedRevision || expectedRevision !== existingWeeklyRevision) {
         throw new EntryError(
           "সাপ্তাহিক সবিনা ইতিমধ্যে পরিবর্তিত হয়েছে। সর্বশেষ তথ্য দেখে আবার চেষ্টা করুন।",
           409,
@@ -619,7 +678,20 @@ export async function writeHifz(
       status: v.status,
       remarks: v.remarks,
     };
-    await putRow(c, kind, row, "upsert");
+    if (existingWeekly && existingWeeklyRevision) {
+      const casMatch: Record<string, any> = {
+        ...(existingWeekly.updated_at ? { updated_at: existingWeekly.updated_at } : {}),
+        status: existingWeekly.status,
+        total_mistakes: existingWeekly.total_mistakes,
+        assigned_para_from: existingWeekly.assigned_para_from,
+        assigned_para_to: existingWeekly.assigned_para_to,
+        remarks: existingWeekly.remarks ?? "",
+        listener_student_id: existingWeekly.listener_student_id ?? null,
+      };
+      await putRow(c, kind, row, "update_cas", existingWeeklyRevision, casMatch);
+    } else {
+      await putRow(c, kind, row, "upsert");
+    }
     await auditHifz(c, kind, row.id, {
       oldValue: existingWeekly || undefined,
       newValue: row,
@@ -713,6 +785,11 @@ export async function writeHifz(
     ) {
       throw new EntryError("বিশেষ সবিনার আসর যোগ করার অনুমতি নেই।", 403);
     }
+    assertSpecialSabinaOwnerOrAdmin(
+      c,
+      e,
+      "অন্য শিক্ষকের বিশেষ সবিনায় আসর যোগ করার অনুমতি নেই।",
+    );
     const v = parseInput(sittingInput, body),
       p = e.participants;
     const reciters =
@@ -757,6 +834,11 @@ export async function writeHifz(
     ) {
       throw new EntryError("বিশেষ সবিনা সমাপ্ত করার অনুমতি নেই।", 403);
     }
+    assertSpecialSabinaOwnerOrAdmin(
+      c,
+      e,
+      "অন্য শিক্ষকের বিশেষ সবিনা সমাপ্ত করার অনুমতি নেই।",
+    );
     if (e.status === "completed") return e;
   }
   const row = {

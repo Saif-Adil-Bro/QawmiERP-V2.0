@@ -137,7 +137,9 @@ export async function createAssetItem(data: {
     };
 
     meta.inventory.items.unshift(newItem);
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "সম্পদ সংরক্ষণ করতে ব্যর্থ হয়েছে।" };
     }
@@ -257,7 +259,9 @@ export async function updateAssetItem(
     };
 
     meta.inventory.items[index] = updated;
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "সম্পদের তথ্য সংরক্ষণ করতে ব্যর্থ হয়েছে।" };
     }
@@ -309,7 +313,9 @@ export async function deleteAssetItem(id: string) {
     meta.inventory.items = meta.inventory.items.filter((i: AssetItem) => i.id !== id);
     meta.inventory.allocations = allocations.filter((a) => a.asset_id !== id);
 
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "সম্পদ মুছে ফেলার পরিবর্তন সংরক্ষণ করা যায়নি।" };
     }
@@ -349,7 +355,9 @@ export async function archiveAssetItem(id: string) {
     item.is_archived = !item.is_archived;
     item.updated_at = new Date().toISOString();
 
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "আর্কাইভ স্ট্যাটাস সংরক্ষণ করা যায়নি।" };
     }
@@ -426,7 +434,9 @@ export async function allocateAsset(data: {
     meta.inventory.allocations = meta.inventory.allocations || [];
     meta.inventory.allocations.unshift(newAllocation);
 
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "বরাদ্দ সংরক্ষণ করতে ব্যর্থ হয়েছে।" };
     }
@@ -456,6 +466,7 @@ export async function returnAssetAllocation(allocationId: string, returnQty?: nu
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
+    hydrateCanonicalInventoryItemsInPlace(meta);
     if (!Array.isArray(meta.inventory?.allocations)) return { error: "বরাদ্দ তথ্য পাওয়া যায়নি" };
 
     const alloc = meta.inventory.allocations.find((a: AssetAllocation) => a.id === allocationId);
@@ -498,7 +509,9 @@ export async function returnAssetAllocation(allocationId: string, returnQty?: nu
       alloc.return_date = toDhakaDateString();
     }
 
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "বরাদ্দ ফেরতের তথ্য সংরক্ষণ করা যায়নি।" };
     }
@@ -630,11 +643,14 @@ export async function recordMaintenance(data: {
         let metaRollbackOk = true;
         try {
           const rollbackMeta = await getMadrasaMetadata(madrasaId, true);
+          hydrateCanonicalInventoryItemsInPlace(rollbackMeta);
           if (Array.isArray(rollbackMeta.inventory?.maintenance)) {
             rollbackMeta.inventory.maintenance = rollbackMeta.inventory.maintenance.filter(
               (m: MaintenanceRecord) => m.id !== newRecord.id,
             );
-            metaRollbackOk = await saveMadrasaMetadata(madrasaId, rollbackMeta);
+            metaRollbackOk = await saveMadrasaMetadata(madrasaId, rollbackMeta, {
+              deleteKeys: ["inventory_items"],
+            });
           }
         } catch {
           metaRollbackOk = false;
@@ -683,6 +699,7 @@ export async function deleteMaintenance(id: string) {
 
   try {
     const meta = await getMadrasaMetadata(madrasaId);
+    hydrateCanonicalInventoryItemsInPlace(meta);
     if (!Array.isArray(meta.inventory?.maintenance)) return { error: "রেকর্ড পাওয়া যায়নি" };
 
     const target = meta.inventory.maintenance.find((r: MaintenanceRecord) => r.id === id);
@@ -694,7 +711,9 @@ export async function deleteMaintenance(id: string) {
     meta.inventory.maintenance = meta.inventory.maintenance.filter(
       (m: MaintenanceRecord) => m.id !== id,
     );
-    const saved = await saveMadrasaMetadata(madrasaId, meta);
+    const saved = await saveMadrasaMetadata(madrasaId, meta, {
+      deleteKeys: ["inventory_items"],
+    });
     if (!saved) {
       return { error: "রক্ষণাবেক্ষণ রেকর্ড মুছে ফেলার পরিবর্তন সংরক্ষণ করা যায়নি।" };
     }

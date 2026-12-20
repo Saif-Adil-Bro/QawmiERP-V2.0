@@ -5,12 +5,18 @@ import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 
+const QUESTION_SELECT_WITH_SAMPLE_COLS =
+  "id, madrasa_id, class_id, subject_id, question_type, question_text, options, marks, chapter, difficulty, is_sample, created_at";
 const QUESTION_SELECT_COLS =
   "id, madrasa_id, class_id, subject_id, question_type, question_text, options, marks, chapter, difficulty, created_at";
 const QUESTION_SELECT_FALLBACK_COLS =
   "id, madrasa_id, class_id, subject_id, question_type, question_text, options, marks, created_at";
 const EXAM_PAPER_SELECT_COLS =
   "id, madrasa_id, exam_id, class_id, subject_id, title, total_marks, exam_time, exam_name, questions, academic_year, is_archived, created_at, updated_at";
+
+function isSampleQuestionRow(q: any): boolean {
+  return Boolean(q && (q.is_sample === true || q.options?.is_sample === true));
+}
 
 async function verifyTenantRefs(
   supabase: any,
@@ -67,11 +73,16 @@ export async function getQuestions(
     return q.order("created_at", { ascending: false });
   };
 
-  let { data, error } = await buildQuery(QUESTION_SELECT_COLS);
+  let { data, error } = await buildQuery(QUESTION_SELECT_WITH_SAMPLE_COLS);
   if (error) {
-    const retry = await buildQuery(QUESTION_SELECT_FALLBACK_COLS);
-    data = retry.data;
-    error = retry.error;
+    const retry1 = await buildQuery(QUESTION_SELECT_COLS);
+    data = retry1.data;
+    error = retry1.error;
+  }
+  if (error) {
+    const retry2 = await buildQuery(QUESTION_SELECT_FALLBACK_COLS);
+    data = retry2.data;
+    error = retry2.error;
   }
   if (error) {
     console.error("Error fetching questions:", error);
@@ -82,6 +93,7 @@ export async function getQuestions(
     ...q,
     chapter: q.chapter || q.options?.chapter || "",
     difficulty: q.difficulty || q.options?.difficulty || "medium",
+    is_sample: isSampleQuestionRow(q),
   }));
 
   if (chapter && chapter.trim() !== "") {
@@ -1278,6 +1290,11 @@ export async function seedSampleQuestionsForSubject(
     .filter((q) => !existingTexts.has(q.question_text.trim()))
     .map((q) => ({
       ...q,
+      is_sample: true,
+      options: {
+        ...(q.options && typeof q.options === "object" ? q.options : {}),
+        is_sample: true,
+      },
       madrasa_id: madrasaId,
     }));
 
@@ -1288,30 +1305,131 @@ export async function seedSampleQuestionsForSubject(
   let { data: inserted, error } = await supabase
     .from("question_bank")
     .insert(formattedRows)
-    .select(QUESTION_SELECT_COLS);
+    .select(QUESTION_SELECT_WITH_SAMPLE_COLS);
 
   if (error) {
-    const fallbackRows = formattedRows.map((r) => ({
-      class_id: r.class_id,
-      subject_id: r.subject_id,
-      question_type: r.question_type,
-      question_text: r.question_text,
-      marks: r.marks,
-      options: r.options,
-      madrasa_id: r.madrasa_id,
-    }));
-    const retry = await supabase
+    const withoutSampleColRows = formattedRows.map(({ is_sample: _omit, ...rest }) => rest);
+    const retry1 = await supabase
       .from("question_bank")
-      .insert(fallbackRows)
-      .select(QUESTION_SELECT_FALLBACK_COLS);
-    if (retry.error) {
-      console.error("Error seeding sample questions:", retry.error);
-      return { error: retry.error.message };
+      .insert(withoutSampleColRows)
+      .select(QUESTION_SELECT_COLS);
+    if (!retry1.error) {
+      inserted = retry1.data as any;
+      error = null;
+    } else {
+      const fallbackRows = formattedRows.map((r) => ({
+        class_id: r.class_id,
+        subject_id: r.subject_id,
+        question_type: r.question_type,
+        question_text: r.question_text,
+        marks: r.marks,
+        options: r.options,
+        madrasa_id: r.madrasa_id,
+      }));
+      const retry2 = await supabase
+        .from("question_bank")
+        .insert(fallbackRows)
+        .select(QUESTION_SELECT_FALLBACK_COLS);
+      if (retry2.error) {
+        console.error("Error seeding sample questions:", retry2.error);
+        return { error: retry2.error.message };
+      }
+      inserted = retry2.data as any;
     }
-    inserted = retry.data as any;
+  }
+
+  const taggedInserted = (inserted || []).map((q: any) => ({
+    ...q,
+    is_sample: true,
+  }));
+
+  revalidatePath(`/dashboard/exams/question-bank`);
+  return { success: true, count: taggedInserted.length, questions: taggedInserted };
+}
+
+export async function listSampleQuestionsForSubject(
+  classId: string,
+  subjectId: string
+) {
+  const authz = await writeGuard("questionsRead");
+  if (!authz.allowed || !authz.madrasaId) return [];
+
+  const cleanClassId = String(classId || "").trim();
+  const cleanSubjectId = String(subjectId || "").trim();
+  if (!cleanClassId || !cleanSubjectId) return [];
+
+  const all = await getQuestions(cleanClassId, cleanSubjectId);
+  return all.filter((q: any) => isSampleQuestionRow(q));
+}
+
+export async function removeSampleQuestionsForSubject(
+  classId: string,
+  subjectId: string,
+  options?: { stepUpToken?: string }
+): Promise<{ success?: boolean; deletedCount?: number; error?: string }> {
+  const __authz = await writeGuard("questionsAdmin", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "question.remove_samples",
+    stepUpToken: options?.stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
+  if (!__authz.madrasaId) return { error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+
+  const madrasaId = __authz.madrasaId;
+  const cleanClassId = String(classId || "").trim();
+  const cleanSubjectId = String(subjectId || "").trim();
+  if (!cleanClassId || !cleanSubjectId) {
+    return { error: "জামাত এবং বিষয় নির্বাচন আবশ্যক।" };
+  }
+
+  const supabase = await createClient();
+  const refErr = await verifyTenantRefs(supabase, madrasaId, {
+    class_id: cleanClassId,
+    subject_id: cleanSubjectId,
+  });
+  if (refErr) return { error: refErr };
+
+  const buildFetch = (cols: string) =>
+    supabase
+      .from("question_bank")
+      .select(cols)
+      .eq("madrasa_id", madrasaId)
+      .eq("class_id", cleanClassId)
+      .eq("subject_id", cleanSubjectId);
+
+  let { data: rows, error: fetchErr } = await buildFetch("id, is_sample, options");
+  if (fetchErr) {
+    const retry = await buildFetch("id, options");
+    rows = retry.data;
+    fetchErr = retry.error;
+  }
+  if (fetchErr) {
+    console.error("Error listing sample questions for removal:", fetchErr);
+    return { error: fetchErr.message };
+  }
+
+  const sampleIds = (rows || [])
+    .filter((r: any) => isSampleQuestionRow(r))
+    .map((r: any) => String(r.id))
+    .filter(Boolean);
+
+  if (sampleIds.length === 0) {
+    return { success: true, deletedCount: 0 };
+  }
+
+  const { data: deleted, error: delErr } = await supabase
+    .from("question_bank")
+    .delete()
+    .eq("madrasa_id", madrasaId)
+    .in("id", sampleIds)
+    .select("id");
+
+  if (delErr) {
+    console.error("Error removing sample questions:", delErr);
+    return { error: delErr.message };
   }
 
   revalidatePath(`/dashboard/exams/question-bank`);
-  return { success: true, count: inserted?.length || 0, questions: inserted };
+  return { success: true, deletedCount: deleted?.length ?? sampleIds.length };
 }
 

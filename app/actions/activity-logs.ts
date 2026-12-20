@@ -5,6 +5,7 @@ import { writeGuard } from "@/lib/action-authorization";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { stripHolidayRefTag } from "@/lib/holidays";
 import { revalidatePath } from "next/cache";
 import {
   ActivityActionType,
@@ -557,7 +558,7 @@ export async function getActivityLogs(filters?: ActivityLogFilters): Promise<{
     if (Array.isArray(realNotices)) {
       realNotices.forEach((nt: any, idx: number) => {
         if (!nt || typeof nt !== "object") return;
-        const contentStr = safeString(nt.content).trim();
+        const contentStr = stripHolidayRefTag(safeString(nt.content)).trim();
         compiledLogs.push({
           id: `nt_reg_${nt.id ?? idx}`,
           action_type: "NOTICE",

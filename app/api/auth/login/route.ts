@@ -15,6 +15,9 @@ import { logAuditEvent } from "@/lib/audit-log";
 
 import {recordFailedLogin} from "@/lib/failed-login-audit";
 
+const GENERIC_STUDENT_LOGIN_ERROR =
+  "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে পুনরায় চেষ্টা করুন।";
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -63,10 +66,7 @@ export async function POST(req: NextRequest) {
       ) {
         await recordFailedLogin(rawIdentifier, "web", subdomainScope.madrasaId);
         return NextResponse.json(
-          {
-            error:
-              "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে পুনরায় চেষ্টা করুন।",
-          },
+          { error: GENERIC_STUDENT_LOGIN_ERROR },
           { status: 401, headers: privateResponseHeaders }
         );
       }
@@ -131,10 +131,8 @@ export async function POST(req: NextRequest) {
       await recordFailedLogin(targetEmail,"web",matchedStudent?.madrasa_id);
       if (isStudentLogin) {
         return NextResponse.json(
-          {
-            error: "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে তথ্য যাচাই করে পুনরায় চেষ্টা করুন।",
-          },
-          { status: 401 }
+          { error: GENERIC_STUDENT_LOGIN_ERROR },
+          { status: 401, headers: privateResponseHeaders }
         );
       }
       return NextResponse.json({ error: error?.message || "লগইন ব্যর্থ হয়েছে। তথ্য যাচাই করে আবার চেষ্টা করুন।" }, { status: 401 });

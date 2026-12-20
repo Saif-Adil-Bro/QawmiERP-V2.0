@@ -2,7 +2,14 @@
 
 import { resolveTeacherUuid } from "@/lib/teacher-profile-write";
 import { writeGuard } from "@/lib/action-authorization";
-import { webTeacher } from "@/lib/portal/identity";
+import {
+  hasRole,
+  linkedStudents,
+  teacherScope,
+  webIdentity,
+  webTeacher,
+} from "@/lib/portal/identity";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 import { revalidatePath } from "next/cache";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
@@ -131,20 +138,68 @@ export async function getRoutinesAction(
       return { routines: [] };
     }
 
-    const supabase = await createClient();
-    const user = await getAuthUser(supabase);
-    if (!user) {
+    const identity = await webIdentity();
+    if (!identity || !identity.tenant) {
       return { routines: [], error: "অনুগ্রহ করে লগইন করুন।" };
     }
 
-    const madrasaId = await getAuthMadrasaId(supabase, user);
-    if (!madrasaId) {
-      return { routines: [], error: "মাদরাসা আইডি পাওয়া যায়নি।" };
+    const staffRoles = [
+      "super_admin",
+      "admin",
+      "muhtamim",
+      "naib_muhtamim",
+      "exam_manager",
+      "attendance_manager",
+      "office_staff",
+    ];
+    const isPortalOnly =
+      hasRole(identity, studentRoles) &&
+      !hasRole(identity, [...staffRoles, ...teacherRoles]);
+    const isTeacherOnly =
+      !isPortalOnly &&
+      hasRole(identity, teacherRoles) &&
+      !hasRole(identity, staffRoles);
+
+    let includeTeacherDetails = true;
+
+    if (isPortalOnly) {
+      const linked = await linkedStudents(identity);
+      const allowedClassIds = new Set(
+        (linked.students || [])
+          .map((s: any) => String(s?.class_id || "").trim())
+          .filter(Boolean)
+      );
+      if (!allowedClassIds.has(String(classId))) {
+        return { routines: [], error: "এই জামাতের রুটিন দেখার অনুমতি আপনার নেই।" };
+      }
+      includeTeacherDetails = false;
+    } else if (isTeacherOnly) {
+      const scope = await teacherScope(identity);
+      const allowedClassIds = new Set(
+        (scope.classes || []).map((c: any) => String(c?.id || "").trim()).filter(Boolean)
+      );
+      if (!allowedClassIds.has(String(classId))) {
+        return { routines: [], error: "এই জামাতের রুটিন দেখার অনুমতি আপনার নেই।" };
+      }
+    } else {
+      const guard = await writeGuard("routineRead");
+      if (!guard.allowed) {
+        return {
+          routines: [],
+          error: guard.error || "রুটিন দেখার অনুমতি আপনার নেই।",
+        };
+      }
     }
+
+    const supabase = await createClient();
+    const madrasaId = identity.tenant;
+    const selectClause = includeTeacherDetails
+      ? "*, classes(name), subjects(name), teachers(first_name, last_name)"
+      : "id, madrasa_id, class_id, subject_id, day_of_week, start_time, end_time, room_number, routine_type, classes(name), subjects(name)";
 
     let q = supabase
       .from("routines")
-      .select("*, classes(name), subjects(name), teachers(first_name, last_name)")
+      .select(selectClause)
       .eq("madrasa_id", madrasaId)
       .eq("class_id", classId);
 

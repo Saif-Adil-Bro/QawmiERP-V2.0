@@ -1,7 +1,8 @@
 import { assertExamUnlocked } from "@/lib/lock-guards";
 import { logAuditEvent } from "@/lib/audit-log";
 import { mobileError, type MobileAuthContext, type MobileWriteCheck } from "@/lib/mobile-api";
-import { getMadrasaMetadata } from "@/lib/sessions";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { withTenantSerialLock } from "@/lib/document-serials";
 import { publicationFlags } from "@/lib/portal/exams";
 import { published } from "@/lib/portal/rules";
 import { examCohort } from "@/lib/portal/cohort";
@@ -550,5 +551,134 @@ export async function auditMobileExamRoutineEvent(
           : `মোবাইল API থেকে পরীক্ষার রুটিন মুছে ফেলা হয়েছে (${entityId})।`,
     newValue: row || null,
     severity: action === "EXAM_ROUTINE_DELETED" ? "WARNING" : "INFO",
+  });
+}
+
+function examRoutineDedupeKey(r: {
+  exam_id?: unknown;
+  class_id?: unknown;
+  subject_id?: unknown;
+  exam_date?: unknown;
+}): string {
+  return `${String(r.exam_id || "")}:${String(r.class_id || "")}:${String(r.subject_id || "")}:${String(r.exam_date || "")}`;
+}
+
+/**
+ * Promotes legacy `madrasas.metadata.exam_routines` rows into canonical SQL `exam_routines`
+ * (deduplicated by exam:class:subject:date) and persists deletion of the metadata key via `deleteKeys`.
+ * Fail-soft: any row that cannot be inserted into SQL remains in metadata so nothing is lost.
+ */
+export async function promoteLegacyExamRoutines(
+  madrasaId: string,
+  db: any
+): Promise<{ promoted: number; remaining: any[] }> {
+  if (!madrasaId || !db) return { promoted: 0, remaining: [] };
+
+  return await withTenantSerialLock(`${madrasaId}:exam_routines_migrate`, async () => {
+    let meta: Record<string, any>;
+    try {
+      meta = await getMadrasaMetadata(madrasaId, true);
+    } catch {
+      return { promoted: 0, remaining: [] };
+    }
+
+    if (!("exam_routines" in meta)) {
+      return { promoted: 0, remaining: [] };
+    }
+
+    const legacyList = Array.isArray(meta.exam_routines) ? meta.exam_routines : [];
+    if (legacyList.length === 0) {
+      delete meta.exam_routines;
+      try {
+        await saveMadrasaMetadata(madrasaId, meta, { deleteKeys: ["exam_routines"] });
+      } catch {
+        // Non-blocking cleanup
+      }
+      return { promoted: 0, remaining: [] };
+    }
+
+    const { data: existingSql, error: sqlFetchErr } = await db
+      .from("exam_routines")
+      .select("exam_id, class_id, subject_id, exam_date")
+      .eq("madrasa_id", madrasaId);
+
+    if (sqlFetchErr) {
+      return { promoted: 0, remaining: legacyList };
+    }
+
+    const seenKeys = new Set<string>(
+      (Array.isArray(existingSql) ? existingSql : []).map((r: any) => examRoutineDedupeKey(r))
+    );
+
+    let promoted = 0;
+    const remaining: any[] = [];
+
+    for (const raw of legacyList) {
+      if (!raw || typeof raw !== "object") continue;
+      const examId = String(raw.exam_id || "").trim();
+      const classId = String(raw.class_id || "").trim();
+      const examDate = String(raw.exam_date || "").trim();
+      const startTime = String(raw.start_time || "").trim();
+      const endTime = String(raw.end_time || "").trim();
+      const subjectId = raw.subject_id ? String(raw.subject_id).trim() : null;
+      const roomNumber = String(raw.room_number || "").trim();
+
+      if (!examId || !classId || !examDate || !startTime || !endTime) {
+        remaining.push(raw);
+        continue;
+      }
+
+      const key = examRoutineDedupeKey({
+        exam_id: examId,
+        class_id: classId,
+        subject_id: subjectId,
+        exam_date: examDate,
+      });
+
+      if (seenKeys.has(key)) {
+        // Already present in SQL — drop duplicate legacy copy
+        continue;
+      }
+
+      const insertRow: Record<string, any> = {
+        madrasa_id: madrasaId,
+        exam_id: examId,
+        class_id: classId,
+        subject_id: subjectId,
+        exam_date: examDate,
+        start_time: startTime,
+        end_time: endTime,
+        room_number: roomNumber,
+      };
+      if (raw.id && UUID_RE.test(String(raw.id))) {
+        insertRow.id = String(raw.id);
+      }
+
+      const { error: insErr } = await db.from("exam_routines").insert(insertRow);
+      if (!insErr || insErr.code === "23505") {
+        seenKeys.add(key);
+        if (!insErr) promoted++;
+      } else {
+        remaining.push(raw);
+      }
+    }
+
+    if (remaining.length === 0) {
+      delete meta.exam_routines;
+      try {
+        await saveMadrasaMetadata(madrasaId, meta, { deleteKeys: ["exam_routines"] });
+      } catch {
+        // Non-blocking
+      }
+    } else if (remaining.length < legacyList.length) {
+      meta.exam_routines = remaining;
+      try {
+        await saveMadrasaMetadata(madrasaId, meta);
+      } catch {
+        // Non-blocking
+      }
+    }
+
+    return { promoted, remaining };
   });
 }

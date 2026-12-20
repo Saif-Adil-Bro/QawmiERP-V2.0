@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { writeGuard } from "@/lib/action-authorization";
 import { logAuditEvent } from "@/lib/audit-log";
+import { maskPhoneNumber } from "@/lib/data-access-guards";
 import { getMadrasaInfo, toPublicMadrasaInfo, type PublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
 import { webIdentity, hasRole } from "@/lib/portal/identity";
@@ -37,6 +38,59 @@ const ADMIN_OVERRIDE_ROLES = ["super_admin", "admin", "muhtamim"];
 
 function genId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function maskBoardIdentifier(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (s.length <= 4) return "*".repeat(s.length);
+  return `${"*".repeat(Math.min(13, s.length - 4))}${s.slice(-4)}`;
+}
+
+function maskBoardDob(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m = s.match(/^(\d{4})[-/]\d{1,2}[-/]\d{1,2}/);
+  if (m) return `${m[1]}-**-**`;
+  return "****-**-**";
+}
+
+function maskBoardAddress(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  return s ? "[সুরক্ষিত ঠিকানা]" : "";
+}
+
+function maskBoardStorePii(store: BoardExamStore): BoardExamStore {
+  return {
+    ...store,
+    madrasaDetails: {
+      ...store.madrasaDetails,
+      muhtamim_phone: store.madrasaDetails.muhtamim_phone
+        ? maskPhoneNumber(store.madrasaDetails.muhtamim_phone)
+        : "",
+      nazim_phone: store.madrasaDetails.nazim_phone
+        ? maskPhoneNumber(store.madrasaDetails.nazim_phone)
+        : "",
+    },
+    centres: (store.centres || []).map((c) => ({
+      ...c,
+      superintendent_phone: c.superintendent_phone
+        ? maskPhoneNumber(c.superintendent_phone)
+        : "",
+    })),
+    markazConfigs: (store.markazConfigs || []).map((m) => ({
+      ...m,
+      markaz_admin_phone: m.markaz_admin_phone ? maskPhoneNumber(m.markaz_admin_phone) : "",
+    })),
+    registrations: (store.registrations || []).map((r) => ({
+      ...r,
+      birth_reg_no: maskBoardIdentifier(r.birth_reg_no),
+      nid_no: r.nid_no ? maskBoardIdentifier(r.nid_no) : "",
+      guardian_phone: r.guardian_phone ? maskPhoneNumber(r.guardian_phone) : "",
+      permanent_address: maskBoardAddress(r.permanent_address),
+      date_of_birth: maskBoardDob(r.date_of_birth),
+    })),
+  };
 }
 
 async function requireBoardWriteGuard(): Promise<
@@ -147,40 +201,51 @@ export async function getBoardExamWorkspaceData(): Promise<BoardExamWorkspaceDat
 
   const rawStudents = studentsRes.data || [];
   const hydratedStudents = rawStudents.map((s: any) => hydrateStudentWithMetadata(s, meta));
+  const registeredStudentIds = new Set(
+    (store.registrations || []).map((r) => String(r.student_id || "")).filter(Boolean)
+  );
 
-  const students = hydratedStudents.map((s: any) => {
-    const classId = String(s.class_id || "");
-    const className =
-      (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||
-      s.class_name ||
-      classNameMap.get(classId) ||
-      "";
-    return {
-      id: String(s.id),
-      first_name: String(s.first_name || ""),
-      last_name: String(s.last_name || ""),
-      class_id: classId,
-      class_name: className,
-      roll_number: String(s.roll_number || ""),
-      student_code: getStudentIdNumber(s, hydratedStudents, prefix),
-      father_name: String(s.father_name || ""),
-      mother_name: String(s.mother_name || ""),
-      student_status: String(s.student_status || "ACTIVE"),
-    };
-  });
-
-  // Compute Ilhaq auto-filled counts from existing QawmiERP records
-  const activeStudents = students.filter((s: any) =>
+  // Compute Ilhaq auto-filled counts server-side without dumping non-registrant student rows
+  const activeStudentsCountList = hydratedStudents.filter((s: any) =>
     ["ACTIVE", "IRREGULAR"].includes(String(s.student_status || "ACTIVE").toUpperCase())
   );
   const countByClass = new Map<string, { class_id: string; class_name: string; student_count: number }>();
-  for (const s of activeStudents) {
-    const cid = s.class_id || "unassigned";
-    const cname = s.class_name || "শ্রেণি অনির্ধারিত";
+  for (const s of activeStudentsCountList) {
+    const cid = String(s.class_id || "unassigned");
+    const cname =
+      (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||
+      s.class_name ||
+      classNameMap.get(cid) ||
+      "শ্রেণি অনির্ধারিত";
     const entry = countByClass.get(cid) || { class_id: cid, class_name: cname, student_count: 0 };
     entry.student_count += 1;
     countByClass.set(cid, entry);
   }
+
+  // Scope workspace student list strictly to board-registered examinees (minimal non-PII projection).
+  // Non-registrants are fetched on demand via searchBoardEligibleStudentsAction.
+  const students = hydratedStudents
+    .filter((s: any) => registeredStudentIds.has(String(s.id)))
+    .map((s: any) => {
+      const classId = String(s.class_id || "");
+      const className =
+        (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||
+        s.class_name ||
+        classNameMap.get(classId) ||
+        "";
+      return {
+        id: String(s.id),
+        first_name: String(s.first_name || ""),
+        last_name: String(s.last_name || ""),
+        class_id: classId,
+        class_name: className,
+        roll_number: String(s.roll_number || ""),
+        student_code: getStudentIdNumber(s, hydratedStudents, prefix),
+        father_name: "",
+        mother_name: "",
+        student_status: String(s.student_status || "ACTIVE"),
+      };
+    });
 
   const staffMembers = Array.isArray(meta?.staff_members)
     ? meta.staff_members.filter(
@@ -200,14 +265,14 @@ export async function getBoardExamWorkspaceData(): Promise<BoardExamWorkspaceDat
     : [];
 
   return {
-    store,
+    store: maskBoardStorePii(store),
     madrasaInfo: publicMadrasa,
     sessions,
     classes,
     students,
     ilhaqCounts: {
-      totalStudents: students.length,
-      activeStudents: activeStudents.length,
+      totalStudents: hydratedStudents.length,
+      activeStudents: activeStudentsCountList.length,
       totalTeachers,
       classBreakdown: Array.from(countByClass.values()).sort((a, b) =>
         a.class_name.localeCompare(b.class_name, "bn")
@@ -215,6 +280,132 @@ export async function getBoardExamWorkspaceData(): Promise<BoardExamWorkspaceDat
     },
     canAdminOverride: hasRole(identity, ADMIN_OVERRIDE_ROLES),
   };
+}
+
+/**
+ * Audited per-record PII reveal for editing/printing a single board registration.
+ */
+export async function revealBoardRegistrationPiiAction(registrationId: string): Promise<{
+  success?: boolean;
+  pii?: {
+    registration_id: string;
+    birth_reg_no: string;
+    nid_no: string;
+    guardian_phone: string;
+    permanent_address: string;
+    date_of_birth: string;
+  };
+  error?: string;
+}> {
+  const guard = await requireBoardWriteGuard();
+  if (!guard.ok) return { error: guard.error };
+
+  const cleanId = String(registrationId || "").trim();
+  if (!cleanId) return { error: "নিবন্ধন আইডি আবশ্যক।" };
+
+  const [meta, rawMadrasaInfo] = await Promise.all([
+    getMadrasaMetadataUncached(guard.madrasaId),
+    getMadrasaInfo(guard.madrasaId),
+  ]);
+  const store = hydrateBoardExamStore(
+    guard.madrasaId,
+    meta?.board_exam,
+    toPublicMadrasaInfo(rawMadrasaInfo) || undefined
+  );
+  const reg = (store.registrations || []).find((r) => r.id === cleanId);
+  if (!reg) return { error: "বোর্ড নিবন্ধনটি পাওয়া যায়নি।" };
+
+  await logAuditEvent({
+    madrasaId: guard.madrasaId,
+    actorId: guard.userId,
+    module: "exams",
+    action: "BOARD_PII_REVEALED",
+    entityType: "board_registration",
+    entityId: reg.id,
+    entityLabel: reg.student_name_bn || reg.student_code || reg.id,
+    summary: `বোর্ড পরীক্ষার্থীর ব্যক্তিগত তথ্য (BRN/NID/ফোন/ঠিকানা) দেখার অনুমোদিত অনুরোধ।`,
+    severity: "WARNING",
+  }).catch((err) => {
+    console.error("[AUDIT_FAIL][board-exam]", err);
+  });
+
+  return {
+    success: true,
+    pii: {
+      registration_id: reg.id,
+      birth_reg_no: String(reg.birth_reg_no || ""),
+      nid_no: String(reg.nid_no || ""),
+      guardian_phone: String(reg.guardian_phone || ""),
+      permanent_address: String(reg.permanent_address || ""),
+      date_of_birth: String(reg.date_of_birth || ""),
+    },
+  };
+}
+
+/**
+ * On-demand scoped student picker search for board examinee enrollment
+ * (avoids dumping all non-registrant tenant students into initial workspace payload).
+ */
+export async function searchBoardEligibleStudentsAction(params?: {
+  classId?: string;
+  query?: string;
+  limit?: number;
+}): Promise<{
+  students: BoardExamWorkspaceData["students"];
+  error?: string;
+}> {
+  const guard = await requireBoardWriteGuard();
+  if (!guard.ok) return { students: [], error: guard.error };
+
+  const db = await createAdminClient();
+  const limit = Math.min(100, Math.max(1, Number(params?.limit || 50)));
+  const classId = params?.classId && params.classId !== "ALL" ? String(params.classId).trim() : "";
+  const queryText = String(params?.query || "").trim().toLowerCase();
+
+  let q = db
+    .from("students")
+    .select("id, first_name, last_name, class_id, roll_number, student_status, created_at, classes(id, name)")
+    .eq("madrasa_id", guard.madrasaId)
+    .order("created_at", { ascending: true });
+  if (classId) {
+    q = q.eq("class_id", classId);
+  }
+
+  const [meta, { data: rawStudents, error }] = await Promise.all([
+    getMadrasaMetadataUncached(guard.madrasaId),
+    q,
+  ]);
+  if (error) return { students: [], error: "শিক্ষার্থী তালিকা লোড করতে সমস্যা হয়েছে।" };
+
+  const prefix = await getMadrasaPrefixById(guard.madrasaId, meta, db);
+  const hydrated = (rawStudents || []).map((s: any) => hydrateStudentWithMetadata(s, meta));
+  const projected = hydrated
+    .map((s: any) => ({
+      id: String(s.id),
+      first_name: String(s.first_name || ""),
+      last_name: String(s.last_name || ""),
+      class_id: String(s.class_id || ""),
+      class_name:
+        (Array.isArray(s.classes) ? s.classes[0]?.name : s.classes?.name) ||
+        String(s.class_name || ""),
+      roll_number: String(s.roll_number || ""),
+      student_code: getStudentIdNumber(s, hydrated, prefix),
+      father_name: "",
+      mother_name: "",
+      student_status: String(s.student_status || "ACTIVE"),
+    }))
+    .filter((s) => {
+      if (!queryText) return true;
+      const fullName = `${s.first_name} ${s.last_name}`.toLowerCase();
+      return (
+        fullName.includes(queryText) ||
+        s.student_code.toLowerCase().includes(queryText) ||
+        s.roll_number.toLowerCase().includes(queryText)
+      );
+    })
+    .slice(0, limit);
+
+  return { students: projected };
 }
 
 // ============================================================

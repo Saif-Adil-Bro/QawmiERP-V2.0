@@ -58,6 +58,39 @@ vi.mock("next/cache", () => ({
   revalidatePath: vi.fn(),
 }));
 
+vi.mock("@/lib/action-authorization", () => ({
+  writeGuard: vi.fn(async () => ({
+    allowed: Boolean(mockAuthUser && mockMadrasaId),
+    madrasaId: mockMadrasaId,
+    userId: mockAuthUser?.id || null,
+    logAudit: vi.fn(async () => {}),
+  })),
+}));
+
+vi.mock("@/lib/portal/identity", () => ({
+  webIdentity: vi.fn(async () =>
+    mockAuthUser && mockMadrasaId
+      ? {
+          user: mockAuthUser,
+          tenant: mockMadrasaId,
+          userRow: { id: mockAuthUser.id, role: "admin" },
+          perms: {
+            roles: ["admin"],
+            profile: { primaryRole: "admin" },
+            summary: { effectivePermissions: ["routine.view"], deniedPermissions: [] },
+          },
+        }
+      : null
+  ),
+  hasRole: vi.fn((identity: any, roles: string[]) => {
+    const r = String(identity?.userRow?.role || "").toLowerCase();
+    return roles.map((x) => x.toLowerCase()).includes(r);
+  }),
+  linkedStudents: vi.fn(async () => ({ students: [] })),
+  teacherScope: vi.fn(async () => ({ classes: [] })),
+  webTeacher: vi.fn(async () => null),
+}));
+
 import { getRoutinesAction } from "@/app/actions/routine";
 
 const REPO_ROOT = process.cwd();

@@ -18,6 +18,9 @@ import { ensureDemoMadrasaExists } from "@/app/actions/demo-seed";
 
 export const dynamic = "force-dynamic";
 
+const GENERIC_STUDENT_LOGIN_ERROR =
+  "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়।";
+
 export async function POST(req: NextRequest) {
   if (!verifyMobileApiKey(req)) {
     return mobileError("অবৈধ বা অনুপস্থিত API Key (x-api-key)।", 401, "INVALID_API_KEY");
@@ -70,7 +73,7 @@ export async function POST(req: NextRequest) {
       ) {
         await recordFailedLogin(rawIdentifier, "mobile", subdomainScope.madrasaId);
         return mobileError(
-          "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়।",
+          GENERIC_STUDENT_LOGIN_ERROR,
           401,
           "INVALID_CREDENTIALS"
         );
@@ -125,7 +128,7 @@ export async function POST(req: NextRequest) {
       await recordFailedLogin(targetEmail,"mobile",tenant);
       return mobileError(
         isStudentLogin
-          ? "প্রদত্ত শিক্ষার্থী আইডি অথবা পাসওয়ার্ড সঠিক নয়।"
+          ? GENERIC_STUDENT_LOGIN_ERROR
           : error?.message || "লগইন ব্যর্থ হয়েছে।",
         401,
         "INVALID_CREDENTIALS"

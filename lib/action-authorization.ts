@@ -480,7 +480,7 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     errorMessage: "জামাত তালিকা দেখার অনুমতি আপনার নেই।",
   },
   classes: {
-    permissions: ["academic.manage"],
+    permissions: ["academic.create", "academic.edit", "academic.manage"],
     roles: [...ACADEMIC_ADMIN_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "জামাত তৈরি বা সম্পাদনার অনুমতি কেবল প্রশাসনের আছে।",
@@ -498,7 +498,7 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     errorMessage: "বিষয় তালিকা দেখার অনুমতি আপনার নেই।",
   },
   subjects: {
-    permissions: ["academic.manage"],
+    permissions: ["academic.create", "academic.edit", "academic.manage"],
     roles: [...ACADEMIC_ADMIN_ROLES, "office_staff"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "বিষয় তৈরি বা সম্পাদনার অনুমতি কেবল প্রশাসনের আছে।",
@@ -516,7 +516,7 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     errorMessage: "সিলেবাস ও অ্যাসাইনমেন্ট দেখার অনুমতি আপনার নেই।",
   },
   syllabus: {
-    permissions: ["academic.manage"],
+    permissions: ["academic.create", "academic.edit", "academic.manage"],
     roles: [...ACADEMIC_ADMIN_ROLES, "teacher", "ustad", "hifz_teacher", "hifz_supervisor", "exam_manager", "office_staff"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "সিলেবাস বা দৈনিক ক্লাস সংরক্ষণের অনুমতি আপনার নেই।",
@@ -563,7 +563,7 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
   },
   transport: {
     permissions: ["transport.edit", "transport.manage"],
-    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim", "office_staff"],
+    roles: ["super_admin", "admin", "muhtamim", "naib_muhtamim"],
     denyRoles: PORTAL_ROLES,
     errorMessage: "পরিবহন ব্যবস্থাপনা পরিবর্তন করার অনুমতি আপনার নেই।",
   },
@@ -633,7 +633,14 @@ export const MODULE_POLICIES: Record<ModuleKey, ModulePolicy> = {
     errorMessage: "শিক্ষাবর্ষ দেখার অনুমতি আপনার নেই।",
   },
   sessions: {
-    permissions: ["academic.manage", "session.manage"],
+    permissions: [
+      "academic.create",
+      "academic.edit",
+      "academic.manage",
+      "session.create",
+      "session.edit",
+      "session.manage",
+    ],
     roles: [...ACADEMIC_ADMIN_ROLES],
     denyRoles: PORTAL_ROLES,
     errorMessage: "শিক্ষাবর্ষ পরিচালনা ও পদোন্নতির অনুমতি কেবল প্রশাসনের আছে।",

@@ -11,7 +11,7 @@ import {
   type HifzSummary,
 } from "../hifz-utils";
 import { toDhakaDateString } from "../date-utils";
-import { storedRows } from "./storage";
+import { storedRows, weeklyRevisionToken } from "./storage";
 import {
   filterStudentsByModuleScope,
   getModuleClassScope,
@@ -96,7 +96,10 @@ export async function readHifz(
                 ? maskHifzPartnerName(w.listener_name, "শ্রোতা")
                 : "",
             }
-          : w,
+          : {
+              ...w,
+              revision_token: weeklyRevisionToken(w),
+            },
       )
       .sort((a, b) => b.sabina_date.localeCompare(a.sabina_date)),
     hifz_special_sabina: special

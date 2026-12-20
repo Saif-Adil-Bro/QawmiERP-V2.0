@@ -84,6 +84,36 @@ export async function saveStructuredExamSetting(
   return { ok: false, storage: "fallback" };
 }
 
+export async function deleteStructuredExamSetting(
+  madrasaId: string,
+  examId: string | null,
+  settingKey: string
+): Promise<{ ok: boolean; storage: "sql" | "fallback" }> {
+  if (!madrasaId) return { ok: false, storage: "fallback" };
+
+  try {
+    const adminClient = await createAdminClient();
+    const scopeKey = examId || GLOBAL_EXAM_SCOPE;
+    const { error } = await adminClient
+      .from("exam_settings")
+      .delete()
+      .eq("madrasa_id", madrasaId)
+      .eq("scope_key", scopeKey)
+      .eq("setting_key", settingKey);
+
+    if (!error) {
+      return { ok: true, storage: "sql" };
+    }
+    if (!isMissingTableError(error)) {
+      return { ok: false, storage: "sql" };
+    }
+  } catch {
+    return { ok: false, storage: "fallback" };
+  }
+
+  return { ok: false, storage: "fallback" };
+}
+
 export async function getStructuredExamGradingConfig(
   madrasaId: string
 ): Promise<ExamGradingConfig> {

@@ -214,7 +214,7 @@ export async function getMadrasaWebsiteConfig(
   const config: PublicWebsiteConfig = {
     enabled: Boolean(val.enabled ?? base.enabled),
     slug: String(val.slug || base.slug).trim().toLowerCase(),
-    logo_url: sanitizeUrl(val.logo_url !== undefined ? val.logo_url : base.logo_url),
+    logo_url: sanitizeUrl(val.logo_url) || sanitizeUrl(base.logo_url),
     banner_url: sanitizeUrl(val.banner_url),
     about_text: String(val.about_text || "").trim(),
     tagline: String(val.tagline || "").trim(),

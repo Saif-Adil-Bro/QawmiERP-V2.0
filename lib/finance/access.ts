@@ -158,7 +158,6 @@ export function canReadSchoolFinance(
 ) {
   const names = normalizedRoles(roles);
   if (names.some((r) => financeDeniedRoles.includes(r))) return false;
-  if (names.includes("super_admin")) return true;
 
   const deniedSet = new Set((deniedPermissions || []).map((p) => String(p)));
   const effectivePerms = (permissions || []).filter((p) => !deniedSet.has(p));
@@ -189,7 +188,6 @@ export function canReadZakatOrFundraising(
 ) {
   const names = normalizedRoles(roles);
   if (names.some((r) => financeDeniedRoles.includes(r))) return false;
-  if (names.includes("super_admin")) return true;
 
   const deniedSet = new Set((deniedPermissions || []).map((p) => String(p)));
   const effectivePerms = (permissions || []).filter((p) => !deniedSet.has(p));
@@ -215,7 +213,6 @@ export function canApproveZakatOrFundraising(
 ) {
   const names = normalizedRoles(roles);
   if (names.some((r) => financeDeniedRoles.includes(r))) return false;
-  if (names.includes("super_admin")) return true;
 
   const deniedSet = new Set((deniedPermissions || []).map((p) => String(p)));
   const effectivePerms = (permissions || []).filter((p) => !deniedSet.has(p));
@@ -235,7 +232,6 @@ export function canManageZakatOrFundraising(
 ) {
   const names = normalizedRoles(roles);
   if (names.some((r) => financeDeniedRoles.includes(r))) return false;
-  if (names.includes("super_admin")) return true;
 
   const deniedSet = new Set((deniedPermissions || []).map((p) => String(p)));
   const effectivePerms = (permissions || []).filter((p) => !deniedSet.has(p));
@@ -255,7 +251,6 @@ export function canManageFinance(
 ) {
   const names = normalizedRoles(roles);
   if (names.some((r) => financeDeniedRoles.includes(r))) return false;
-  if (names.includes("super_admin")) return true;
 
   const deniedSet = new Set((deniedPermissions || []).map((p) => String(p)));
   if (deniedSet.has("finance.manage")) return false;
@@ -274,7 +269,6 @@ export function canRestoreVoidedFinance(
 ) {
   const names = normalizedRoles(roles);
   if (names.some((r) => financeDeniedRoles.includes(r))) return false;
-  if (names.includes("super_admin")) return true;
 
   // Accountants are explicitly prohibited from restoring voided receipts/vouchers
   // unless they also hold an administrative role.

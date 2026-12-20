@@ -326,7 +326,6 @@ export async function evaluatePermissionAndStepUp(
   const hasNoConstraints = wantedRoles.length === 0 && wantedPermissions.length === 0;
   const deniedSet = new Set(ctx.summary.deniedPermissions || []);
   const allWantedExplicitlyDenied =
-    !isSuperAdmin &&
     wantedPermissions.length > 0 &&
     (wantedPermissions.every((p) => deniedSet.has(p)) ||
       (!hasPermission && wantedPermissions.some((p) => deniedSet.has(p))));

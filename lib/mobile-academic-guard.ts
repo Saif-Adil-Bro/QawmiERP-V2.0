@@ -40,6 +40,44 @@ const ROUTINE_ROLE_FALLBACK = new Set([
   "exam_manager",
   "office_staff",
 ]);
+const KITAB_ROLE_FALLBACK = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "teacher",
+  "ustad",
+  "hifz_teacher",
+  "hifz_supervisor",
+]);
+const QUESTION_ROLE_FALLBACK = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "exam_manager",
+  "teacher",
+  "ustad",
+]);
+const CLASS_SUBJECT_ROLE_FALLBACK = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "office_staff",
+]);
+const SYLLABUS_ROLE_FALLBACK = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "teacher",
+  "ustad",
+  "hifz_teacher",
+  "hifz_supervisor",
+  "exam_manager",
+  "office_staff",
+]);
 
 const SESSION_ALLOWED_FIELDS = new Set([
   "madrasa_id",
@@ -220,6 +258,78 @@ function isAdminLikeCaller(ctx?: MobileAuthContext): boolean {
   return false;
 }
 
+/**
+ * Separates create vs update write permissions on mobile academic routes so a
+ * create-only caller cannot PATCH/PUT and an edit-only caller cannot POST, while
+ * honoring explicit denials even for admin/super_admin callers.
+ */
+export function enforceMobileOpPermission(
+  ctx: MobileAuthContext | undefined,
+  operation: "create" | "update" | "delete" | undefined,
+  opts: {
+    createPerms: string[];
+    updatePerms: string[];
+    roleFallback: Set<string>;
+    label: string;
+  }
+): NextResponse | undefined {
+  if (!ctx || (operation !== "create" && operation !== "update")) return undefined;
+  const required = operation === "create" ? opts.createPerms : opts.updatePerms;
+  const denied = new Set(ctx.deniedPermissions || []);
+  const effective = new Set((ctx.permissions || []).filter((p) => !denied.has(p)));
+
+  // 1. Explicit denial of all required operation permissions ALWAYS blocks (even super_admin)
+  if (required.length > 0 && required.every((p) => denied.has(p))) {
+    return mobileError(
+      `${opts.label} ${operation === "create" ? "তৈরি" : "সম্পাদনা"} করার অনুমতি বাতিল করা হয়েছে।`,
+      403,
+      "PERMISSION_DENIED"
+    );
+  }
+
+  // 2. Caller has an explicit non-denied required permission -> allowed
+  if (required.some((p) => effective.has(p))) {
+    return undefined;
+  }
+
+  // 3. Explicit denial of any required perm when no alternative allowed perm exists -> block
+  if (required.some((p) => denied.has(p))) {
+    return mobileError(
+      `${opts.label} ${operation === "create" ? "তৈরি" : "সম্পাদনা"} করার অনুমতি নেই।`,
+      403,
+      "PERMISSION_DENIED"
+    );
+  }
+
+  // 4. Admin-tier roles (when not explicitly denied above) -> allowed
+  const roles = allCallerRoles(ctx);
+  if (roles.some((r) => ACADEMIC_ADMIN_ROLES.has(r))) {
+    return undefined;
+  }
+
+  // 5. If caller has explicit operation permissions from the opposite operation
+  // (e.g., create-only trying update, or edit-only trying create), NEVER bleed via role fallback
+  const opposite = operation === "create" ? opts.updatePerms : opts.createPerms;
+  if (opposite.some((p) => effective.has(p))) {
+    return mobileError(
+      `${opts.label} ${operation === "create" ? "তৈরি" : "সম্পাদনা"} করার আলাদা অনুমতি (${required[0]}) প্রয়োজন।`,
+      403,
+      "PERMISSION_DENIED"
+    );
+  }
+
+  // 6. Legacy role-only caller (no granular op permissions configured): check module role fallback
+  if (roles.some((r) => opts.roleFallback.has(r))) {
+    return undefined;
+  }
+
+  return mobileError(
+    `${opts.label} ${operation === "create" ? "তৈরি" : "সম্পাদনা"} করার অনুমতি (${required[0]}) নেই।`,
+    403,
+    "PERMISSION_DENIED"
+  );
+}
+
 export async function resolveMobileTeacherScope(
   db: any,
   tenant: string,
@@ -363,10 +473,19 @@ function actorAuditMeta(ctx: MobileAuthContext, module: string) {
 export const guardMobileSession: MobileWriteCheck = async ({
   db,
   tenant,
+  ctx,
   id,
   operation,
   payload,
 }) => {
+  const opDenied = enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["session.create", "session.manage", "academic.create", "academic.manage"],
+    updatePerms: ["session.edit", "session.manage", "academic.edit", "academic.manage"],
+    roleFallback: ACADEMIC_ADMIN_ROLES,
+    label: "শিক্ষাবর্ষ",
+  });
+  if (opDenied) return opDenied;
+
   if (operation === "delete") {
     if (!id) return mobileError("সেশন আইডি আবশ্যক।", 400, "INVALID_ID");
     const { data: row, error } = await db
@@ -525,10 +644,19 @@ export async function auditMobileSessionEvent(
 export const guardMobileClass: MobileWriteCheck = async ({
   db,
   tenant,
+  ctx,
   id,
   operation,
   payload,
 }) => {
+  const opDenied = enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["academic.create", "academic.manage"],
+    updatePerms: ["academic.edit", "academic.manage"],
+    roleFallback: CLASS_SUBJECT_ROLE_FALLBACK,
+    label: "জামাত",
+  });
+  if (opDenied) return opDenied;
+
   if (operation === "delete") {
     if (!id) return mobileError("জামাত আইডি আবশ্যক।", 400, "INVALID_ID");
     const exists = await verifyTenantRow(db, "classes", tenant, id);
@@ -647,10 +775,19 @@ export async function auditMobileClassEvent(
 export const guardMobileClassSubject: MobileWriteCheck = async ({
   db,
   tenant,
+  ctx,
   id,
   operation,
   payload,
 }) => {
+  const opDenied = enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["academic.create", "academic.manage"],
+    updatePerms: ["academic.edit", "academic.manage"],
+    roleFallback: CLASS_SUBJECT_ROLE_FALLBACK,
+    label: "জামাতের বিষয়",
+  });
+  if (opDenied) return opDenied;
+
   if (operation === "delete") return undefined;
 
   const forbidden = Object.keys(payload).find((k) => !CLASS_SUBJECT_ALLOWED_FIELDS.has(k));
@@ -691,10 +828,19 @@ export const guardMobileClassSubject: MobileWriteCheck = async ({
 export const guardMobileSubject: MobileWriteCheck = async ({
   db,
   tenant,
+  ctx,
   id,
   operation,
   payload,
 }) => {
+  const opDenied = enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["academic.create", "academic.manage"],
+    updatePerms: ["academic.edit", "academic.manage"],
+    roleFallback: CLASS_SUBJECT_ROLE_FALLBACK,
+    label: "বিষয়",
+  });
+  if (opDenied) return opDenied;
+
   if (operation === "delete") {
     if (!id) return mobileError("বিষয় আইডি আবশ্যক।", 400, "INVALID_ID");
     const exists = await verifyTenantRow(db, "subjects", tenant, id);
@@ -805,18 +951,13 @@ export const guardMobileRoutine: MobileWriteCheck = async ({
   payload,
 }) => {
   const teacherScope = await resolveMobileTeacherScope(db, tenant, ctx);
-  const callerRoles = allCallerRoles(ctx);
-  const hasRoutineRole = callerRoles.some((r) => ROUTINE_ROLE_FALLBACK.has(r));
-
-  // Enforce strict per-operation permission separation for non-role custom-permission callers
-  if (ctx && !isAdminLikeCaller(ctx) && !hasRoutineRole) {
-    if (operation === "create" && !ctx.permissions.includes("routine.create")) {
-      return mobileError("রুটিন তৈরি করার অনুমতি (routine.create) নেই।", 403, "PERMISSION_DENIED");
-    }
-    if (operation === "update" && !ctx.permissions.includes("routine.edit")) {
-      return mobileError("রুটিন সম্পাদনার অনুমতি (routine.edit) নেই।", 403, "PERMISSION_DENIED");
-    }
-  }
+  const opDenied = enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["routine.create"],
+    updatePerms: ["routine.edit"],
+    roleFallback: ROUTINE_ROLE_FALLBACK,
+    label: "রুটিন",
+  });
+  if (opDenied) return opDenied;
 
   if (operation === "delete") {
     if (!id) return mobileError("রুটিন আইডি আবশ্যক।", 400, "INVALID_ID");
@@ -978,6 +1119,14 @@ export const guardMobileKitab: MobileWriteCheck = async ({
   operation,
   payload,
 }) => {
+  const opDenied = enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["kitab.create"],
+    updatePerms: ["kitab.edit"],
+    roleFallback: KITAB_ROLE_FALLBACK,
+    label: "কিতাব লগ",
+  });
+  if (opDenied) return opDenied;
+
   const teacherScope = await resolveMobileTeacherScope(db, tenant, ctx);
 
   if (operation === "delete") {
@@ -1267,10 +1416,19 @@ export async function afterMobileKitabDelete(
 export const guardMobileQuestion: MobileWriteCheck = async ({
   db,
   tenant,
+  ctx,
   id,
   operation,
   payload,
 }) => {
+  const opDenied = enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["exam.create", "academic.manage"],
+    updatePerms: ["exam.edit", "academic.manage"],
+    roleFallback: QUESTION_ROLE_FALLBACK,
+    label: "প্রশ্নব্যাংক",
+  });
+  if (opDenied) return opDenied;
+
   if (operation === "delete") {
     if (!id) return mobileError("প্রশ্ন আইডি আবশ্যক।", 400, "INVALID_ID");
     const exists = await verifyTenantRow(db, "question_bank", tenant, id);
@@ -1386,6 +1544,14 @@ export async function mobileAssignmentsBeforeCreate(input: {
   body: Record<string, any>;
   ctx: MobileAuthContext;
 }): Promise<{ error?: NextResponse; item?: Record<string, any> }> {
+  const opDenied = enforceMobileOpPermission(input.ctx, "create", {
+    createPerms: ["academic.create", "academic.manage"],
+    updatePerms: ["academic.edit", "academic.manage"],
+    roleFallback: SYLLABUS_ROLE_FALLBACK,
+    label: "অ্যাসাইনমেন্ট",
+  });
+  if (opDenied) return { error: opDenied };
+
   const { clean, forbidden } = pickAllowed(input.body, ASSIGNMENT_ALLOWED_FIELDS);
   if (forbidden) {
     return { error: mobileError(`অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbidden}`, 400, "FORBIDDEN_FIELD") };
@@ -1491,6 +1657,14 @@ export async function mobileAssignmentsBeforeUpdate(input: {
   existing: any;
   ctx: MobileAuthContext;
 }): Promise<{ error?: NextResponse; patch?: Record<string, any> }> {
+  const opDenied = enforceMobileOpPermission(input.ctx, "update", {
+    createPerms: ["academic.create", "academic.manage"],
+    updatePerms: ["academic.edit", "academic.manage"],
+    roleFallback: SYLLABUS_ROLE_FALLBACK,
+    label: "অ্যাসাইনমেন্ট",
+  });
+  if (opDenied) return { error: opDenied };
+
   const { clean, forbidden } = pickAllowed(input.body, ASSIGNMENT_ALLOWED_FIELDS);
   if (forbidden) {
     return { error: mobileError(`অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbidden}`, 400, "FORBIDDEN_FIELD") };
@@ -1577,6 +1751,14 @@ export async function mobileSyllabusBeforeCreate(input: {
   ctx: MobileAuthContext;
   items: any[];
 }): Promise<{ error?: NextResponse; item?: Record<string, any> }> {
+  const opDenied = enforceMobileOpPermission(input.ctx, "create", {
+    createPerms: ["academic.create", "academic.manage"],
+    updatePerms: ["academic.edit", "academic.manage"],
+    roleFallback: SYLLABUS_ROLE_FALLBACK,
+    label: "সিলেবাস",
+  });
+  if (opDenied) return { error: opDenied };
+
   const { clean, forbidden } = pickAllowed(input.body, SYLLABUS_ALLOWED_FIELDS);
   if (forbidden) {
     return { error: mobileError(`অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbidden}`, 400, "FORBIDDEN_FIELD") };
@@ -1656,6 +1838,14 @@ export async function mobileSyllabusBeforeUpdate(input: {
   ctx: MobileAuthContext;
   items: any[];
 }): Promise<{ error?: NextResponse; patch?: Record<string, any> }> {
+  const opDenied = enforceMobileOpPermission(input.ctx, "update", {
+    createPerms: ["academic.create", "academic.manage"],
+    updatePerms: ["academic.edit", "academic.manage"],
+    roleFallback: SYLLABUS_ROLE_FALLBACK,
+    label: "সিলেবাস",
+  });
+  if (opDenied) return { error: opDenied };
+
   const { clean, forbidden } = pickAllowed(input.body, SYLLABUS_ALLOWED_FIELDS);
   if (forbidden) {
     return { error: mobileError(`অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbidden}`, 400, "FORBIDDEN_FIELD") };
