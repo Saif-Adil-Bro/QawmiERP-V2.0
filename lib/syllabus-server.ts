@@ -15,9 +15,12 @@ export async function getMadrasaSyllabuses(madrasaId: string): Promise<Syllabus[
 
 export async function getMadrasaSyllabusesWithRevision(
   madrasaId: string
-): Promise<{ items: Syllabus[]; revision: number | null }> {
+): Promise<{ syllabuses: Syllabus[]; revision: number | null }> {
   const { meta, revision } = await getMadrasaMetadataWithRevision(madrasaId, true);
-  return { items: (meta as any)?.syllabuses || [], revision };
+  return {
+    syllabuses: Array.isArray((meta as any)?.syllabuses) ? (meta as any).syllabuses : [],
+    revision,
+  };
 }
 
 export async function saveMadrasaSyllabuses(
@@ -44,9 +47,12 @@ export async function getMadrasaDailyClasses(madrasaId: string): Promise<DailyCl
 
 export async function getMadrasaDailyClassesWithRevision(
   madrasaId: string
-): Promise<{ items: DailyClassRecord[]; revision: number | null }> {
+): Promise<{ dailyClasses: DailyClassRecord[]; revision: number | null }> {
   const { meta, revision } = await getMadrasaMetadataWithRevision(madrasaId, true);
-  return { items: (meta as any)?.daily_classes || [], revision };
+  return {
+    dailyClasses: Array.isArray((meta as any)?.daily_classes) ? (meta as any).daily_classes : [],
+    revision,
+  };
 }
 
 export async function saveMadrasaDailyClasses(
@@ -64,4 +70,30 @@ export async function saveMadrasaDailyClasses(
   const meta = await getMadrasaMetadata(madrasaId, true);
   (meta as any).daily_classes = records;
   return await saveMadrasaMetadata(madrasaId, meta);
+}
+
+export async function getMadrasaSyllabusStateWithRevision(
+  madrasaId: string
+): Promise<{
+  syllabuses: Syllabus[];
+  dailyClasses: DailyClassRecord[];
+  revision: number | null;
+}> {
+  const { meta, revision } = await getMadrasaMetadataWithRevision(madrasaId, true);
+  return {
+    syllabuses: Array.isArray((meta as any)?.syllabuses) ? (meta as any).syllabuses : [],
+    dailyClasses: Array.isArray((meta as any)?.daily_classes) ? (meta as any).daily_classes : [],
+    revision,
+  };
+}
+
+export async function saveMadrasaSyllabusState(
+  madrasaId: string,
+  state: { syllabuses?: Syllabus[]; daily_classes?: DailyClassRecord[] },
+  options?: { expectedRevision?: number | null }
+): Promise<boolean> {
+  return await saveMadrasaMetadata(madrasaId, state as any, {
+    partial: true,
+    expectedRevision: options?.expectedRevision,
+  });
 }

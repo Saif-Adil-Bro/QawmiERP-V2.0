@@ -248,6 +248,12 @@ vi.mock("@/lib/syllabus-server", () => ({
     storeSyllabuses
       .filter((s) => s.madrasa_id === madrasaId)
       .map((s) => structuredClone(s)),
+  getMadrasaSyllabusesWithRevision: async (madrasaId: string) => ({
+    syllabuses: storeSyllabuses
+      .filter((s) => s.madrasa_id === madrasaId)
+      .map((s) => structuredClone(s)),
+    revision: 1,
+  }),
   saveMadrasaSyllabuses: async (madrasaId: string, list: Syllabus[]) => {
     storeSyllabuses = [
       ...storeSyllabuses.filter((s) => s.madrasa_id !== madrasaId),
@@ -259,11 +265,44 @@ vi.mock("@/lib/syllabus-server", () => ({
     storeDailyClasses
       .filter((d) => d.madrasa_id === madrasaId)
       .map((d) => structuredClone(d)),
+  getMadrasaDailyClassesWithRevision: async (madrasaId: string) => ({
+    dailyClasses: storeDailyClasses
+      .filter((d) => d.madrasa_id === madrasaId)
+      .map((d) => structuredClone(d)),
+    revision: 1,
+  }),
   saveMadrasaDailyClasses: async (madrasaId: string, list: DailyClassRecord[]) => {
     storeDailyClasses = [
       ...storeDailyClasses.filter((d) => d.madrasa_id !== madrasaId),
       ...list.map((d) => structuredClone(d)),
     ];
+    return true;
+  },
+  getMadrasaSyllabusStateWithRevision: async (madrasaId: string) => ({
+    syllabuses: storeSyllabuses
+      .filter((s) => s.madrasa_id === madrasaId)
+      .map((s) => structuredClone(s)),
+    dailyClasses: storeDailyClasses
+      .filter((d) => d.madrasa_id === madrasaId)
+      .map((d) => structuredClone(d)),
+    revision: 1,
+  }),
+  saveMadrasaSyllabusState: async (
+    madrasaId: string,
+    state: { syllabuses?: Syllabus[]; daily_classes?: DailyClassRecord[] }
+  ) => {
+    if (Array.isArray(state.syllabuses)) {
+      storeSyllabuses = [
+        ...storeSyllabuses.filter((s) => s.madrasa_id !== madrasaId),
+        ...state.syllabuses.map((s) => structuredClone(s)),
+      ];
+    }
+    if (Array.isArray(state.daily_classes)) {
+      storeDailyClasses = [
+        ...storeDailyClasses.filter((d) => d.madrasa_id !== madrasaId),
+        ...state.daily_classes.map((d) => structuredClone(d)),
+      ];
+    }
     return true;
   },
 }));

@@ -485,7 +485,7 @@ async function collectShopSaleInternal(params: {
       fundReceiptId: string | null;
       glEntryId: string | null;
     }
-  | { ok: false; error: string }
+  | { ok: false; error: string; fundReceiptIssued?: boolean }
 > {
   const adminClient = await createAdminClient();
   const { fund } = params;

@@ -637,13 +637,24 @@ async function nextLibraryFineReceiptNo(
   return allocated.number;
 }
 
+type CollectLibraryFineResult =
+  | {
+      success: true;
+      alreadyPaid: boolean;
+      fineAmount: number;
+      fineStatus: "PAID";
+      finePaidAt?: string;
+      receiptNo?: string;
+    }
+  | { error: string };
+
 async function collectFineInternal(params: {
   madrasaId: string;
   issueId: string;
   actorId: string | null;
   actorEmail: string | null;
   paymentMethod: string;
-}) {
+}): Promise<CollectLibraryFineResult> {
   return withTenantSerialLock(`library-fine:${params.madrasaId}`, async () => {
     const adminClient = await createAdminClient();
 

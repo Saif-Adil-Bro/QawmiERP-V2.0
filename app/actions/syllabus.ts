@@ -8,11 +8,7 @@ import { writeGuard } from "@/lib/action-authorization";
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
-import {
-  getMadrasaMetadata,
-  getMadrasaMetadataWithRevision,
-  saveMadrasaMetadata,
-} from "@/lib/sessions";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import {
   Syllabus,
   DailyClassRecord,
@@ -46,6 +42,8 @@ import {
   getMadrasaDailyClasses,
   getMadrasaDailyClassesWithRevision,
   saveMadrasaDailyClasses,
+  getMadrasaSyllabusStateWithRevision,
+  saveMadrasaSyllabusState,
 } from "@/lib/syllabus-server";
 
 const VALID_CLASS_TYPES = new Set<ClassType>([
@@ -466,16 +464,8 @@ export async function deleteSyllabusAction(syllabusId: string, stepUpToken?: str
       return { success: false, error: "মাদরাসা আইডি পাওয়া যায়নি।" };
     }
     const madrasaId = authz.madrasaId;
-    const { meta: metaSnapshot, revision: metaRevision } = await getMadrasaMetadataWithRevision(
-      madrasaId,
-      true
-    );
-    const syllabuses: Syllabus[] = Array.isArray(metaSnapshot?.syllabuses)
-      ? metaSnapshot.syllabuses
-      : [];
-    const dailyClasses: DailyClassRecord[] = Array.isArray(metaSnapshot?.daily_classes)
-      ? metaSnapshot.daily_classes
-      : [];
+    const { syllabuses, dailyClasses, revision: metaRevision } =
+      await getMadrasaSyllabusStateWithRevision(madrasaId);
 
     const exists = syllabuses.find((s) => s.id === syllabusId);
     if (!exists) {
@@ -616,16 +606,8 @@ async function executeRecordDailyClass(
   const admin = await createAdminClient();
 
   const now = new Date().toISOString();
-  const { meta: metaSnapshot, revision: metaRevision } = await getMadrasaMetadataWithRevision(
-    madrasaId,
-    true
-  );
-  const syllabuses: Syllabus[] = Array.isArray(metaSnapshot?.syllabuses)
-    ? metaSnapshot.syllabuses
-    : [];
-  const dailyClasses: DailyClassRecord[] = Array.isArray(metaSnapshot?.daily_classes)
-    ? metaSnapshot.daily_classes
-    : [];
+  const { syllabuses, dailyClasses, revision: metaRevision } =
+    await getMadrasaSyllabusStateWithRevision(madrasaId);
 
   if (!validDate(payload.date)) throw new Error("তারিখ সঠিক নয়।");
   if (!VALID_CLASS_TYPES.has(payload.class_type)) {
@@ -878,13 +860,14 @@ async function executeRecordDailyClass(
     dailyClasses.unshift(newRecord);
   }
 
-  const atomicPayload: Record<string, unknown> = { daily_classes: dailyClasses };
+  const atomicPayload: { daily_classes: DailyClassRecord[]; syllabuses?: Syllabus[] } = {
+    daily_classes: dailyClasses,
+  };
   if (targetSyllabus && payload.class_type !== "NO_ACADEMIC_CLASS") {
     atomicPayload.syllabuses = syllabuses;
   }
   if (
-    !(await saveMadrasaMetadata(madrasaId, atomicPayload, {
-      partial: true,
+    !(await saveMadrasaSyllabusState(madrasaId, atomicPayload, {
       expectedRevision: metaRevision,
     }))
   ) {
@@ -1166,16 +1149,11 @@ export async function syncKitabSessionToSyllabusAction(params: {
         prevPageRange !== null && (nextPageTo === null || nextPageTo < prevPageRange.to);
 
       if (removedTopicIds.length > 0 || pageShrank) {
-        const { meta: freshMeta, revision: freshRev } = await getMadrasaMetadataWithRevision(
-          madrasaId,
-          true
-        );
-        const freshSyllabuses: Syllabus[] = Array.isArray(freshMeta?.syllabuses)
-          ? freshMeta.syllabuses
-          : [];
-        const freshDailyClasses: DailyClassRecord[] = Array.isArray(freshMeta?.daily_classes)
-          ? freshMeta.daily_classes
-          : [];
+        const {
+          syllabuses: freshSyllabuses,
+          dailyClasses: freshDailyClasses,
+          revision: freshRev,
+        } = await getMadrasaSyllabusStateWithRevision(madrasaId);
         const freshTarget = freshSyllabuses.find((s) => s.id === targetSyllabus.id);
         if (freshTarget) {
           const syllabusRecords = freshDailyClasses.filter((d) =>
@@ -1248,14 +1226,11 @@ export async function reconcileDeletedKitabSessionAction(params: {
       return { synced: false, status: "unauthorized", error: "জামাত বরাদ্দ করা নেই।" };
     }
 
-    const { meta: reconcileMeta, revision: reconcileRevision } =
-      await getMadrasaMetadataWithRevision(madrasaId, true);
-    const syllabuses: Syllabus[] = Array.isArray(reconcileMeta?.syllabuses)
-      ? reconcileMeta.syllabuses
-      : [];
-    const dailyClasses: DailyClassRecord[] = Array.isArray(reconcileMeta?.daily_classes)
-      ? reconcileMeta.daily_classes
-      : [];
+    const {
+      syllabuses,
+      dailyClasses,
+      revision: reconcileRevision,
+    } = await getMadrasaSyllabusStateWithRevision(madrasaId);
 
     const activeSyllabus = findActiveSyllabusForKitab(
       syllabuses,
@@ -1367,10 +1342,13 @@ export async function reconcileDeletedKitabSessionAction(params: {
     }
 
     if (
-      !(await saveMadrasaMetadata(madrasaId, reconcilePayload, {
-        partial: true,
-        expectedRevision: reconcileRevision,
-      }))
+      !(await saveMadrasaSyllabusState(
+        madrasaId,
+        reconcilePayload as { syllabuses?: Syllabus[]; daily_classes?: DailyClassRecord[] },
+        {
+          expectedRevision: reconcileRevision,
+        }
+      ))
     ) {
       return {
         synced: false,

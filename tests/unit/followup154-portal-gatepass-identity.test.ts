@@ -350,6 +350,10 @@ vi.mock("@/lib/action-authorization", async (orig) => {
 
 vi.mock("@/lib/sessions", () => ({
   getMadrasaMetadata: vi.fn(async () => harness.state.meta),
+  getMadrasaMetadataWithRevision: vi.fn(async () => ({
+    meta: harness.state.meta,
+    revision: 1,
+  })),
   saveMadrasaMetadata: vi.fn(async (_madrasaId: string, meta: any) => {
     harness.state.meta = meta;
     return true;
@@ -358,15 +362,35 @@ vi.mock("@/lib/sessions", () => ({
 
 vi.mock("@/lib/syllabus-server", () => ({
   getMadrasaSyllabuses: vi.fn(async () => harness.state.syllabuses),
+  getMadrasaSyllabusesWithRevision: vi.fn(async () => ({
+    syllabuses: harness.state.syllabuses,
+    revision: 1,
+  })),
   saveMadrasaSyllabuses: vi.fn(async (_madrasaId: string, list: any[]) => {
     harness.state.syllabuses = list;
     return true;
   }),
   getMadrasaDailyClasses: vi.fn(async () => harness.state.dailyClasses),
+  getMadrasaDailyClassesWithRevision: vi.fn(async () => ({
+    dailyClasses: harness.state.dailyClasses,
+    revision: 1,
+  })),
   saveMadrasaDailyClasses: vi.fn(async (_madrasaId: string, list: any[]) => {
     harness.state.dailyClasses = list;
     return true;
   }),
+  getMadrasaSyllabusStateWithRevision: vi.fn(async () => ({
+    syllabuses: harness.state.syllabuses,
+    dailyClasses: harness.state.dailyClasses,
+    revision: 1,
+  })),
+  saveMadrasaSyllabusState: vi.fn(
+    async (_madrasaId: string, state: { syllabuses?: any[]; daily_classes?: any[] }) => {
+      if (Array.isArray(state.syllabuses)) harness.state.syllabuses = state.syllabuses;
+      if (Array.isArray(state.daily_classes)) harness.state.dailyClasses = state.daily_classes;
+      return true;
+    }
+  ),
 }));
 
 vi.mock("@/lib/portal/identity", async (orig) => {

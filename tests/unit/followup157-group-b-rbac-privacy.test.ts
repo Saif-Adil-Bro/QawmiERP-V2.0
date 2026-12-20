@@ -384,10 +384,13 @@ describe("FOLLOWUP157 Group B — RBAC, Privacy, Scoping & Hifz Concurrency", ()
   });
 
   it("B6: getRoutinesAction restricts guardians to linked student class without teacher PII and rejects unauthenticated callers", async () => {
-    // 1) Unauthenticated -> empty routines
+    // 1) Unauthenticated -> rejected with empty routines and login error
     mocks.webIdentity.mockResolvedValueOnce(null);
     const { getRoutinesAction } = await import("@/app/actions/routine");
-    expect(await getRoutinesAction()).toEqual({ routines: [] });
+    expect(await getRoutinesAction(C1)).toEqual({
+      routines: [],
+      error: "অনুগ্রহ করে লগইন করুন।",
+    });
 
     // 2) Guardian requesting foreign class C2 -> empty; own child class C1 -> omits teacher PII
     const selectedCols: string[] = [];
