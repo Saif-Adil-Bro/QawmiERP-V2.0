@@ -645,6 +645,7 @@ type CollectLibraryFineResult =
       fineStatus: "PAID";
       finePaidAt?: string;
       receiptNo?: string;
+      error?: undefined;
     }
   | { error: string };
 
