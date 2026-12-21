@@ -1746,3 +1746,36 @@ export async function mobileChildSafetyBeforeCreate(input: {
   if (verifiedClassId) item.class_id = verifiedClassId;
   return { item };
 }
+
+/**
+ * Student ids a portal teacher may mark attendance for (same scope logic as the
+ * portal teacher snapshot: in-charge + assigned classes). Returns null when the
+ * caller is not an active teacher of this tenant (guardian/student/other), so
+ * callers can reject with a generic 403.
+ */
+export async function resolvePortalTeacherStudentIds(auth: {
+  adminClient: any;
+  ctx: MobileAuthContext;
+}): Promise<Set<string> | null> {
+  const { ctx } = auth;
+  if (
+    !ctx.permCtx ||
+    ctx.permCtx.status !== "ACTIVE" ||
+    !ctx.userRow ||
+    ctx.userRow.madrasa_id !== ctx.madrasaId
+  )
+    return null;
+  const { hasRole, teacherScope, teacherStudents } = await import("@/lib/portal/identity");
+  const { teacherRoles } = await import("@/lib/portal/rules");
+  const identity = {
+    db: auth.adminClient,
+    tenant: ctx.madrasaId,
+    user: ctx.user,
+    userRow: ctx.userRow,
+    perms: ctx.permCtx,
+  };
+  if (!hasRole(identity, teacherRoles)) return null;
+  const scope = await teacherScope(identity);
+  const roster = await teacherStudents(identity, scope);
+  return new Set(roster.map((r: any) => String(r.id)));
+}

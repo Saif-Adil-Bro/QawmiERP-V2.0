@@ -6,6 +6,7 @@ import {
   canEditPastAttendanceCtx,
   isAttendanceAdminOrApprover,
   parseIsoDateYmdStrict,
+  resolvePortalTeacherStudentIds,
 } from "@/lib/mobile-hr-guard";
 
 export const dynamic = "force-dynamic";
@@ -16,10 +17,24 @@ export async function POST(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
     module: "attendance",
     requireWrite: true,
-    allowPortalRoles: false,
+    // Portal teachers are admitted below, scoped to their own students only.
+    // Guardians/students are rejected by the teacher-role check below.
+    allowPortalRoles: true,
     requiredPermissions: ["attendance.create"],
   });
   if (!auth.ok) return auth.response;
+
+  let teacherScopeIds: Set<string> | null = null;
+  if (auth.ctx.isPortalUser) {
+    try {
+      teacherScopeIds = await resolvePortalTeacherStudentIds(auth);
+    } catch {
+      teacherScopeIds = null;
+    }
+    if (!teacherScopeIds) {
+      return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+    }
+  }
 
   try {
     const body = await req.json();
@@ -96,6 +111,14 @@ export async function POST(req: NextRequest) {
         "অন্য প্রতিষ্ঠানের বা অজানা শিক্ষার্থীর হাজিরা সংরক্ষণ করা যাবে না।",
         403,
         "TENANT_MISMATCH"
+      );
+    }
+
+    if (teacherScopeIds && uniqueStudentIds.some((sid) => !teacherScopeIds!.has(sid))) {
+      return mobileError(
+        "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর হাজিরা সংরক্ষণ করা যাবে না।",
+        403,
+        "CLASS_SCOPE_FORBIDDEN"
       );
     }
 

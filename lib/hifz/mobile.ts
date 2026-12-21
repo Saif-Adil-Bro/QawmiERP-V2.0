@@ -32,6 +32,8 @@ export async function mobileHifz(req: NextRequest, id?: string) {
   const auth = await authenticateMobileRequest(req, {
     module: isRead ? "hifzRead" : isDelete ? "hifzDelete" : "hifz",
     requireWrite: !isRead,
+    // Teachers may READ their own scoped roster; writes stay on the portal API.
+    allowPortalRoles: isRead,
   });
   if (!auth.ok) return auth.response;
   try {
@@ -49,7 +51,9 @@ export async function mobileHifz(req: NextRequest, id?: string) {
       userRow: a.userRow,
       perms: a.permCtx,
     };
-    if (hasRole(identity, [...teacherRoles, ...studentRoles]))
+    const isTeacher = hasRole(identity, teacherRoles);
+    const isStudentOrGuardian = hasRole(identity, studentRoles);
+    if (isRead ? isStudentOrGuardian && !isTeacher : isTeacher || isStudentOrGuardian)
       throw new EntryError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403);
 
     const rate = checkHifzRateLimit(`mobile-hifz:${a.madrasaId}:${a.user.id}`);
