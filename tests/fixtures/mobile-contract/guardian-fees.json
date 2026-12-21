@@ -1,0 +1,1 @@
+{ "fee_invoices": [ { "id": "fee-1", "billing_period": "2026-01", "payable_amount": 1000, "due_amount": 400 } ], "total_paid": 600, "total_due": 400 }
