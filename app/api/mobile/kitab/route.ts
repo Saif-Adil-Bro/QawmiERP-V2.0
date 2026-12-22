@@ -1,5 +1,9 @@
 import { createMobileTableHandlers } from "@/lib/mobile-api";
-import { guardMobileKitab, syncMobileKitabToSyllabus } from "@/lib/mobile-academic-guard";
+import {
+  guardMobileKitab,
+  resolveMobileKitabTeacherStudentIds,
+  syncMobileKitabToSyllabus,
+} from "@/lib/mobile-academic-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -8,6 +12,8 @@ const { GET, POST } = createMobileTableHandlers({
   module: "kitabRead",
   writeModule: "kitab",
   allowPortalRead: false,
+  portalTeacher: { resolveStudentIds: resolveMobileKitabTeacherStudentIds, column: "student_id" },
+  filterAliases: { date: "log_date" },
   beforeWrite: guardMobileKitab,
   afterCreate: async (row, ctx, db) => {
     if (db && row?.student_id && row?.log_date && row?.kitab_name) {

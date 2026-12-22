@@ -1164,6 +1164,14 @@ export const guardMobileKitab: MobileWriteCheck = async ({
     return undefined;
   }
 
+  // APK sends `date`; the column is `log_date`.
+  if ("date" in payload) {
+    if (payload.log_date === undefined || payload.log_date === null || payload.log_date === "") {
+      payload.log_date = payload.date;
+    }
+    delete payload.date;
+  }
+
   const forbidden = Object.keys(payload).find((k) => !KITAB_ALLOWED_FIELDS.has(k));
   if (forbidden) {
     return mobileError(`অননুমোদিত ফিল্ড গ্রহণযোগ্য নয়: ${forbidden}`, 400, "FORBIDDEN_FIELD");
@@ -1923,4 +1931,27 @@ export async function mobileSyllabusBeforeDelete(input: {
     );
   }
   return undefined;
+}
+
+/**
+ * Student ids a portal teacher may read/write kitab logs for (their own classes).
+ * Null for anyone who is not teacher-scoped (guardian/student/other), so callers 403.
+ */
+export async function resolveMobileKitabTeacherStudentIds(input: {
+  db: any;
+  tenant: string;
+  ctx: MobileAuthContext;
+}): Promise<string[] | null> {
+  const { db, tenant, ctx } = input;
+  if (!ctx.permCtx || ctx.permCtx.status !== "ACTIVE" || ctx.userRow?.madrasa_id !== tenant) return null;
+  const scope = await resolveMobileTeacherScope(db, tenant, ctx);
+  if (!scope.isTeacherScoped) return null;
+  if (scope.allowedClassIds.size === 0) return [];
+  const { data, error } = await db
+    .from("students")
+    .select("id")
+    .eq("madrasa_id", tenant)
+    .in("class_id", Array.from(scope.allowedClassIds));
+  if (error) return null;
+  return (data || []).map((r: any) => String(r.id));
 }

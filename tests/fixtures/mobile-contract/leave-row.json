@@ -1,0 +1,17 @@
+{
+  "id": "lv_1766300000000_ab12c",
+  "madrasa_id": "demo-madrasa",
+  "applicant_id": "staff-demo-1",
+  "applicant_user_id": "user-demo-teacher",
+  "applicant_name": "ডেমো উস্তাদ",
+  "type": "CASUAL",
+  "from_date": "2026-01-20",
+  "to_date": "2026-01-21",
+  "start_date": "2026-01-20",
+  "end_date": "2026-01-21",
+  "total_days": 2,
+  "reason": "পারিবারিক কাজ",
+  "status": "PENDING",
+  "created_at": "2026-01-15T04:00:00.000Z",
+  "updated_at": "2026-01-15T04:00:00.000Z"
+}

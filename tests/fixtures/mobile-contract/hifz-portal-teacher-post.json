@@ -1,0 +1,6 @@
+{
+  "request": { "current_class_id": "class-demo-1" },
+  "response_envelope_keys": ["success", "data", "message"],
+  "message": "সংরক্ষিত",
+  "errors": { "missing_class": 400, "not_teacher": 403, "empty_roster": 403 }
+}

@@ -556,6 +556,20 @@ export interface TableCrudConfig {
   tenantColumn?: string;
   requiredFields?: string[];
   allowPortalRead?: boolean;
+  /** Query-param name -> column aliases for equality filters (e.g. date -> log_date). */
+  filterAliases?: Record<string, string>;
+  /**
+   * Opt-in portal-teacher access scoped to student ids. Must return null for any
+   * caller that is not an active teacher (guardian/student), which yields 403.
+   */
+  portalTeacher?: {
+    resolveStudentIds: (input: {
+      db: Awaited<ReturnType<typeof createAdminClient>>;
+      tenant: string;
+      ctx: MobileAuthContext;
+    }) => Promise<string[] | null>;
+    column: string;
+  };
 }
 
 /**
@@ -568,9 +582,21 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: config.allowPortalRead ?? false,
+      allowPortalRoles: Boolean(config.allowPortalRead || config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    let portalStudentIds: string[] | null = null;
+    if (auth.ctx.isPortalUser && !config.allowPortalRead) {
+      portalStudentIds = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveStudentIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!portalStudentIds) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const alternate=await config.beforeRead?.({req,db:auth.adminClient,tenant:auth.ctx.madrasaId,config});if(alternate) return alternate;
@@ -583,6 +609,12 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
 
       if (tenantCol) {
         query = query.eq(tenantCol, auth.ctx.madrasaId);
+      }
+      if (portalStudentIds && config.portalTeacher) {
+        if (portalStudentIds.length === 0) {
+          return mobileSuccess([], "Success", { page, limit, total: 0, totalPages: 1 }, 200, req);
+        }
+        query = query.in(config.portalTeacher.column, portalStudentIds);
       }
 
       const searchColumns = config.readSearchColumns?.(auth.ctx) ?? config.searchColumns;
@@ -601,6 +633,12 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
           if (val !== null && val !== "") {
             query = query.eq(col, val);
           }
+        }
+      }
+      for (const [param, col] of Object.entries(config.filterAliases || {})) {
+        const val = searchParams.get(param);
+        if (val !== null && val !== "" && searchParams.get(col) === null) {
+          query = query.eq(col, val);
         }
       }
 
@@ -637,8 +675,20 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
       module: config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.createPermissions,
+      allowPortalRoles: Boolean(config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    if (auth.ctx.isPortalUser) {
+      const ids = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveStudentIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!ids) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const body = await req.json();
@@ -847,6 +897,8 @@ export interface MetadataListConfig {
   idPrefix?: string;
   searchFields?: string[];
   requiredFields?: string[];
+  /** Each group needs at least one non-empty field (e.g. [["from_date","start_date"]]). */
+  requiredAnyOf?: string[][];
   allowPortalRead?: boolean;
   presentRow?: (row: any, ctx: MobileAuthContext) => any;
   beforeCreate?: (input: {
@@ -951,6 +1003,16 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
               "VALIDATION_ERROR"
             );
           }
+        }
+      }
+
+      for (const group of config.requiredAnyOf || []) {
+        if (!group.some((f) => body[f] && String(body[f]).trim() !== "")) {
+          return mobileError(
+            `প্রয়োজনীয় ফিল্ড অনুপস্থিত: ${group.join(" / ")}`,
+            400,
+            "VALIDATION_ERROR"
+          );
         }
       }
 

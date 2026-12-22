@@ -11,7 +11,11 @@ const { GET, POST } = createMobileMetadataHandlers({
   allowPortalRead: false,
   idPrefix: "lv",
   searchFields: ["applicant_name", "reason", "status", "type"],
-  requiredFields: ["from_date", "to_date"],
+  // beforeCreate accepts start_date/end_date aliases, so require either name.
+  requiredAnyOf: [
+    ["from_date", "start_date"],
+    ["to_date", "end_date"],
+  ],
   presentRow: presentMobileLeaveRow,
   beforeCreate: mobileLeavesBeforeCreate,
 });
