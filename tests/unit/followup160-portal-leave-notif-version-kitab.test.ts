@@ -89,6 +89,7 @@ vi.mock("@/lib/mobile-academic-guard", async (orig) => {
 });
 vi.mock("@/lib/portal/snapshot", () => ({ portalSnapshot: async () => ({}) }));
 vi.mock("@/lib/portal/identity", () => ({
+  teacherScope: async () => ({ classes: who.id === "u-t3" ? [{ id: "c3" }] : [] }),
   hasRole: (i: any, roles: string[]) =>
     [i.userRow?.role, i.perms?.profile?.primaryRole, ...(i.perms?.roles || [])].some((r: string) =>
       roles.includes(String(r).toLowerCase())
@@ -108,20 +109,24 @@ function seed() {
       { id: "u-t1", madrasa_id: TENANT, role: "teacher", teacher_id: "t1", full_name: "উস্তাদ এক" },
       { id: "u-t2", madrasa_id: TENANT, role: "teacher", teacher_id: "t2", full_name: "উস্তাদ দুই" },
       { id: "u-g1", madrasa_id: TENANT, role: "guardian", full_name: "অভিভাবক" },
+      { id: "u-t3", madrasa_id: TENANT, role: "teacher", teacher_id: "t3", full_name: "ইন-চার্জ উস্তাদ" },
       { id: "u-a1", madrasa_id: TENANT, role: "admin", full_name: "অ্যাডমিন" },
     ],
     teachers: [
       { id: "t1", madrasa_id: TENANT, user_id: "u-t1", email: "u-t1@t.edu" },
       { id: "t2", madrasa_id: TENANT, user_id: "u-t2", email: "u-t2@t.edu" },
+      { id: "t3", madrasa_id: TENANT, user_id: "u-t3", email: "u-t3@t.edu" },
     ],
     classes: [
       { id: "c1", madrasa_id: TENANT, class_teacher_id: "t1" },
       { id: "c2", madrasa_id: TENANT, class_teacher_id: "t2" },
+      { id: "c3", madrasa_id: TENANT, in_charge_teacher_id: "t3" },
     ],
     teacher_subjects: [],
     students: [
       { id: "s1", madrasa_id: TENANT, class_id: "c1" },
       { id: "s2", madrasa_id: TENANT, class_id: "c2" },
+      { id: "s3", madrasa_id: TENANT, class_id: "c3" },
     ],
     kitab_logs: [],
   };
@@ -380,5 +385,48 @@ describe("FOLLOWUP160 D — kitab teacher scope + hifz POST contract", () => {
     expect((await POST(req("/api/mobile/portal/teacher", "POST", { ...fx.request }))).status).toBe(fx.errors.empty_roster);
     who = { id: "u-g1", role: "guardian", perms: ["hifz.create"] };
     expect((await POST(req("/api/mobile/portal/teacher", "POST", { ...fx.request }))).status).toBe(fx.errors.not_teacher);
+  });
+});
+
+describe("FOLLOWUP161 — kitab scope recognizes in-charge classes", () => {
+  const kitab = () => import("@/app/api/mobile/kitab/route");
+  const post = (student_id: string) =>
+    kitab().then((m) =>
+      m.POST(req("/api/mobile/kitab", "POST", { student_id, kitab_name: "নাহু", date: "2026-01-12" }))
+    );
+  beforeEach(() => {
+    who = { id: "u-t3", role: "teacher", perms: ["kitab.create", "kitab.view"] };
+  });
+
+  it("in-charge teacher can POST kitab for own in-charge class student", async () => {
+    const res = await post("s3");
+    expect(res.status).toBe(201);
+    expect(writes.find((w) => w.table === "kitab_logs").rows[0]).toMatchObject({ student_id: "s3", log_date: "2026-01-12" });
+  });
+
+  it("in-charge teacher GET lists in-charge students only", async () => {
+    tables.kitab_logs = [
+      { id: "k1", madrasa_id: TENANT, student_id: "s1", log_date: "2026-01-10", kitab_name: "A" },
+      { id: "k3", madrasa_id: TENANT, student_id: "s3", log_date: "2026-01-10", kitab_name: "C" },
+    ];
+    const res = await (await kitab()).GET(req("/api/mobile/kitab"));
+    expect((await res.json()).data.map((r: any) => r.id)).toEqual(["k3"]);
+  });
+
+  it("out-of-scope student is still 403 for the in-charge teacher", async () => {
+    expect((await post("s1")).status).toBe(403);
+    expect((await post("s2")).status).toBe(403);
+    expect(writes.filter((w) => w.table === "kitab_logs")).toHaveLength(0);
+  });
+
+  it("guardian stays blocked", async () => {
+    who = { id: "u-g1", role: "guardian" };
+    expect((await post("s3")).status).toBe(403);
+  });
+
+  it("class-teacher path still passes", async () => {
+    who = { id: "u-t1", role: "teacher", perms: ["kitab.create", "kitab.view"] };
+    expect((await post("s1")).status).toBe(201);
+    expect((await post("s3")).status).toBe(403);
   });
 });

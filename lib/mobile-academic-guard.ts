@@ -333,7 +333,8 @@ export function enforceMobileOpPermission(
 export async function resolveMobileTeacherScope(
   db: any,
   tenant: string,
-  ctx?: MobileAuthContext
+  ctx?: MobileAuthContext,
+  options: { includePortalScope?: boolean } = {}
 ): Promise<{
   isTeacherScoped: boolean;
   teacherId: string | null;
@@ -409,6 +410,27 @@ export async function resolveMobileTeacherScope(
       }
     } catch {
       // Optional metadata fallback
+    }
+  }
+
+  // Opt-in: also honour the portal teacher scope (in-charge + assigned classes),
+  // the same resolver attendance/hifz use. Only ever adds classes; failures keep
+  // the narrower set (fail-closed).
+  if (options.includePortalScope && ctx?.permCtx && ctx.user && ctx.userRow) {
+    try {
+      const { teacherScope } = await import("@/lib/portal/identity");
+      const portal = await teacherScope({
+        db,
+        tenant,
+        user: ctx.user,
+        userRow: ctx.userRow,
+        perms: ctx.permCtx,
+      });
+      for (const c of portal.classes || []) {
+        if (c?.id) allowedClassIds.add(String(c.id));
+      }
+    } catch {
+      // keep existing scope
     }
   }
 
@@ -1127,7 +1149,7 @@ export const guardMobileKitab: MobileWriteCheck = async ({
   });
   if (opDenied) return opDenied;
 
-  const teacherScope = await resolveMobileTeacherScope(db, tenant, ctx);
+  const teacherScope = await resolveMobileTeacherScope(db, tenant, ctx, { includePortalScope: true });
 
   if (operation === "delete") {
     if (!id) return mobileError("কিতাব লগ আইডি আবশ্যক।", 400, "INVALID_ID");
@@ -1944,7 +1966,7 @@ export async function resolveMobileKitabTeacherStudentIds(input: {
 }): Promise<string[] | null> {
   const { db, tenant, ctx } = input;
   if (!ctx.permCtx || ctx.permCtx.status !== "ACTIVE" || ctx.userRow?.madrasa_id !== tenant) return null;
-  const scope = await resolveMobileTeacherScope(db, tenant, ctx);
+  const scope = await resolveMobileTeacherScope(db, tenant, ctx, { includePortalScope: true });
   if (!scope.isTeacherScoped) return null;
   if (scope.allowedClassIds.size === 0) return [];
   const { data, error } = await db
