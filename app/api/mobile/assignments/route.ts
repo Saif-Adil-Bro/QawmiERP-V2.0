@@ -1,5 +1,8 @@
 import { createMobileMetadataHandlers } from "@/lib/mobile-api";
-import { mobileAssignmentsBeforeCreate } from "@/lib/mobile-academic-guard";
+import {
+  mobileAssignmentsBeforeCreate,
+  resolveMobileTeacherClassIds,
+} from "@/lib/mobile-academic-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -8,6 +11,7 @@ const { GET, POST } = createMobileMetadataHandlers({
   module: "syllabusRead",
   writeModule: "syllabus",
   allowPortalRead: false,
+  portalTeacher: { resolveAllowedIds: resolveMobileTeacherClassIds, field: "class_id" },
   idPrefix: "asg",
   searchFields: ["title", "description", "subject_name", "class_name"],
   requiredFields: ["title", "class_id"],

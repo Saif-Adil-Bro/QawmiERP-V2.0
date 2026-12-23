@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
     module: "hifzRead",
     requireWrite: false,
-    allowPortalRoles: false,
+    allowPortalRoles: true,
   });
   if (!auth.ok) return auth.response;
 
@@ -40,10 +40,20 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const studentId = (searchParams.get("student_id") || "").trim();
 
-  const [store, teacherScope] = await Promise.all([
-    readJsonStore(tenant, "meta"),
-    resolveMobileTeacherScope(db, tenant, auth.ctx),
-  ]);
+  const teacherScope = await resolveMobileTeacherScope(db, tenant, auth.ctx, {
+    includePortalScope: true,
+  });
+  if (
+    auth.ctx.isPortalUser &&
+    (!auth.ctx.permCtx ||
+      auth.ctx.permCtx.status !== "ACTIVE" ||
+      auth.ctx.userRow?.madrasa_id !== tenant ||
+      !teacherScope.isTeacherScoped)
+  ) {
+    return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+  }
+
+  const store = await readJsonStore(tenant, "meta");
   const progressMap = (store.noorani_progress || {}) as Record<string, any>;
   const curriculum = { takhtis: NOORANI_TAKHTIS, makharij: MAKHRAJ_LIST };
 
@@ -109,9 +119,24 @@ export async function POST(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
     module: "hifz",
     requireWrite: true,
-    allowPortalRoles: false,
+    allowPortalRoles: true,
   });
   if (!auth.ok) return auth.response;
+
+  const tenant = auth.ctx.madrasaId;
+  const db = auth.adminClient;
+  const teacherScope = await resolveMobileTeacherScope(db, tenant, auth.ctx, {
+    includePortalScope: true,
+  });
+  if (
+    auth.ctx.isPortalUser &&
+    (!auth.ctx.permCtx ||
+      auth.ctx.permCtx.status !== "ACTIVE" ||
+      auth.ctx.userRow?.madrasa_id !== tenant ||
+      !teacherScope.isTeacherScoped)
+  ) {
+    return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+  }
 
   try {
     const body = await req.json();
@@ -129,17 +154,13 @@ export async function POST(req: NextRequest) {
       return mobileError("student_id আবশ্যক।", 400, "VALIDATION_ERROR");
     }
 
-    const tenant = auth.ctx.madrasaId;
-    const db = auth.adminClient;
-
-    const [{ data: stRow, error: stErr }, teacherScope, nooraniScope, store] = await Promise.all([
+    const [{ data: stRow, error: stErr }, nooraniScope, store] = await Promise.all([
       db
         .from("students")
         .select("id, class_id")
         .eq("madrasa_id", tenant)
         .eq("id", studentId)
         .maybeSingle(),
-      resolveMobileTeacherScope(db, tenant, auth.ctx),
       getModuleClassScope(tenant, "noorani"),
       readJsonStore(tenant, "meta"),
     ]);

@@ -1573,6 +1573,53 @@ function pickAllowed(body: Record<string, any>, allowed: Set<string>): { clean: 
   return { clean };
 }
 
+async function enforceTeacherSubjectScope(
+  db: any,
+  tenant: string,
+  scope: { isTeacherScoped: boolean; teacherId: string | null },
+  classId: string,
+  subjectId: unknown,
+  subjectName: unknown,
+  label: string
+): Promise<NextResponse | undefined> {
+  if (!scope.isTeacherScoped || !scope.teacherId || !classId) return undefined;
+  const [{ data: cls }, { data: tsRows }] = await Promise.all([
+    db
+      .from("classes")
+      .select("id, class_teacher_id, in_charge_teacher_id")
+      .eq("madrasa_id", tenant)
+      .eq("id", classId)
+      .maybeSingle(),
+    db
+      .from("teacher_subjects")
+      .select("subject_id, subjects(name)")
+      .eq("madrasa_id", tenant)
+      .eq("teacher_id", scope.teacherId)
+      .eq("class_id", classId),
+  ]);
+  const owns =
+    String(cls?.class_teacher_id || "") === scope.teacherId ||
+    String(cls?.in_charge_teacher_id || "") === scope.teacherId;
+  const subjectRows: any[] = Array.isArray(tsRows) ? tsRows : [];
+  if (!owns && subjectRows.length > 0) {
+    const wantId = String(subjectId || "").trim();
+    const wantName = String(subjectName || "").trim().toLowerCase();
+    if (!wantId && !wantName) {
+      return mobileError(`এই জামাতে ${label} সংরক্ষণের জন্য আপনার নির্ধারিত বিষয় উল্লেখ আবশ্যক।`, 403, "SUBJECT_SCOPE_DENIED");
+    }
+    const ok = subjectRows.some((r) => {
+      if (wantId && String(r.subject_id || "") === wantId) return true;
+      const sub = Array.isArray(r.subjects) ? r.subjects[0] : r.subjects;
+      if (wantName && String(sub?.name || "").trim().toLowerCase() === wantName) return true;
+      return false;
+    });
+    if (!ok) {
+      return mobileError(`এই বিষয়ের ${label} পরিবর্তনের অনুমতি আপনার নেই।`, 403, "SUBJECT_SCOPE_DENIED");
+    }
+  }
+  return undefined;
+}
+
 export async function mobileAssignmentsBeforeCreate(input: {
   db?: any;
   body: Record<string, any>;
@@ -1637,7 +1684,7 @@ export async function mobileAssignmentsBeforeCreate(input: {
 
   const db = input.db;
   const tenant = input.ctx.madrasaId;
-  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx);
+  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx, { includePortalScope: true });
 
   const { data: clsRow } = await db
     .from("classes")
@@ -1653,6 +1700,16 @@ export async function mobileAssignmentsBeforeCreate(input: {
   if (teacherScope.isTeacherScoped && !teacherScope.allowedClassIds.has(classId)) {
     return { error: mobileError("এই জামাতে অ্যাসাইনমেন্ট তৈরির অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED") };
   }
+  const subDenied = await enforceTeacherSubjectScope(
+    db,
+    tenant,
+    teacherScope,
+    classId,
+    clean.subject_id,
+    clean.subject_name,
+    "অ্যাসাইনমেন্ট"
+  );
+  if (subDenied) return { error: subDenied };
 
   if (targetType === "STUDENT") {
     const studentId = String(clean.student_id || "").trim();
@@ -1706,10 +1763,10 @@ export async function mobileAssignmentsBeforeUpdate(input: {
 
   const db = input.db;
   const tenant = input.ctx.madrasaId;
-  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx);
+  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx, { includePortalScope: true });
 
   const oldClassId = String(input.existing?.class_id || "");
-  if (teacherScope.isTeacherScoped && oldClassId && !teacherScope.allowedClassIds.has(oldClassId)) {
+  if (teacherScope.isTeacherScoped && (!oldClassId || !teacherScope.allowedClassIds.has(oldClassId))) {
     return { error: mobileError("এই জামাতের অ্যাসাইনমেন্ট সম্পাদনার অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED") };
   }
 
@@ -1722,6 +1779,28 @@ export async function mobileAssignmentsBeforeUpdate(input: {
       return { error: mobileError("এই জামাতে অ্যাসাইনমেন্ট স্থানান্তরের অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED") };
     }
   }
+  const oldSubDenied = await enforceTeacherSubjectScope(
+    db,
+    tenant,
+    teacherScope,
+    oldClassId,
+    input.existing?.subject_id,
+    input.existing?.subject_name,
+    "অ্যাসাইনমেন্ট"
+  );
+  if (oldSubDenied) return { error: oldSubDenied };
+  const nextSubId = "subject_id" in clean ? clean.subject_id : input.existing?.subject_id;
+  const nextSubName = "subject_name" in clean ? clean.subject_name : input.existing?.subject_name;
+  const nextSubDenied = await enforceTeacherSubjectScope(
+    db,
+    tenant,
+    teacherScope,
+    nextClassId,
+    nextSubId,
+    nextSubName,
+    "অ্যাসাইনমেন্ট"
+  );
+  if (nextSubDenied) return { error: nextSubDenied };
 
   if ("type" in clean) {
     const t = String(clean.type || "").trim().toUpperCase();
@@ -1768,12 +1847,22 @@ export async function mobileAssignmentsBeforeDelete(input: {
   existing: any;
   ctx: MobileAuthContext;
 }): Promise<NextResponse | undefined> {
-  const teacherScope = await resolveMobileTeacherScope(input.db, input.ctx.madrasaId, input.ctx);
+  const teacherScope = await resolveMobileTeacherScope(input.db, input.ctx.madrasaId, input.ctx, {
+    includePortalScope: true,
+  });
   const classId = String(input.existing?.class_id || "");
-  if (teacherScope.isTeacherScoped && classId && !teacherScope.allowedClassIds.has(classId)) {
+  if (teacherScope.isTeacherScoped && (!classId || !teacherScope.allowedClassIds.has(classId))) {
     return mobileError("এই জামাতের অ্যাসাইনমেন্ট মুছে ফেলার অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED");
   }
-  return undefined;
+  return enforceTeacherSubjectScope(
+    input.db,
+    input.ctx.madrasaId,
+    teacherScope,
+    classId,
+    input.existing?.subject_id,
+    input.existing?.subject_name,
+    "অ্যাসাইনমেন্ট"
+  );
 }
 
 // ============================================================================
@@ -1806,14 +1895,28 @@ export async function mobileSyllabusBeforeCreate(input: {
 
   const db = input.db;
   const tenant = input.ctx.madrasaId;
-  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx);
+  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx, { includePortalScope: true });
 
-  if (clean.class_id) {
-    const ok = await verifyTenantRow(db, "classes", tenant, String(clean.class_id));
+  const classId = String(clean.class_id || "").trim();
+  if (teacherScope.isTeacherScoped && !classId) {
+    return { error: mobileError("এই জামাতের সিলেবাস তৈরির অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED") };
+  }
+  if (classId) {
+    const ok = await verifyTenantRow(db, "classes", tenant, classId);
     if (!ok) return { error: mobileError("নির্বাচিত জামাত পাওয়া যায়নি।", 404, "INVALID_REFERENCE") };
-    if (teacherScope.isTeacherScoped && !teacherScope.allowedClassIds.has(String(clean.class_id))) {
+    if (teacherScope.isTeacherScoped && !teacherScope.allowedClassIds.has(classId)) {
       return { error: mobileError("এই জামাতের সিলেবাস তৈরির অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED") };
     }
+    const subDenied = await enforceTeacherSubjectScope(
+      db,
+      tenant,
+      teacherScope,
+      classId,
+      clean.subject_id,
+      clean.subject_name,
+      "সিলেবাস"
+    );
+    if (subDenied) return { error: subDenied };
   }
   if (clean.subject_id) {
     const ok = await verifyTenantRow(db, "subjects", tenant, String(clean.subject_id));
@@ -1887,10 +1990,10 @@ export async function mobileSyllabusBeforeUpdate(input: {
 
   const db = input.db;
   const tenant = input.ctx.madrasaId;
-  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx);
+  const teacherScope = await resolveMobileTeacherScope(db, tenant, input.ctx, { includePortalScope: true });
 
   const oldClassId = String(input.existing?.class_id || "");
-  if (teacherScope.isTeacherScoped && oldClassId && !teacherScope.allowedClassIds.has(oldClassId)) {
+  if (teacherScope.isTeacherScoped && (!oldClassId || !teacherScope.allowedClassIds.has(oldClassId))) {
     return { error: mobileError("এই জামাতের সিলেবাস সম্পাদনার অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED") };
   }
 
@@ -1902,6 +2005,27 @@ export async function mobileSyllabusBeforeUpdate(input: {
       return { error: mobileError("এই জামাতের সিলেবাস সম্পাদনার অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED") };
     }
   }
+  const oldSubDenied = await enforceTeacherSubjectScope(
+    db,
+    tenant,
+    teacherScope,
+    oldClassId,
+    input.existing?.subject_id,
+    input.existing?.subject_name,
+    "সিলেবাস"
+  );
+  if (oldSubDenied) return { error: oldSubDenied };
+  const nextClassIdForScope = String(clean.class_id ?? oldClassId).trim();
+  const nextSubDenied = await enforceTeacherSubjectScope(
+    db,
+    tenant,
+    teacherScope,
+    nextClassIdForScope,
+    "subject_id" in clean ? clean.subject_id : input.existing?.subject_id,
+    "subject_name" in clean ? clean.subject_name : input.existing?.subject_name,
+    "সিলেবাস"
+  );
+  if (nextSubDenied) return { error: nextSubDenied };
   if (clean.subject_id && !(await verifyTenantRow(db, "subjects", tenant, String(clean.subject_id)))) {
     return { error: mobileError("নির্বাচিত বিষয় পাওয়া যায়নি।", 404, "INVALID_REFERENCE") };
   }
@@ -1957,6 +2081,23 @@ export async function mobileSyllabusBeforeDelete(input: {
     );
   }
   return undefined;
+}
+
+/**
+ * Class ids a portal teacher may read/write class-scoped resources (assignments, syllabus) for,
+ * reusing the kitab/attendance teacher-scope resolver (including in-charge classes).
+ * Null for anyone who is not an active teacher (guardian/student/other), so callers 403.
+ */
+export async function resolveMobileTeacherClassIds(input: {
+  db: any;
+  tenant: string;
+  ctx: MobileAuthContext;
+}): Promise<Set<string> | null> {
+  const { db, tenant, ctx } = input;
+  if (!ctx.permCtx || ctx.permCtx.status !== "ACTIVE" || ctx.userRow?.madrasa_id !== tenant) return null;
+  const scope = await resolveMobileTeacherScope(db, tenant, ctx, { includePortalScope: true });
+  if (!scope.isTeacherScoped) return null;
+  return scope.allowedClassIds;
 }
 
 /**

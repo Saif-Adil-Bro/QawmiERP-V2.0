@@ -956,6 +956,18 @@ export interface MetadataListConfig {
     resolveStudentIds: (auth: { adminClient: any; ctx: MobileAuthContext }) => Promise<Set<string> | null>;
     studentField: string;
   };
+  /**
+   * Opt-in portal-teacher access scoped to a field (e.g. class_id).
+   * Resolver must return null for non-teacher portal callers (guardian/student -> 403).
+   */
+  portalTeacher?: {
+    resolveAllowedIds: (input: {
+      db: Awaited<ReturnType<typeof createAdminClient>>;
+      tenant: string;
+      ctx: MobileAuthContext;
+    }) => Promise<Set<string> | null>;
+    field: string;
+  };
   presentRow?: (row: any, ctx: MobileAuthContext) => any;
   beforeCreate?: (input: {
     db?: Awaited<ReturnType<typeof createAdminClient>>;
@@ -993,16 +1005,23 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: Boolean(config.allowPortalRead || config.portalRead),
+      allowPortalRoles: Boolean(config.allowPortalRead || config.portalRead || config.portalTeacher),
       portalScoped: Boolean(config.portalRead),
     });
     if (!auth.ok) return auth.response;
 
     let portalIds: Set<string> | null = null;
+    let portalFilterField: string | null = null;
     if (auth.ctx.isPortalUser && !config.allowPortalRead) {
-      portalIds = config.portalRead
-        ? await config.portalRead.resolveStudentIds(auth).catch(() => null)
-        : null;
+      if (config.portalRead) {
+        portalIds = await config.portalRead.resolveStudentIds(auth).catch(() => null);
+        portalFilterField = config.portalRead.studentField;
+      } else if (config.portalTeacher) {
+        portalIds = await config.portalTeacher
+          .resolveAllowedIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+          .catch(() => null);
+        portalFilterField = config.portalTeacher.field;
+      }
       if (!portalIds) {
         return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
       }
@@ -1014,9 +1033,8 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
       let items: any[] = (
         Array.isArray(store[config.storeKey]) ? store[config.storeKey] : []
       ).filter((item: any) => !item?.madrasa_id || item.madrasa_id === auth.ctx.madrasaId);
-      if (portalIds && config.portalRead) {
-        const field = config.portalRead.studentField;
-        items = items.filter((item: any) => portalIds!.has(String(item?.[field] ?? "")));
+      if (portalIds && portalFilterField) {
+        items = items.filter((item: any) => portalIds!.has(String(item?.[portalFilterField!] ?? "")));
       }
 
       if (search && config.searchFields && config.searchFields.length > 0) {
@@ -1056,8 +1074,20 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
       module: config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.createPermissions,
+      allowPortalRoles: Boolean(config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    if (auth.ctx.isPortalUser) {
+      const ids = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveAllowedIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!ids) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const body = await req.json();
@@ -1150,9 +1180,21 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: config.allowPortalRead ?? false,
+      allowPortalRoles: Boolean(config.allowPortalRead || config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    let portalIds: Set<string> | null = null;
+    if (auth.ctx.isPortalUser && !config.allowPortalRead) {
+      portalIds = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveAllowedIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!portalIds) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const { id } = await context.params;
@@ -1166,6 +1208,9 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
           (!i?.madrasa_id || i.madrasa_id === auth.ctx.madrasaId)
       );
       if (!found) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+      if (portalIds && config.portalTeacher && !portalIds.has(String(found?.[config.portalTeacher.field] ?? ""))) {
+        return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+      }
       return mobileSuccess(
         config.presentRow ? config.presentRow(found, auth.ctx) : found,
         "Success",
@@ -1186,8 +1231,20 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       module: config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.updatePermissions,
+      allowPortalRoles: Boolean(config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    if (auth.ctx.isPortalUser) {
+      const ids = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveAllowedIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!ids) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const { id } = await context.params;
@@ -1256,8 +1313,20 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       module: config.deleteModule ?? config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.deletePermissions,
+      allowPortalRoles: Boolean(config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    if (auth.ctx.isPortalUser) {
+      const ids = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveAllowedIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!ids) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const { id } = await context.params;
