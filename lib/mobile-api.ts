@@ -766,9 +766,24 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: config.allowPortalRead ?? false,
+      allowPortalRoles: Boolean(config.allowPortalRead || config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    let portalStudentIds: string[] | null = null;
+    if (auth.ctx.isPortalUser && !config.allowPortalRead) {
+      portalStudentIds = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveStudentIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!portalStudentIds) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+      if (portalStudentIds.length === 0) {
+        return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+      }
+    }
 
     try {
       const { id } = await context.params;
@@ -780,6 +795,9 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
 
       if (tenantCol) {
         query = query.eq(tenantCol, auth.ctx.madrasaId);
+      }
+      if (portalStudentIds && config.portalTeacher) {
+        query = query.in(config.portalTeacher.column, portalStudentIds);
       }
 
       const { data, error } = await query.maybeSingle();
@@ -800,8 +818,20 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       module: config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.updatePermissions,
+      allowPortalRoles: Boolean(config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    if (auth.ctx.isPortalUser) {
+      const ids = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveStudentIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!ids) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const { id } = await context.params;
@@ -855,8 +885,20 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       module: config.deleteModule ?? config.writeModule ?? config.module,
       requireWrite: true,
       requiredPermissions: config.deletePermissions,
+      allowPortalRoles: Boolean(config.portalTeacher),
     });
     if (!auth.ok) return auth.response;
+
+    if (auth.ctx.isPortalUser) {
+      const ids = config.portalTeacher
+        ? await config.portalTeacher
+            .resolveStudentIds({ db: auth.adminClient, tenant: auth.ctx.madrasaId, ctx: auth.ctx })
+            .catch(() => null)
+        : null;
+      if (!ids) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const { id } = await context.params;

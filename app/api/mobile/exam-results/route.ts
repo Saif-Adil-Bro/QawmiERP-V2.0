@@ -1,4 +1,5 @@
 import { auditMobileExamResultEvent, guardMobileResult } from "@/lib/mobile-exam-guard";
+import { resolveMobileKitabTeacherStudentIds } from "@/lib/mobile-academic-guard";
 import { createMobileTableHandlers } from "@/lib/mobile-api";
 
 export const dynamic = "force-dynamic";
@@ -7,6 +8,7 @@ const { GET, POST } = createMobileTableHandlers({
   table: "exam_results",
   module: "exams",
   allowPortalRead: false,
+  portalTeacher: { resolveStudentIds: resolveMobileKitabTeacherStudentIds, column: "student_id" },
   beforeWrite: guardMobileResult,
   afterCreate: async (row, ctx) => {
     await auditMobileExamResultEvent("EXAM_MARKS_ENTERED", row.id, ctx, row);
