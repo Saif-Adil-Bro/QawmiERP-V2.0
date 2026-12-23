@@ -14,6 +14,7 @@ import {
 } from "@/lib/id-card-management";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
+import { resolvePortalLinkedStudentIds } from "@/lib/mobile-hr-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -28,13 +29,28 @@ export async function GET(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
     module: "id_cardsRead",
     requireWrite: false,
+    allowPortalRoles: true,
+    portalScoped: true,
   });
   if (!auth.ok) return auth.response;
+
+  // Portal callers: READ only, limited to linked children (guardian) / own roster (teacher).
+  let portalIds: Set<string> | null = null;
+  if (auth.ctx.isPortalUser) {
+    portalIds = await resolvePortalLinkedStudentIds(auth).catch(() => null);
+    if (!portalIds) {
+      return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+    }
+  }
 
   try {
     const { page, limit, search, searchParams } = parsePagination(req);
     const store = await readJsonStore(auth.ctx.madrasaId, "meta");
     let items: StudentIDCard[] = Array.isArray(store.id_cards) ? store.id_cards : [];
+
+    if (portalIds) {
+      items = items.filter((c) => portalIds!.has(String(c?.student_id || "")));
+    }
 
     const studentFilter = (searchParams.get("student_id") || "").trim();
     if (studentFilter) {

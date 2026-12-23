@@ -5,6 +5,7 @@ import {
   mobileSuccess,
 } from "@/lib/mobile-api";
 import { getMadrasaMetadata, patchMadrasaMetadata } from "@/lib/sessions";
+import { resolvePortalGuardianStudentIds } from "@/lib/mobile-hr-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -64,8 +65,18 @@ export async function GET(
   const auth = await authenticateMobileRequest(req, {
     module: "communication",
     requireWrite: false,
+    allowPortalRoles: true,
+    portalScoped: true,
   });
   if (!auth.ok) return auth.response;
+
+  let guardianIds: Set<string> | null = null;
+  if (auth.ctx.isPortalUser) {
+    guardianIds = await resolvePortalGuardianStudentIds(auth).catch(() => null);
+    if (!guardianIds) {
+      return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+    }
+  }
 
   try {
     const { id } = await context.params;
@@ -79,8 +90,22 @@ export async function GET(
 
     if (error) return mobileError(error.message, 400, "DB_QUERY_ERROR");
     if (sqlRow) {
+      if (guardianIds) {
+        const own = (() => {
+          try {
+            return String(JSON.parse(sqlRow.details || "{}")?.created_by_user_id || "") === auth.ctx.userId;
+          } catch {
+            return false;
+          }
+        })();
+        const row = parseFeedbackRow(sqlRow);
+        if (!own || !guardianIds.has(String(row.student_id))) {
+          return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
+        }
+      }
       return mobileSuccess(parseFeedbackRow(sqlRow), "Success", undefined, 200, req);
     }
+    if (guardianIds) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
     // Fallback read from legacy metadata store without data loss
     const meta = await getMadrasaMetadata(auth.ctx.madrasaId).catch(() => ({}));

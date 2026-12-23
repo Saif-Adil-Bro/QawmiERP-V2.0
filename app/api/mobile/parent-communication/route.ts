@@ -6,6 +6,7 @@ import {
   parsePagination,
 } from "@/lib/mobile-api";
 import { getMadrasaMetadata } from "@/lib/sessions";
+import { resolvePortalGuardianStudentIds } from "@/lib/mobile-hr-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -98,12 +99,32 @@ function normalizeLegacyFeedback(item: any, madrasaId: string) {
   };
 }
 
+const PORTAL_DENIED = () =>
+  mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+
+function createdBy(r: any): string {
+  try {
+    return String(JSON.parse(r?.details || "{}")?.created_by_user_id || "");
+  } catch {
+    return "";
+  }
+}
+
 export async function GET(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
     module: "communication",
     requireWrite: false,
+    allowPortalRoles: true,
+    portalScoped: true,
   });
   if (!auth.ok) return auth.response;
+
+  // Guardians: only their own submissions about linked children. Other portal roles stay closed.
+  let guardianIds: Set<string> | null = null;
+  if (auth.ctx.isPortalUser) {
+    guardianIds = await resolvePortalGuardianStudentIds(auth).catch(() => null);
+    if (!guardianIds) return PORTAL_DENIED();
+  }
 
   try {
     const { page, limit, search, searchParams } = parsePagination(req);
@@ -127,6 +148,10 @@ export async function GET(req: NextRequest) {
     let items: any[] = [];
 
     for (const r of Array.isArray(sqlRows) ? sqlRows : []) {
+      if (guardianIds) {
+        const normalizedOwn = parseFeedbackRow(r);
+        if (createdBy(r) !== auth.ctx.userId || !guardianIds.has(String(normalizedOwn.student_id))) continue;
+      }
       const normalized = parseFeedbackRow(r);
       seenIds.add(String(normalized.id));
       items.push(normalized);
@@ -136,7 +161,7 @@ export async function GET(req: NextRequest) {
     const legacyList = Array.isArray((meta as any)?.parent_feedbacks)
       ? (meta as any).parent_feedbacks
       : [];
-    for (const raw of legacyList) {
+    for (const raw of guardianIds ? [] : legacyList) {
       if (!raw || typeof raw !== "object" || !raw.id) continue;
       if (seenIds.has(String(raw.id))) continue;
       seenIds.add(String(raw.id));
@@ -191,8 +216,16 @@ export async function POST(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
     module: "communication",
     requireWrite: true,
+    allowPortalRoles: true,
+    portalScoped: true,
   });
   if (!auth.ok) return auth.response;
+
+  let guardianIds: Set<string> | null = null;
+  if (auth.ctx.isPortalUser) {
+    guardianIds = await resolvePortalGuardianStudentIds(auth).catch(() => null);
+    if (!guardianIds) return PORTAL_DENIED();
+  }
 
   try {
     const body = await req.json();
@@ -213,9 +246,33 @@ export async function POST(req: NextRequest) {
     const urgency = Object.prototype.hasOwnProperty.call(URGENCY_MAP, String(body.urgency || "Normal"))
       ? String(body.urgency || "Normal")
       : "Normal";
-    const guardianName = String(
+    let guardianName = String(
       body.guardian_name ?? body.parent_name ?? auth.ctx.userRow?.full_name ?? "সম্মানিত অভিভাবক"
     ).trim();
+    let studentId = String(body.student_id || "").trim();
+    let studentName = String(body.student_name || "").trim();
+    let studentRoll = String(body.student_roll || "").trim();
+    let className = String(body.class_name || "").trim();
+    let guardianPhone = String(body.guardian_phone ?? body.phone ?? "").trim();
+    if (guardianIds) {
+      // Guardian identity and child facts are server-derived; client values are ignored.
+      if (!studentId || !guardianIds.has(studentId)) {
+        return mobileError("এই শিক্ষার্থীর জন্য আবেদন করার অনুমতি নেই।", 403, "FORBIDDEN");
+      }
+      const { data: stu } = await auth.adminClient
+        .from("students")
+        .select("id, first_name, last_name, roll_number, class_id, classes(name)")
+        .eq("madrasa_id", auth.ctx.madrasaId)
+        .eq("id", studentId)
+        .maybeSingle();
+      if (!stu) return mobileError("এই শিক্ষার্থীর জন্য আবেদন করার অনুমতি নেই।", 403, "FORBIDDEN");
+      guardianName = String(auth.ctx.userRow?.full_name || "সম্মানিত অভিভাবক").trim();
+      guardianPhone = String(auth.ctx.userRow?.phone || "").trim();
+      studentName = `${stu.first_name || ""} ${stu.last_name || ""}`.trim();
+      studentRoll = stu.roll_number ? String(stu.roll_number) : "";
+      const cls: any = Array.isArray(stu.classes) ? stu.classes[0] : stu.classes;
+      className = String(cls?.name || "");
+    }
     const now = new Date().toISOString();
 
     const payload = {
@@ -224,12 +281,12 @@ export async function POST(req: NextRequest) {
       category: String(body.category || "সাধারণ").trim(),
       subject,
       description,
-      student_id: String(body.student_id || "").trim(),
-      student_name: String(body.student_name || "").trim(),
-      student_roll: String(body.student_roll || "").trim(),
-      class_name: String(body.class_name || "").trim(),
+      student_id: studentId,
+      student_name: studentName,
+      student_roll: studentRoll,
+      class_name: className,
       guardian_name: guardianName,
-      guardian_phone: String(body.guardian_phone ?? body.phone ?? "").trim(),
+      guardian_phone: guardianPhone,
       urgency,
       urgency_bangla: URGENCY_MAP[urgency],
       preferred_date: String(body.preferred_date || "").trim(),
@@ -249,7 +306,7 @@ export async function POST(req: NextRequest) {
         madrasa_id: auth.ctx.madrasaId,
         action: `PARENT_FEEDBACK_${actionType}`,
         user_name: guardianName,
-        user_role: auth.ctx.role || "Staff",
+        user_role: guardianIds ? "guardian" : auth.ctx.role || "Staff",
         record_id: recordId,
         details: JSON.stringify(payload),
       })

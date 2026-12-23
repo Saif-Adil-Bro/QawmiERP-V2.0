@@ -1,0 +1,9 @@
+{
+  "id": "idc_demo_1",
+  "student_id": "stu-demo-1",
+  "session_id": "default",
+  "card_number": "QM-26-0001",
+  "status": "ACTIVE",
+  "issue_date": "2026-01-15",
+  "expiry_date": "2027-01-15"
+}

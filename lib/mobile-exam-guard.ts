@@ -7,6 +7,11 @@ import { publicationFlags } from "@/lib/portal/exams";
 import { published } from "@/lib/portal/rules";
 import { examCohort } from "@/lib/portal/cohort";
 import { rows } from "@/lib/portal/queries";
+import {
+  enforceMobileOpPermission,
+  isMobileAcademicAdmin,
+  resolveMobileTeacherScope,
+} from "@/lib/mobile-academic-guard";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -189,18 +194,129 @@ export const guardMobileExam: MobileWriteCheck = async ({ db, tenant, id, operat
   return undefined;
 };
 
-export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, operation, payload }) => {
+const RESULT_ROLE_FALLBACK = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+  "naib_muhtamim",
+  "teacher",
+  "ustad",
+  "hifz_teacher",
+  "hifz_supervisor",
+  "exam_manager",
+  "attendance_manager",
+  "office_staff",
+]);
+
+/** marks.enter = create only, marks.edit = update, delete = its own tier. Explicit denial wins. */
+function enforceResultOperation(
+  ctx: MobileAuthContext | undefined,
+  operation: "create" | "update" | "delete" | undefined
+) {
+  if (!ctx) return undefined;
+  if (operation === "delete") {
+    const denied = new Set(ctx.deniedPermissions || []);
+    if (denied.has("exam.marks.delete")) {
+      return mobileError("নম্বর মুছে ফেলার অনুমতি বাতিল করা হয়েছে।", 403, "PERMISSION_DENIED");
+    }
+    const hasDeletePerm = (ctx.permissions || []).includes("exam.marks.delete");
+    if (!isMobileAcademicAdmin(ctx) && !hasDeletePerm) {
+      return mobileError("নম্বর মুছে ফেলার আলাদা অনুমতি (exam.marks.delete) প্রয়োজন।", 403, "PERMISSION_DENIED");
+    }
+    return undefined;
+  }
+  return enforceMobileOpPermission(ctx, operation, {
+    createPerms: ["exam.marks.enter"],
+    updatePerms: ["exam.marks.edit"],
+    roleFallback: RESULT_ROLE_FALLBACK,
+    label: "পরীক্ষার নম্বর",
+  });
+}
+
+/**
+ * Teacher callers (incl. in-charge classes, same resolver as kitab) may only touch results
+ * for students of their classes; subject-only assignees are limited to their subjects.
+ * Admin/non-teacher callers are unchanged.
+ */
+async function enforceTeacherResultScope(
+  db: any,
+  tenant: string,
+  ctx: MobileAuthContext | undefined,
+  classId: string | null | undefined,
+  subjectName: string
+) {
+  if (!ctx) return undefined;
+  const scope = await resolveMobileTeacherScope(db, tenant, ctx, { includePortalScope: true });
+  if (!scope.isTeacherScoped) return undefined;
+  if (!classId || !scope.allowedClassIds.has(String(classId))) {
+    return mobileError("এই জামাতের শিক্ষার্থীর নম্বর পরিবর্তনের অনুমতি আপনার নেই।", 403, "CLASS_SCOPE_DENIED");
+  }
+  if (scope.teacherId) {
+    const [{ data: cls }, { data: tsRows }] = await Promise.all([
+      db
+        .from("classes")
+        .select("id, class_teacher_id, in_charge_teacher_id")
+        .eq("madrasa_id", tenant)
+        .eq("id", classId)
+        .maybeSingle(),
+      db
+        .from("teacher_subjects")
+        .select("subject_id, subjects(name)")
+        .eq("madrasa_id", tenant)
+        .eq("teacher_id", scope.teacherId)
+        .eq("class_id", classId),
+    ]);
+    const owns =
+      String(cls?.class_teacher_id || "") === scope.teacherId ||
+      String(cls?.in_charge_teacher_id || "") === scope.teacherId;
+    const subjectRows: any[] = Array.isArray(tsRows) ? tsRows : [];
+    if (!owns && subjectRows.length > 0) {
+      const want = subjectName.trim().toLowerCase();
+      const ok = subjectRows.some((r) => {
+        const sub = Array.isArray(r.subjects) ? r.subjects[0] : r.subjects;
+        return String(sub?.name || "").trim().toLowerCase() === want;
+      });
+      if (!ok) {
+        return mobileError("এই বিষয়ের নম্বর পরিবর্তনের অনুমতি আপনার নেই।", 403, "SUBJECT_SCOPE_DENIED");
+      }
+    }
+  }
+  return undefined;
+}
+
+export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, ctx, id, operation, payload }) => {
+  const opDenied = enforceResultOperation(ctx, operation);
+  if (opDenied) return opDenied;
+
   if (operation === "delete") {
     if (!id) return mobileError("রেকর্ড আইডি আবশ্যক।", 400, "INVALID_ID");
     const { data, error } = await db
       .from("exam_results")
-      .select("id, exam_id")
+      .select("id, exam_id, student_id, subject_name")
       .eq("madrasa_id", tenant)
       .eq("id", id)
       .maybeSingle();
     if (error) return mobileError("পরীক্ষার রেকর্ড যাচাই করা যায়নি।", 503, "EXAM_LOCK_UNAVAILABLE");
     if (!data) return mobileError("রেকর্ড পাওয়া যায়নি।", 404, "NOT_FOUND");
-    return checkExamUnlocked(tenant, data.exam_id);
+    const locked = await checkExamUnlocked(tenant, data.exam_id);
+    if (locked) return locked;
+    if (ctx) {
+      const { data: stu } = await db
+        .from("students")
+        .select("id, class_id")
+        .eq("madrasa_id", tenant)
+        .eq("id", data.student_id)
+        .maybeSingle();
+      const scopeDenied = await enforceTeacherResultScope(
+        db,
+        tenant,
+        ctx,
+        stu?.class_id,
+        String(data.subject_name || "")
+      );
+      if (scopeDenied) return scopeDenied;
+    }
+    return undefined;
   }
 
   const forbiddenField = Object.keys(payload).find((k) => !RESULT_ALLOWED_FIELDS.has(k));
@@ -299,6 +415,28 @@ export const guardMobileResult: MobileWriteCheck = async ({ db, tenant, id, oper
   const studentClassId = cohort(studentRow).class_id;
   if (!studentClassId) {
     return mobileError("শিক্ষার্থীর পরীক্ষার জামাত নির্ধারিত নেই।", 400, "COHORT_CLASS_MISSING");
+  }
+  const scopeDenied = await enforceTeacherResultScope(db, tenant, ctx, studentClassId, subjectName);
+  if (scopeDenied) return scopeDenied;
+  if (existing && (existing.student_id !== studentId || existing.subject_name !== subjectName)) {
+    const { data: prevStu } =
+      existing.student_id === studentId
+        ? { data: studentRow }
+        : await db
+            .from("students")
+            .select("id, class_id")
+            .eq("madrasa_id", tenant)
+            .eq("id", existing.student_id)
+            .maybeSingle();
+    const prevClassId = prevStu ? cohort(prevStu).class_id : null;
+    const prevDenied = await enforceTeacherResultScope(
+      db,
+      tenant,
+      ctx,
+      prevClassId,
+      String(existing.subject_name || "")
+    );
+    if (prevDenied) return prevDenied;
   }
   const defs = await rows(
     () =>

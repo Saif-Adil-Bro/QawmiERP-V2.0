@@ -198,6 +198,12 @@ export interface MobileAuthOptions {
   module?: ModuleKey;
   requireWrite?: boolean;
   allowPortalRoles?: boolean;
+  /**
+   * The route itself scopes portal callers to linked students/own rows, so the
+   * module role policy is not applied to portal users (it would deny guardians).
+   * Only meaningful together with allowPortalRoles; never skips tenant/account checks.
+   */
+  portalScoped?: boolean;
   requiredPermissions?: string[];
 }
 
@@ -372,7 +378,7 @@ export async function authenticateMobileRequest(
       };
     }
 
-    if (options.module) {
+    if (options.module && !(options.portalScoped && options.allowPortalRoles && isPortalUser)) {
       const policy = MODULE_POLICIES[options.module];
       if (policy) {
         // Enforce denyRoles when not explicitly opted-in for portal read
@@ -900,6 +906,14 @@ export interface MetadataListConfig {
   /** Each group needs at least one non-empty field (e.g. [["from_date","start_date"]]). */
   requiredAnyOf?: string[][];
   allowPortalRead?: boolean;
+  /**
+   * Opt-in portal READ limited to linked students (guardian child / teacher roster).
+   * Resolver returns null for callers that may not read (=> 403). Writes stay closed.
+   */
+  portalRead?: {
+    resolveStudentIds: (auth: { adminClient: any; ctx: MobileAuthContext }) => Promise<Set<string> | null>;
+    studentField: string;
+  };
   presentRow?: (row: any, ctx: MobileAuthContext) => any;
   beforeCreate?: (input: {
     db?: Awaited<ReturnType<typeof createAdminClient>>;
@@ -937,9 +951,20 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
     const auth = await authenticateMobileRequest(req, {
       module: config.module,
       requireWrite: false,
-      allowPortalRoles: config.allowPortalRead ?? false,
+      allowPortalRoles: Boolean(config.allowPortalRead || config.portalRead),
+      portalScoped: Boolean(config.portalRead),
     });
     if (!auth.ok) return auth.response;
+
+    let portalIds: Set<string> | null = null;
+    if (auth.ctx.isPortalUser && !config.allowPortalRead) {
+      portalIds = config.portalRead
+        ? await config.portalRead.resolveStudentIds(auth).catch(() => null)
+        : null;
+      if (!portalIds) {
+        return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
+      }
+    }
 
     try {
       const { page, limit, search } = parsePagination(req);
@@ -947,6 +972,10 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
       let items: any[] = (
         Array.isArray(store[config.storeKey]) ? store[config.storeKey] : []
       ).filter((item: any) => !item?.madrasa_id || item.madrasa_id === auth.ctx.madrasaId);
+      if (portalIds && config.portalRead) {
+        const field = config.portalRead.studentField;
+        items = items.filter((item: any) => portalIds!.has(String(item?.[field] ?? "")));
+      }
 
       if (search && config.searchFields && config.searchFields.length > 0) {
         const lower = search.toLowerCase();

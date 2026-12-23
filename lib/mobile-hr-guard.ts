@@ -1779,3 +1779,46 @@ export async function resolvePortalTeacherStudentIds(auth: {
   const roster = await teacherStudents(identity, scope);
   return new Set(roster.map((r: any) => String(r.id)));
 }
+
+/**
+ * Student ids a portal GUARDIAN may access: server-owned links only (same
+ * resolver as the portal snapshot: users.student_id / linkedStudentIds / verified
+ * email match). Null for non-guardians or inactive/mismatched accounts.
+ */
+export async function resolvePortalGuardianStudentIds(auth: {
+  adminClient: any;
+  ctx: MobileAuthContext;
+}): Promise<Set<string> | null> {
+  const { ctx } = auth;
+  if (
+    !ctx.permCtx ||
+    ctx.permCtx.status !== "ACTIVE" ||
+    !ctx.userRow ||
+    ctx.userRow.madrasa_id !== ctx.madrasaId
+  )
+    return null;
+  const { hasRole, linkedStudents } = await import("@/lib/portal/identity");
+  const { studentRoles, teacherRoles } = await import("@/lib/portal/rules");
+  const identity = {
+    db: auth.adminClient,
+    tenant: ctx.madrasaId,
+    user: ctx.user,
+    userRow: ctx.userRow,
+    perms: ctx.permCtx,
+  };
+  if (!hasRole(identity, studentRoles) || hasRole(identity, teacherRoles)) return null;
+  const linked = await linkedStudents(identity);
+  if (linked.isAdminPreview) return null;
+  const ids = (linked.students || []).map((s: any) => String(s.id)).filter(Boolean);
+  return new Set(ids);
+}
+
+/** Guardian: linked children. Teacher: own roster. Anyone else: null (403). */
+export async function resolvePortalLinkedStudentIds(auth: {
+  adminClient: any;
+  ctx: MobileAuthContext;
+}): Promise<Set<string> | null> {
+  const guardian = await resolvePortalGuardianStudentIds(auth);
+  if (guardian) return guardian;
+  return resolvePortalTeacherStudentIds(auth);
+}

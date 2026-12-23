@@ -1,0 +1,7 @@
+{
+  "request_keys": ["student_id", "subject", "description", "action_type", "urgency"],
+  "ignored_client_keys": ["guardian_name", "parent_name", "student_name", "guardian_phone", "class_name"],
+  "response_keys": ["id", "madrasa_id", "action_type", "subject", "description", "student_id", "student_name", "class_name", "guardian_name", "status", "urgency"],
+  "guardian_name": "ডেমো অভিভাবক",
+  "status": "PENDING"
+}

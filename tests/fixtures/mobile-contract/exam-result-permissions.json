@@ -1,0 +1,7 @@
+{
+  "create": ["exam.marks.enter"],
+  "update": ["exam.marks.edit"],
+  "delete": ["exam.marks.delete"],
+  "error_code": "PERMISSION_DENIED",
+  "scope_error_codes": ["CLASS_SCOPE_DENIED", "SUBJECT_SCOPE_DENIED"]
+}

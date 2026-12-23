@@ -240,6 +240,10 @@ function validateKitabPageRange(pageFrom: unknown, pageTo: unknown): string | nu
   return null;
 }
 
+export function isMobileAcademicAdmin(ctx?: MobileAuthContext): boolean {
+  return allCallerRoles(ctx).some((r) => ACADEMIC_ADMIN_ROLES.has(r));
+}
+
 function allCallerRoles(ctx?: MobileAuthContext): string[] {
   if (!ctx) return [];
   return Array.from(
