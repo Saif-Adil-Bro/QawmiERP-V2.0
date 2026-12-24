@@ -1,0 +1,18 @@
+{
+  "read_response": {
+    "student_id": "stu-demo-1",
+    "student_name": "আহমদ হোসাইন",
+    "student_roll": "1",
+    "class_name": "হিফজ বিভাগ",
+    "authorized_pickups": [
+      {
+        "id": "ap-demo-1",
+        "name": "আব্দুর রহমান",
+        "relation": "পিতা",
+        "phone": "017****344",
+        "isPrimaryEmergency": true
+      }
+    ]
+  },
+  "write_response_keys": ["student_id", "authorized_pickups"]
+}

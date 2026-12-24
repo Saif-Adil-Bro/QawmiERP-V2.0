@@ -1,0 +1,20 @@
+{
+  "request_keys": ["pass_code"],
+  "ignored_client_keys": ["teacherName", "verifiedByTeacher", "actorName"],
+  "response_record": {
+    "id": "pass-1766300000000-ab12",
+    "studentId": "stu-demo-1",
+    "studentName": "আহমদ হোসাইন",
+    "studentRoll": "1",
+    "className": "হিফজ বিভাগ",
+    "date": "2026-01-15",
+    "passCode": "GP-4821",
+    "pickupPersonName": "আব্দুর রহমান",
+    "pickupPersonRelation": "পিতা",
+    "pickupPersonPhone": "017****344",
+    "status": "PICKED_UP",
+    "pickedUpAt": "১০:৩০ AM",
+    "verifiedByTeacher": "ডেমো উস্তাদ"
+  },
+  "error_codes": ["CHECKOUT_LOCKED", "CLASS_SCOPE_DENIED", "NOT_FOUND", "ALREADY_USED", "EXPIRED", "AMBIGUOUS_CODE"]
+}

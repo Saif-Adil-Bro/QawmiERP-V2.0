@@ -1,0 +1,19 @@
+{
+  "request_keys": ["student_id", "pickup_person", "authorized_pickup_id", "notes", "override", "stepUpToken"],
+  "ignored_client_keys": ["studentName", "student_name", "studentRoll", "student_roll", "className", "class_name", "verifiedByTeacher", "teacherName"],
+  "record": {
+    "id": "pass-1766300000000-ab12",
+    "studentId": "stu-demo-1",
+    "studentName": "আহমদ হোসাইন",
+    "studentRoll": "1",
+    "className": "হিফজ বিভাগ",
+    "date": "2026-01-15",
+    "passCode": "GP-4821",
+    "pickupPersonName": "আব্দুর রহমান",
+    "pickupPersonRelation": "পিতা",
+    "pickupPersonPhone": "017****344",
+    "status": "WAITING"
+  },
+  "override_action_scope": "gate_pass.override",
+  "error_codes": ["PORTAL_SCOPE_REQUIRED", "PERMISSION_DENIED", "CLASS_SCOPE_DENIED", "UNAUTHORIZED_PICKUP", "STEP_UP_REQUIRED", "NOT_FOUND"]
+}
