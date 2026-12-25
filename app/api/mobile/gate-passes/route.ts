@@ -132,35 +132,98 @@ export async function POST(req: NextRequest) {
       return mobileError("Invalid JSON request body", 400, "INVALID_BODY");
     }
 
-    const studentId = String(body.student_id ?? body.studentId ?? "").trim();
-    const authorizedPickupId = String(
-      body.authorized_pickup_id ?? body.authorizedPickupId ?? "",
-    ).trim();
+    const rawStudentId = body.student_id ?? body.studentId;
+    if (
+      rawStudentId !== undefined &&
+      rawStudentId !== null &&
+      typeof rawStudentId !== "string"
+    ) {
+      return mobileError("student_id টেক্সট ফরম্যাটে হতে হবে।", 400, "VALIDATION_ERROR");
+    }
+    const studentId = typeof rawStudentId === "string" ? rawStudentId.trim() : "";
+
+    const rawAuthPickupId = body.authorized_pickup_id ?? body.authorizedPickupId;
+    if (
+      rawAuthPickupId !== undefined &&
+      rawAuthPickupId !== null &&
+      typeof rawAuthPickupId !== "string"
+    ) {
+      return mobileError("authorized_pickup_id টেক্সট ফরম্যাটে হতে হবে।", 400, "VALIDATION_ERROR");
+    }
+    const authorizedPickupId = typeof rawAuthPickupId === "string" ? rawAuthPickupId.trim() : "";
 
     const rawPickup = body.pickup_person ?? body.pickupPerson;
-    const pickupPerson =
-      rawPickup && typeof rawPickup === "object" && !Array.isArray(rawPickup)
-        ? {
-            name: rawPickup.name,
-            relation: rawPickup.relation,
-            phone: rawPickup.phone,
-            photoUrl: rawPickup.photoUrl ?? rawPickup.photo_url,
-          }
-        : undefined;
+    let pickupPerson:
+      | {
+          name?: string;
+          relation?: string;
+          phone?: string;
+          photoUrl?: string;
+        }
+      | undefined;
+    if (rawPickup !== undefined && rawPickup !== null) {
+      if (typeof rawPickup !== "object" || Array.isArray(rawPickup)) {
+        return mobileError(
+          "pickup_person সঠিক অবজেক্ট ফরম্যাটে হতে হবে।",
+          400,
+          "VALIDATION_ERROR",
+        );
+      }
+      const pName = rawPickup.name;
+      const pRelation = rawPickup.relation;
+      const pPhone = rawPickup.phone;
+      const pPhoto = rawPickup.photoUrl ?? rawPickup.photo_url;
+      for (const fieldVal of [pName, pRelation, pPhone, pPhoto]) {
+        if (fieldVal !== undefined && fieldVal !== null && typeof fieldVal !== "string") {
+          return mobileError(
+            "গ্রহণকারীর নাম, সম্পর্ক, মোবাইল নম্বর ও ছবির লিংক টেক্সট ফরম্যাটে হতে হবে।",
+            400,
+            "VALIDATION_ERROR",
+          );
+        }
+      }
+      pickupPerson = {
+        name: typeof pName === "string" ? pName : undefined,
+        relation: typeof pRelation === "string" ? pRelation : undefined,
+        phone: typeof pPhone === "string" ? pPhone : undefined,
+        photoUrl: typeof pPhoto === "string" ? pPhoto : undefined,
+      };
+    }
 
     const rawOverride = body.override;
-    const override =
-      rawOverride && typeof rawOverride === "object" && !Array.isArray(rawOverride)
-        ? {
-            allowUnauthorized: Boolean(
-              rawOverride.allowUnauthorized ?? rawOverride.allow_unauthorized,
-            ),
-            reason: String(rawOverride.reason ?? "").trim(),
-          }
-        : undefined;
+    let override: { allowUnauthorized: boolean; reason: string } | undefined;
+    if (rawOverride !== undefined && rawOverride !== null) {
+      if (typeof rawOverride !== "object" || Array.isArray(rawOverride)) {
+        return mobileError("override সঠিক অবজেক্ট ফরম্যাটে হতে হবে।", 400, "VALIDATION_ERROR");
+      }
+      if (
+        rawOverride.reason !== undefined &&
+        rawOverride.reason !== null &&
+        typeof rawOverride.reason !== "string"
+      ) {
+        return mobileError("ওভাররাইডের কারণ টেক্সট ফরম্যাটে হতে হবে।", 400, "VALIDATION_ERROR");
+      }
+      override = {
+        allowUnauthorized: Boolean(
+          rawOverride.allowUnauthorized ?? rawOverride.allow_unauthorized,
+        ),
+        reason: typeof rawOverride.reason === "string" ? rawOverride.reason.trim() : "",
+      };
+    }
 
+    if (body.notes !== undefined && body.notes !== null && typeof body.notes !== "string") {
+      return mobileError("নোট টেক্সট ফরম্যাটে হতে হবে।", 400, "VALIDATION_ERROR");
+    }
     const notes = typeof body.notes === "string" ? body.notes : undefined;
+
     const bodyStepUpToken = body.stepUpToken ?? body.step_up_token;
+    if (
+      bodyStepUpToken !== undefined &&
+      bodyStepUpToken !== null &&
+      typeof bodyStepUpToken !== "string"
+    ) {
+      return mobileError("stepUpToken টেক্সট ফরম্যাটে হতে হবে।", 400, "VALIDATION_ERROR");
+    }
 
     // Client-supplied studentName/studentRoll/className/actorName are intentionally ignored.
     const result = await generateDailyGatePassCore({

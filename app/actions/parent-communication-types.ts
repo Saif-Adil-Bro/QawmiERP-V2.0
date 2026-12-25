@@ -98,3 +98,14 @@ export const DEFAULT_ABSENCE_SETTINGS: AbsenceAlertSettings = {
 
 export const DEFAULT_FEE_ALERT_TEMPLATE =
   "আসসালামু আলাইকুম। সম্মানিত অভিভাবক, আপনার সন্তান [ছাত্রের নাম] (রোল: [রোল])-এর চলতি মাসের মাদরাসা ফি বাবদ বকেয়া [বকেয়া টাকা] ৳। অনুগ্রহ করে দ্রুত পরিশোধ করুন। অনলাইন পেমেন্ট লিংক: [পেমেন্ট লিংক] - [মাদরাসা]";
+
+export type {
+  ConversationParticipantView,
+  ConversationSummary,
+  ConversationType,
+  CursorPage,
+  MessageView,
+  MessagingErrorCode,
+  ParticipantRole,
+} from "@/lib/messaging/types";
+

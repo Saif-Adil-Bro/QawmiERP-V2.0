@@ -562,15 +562,17 @@ export async function generateDailyGatePassCore(params: {
     };
   }
 
-  const meta = await getMadrasaMetadata(params.madrasaId);
-  if (!(meta as any).gate_passes) {
-    (meta as any).gate_passes = [];
+  const rawMeta = await getMadrasaMetadata(params.madrasaId);
+  const meta: Record<string, any> =
+    rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta) ? rawMeta : {};
+  if (!Array.isArray(meta.gate_passes)) {
+    meta.gate_passes = [];
   }
 
   const authorizedList: AuthorizedPickupPerson[] = Array.isArray(
-    (meta as any)?.authorized_pickups?.[cleanStudentId],
+    meta?.authorized_pickups?.[cleanStudentId],
   )
-    ? (meta as any).authorized_pickups[cleanStudentId]
+    ? meta.authorized_pickups[cleanStudentId]
     : [];
 
   let resolvedPickup: {
@@ -581,7 +583,8 @@ export async function generateDailyGatePassCore(params: {
   } | null = null;
   let isAuthorized = false;
 
-  const cleanAuthPickupId = String(params.authorizedPickupId || "").trim();
+  const cleanAuthPickupId =
+    typeof params.authorizedPickupId === "string" ? params.authorizedPickupId.trim() : "";
   if (cleanAuthPickupId) {
     const byId = authorizedList.find((e) => String(e?.id || "").trim() === cleanAuthPickupId);
     if (byId) {
@@ -596,12 +599,32 @@ export async function generateDailyGatePassCore(params: {
   }
 
   if (!resolvedPickup) {
-    const rawName = String(params.pickupPerson?.name || "").trim();
-    const rawRelation = String(params.pickupPerson?.relation || "").trim();
-    const rawPhone = String(params.pickupPerson?.phone || "").trim();
-    const rawPhoto = params.pickupPerson?.photoUrl
-      ? String(params.pickupPerson.photoUrl).trim()
-      : "";
+    const rawP: any = params.pickupPerson;
+    if (rawP !== undefined && rawP !== null) {
+      if (typeof rawP !== "object" || Array.isArray(rawP)) {
+        return {
+          success: false,
+          status: 400,
+          code: "VALIDATION_ERROR",
+          error: "pickup_person সঠিক অবজেক্ট ফরম্যাটে হতে হবে।",
+        };
+      }
+      for (const fieldVal of [rawP.name, rawP.relation, rawP.phone, rawP.photoUrl]) {
+        if (fieldVal !== undefined && fieldVal !== null && typeof fieldVal !== "string") {
+          return {
+            success: false,
+            status: 400,
+            code: "VALIDATION_ERROR",
+            error: "গ্রহণকারীর নাম, সম্পর্ক, মোবাইল নম্বর ও ছবির লিংক টেক্সট ফরম্যাটে হতে হবে।",
+          };
+        }
+      }
+    }
+
+    const rawName = typeof rawP?.name === "string" ? rawP.name.trim() : "";
+    const rawRelation = typeof rawP?.relation === "string" ? rawP.relation.trim() : "";
+    const rawPhone = typeof rawP?.phone === "string" ? rawP.phone.trim() : "";
+    const rawPhoto = typeof rawP?.photoUrl === "string" ? rawP.photoUrl.trim() : "";
 
     if (!rawName || !rawRelation || !rawPhone) {
       if (cleanAuthPickupId) {
@@ -672,7 +695,20 @@ export async function generateDailyGatePassCore(params: {
     };
   }
 
-  const overrideReason = String(params.override?.reason || "").trim().slice(0, 300);
+  if (
+    params.override?.reason !== undefined &&
+    params.override?.reason !== null &&
+    typeof params.override.reason !== "string"
+  ) {
+    return {
+      success: false,
+      status: 400,
+      code: "VALIDATION_ERROR",
+      error: "ওভাররাইডের কারণ টেক্সট ফরম্যাটে হতে হবে।",
+    };
+  }
+  const overrideReason =
+    typeof params.override?.reason === "string" ? params.override.reason.trim().slice(0, 300) : "";
   const isExplicitOverride = Boolean(params.override?.allowUnauthorized && overrideReason);
 
   if (!isAuthorized) {

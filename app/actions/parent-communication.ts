@@ -27,13 +27,30 @@ import {
   FeeAlertStudentInfo,
   DEFAULT_ABSENCE_SETTINGS,
   DEFAULT_FEE_ALERT_TEMPLATE,
+  type ConversationSummary,
+  type ConversationType,
+  type MessageView,
+  type MessagingErrorCode,
 } from "./parent-communication-types";
+import {
+  findOrCreateConversation,
+  getUnreadSummary,
+  listConversations,
+  listMessages,
+  markConversationRead,
+  resolveWebMessagingActor,
+  sendMessage,
+} from "@/lib/messaging";
 
 export type {
   ParentFeedbackItem,
   AbsenceAlertSettings,
   AbsentStudentInfo,
   FeeAlertStudentInfo,
+  ConversationSummary,
+  ConversationType,
+  MessageView,
+  MessagingErrorCode,
 };
 
 // -------------------------------------------------------------
@@ -1210,3 +1227,255 @@ export async function getFeeAlertStudentsData(classFilter?: string, customBaseUr
     return { feeStudents: [], totalDueOverall: 0, madrasaName: "মাদরাসা", detectedBaseUrl: "" };
   }
 }
+
+// -------------------------------------------------------------
+// 4. TWO-WAY MESSAGING CORE ACTIONS (PORTAL + DASHBOARD)
+//    Extends parent-communication; UI wired in Batch 25B.
+// -------------------------------------------------------------
+
+export async function listMessagingConversationsAction(params?: {
+  cursor?: string | null;
+  limit?: number;
+  studentId?: string | null;
+  type?: ConversationType | null;
+}): Promise<{
+  success: boolean;
+  items: ConversationSummary[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  totalUnread: number;
+  migrationPending?: boolean;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return {
+      success: false,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      totalUnread: 0,
+      error: auth.error,
+      code: auth.code,
+    };
+  }
+
+  const res = await listConversations(auth.db, auth.actor, {
+    cursor: params?.cursor,
+    limit: params?.limit,
+    studentId: params?.studentId,
+    type: params?.type ?? undefined,
+  });
+
+  if (!res.ok) {
+    return {
+      success: false,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      totalUnread: 0,
+      error: res.error,
+      code: res.code,
+    };
+  }
+
+  return {
+    success: true,
+    items: res.data.items,
+    nextCursor: res.data.nextCursor,
+    hasMore: res.data.hasMore,
+    totalUnread: res.data.totalUnread,
+    ...(res.data.migrationPending ? { migrationPending: true } : {}),
+  };
+}
+
+export async function findOrCreateConversationAction(input: {
+  studentId: string;
+  type: ConversationType;
+  teacherUserId?: string | null;
+  subject?: string | null;
+}): Promise<{
+  success: boolean;
+  conversation?: ConversationSummary;
+  created?: boolean;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("write");
+  if (!auth.ok) {
+    return { success: false, error: auth.error, code: auth.code };
+  }
+
+  const res = await findOrCreateConversation(auth.db, auth.actor, {
+    studentId: input.studentId,
+    type: input.type,
+    teacherUserId: input.teacherUserId,
+    subject: input.subject,
+  });
+
+  if (!res.ok) {
+    return { success: false, error: res.error, code: res.code };
+  }
+
+  return {
+    success: true,
+    conversation: res.data.conversation,
+    created: res.data.created,
+  };
+}
+
+export async function listConversationMessagesAction(
+  conversationId: string,
+  params?: { cursor?: string | null; limit?: number },
+): Promise<{
+  success: boolean;
+  items: MessageView[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  migrationPending?: boolean;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return {
+      success: false,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      error: auth.error,
+      code: auth.code,
+    };
+  }
+
+  const res = await listMessages(auth.db, auth.actor, conversationId, {
+    cursor: params?.cursor,
+    limit: params?.limit,
+  });
+
+  if (!res.ok) {
+    return {
+      success: false,
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      error: res.error,
+      code: res.code,
+    };
+  }
+
+  return {
+    success: true,
+    items: res.data.items,
+    nextCursor: res.data.nextCursor,
+    hasMore: res.data.hasMore,
+    ...(res.data.migrationPending ? { migrationPending: true } : {}),
+  };
+}
+
+export async function sendConversationMessageAction(input: {
+  conversationId: string;
+  body?: string | null;
+  attachmentUrl?: string | null;
+  clientMessageId?: string | null;
+}): Promise<{
+  success: boolean;
+  message?: MessageView;
+  idempotent?: boolean;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("write");
+  if (!auth.ok) {
+    return { success: false, error: auth.error, code: auth.code };
+  }
+
+  const res = await sendMessage(auth.db, auth.actor, {
+    conversationId: input.conversationId,
+    body: input.body,
+    attachmentUrl: input.attachmentUrl,
+    clientMessageId: input.clientMessageId,
+  });
+
+  if (!res.ok) {
+    return { success: false, error: res.error, code: res.code };
+  }
+
+  return {
+    success: true,
+    message: res.data.message,
+    idempotent: res.data.idempotent,
+  };
+}
+
+export async function markConversationReadAction(
+  conversationId: string,
+  lastReadMessageId?: string | null,
+): Promise<{
+  success: boolean;
+  conversation_id?: string;
+  last_read_message_id?: string | null;
+  last_read_at?: string | null;
+  unread_count?: number;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return { success: false, error: auth.error, code: auth.code };
+  }
+
+  const res = await markConversationRead(auth.db, auth.actor, {
+    conversationId,
+    lastReadMessageId,
+  });
+
+  if (!res.ok) {
+    return { success: false, error: res.error, code: res.code };
+  }
+
+  return {
+    success: true,
+    ...res.data,
+  };
+}
+
+export async function getMessagingUnreadSummaryAction(): Promise<{
+  success: boolean;
+  totalUnread: number;
+  byConversation: Record<string, number>;
+  migrationPending?: boolean;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return {
+      success: false,
+      totalUnread: 0,
+      byConversation: {},
+      error: auth.error,
+      code: auth.code,
+    };
+  }
+
+  const res = await getUnreadSummary(auth.db, auth.actor);
+  if (!res.ok) {
+    return {
+      success: false,
+      totalUnread: 0,
+      byConversation: {},
+      error: res.error,
+      code: res.code,
+    };
+  }
+
+  return {
+    success: true,
+    totalUnread: res.data.totalUnread,
+    byConversation: res.data.byConversation,
+    ...(res.data.migrationPending ? { migrationPending: true } : {}),
+  };
+}
+
