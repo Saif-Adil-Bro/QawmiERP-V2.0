@@ -4,6 +4,7 @@ import {
   matchTeacherSalaryRecordsById,
 } from "@/lib/teacher-identity";
 import { getMyTeacherLeaves } from "@/app/actions/leaves";
+import { getUserTelegramLinkStatus } from "@/lib/notifications/telegram";
 import TeacherProfileClient from "./TeacherProfileClient";
 
 export const dynamic = "force-dynamic";
@@ -143,7 +144,16 @@ export default async function TeacherProfilePage() {
     libraryRecords,
   };
 
-  const leaveApplications = await getMyTeacherLeaves();
+  const [leaveApplications, telegramStatus] = await Promise.all([
+    getMyTeacherLeaves(),
+    getUserTelegramLinkStatus({ madrasaId: i.tenant, userId: i.user.id }),
+  ]);
 
-  return <TeacherProfileClient profile={profileData} initialLeaves={leaveApplications} />;
+  return (
+    <TeacherProfileClient
+      profile={profileData}
+      initialLeaves={leaveApplications}
+      initialTelegramStatus={telegramStatus}
+    />
+  );
 }

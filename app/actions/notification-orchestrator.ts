@@ -10,6 +10,18 @@ import {
   processNotificationQueue,
 } from "@/lib/notifications/orchestrator";
 import type { NotificationChannel } from "@/lib/notifications/channels";
+import {
+  ALL_NOTIFICATION_CHANNELS,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  getMadrasaNotificationSettings,
+  saveMadrasaNotificationSettings,
+  type MadrasaNotificationSettings,
+} from "@/lib/notifications/settings";
+import {
+  getTelegramGatewayStatus,
+  type TelegramGatewayStatus,
+} from "@/lib/notifications/telegram";
+import { isResendConfigured, isSmtpConfigured } from "@/lib/email-sender";
 
 export interface NotificationTemplateInput {
   id?: string;
@@ -24,9 +36,19 @@ export interface NotificationTemplateInput {
   is_active?: boolean;
 }
 
+export interface NotificationGatewayStatusSummary {
+  telegram: TelegramGatewayStatus;
+  email: {
+    smtpConfigured: boolean;
+    resendConfigured: boolean;
+  };
+  push: { configured: boolean };
+  whatsapp: { configured: boolean };
+}
+
 const FALLBACK_TEMPLATES_KEY = "notification_templates";
 const FALLBACK_QUEUE_KEY = "notification_queue";
-const ALLOWED_CHANNELS = new Set<NotificationChannel>(["push", "whatsapp", "sms", "email", "in_app"]);
+const ALLOWED_CHANNELS = new Set<NotificationChannel>(ALL_NOTIFICATION_CHANNELS);
 
 export async function getNotificationTemplatesAction() {
   const authz = await writeGuard("communication");
@@ -300,4 +322,81 @@ export async function sendTestNotificationAction(input: {
 
   revalidatePath("/dashboard/communication/orchestrator");
   return { success: result.ok, result };
+}
+
+function readGatewayStatusSummary(): NotificationGatewayStatusSummary {
+  return {
+    telegram: getTelegramGatewayStatus(),
+    email: {
+      smtpConfigured: isSmtpConfigured(),
+      resendConfigured: isResendConfigured(),
+    },
+    push: {
+      configured: Boolean((process.env.FCM_SERVER_KEY || "").trim()),
+    },
+    whatsapp: {
+      configured: Boolean(
+        (process.env.WHATSAPP_ACCESS_TOKEN || "").trim() &&
+          (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim(),
+      ),
+    },
+  };
+}
+
+export async function getNotificationChannelSettingsAction(): Promise<{
+  settings: MadrasaNotificationSettings;
+  gatewayStatus: NotificationGatewayStatusSummary;
+  source?: "sql" | "fallback";
+  error?: string;
+}> {
+  const authz = await writeGuard("communication");
+  if (!authz.allowed || !authz.madrasaId) {
+    return {
+      settings: DEFAULT_NOTIFICATION_SETTINGS,
+      gatewayStatus: {
+        telegram: { configured: false, webhookConfigured: false, botUsername: null, maskedToken: null },
+        email: { smtpConfigured: false, resendConfigured: false },
+        push: { configured: false },
+        whatsapp: { configured: false },
+      },
+      error: !authz.allowed ? authz.error || "অনুমতি নেই" : "মাদ্রাসা পাওয়া যায়নি",
+    };
+  }
+
+  const res = await getMadrasaNotificationSettings(authz.madrasaId);
+  return {
+    settings: res.settings,
+    gatewayStatus: readGatewayStatusSummary(),
+    source: res.source,
+  };
+}
+
+export async function saveNotificationChannelSettingsAction(
+  input: Partial<MadrasaNotificationSettings>,
+): Promise<{
+  success?: boolean;
+  settings?: MadrasaNotificationSettings;
+  storage?: "sql" | "fallback";
+  error?: string;
+}> {
+  const authz = await writeGuard("communication");
+  if (!authz.allowed) return { error: authz.error || "অনুমতি নেই" };
+  if (!authz.madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি" };
+
+  const res = await saveMadrasaNotificationSettings(authz.madrasaId, input, authz.userId);
+  if (!res.ok) {
+    return { error: res.error };
+  }
+
+  await authz.logAudit?.({
+    module: "notifications",
+    action: "NOTIFICATION_CHANNEL_SETTINGS_SAVED",
+    entityType: "madrasa_settings",
+    entityId: authz.madrasaId,
+    summary: "নোটিফিকেশন চ্যানেল অগ্রাধিকার ও ইমেইল প্রোভাইডার সেটিংস হালনাগাদ করা হয়েছে।",
+    newValue: res.settings,
+  });
+
+  revalidatePath("/dashboard/communication/orchestrator");
+  return { success: true, settings: res.settings, storage: res.storage };
 }

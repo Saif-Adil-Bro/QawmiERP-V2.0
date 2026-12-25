@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
 import {
+  getNotificationChannelSettingsAction,
   getNotificationQueueAction,
   getNotificationTemplatesAction,
 } from "@/app/actions/notification-orchestrator";
@@ -16,18 +17,21 @@ export default async function NotificationOrchestratorPage() {
     redirect("/login");
   }
 
-  const [tplRes, queueRes] = await Promise.all([
+  const [tplRes, queueRes, settingsRes] = await Promise.all([
     getNotificationTemplatesAction(),
     getNotificationQueueAction(50),
+    getNotificationChannelSettingsAction(),
   ]);
 
   return (
     <>
       <ModuleIntro />
       <NotificationOrchestratorClient
-      initialTemplates={tplRes.templates || []}
-      initialQueue={queueRes.items || []}
-    />
+        initialTemplates={tplRes.templates || []}
+        initialQueue={queueRes.items || []}
+        initialSettings={settingsRes.settings}
+        initialGatewayStatus={settingsRes.gatewayStatus}
+      />
     </>
   );
 }

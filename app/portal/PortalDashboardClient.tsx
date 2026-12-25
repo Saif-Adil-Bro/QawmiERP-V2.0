@@ -33,6 +33,8 @@ import {
   type LiveSessionRecord,
 } from "@/lib/live-sessions";
 import type { PortalGatePassView } from "@/lib/child-safety-utils";
+import type { PortalTelegramStatus } from "@/app/actions/telegram-link";
+import TelegramLinkCard from "@/components/portal/TelegramLinkCard";
 import { toBanglaOrdinal } from "@/lib/exam-grading";
 
 export interface DashboardLatestExamInfo {
@@ -70,6 +72,7 @@ interface PortalDashboardClientProps {
   liveSessions?: LiveSessionRecord[];
   todayGatePass?: PortalGatePassView | null;
   todayDateStr: string;
+  initialTelegramStatus?: PortalTelegramStatus;
 }
 
 function formatBanglaDateSafe(dateInput?: string | null): string {
@@ -116,6 +119,7 @@ export default function PortalDashboardClient({
   liveSessions = [],
   todayGatePass = null,
   todayDateStr,
+  initialTelegramStatus,
 }: PortalDashboardClientProps) {
   const offlineSnapshot = useOfflinePortalSnapshot();
   const [mounted, setMounted] = useState(false);
@@ -898,6 +902,13 @@ export default function PortalDashboardClient({
           </div>
         </div>
       </div>
+
+      {initialTelegramStatus && (
+        <TelegramLinkCard
+          initialStatus={initialTelegramStatus}
+          studentId={child?.id ? String(child.id) : null}
+        />
+      )}
     </div>
   );
 }

@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { changeGuardianPassword } from "@/app/actions/auth";
 import { submitSelfTeacherLeave, type TeacherLeaveApplication } from "@/app/actions/leaves";
+import type { PortalTelegramStatus } from "@/app/actions/telegram-link";
+import TelegramLinkCard from "@/components/portal/TelegramLinkCard";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 
@@ -63,9 +65,14 @@ interface TeacherProfileProps {
     }[];
   };
   initialLeaves?: TeacherLeaveApplication[];
+  initialTelegramStatus?: PortalTelegramStatus;
 }
 
-export default function TeacherProfileClient({ profile, initialLeaves = [] }: TeacherProfileProps) {
+export default function TeacherProfileClient({
+  profile,
+  initialLeaves = [],
+  initialTelegramStatus,
+}: TeacherProfileProps) {
   const [activeTab, setActiveTab] = useState<"PROFILE" | "SALARY" | "LIBRARY" | "LEAVE" | "PASSWORD">("PROFILE");
 
   // Password Change state
@@ -362,6 +369,9 @@ export default function TeacherProfileClient({ profile, initialLeaves = [] }: Te
                 </div>
               )}
             </div>
+            {initialTelegramStatus && (
+              <TelegramLinkCard initialStatus={initialTelegramStatus} />
+            )}
           </div>
         </div>
       )}

@@ -64,8 +64,16 @@ export async function POST(req: Request) {
     );
   }
 
+  const allowedSet = new Set<string>(["push", "telegram", "whatsapp", "sms", "email", "in_app"]);
   const channels: NotificationChannel[] | undefined = Array.isArray(body.channels)
-    ? body.channels
+    ? body.channels.filter((c: unknown): c is NotificationChannel =>
+        typeof c === "string" && allowedSet.has(c)
+      )
+    : undefined;
+  const fallbackChannels: NotificationChannel[] | undefined = Array.isArray(body.fallbackChannels)
+    ? body.fallbackChannels.filter((c: unknown): c is NotificationChannel =>
+        typeof c === "string" && allowedSet.has(c)
+      )
     : undefined;
 
   const result = await dispatchNotification(event, {
@@ -81,8 +89,9 @@ export async function POST(req: Request) {
     subject: body.subject || null,
     body: messageBody || null,
     variables: body.variables || {},
-    channels,
-    fallbackChannels: Array.isArray(body.fallbackChannels) ? body.fallbackChannels : undefined,
+    channels: channels && channels.length > 0 ? channels : undefined,
+    fallbackChannels: fallbackChannels && fallbackChannels.length > 0 ? fallbackChannels : undefined,
+    confidential: body.confidential === true,
     maxAttempts: typeof body.maxAttempts === "number" ? body.maxAttempts : undefined,
     actorId: auth.ctx.userId,
     metadata: body.metadata || {},

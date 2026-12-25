@@ -9,6 +9,7 @@ import {
   normalizeLiveSessions,
 } from '@/lib/live-sessions';
 import { projectPortalGatePassForStudent } from '@/lib/child-safety-utils';
+import { getUserTelegramLinkStatus } from '@/lib/notifications/telegram';
 import {AlertCircle} from 'lucide-react';
 import PortalDashboardClient, {
   type DashboardLatestExamInfo,
@@ -42,10 +43,11 @@ export default async function PortalOverview(props: {
 
   const ids = child.class_id ? [child.class_id] : [];
   const meta = portalData.meta;
-  const [attendanceList,hifz,ledger,notices,parsedRoutines,exams] = await Promise.all([
+  const [attendanceList,hifz,ledger,notices,parsedRoutines,exams,telegramStatus] = await Promise.all([
     childLogs(adminClient,madrasaId,'attendance',[child.id]), childLogs(adminClient,madrasaId,'hifz_logs',[child.id]),
     studentLedger(adminClient,madrasaId,child.id,meta),getNotices(adminClient,madrasaId,'Students',ids,portalHolidays(meta.academic_holidays,child.classes?[child.classes]:[])),
     routines(adminClient,madrasaId,ids), portalExams(adminClient,madrasaId,meta,{publishedOnly:true}),
+    getUserTelegramLinkStatus({ madrasaId, userId: portalData.user.id }),
   ]);
   const activeHolidays = portalHolidays(meta.academic_holidays,child.classes ? [child.classes] : []);
   const childAssignments = studentHomework(meta.assignments,child);
@@ -84,6 +86,7 @@ export default async function PortalOverview(props: {
       liveSessions={liveSessions}
       todayGatePass={todayGatePass}
       todayDateStr={todayDateStr}
+      initialTelegramStatus={telegramStatus}
     />
   );
 }

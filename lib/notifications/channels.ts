@@ -2,8 +2,15 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { mergeJsonStore } from "@/lib/madrasa-store";
 import { getStructuredMadrasaSetting } from "@/lib/structured-config";
 import { hasSmsReceipt, type SMSGatewayConfig } from "@/lib/sms-gateway";
+import type { EmailProviderPreference } from "@/lib/email-sender";
+import { isConfidentialOrOtpEvent } from "@/lib/notifications/policy";
+import {
+  isTelegramBotConfigured,
+  resolveTelegramChatIds,
+  sendTelegramMessage,
+} from "@/lib/notifications/telegram";
 
-export type NotificationChannel = "push" | "whatsapp" | "sms" | "email" | "in_app";
+export type NotificationChannel = "push" | "telegram" | "whatsapp" | "sms" | "email" | "in_app";
 
 export interface ChannelSendInput {
   madrasaId: string;
@@ -17,6 +24,9 @@ export interface ChannelSendInput {
   subject?: string | null;
   body: string;
   event?: string;
+  confidential?: boolean;
+  emailProvider?: EmailProviderPreference;
+  emailFallbackToOther?: boolean;
   metadata?: Record<string, unknown>;
 }
 
@@ -170,6 +180,83 @@ export async function sendPushNotification(input: ChannelSendInput): Promise<Cha
       error: err?.message || "FCM request failed",
     };
   }
+}
+
+export async function sendTelegramNotification(input: ChannelSendInput): Promise<ChannelSendResult> {
+  if (
+    isConfidentialOrOtpEvent(input.event, {
+      confidential: input.confidential,
+      metadata: input.metadata,
+    })
+  ) {
+    return {
+      ok: false,
+      channel: "telegram",
+      provider: "telegram-bot",
+      error: "Confidential/OTP notifications are not permitted on Telegram",
+    };
+  }
+
+  if (!isTelegramBotConfigured()) {
+    return {
+      ok: false,
+      channel: "telegram",
+      provider: "telegram-bot",
+      error: "TELEGRAM_BOT_TOKEN is not configured",
+    };
+  }
+
+  const chatIds = await resolveTelegramChatIds({
+    madrasaId: input.madrasaId,
+    recipientUserId: input.recipientUserId,
+    recipientStudentId: input.recipientStudentId,
+  });
+
+  if (chatIds.length === 0) {
+    return {
+      ok: false,
+      channel: "telegram",
+      provider: "telegram-bot",
+      error: "No active Telegram link for recipient",
+    };
+  }
+
+  const subject = String(input.subject || "").trim();
+  const body = String(input.body || "").trim();
+  const text = subject && body && !body.startsWith(subject) ? `${subject}\n\n${body}` : body || subject;
+
+  let firstSuccessId: string | undefined;
+  let firstSuccessResp: unknown;
+  let lastError = "Telegram delivery failed";
+
+  for (const chatId of chatIds) {
+    const res = await sendTelegramMessage(chatId, text);
+    if (res.ok) {
+      if (!firstSuccessId) {
+        firstSuccessId = res.messageId;
+        firstSuccessResp = res.response;
+      }
+    } else if (res.error) {
+      lastError = res.error;
+    }
+  }
+
+  if (firstSuccessId !== undefined || firstSuccessResp !== undefined) {
+    return {
+      ok: true,
+      channel: "telegram",
+      provider: "telegram-bot",
+      messageId: firstSuccessId,
+      response: firstSuccessResp,
+    };
+  }
+
+  return {
+    ok: false,
+    channel: "telegram",
+    provider: "telegram-bot",
+    error: lastError,
+  };
 }
 
 export async function sendWhatsAppNotification(input: ChannelSendInput): Promise<ChannelSendResult> {
@@ -413,6 +500,8 @@ export async function sendEmailNotification(input: ChannelSendInput): Promise<Ch
     to: toEmail,
     subject: input.subject || "QawmiERP নোটিফিকেশন",
     text: input.body,
+    preferredProvider: input.emailProvider,
+    fallbackToOtherProvider: input.emailFallbackToOther,
   });
 
   if (!res.ok) {
@@ -527,6 +616,8 @@ export async function sendViaChannel(input: ChannelSendInput): Promise<ChannelSe
   switch (input.channel) {
     case "push":
       return sendPushNotification(input);
+    case "telegram":
+      return sendTelegramNotification(input);
     case "whatsapp":
       return sendWhatsAppNotification(input);
     case "sms":

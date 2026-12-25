@@ -7,6 +7,14 @@ import {
   type ChannelSendResult,
   type NotificationChannel,
 } from "@/lib/notifications/channels";
+import {
+  DEFAULT_FALLBACK_CHAIN,
+  getMadrasaNotificationSettings,
+  resolveEffectiveChannelChain,
+  stripUnsafeChannelsForEvent,
+} from "@/lib/notifications/settings";
+
+export { DEFAULT_FALLBACK_CHAIN };
 
 export interface NotificationDispatchPayload {
   madrasaId: string;
@@ -51,7 +59,6 @@ export interface QueueProcessSummary {
   source: "sql" | "fallback";
 }
 
-const DEFAULT_FALLBACK_CHAIN: NotificationChannel[] = ["push", "whatsapp", "sms", "email", "in_app"];
 const FALLBACK_QUEUE_NAMESPACE = "notifications";
 const FALLBACK_QUEUE_KEY = "notification_queue";
 
@@ -143,7 +150,10 @@ export async function dispatchNotification(
   payload: NotificationDispatchPayload
 ): Promise<NotificationDispatchResult> {
   const madrasaId = payload.madrasaId;
-  const tpl = payload.confidential ? null : await resolveTemplate(madrasaId, event, payload);
+  const [tpl, madrasaConfig] = await Promise.all([
+    payload.confidential ? Promise.resolve(null) : resolveTemplate(madrasaId, event, payload),
+    getMadrasaNotificationSettings(madrasaId),
+  ]);
 
   const rawBody = payload.body || payload.message || payload.text || tpl?.body || "";
   const rawSubject = payload.subject || tpl?.subject || "কওমি ইআরপি নোটিফিকেশন";
@@ -152,12 +162,18 @@ export async function dispatchNotification(
   const renderedBody = payload.confidential ? rawBody : renderNotificationTemplate(rawBody, vars);
   const renderedSubject = renderNotificationTemplate(rawSubject, vars);
 
-  const chain: NotificationChannel[] =
+  const rawChain: NotificationChannel[] =
     payload.channels && payload.channels.length > 0
       ? payload.channels
       : payload.fallbackChannels && payload.fallbackChannels.length > 0
         ? payload.fallbackChannels
-        : DEFAULT_FALLBACK_CHAIN;
+        : resolveEffectiveChannelChain(madrasaConfig.settings);
+
+  // Confidential / OTP events must NEVER go to Telegram (even if explicitly listed or configured)
+  const chain = stripUnsafeChannelsForEvent(rawChain, event, {
+    confidential: payload.confidential,
+    metadata: payload.metadata,
+  });
 
   const attemptedChannels: ChannelSendResult[] = [];
   let deliveredChannel: NotificationChannel | undefined;
@@ -175,6 +191,9 @@ export async function dispatchNotification(
       subject: renderedSubject,
       body: renderedBody,
       event,
+      confidential: payload.confidential,
+      emailProvider: madrasaConfig.settings.emailProvider,
+      emailFallbackToOther: madrasaConfig.settings.emailFallbackToOther,
       metadata: payload.metadata,
     });
     attemptedChannels.push(res);
@@ -348,10 +367,14 @@ export async function processNotificationQueue(
           continue;
         }
         processed++;
-        const chain: NotificationChannel[] =
+        const rawChain: NotificationChannel[] =
           Array.isArray(item.fallback_channels) && item.fallback_channels.length > 0
             ? item.fallback_channels
             : [item.channel || "sms"];
+        const chain = stripUnsafeChannelsForEvent(rawChain, item.event_name, {
+          metadata: item.payload?.metadata,
+        });
+        const tenantSettings = await getMadrasaNotificationSettings(item.madrasa_id);
 
         let delivered: NotificationChannel | undefined;
         let lastErr = "";
@@ -360,12 +383,16 @@ export async function processNotificationQueue(
             madrasaId: item.madrasa_id,
             channel: ch,
             recipientUserId: item.recipient_user_id,
+            recipientStudentId: item.payload?.recipientStudentId || null,
             recipientPhone: item.recipient_phone,
             recipientEmail: item.recipient_email,
             recipientToken: item.recipient_token,
             subject: item.subject,
             body: item.body,
             event: item.event_name,
+            emailProvider: tenantSettings.settings.emailProvider,
+            emailFallbackToOther: tenantSettings.settings.emailFallbackToOther,
+            metadata: item.payload?.metadata,
           });
           if (res.ok) {
             delivered = ch;
@@ -427,6 +454,7 @@ export async function processNotificationQueue(
   let sent = 0;
   let retrying = 0;
   let failed = 0;
+  const settingsCache = new Map<string, Awaited<ReturnType<typeof getMadrasaNotificationSettings>>>();
 
   for (const row of rows || []) {
     if (row.next_retry_at && new Date(row.next_retry_at).getTime() > Date.now()) {
@@ -434,10 +462,18 @@ export async function processNotificationQueue(
     }
 
     processed++;
-    const chain: NotificationChannel[] =
+    const rawChain: NotificationChannel[] =
       Array.isArray(row.fallback_channels) && row.fallback_channels.length > 0
         ? row.fallback_channels
         : [row.channel || "sms"];
+    const chain = stripUnsafeChannelsForEvent(rawChain, row.event_name, {
+      metadata: row.payload?.metadata,
+    });
+    let tenantSettings = settingsCache.get(row.madrasa_id);
+    if (!tenantSettings) {
+      tenantSettings = await getMadrasaNotificationSettings(row.madrasa_id);
+      settingsCache.set(row.madrasa_id, tenantSettings);
+    }
 
     const attemptsList: ChannelSendResult[] = [];
     let delivered: NotificationChannel | undefined;
@@ -454,6 +490,9 @@ export async function processNotificationQueue(
         subject: row.subject,
         body: row.body,
         event: row.event_name,
+        emailProvider: tenantSettings.settings.emailProvider,
+        emailFallbackToOther: tenantSettings.settings.emailFallbackToOther,
+        metadata: row.payload?.metadata,
       });
       attemptsList.push(res);
       if (res.ok) {
