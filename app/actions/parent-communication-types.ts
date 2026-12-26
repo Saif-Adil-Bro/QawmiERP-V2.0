@@ -112,3 +112,13 @@ export type {
   ParticipantRole,
 } from "@/lib/messaging/types";
 
+export type {
+  AdminMessagingClassOption,
+  AdminMessagingControlOverview,
+  AdminTeacherAccessRow,
+  MessagingAccessControlConfig,
+  MessagingUiPreferences,
+  TeacherMessagingAccessMode,
+  TeacherMessagingAccessRule,
+} from "@/lib/messaging/control";
+

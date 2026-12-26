@@ -5,9 +5,14 @@ import {
   listMessagingConversationsAction,
   listMessagingStudentsAction,
 } from "@/app/actions/parent-communication";
-import { resolveWebMessagingActor } from "@/lib/messaging";
+import {
+  canManageMessagingAccessControl,
+  getMessagingAccessControl,
+  getUserMessagingUiPrefs,
+  resolveWebMessagingActor,
+} from "@/lib/messaging";
 import ModuleIntro from "@/components/common/ModuleIntro";
-import MessagingHubClient from "./MessagingHubClient";
+import MessagingHubClient from "@/components/messaging/MessagingHubClient";
 
 export const dynamic = "force-dynamic";
 
@@ -29,12 +34,26 @@ export default async function DashboardCommunicationMessagesPage() {
     listMessagingStudentsAction(),
   ]);
 
+  const [accessControlRes, uiPrefsRes] = actorAuth.ok
+    ? await Promise.all([
+        getMessagingAccessControl(actorAuth.actor.madrasaId),
+        getUserMessagingUiPrefs(actorAuth.actor.madrasaId, actorAuth.actor.userId),
+      ])
+    : [null, null];
+
   return (
     <>
       <ModuleIntro />
       <MessagingHubClient
         currentUserId={actorAuth.ok ? actorAuth.actor.userId : user.id}
         actorKind={actorAuth.ok ? actorAuth.actor.kind : "admin"}
+        portalVariant="dashboard"
+        canManageAccessControl={
+          actorAuth.ok ? canManageMessagingAccessControl(actorAuth.actor) : false
+        }
+        messagingBlocked={actorAuth.ok ? Boolean(actorAuth.actor.messagingBlocked) : false}
+        initialAccessControl={accessControlRes?.config}
+        initialUiPrefs={uiPrefsRes?.prefs}
         initialConversations={convRes.items}
         initialNextCursor={convRes.nextCursor}
         initialHasMore={convRes.hasMore}

@@ -3,6 +3,10 @@ import { readJsonStore } from "@/lib/madrasa-store";
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
 import { teacherRoles } from "@/lib/portal/rules";
 import {
+  getMessagingAccessControl,
+  type MessagingAccessControlConfig,
+} from "./settings";
+import {
   buildConversationThreadKey,
   buildSafeMessagePreview,
   decodeMessagingCursor,
@@ -466,8 +470,11 @@ async function resolveEligibleTeachersForClass(
   db: any,
   madrasaId: string,
   classId: string | null,
+  accessControl?: MessagingAccessControlConfig,
 ): Promise<EligibleTeacherOption[]> {
   if (!madrasaId || !classId) return [];
+
+  const effectiveControl = accessControl || (await getMessagingAccessControl(madrasaId)).config;
 
   const [classRes, tsRes, teachersRes, usersRes, meta] = await Promise.all([
     Promise.resolve(
@@ -519,6 +526,8 @@ async function resolveEligibleTeachersForClass(
     ? usersRes.data.filter((u: any) => u?.id && String(u.madrasa_id || "") === madrasaId)
     : [];
 
+  if (userRows.length === 0) return [];
+
   // Collect (teacherOrUserKey, assignmentRole) strictly for this classId
   const assignments: Array<{ key: string; role: EligibleTeacherAssignmentRole }> = [];
   if (classRow?.class_teacher_id) {
@@ -545,8 +554,6 @@ async function resolveEligibleTeachersForClass(
     }
   }
 
-  if (assignments.length === 0 || userRows.length === 0) return [];
-
   const teacherByKey = new Map<string, any>();
   for (const t of teacherRows) {
     if (t.id) teacherByKey.set(String(t.id), t);
@@ -565,7 +572,7 @@ async function resolveEligibleTeachersForClass(
 
   const resolvedMap = new Map<
     string,
-    { user: any; teacher: any; roles: Set<EligibleTeacherAssignmentRole> }
+    { user: any; teacher: any; roles: Set<EligibleTeacherAssignmentRole>; adminGranted?: boolean }
   >();
 
   for (const item of assignments) {
@@ -583,6 +590,11 @@ async function resolveEligibleTeachersForClass(
     if (!user?.id || String(user.madrasa_id || "") !== madrasaId) continue;
 
     const uid = String(user.id);
+    const rule = effectiveControl.teacherRules?.[uid];
+    // Respect admin BLOCKED and CUSTOM overrides
+    if (rule?.mode === "BLOCKED") continue;
+    if (rule?.mode === "CUSTOM" && !(rule.classIds || []).includes(classId)) continue;
+
     const existing = resolvedMap.get(uid);
     if (existing) {
       existing.roles.add(item.role);
@@ -590,6 +602,27 @@ async function resolveEligibleTeachersForClass(
     } else {
       resolvedMap.set(uid, { user, teacher, roles: new Set([item.role]) });
     }
+  }
+
+  // Include teachers explicitly granted CUSTOM access to this classId by admin
+  for (const [uid, rule] of Object.entries(effectiveControl.teacherRules || {})) {
+    if (!rule || rule.mode !== "CUSTOM" || !(rule.classIds || []).includes(classId)) continue;
+    if (resolvedMap.has(uid)) continue;
+    const user = userById.get(uid);
+    if (!user?.id || String(user.madrasa_id || "") !== madrasaId) continue;
+    const teacher =
+      teacherByKey.get(uid) ||
+      (user.teacher_id ? teacherByKey.get(String(user.teacher_id)) : null) ||
+      null;
+    const isTeacherAccount =
+      TEACHER_ROLE_SET.has(String(user.role || "").toLowerCase()) || Boolean(teacher);
+    if (!isTeacherAccount) continue;
+    resolvedMap.set(uid, {
+      user,
+      teacher,
+      roles: new Set<EligibleTeacherAssignmentRole>(["class_teacher"]),
+      adminGranted: true,
+    });
   }
 
   const results: EligibleTeacherOption[] = [];
@@ -608,7 +641,9 @@ async function resolveEligibleTeachersForClass(
       user_id: uid,
       name: safeName,
       role: primaryRole,
-      role_label: orderedRoles.map((r) => ASSIGNMENT_ROLE_LABEL_BN[r]).join(" ও "),
+      role_label: entry.adminGranted
+        ? "প্রশাসন নির্ধারিত উস্তাদ"
+        : orderedRoles.map((r) => ASSIGNMENT_ROLE_LABEL_BN[r]).join(" ও "),
     });
   }
 
@@ -623,7 +658,8 @@ async function resolveEligibleTeachersForClass(
 
 /**
  * Lists eligible teachers (class teacher / in-charge / subject teacher with user account)
- * for `studentId`'s class. Enforces guardian linked-child, teacher own-class, and admin tenant scope.
+ * for `studentId`'s class, respecting admin access control rules.
+ * Enforces guardian linked-child, teacher own-class, and admin tenant scope.
  * Never returns phone or email.
  */
 export async function listEligibleTeachersForStudent(
@@ -634,10 +670,16 @@ export async function listEligibleTeachersForStudent(
   const studentRes = await verifyStudentAccess(db, actor, studentId);
   if (!studentRes.ok) return studentRes;
 
+  const { config: accessControl } = await getMessagingAccessControl(actor.madrasaId);
+  if (actor.kind === "guardian" && !accessControl.allowGuardianToTeacher) {
+    return { ok: true, data: [] };
+  }
+
   const teachers = await resolveEligibleTeachersForClass(
     db,
     actor.madrasaId,
     studentRes.data.classId,
+    accessControl,
   );
   return { ok: true, data: teachers };
 }
@@ -855,13 +897,50 @@ export async function findOrCreateConversation(
   let convRow = existingConv;
   let created = false;
 
+  if (actor.messagingBlocked) {
+    return {
+      ok: false,
+      status: 403,
+      code: "PERMISSION_DENIED",
+      error: "প্রশাসন আপনার অভিভাবক মেসেজিং অ্যাক্সেস বন্ধ রেখেছে।",
+    };
+  }
+
   if (!convRow) {
-    // Enforce class-scoped teacher eligibility when creating a NEW GUARDIAN_TEACHER thread
+    const { config: accessControl } = await getMessagingAccessControl(actor.madrasaId);
+
+    if (actor.kind === "guardian" && convType === "GUARDIAN_TEACHER" && !accessControl.allowGuardianToTeacher) {
+      return {
+        ok: false,
+        status: 403,
+        code: "FORBIDDEN",
+        error: "মাদরাসা প্রশাসন অভিভাবক থেকে শিক্ষকে সরাসরি নতুন বার্তা শুরু করা বন্ধ রেখেছে।",
+      };
+    }
+    if (actor.kind === "guardian" && convType === "GUARDIAN_OFFICE" && !accessControl.allowGuardianToOffice) {
+      return {
+        ok: false,
+        status: 403,
+        code: "FORBIDDEN",
+        error: "মাদরাসা প্রশাসন অভিভাবক থেকে অফিসে নতুন বার্তা শুরু করা বন্ধ রেখেছে।",
+      };
+    }
+    if (actor.kind === "teacher" && !accessControl.allowTeacherInitiate) {
+      return {
+        ok: false,
+        status: 403,
+        code: "FORBIDDEN",
+        error: "মাদরাসা প্রশাসন শিক্ষকদের পক্ষ থেকে নতুন কথোপকথন শুরু করা বন্ধ রেখেছে।",
+      };
+    }
+
+    // Enforce class-scoped teacher eligibility (including admin CUSTOM/BLOCKED rules)
     if (convType === "GUARDIAN_TEACHER" && targetTeacherUserId) {
       const eligibleTeachers = await resolveEligibleTeachersForClass(
         db,
         actor.madrasaId,
         student.classId,
+        accessControl,
       );
       if (!eligibleTeachers.some((t) => t.user_id === targetTeacherUserId)) {
         return {
@@ -1050,6 +1129,15 @@ export async function sendMessage(
     clientMessageId?: unknown;
   },
 ): Promise<MessagingResult<{ message: MessageView; idempotent: boolean }>> {
+  if (actor.messagingBlocked) {
+    return {
+      ok: false,
+      status: 403,
+      code: "PERMISSION_DENIED",
+      error: "প্রশাসন আপনার অভিভাবক মেসেজিং অ্যাক্সেস বন্ধ রেখেছে।",
+    };
+  }
+
   let cleanBody = "";
   if (input.body !== undefined && input.body !== null) {
     if (typeof input.body !== "string") {

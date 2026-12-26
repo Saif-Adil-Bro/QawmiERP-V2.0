@@ -7,6 +7,10 @@ import {
 import { resolveMobileTeacherScope } from "@/lib/mobile-academic-guard";
 import { resolvePortalGuardianStudentIds } from "@/lib/mobile-hr-guard";
 import { studentRoles, teacherRoles } from "@/lib/portal/rules";
+import {
+  getMessagingAccessControl,
+  resolveEffectiveTeacherMessagingScope,
+} from "./settings";
 import type { MessagingActor, MessagingActorKind, ParticipantRole } from "./types";
 
 const ADMIN_MESSAGING_ROLES = new Set([
@@ -170,6 +174,7 @@ export async function authenticateMobileMessaging(
 
   let linkedStudentIds: Set<string> | null = null;
   let allowedClassIds: Set<string> | null = null;
+  let messagingBlocked = false;
 
   if (classified.kind === "guardian") {
     const resolved = await resolvePortalGuardianStudentIds(auth).catch(() => null);
@@ -202,7 +207,9 @@ export async function authenticateMobileMessaging(
         // Fail closed to empty set
       }
     }
-    allowedClassIds = classIds;
+    const controlled = await applyTeacherAccessControl(db, madrasaId, ctx.userId, classIds);
+    allowedClassIds = controlled.allowedClassIds;
+    messagingBlocked = controlled.blocked;
   }
 
   const name =
@@ -231,11 +238,64 @@ export async function authenticateMobileMessaging(
       participantRole: classified.participantRole,
       linkedStudentIds,
       allowedClassIds,
+      messagingBlocked,
       roles,
       permissions,
       deniedPermissions,
     },
   };
+}
+
+async function applyTeacherAccessControl(
+  db: any,
+  madrasaId: string,
+  teacherUserId: string,
+  defaultClassIds: Set<string>,
+): Promise<{ allowedClassIds: Set<string>; blocked: boolean }> {
+  const { config } = await getMessagingAccessControl(madrasaId);
+  const rule = config.teacherRules?.[teacherUserId];
+  if (!rule || rule.mode === "INHERIT") {
+    return { allowedClassIds: defaultClassIds, blocked: false };
+  }
+  if (rule.mode === "BLOCKED") {
+    return { allowedClassIds: new Set(), blocked: true };
+  }
+
+  // CUSTOM mode: strictly validate classIds against this tenant's classes table
+  let validTenantClassIds: Set<string> | undefined;
+  try {
+    const { data: clsRows } = await db
+      .from("classes")
+      .select("id, madrasa_id")
+      .eq("madrasa_id", madrasaId);
+    validTenantClassIds = new Set(
+      (Array.isArray(clsRows) ? clsRows : [])
+        .filter((c: any) => c?.id && String(c.madrasa_id || "") === madrasaId)
+        .map((c: any) => String(c.id)),
+    );
+  } catch {
+    validTenantClassIds = new Set();
+  }
+
+  const resolved = resolveEffectiveTeacherMessagingScope(
+    teacherUserId,
+    defaultClassIds,
+    config,
+    validTenantClassIds,
+  );
+  return { allowedClassIds: resolved.allowedClassIds, blocked: resolved.blocked };
+}
+
+/**
+ * Only senior admin roles (super_admin, admin, muhtamim, naib_muhtamim) without explicit
+ * communication.manage / messaging.access denial can manage tenant messaging access control.
+ */
+export function canManageMessagingAccessControl(actor: MessagingActor): boolean {
+  const denied = new Set(normalizeLowerList(actor.deniedPermissions));
+  if (denied.has("communication.manage") || denied.has("messaging.access")) {
+    return false;
+  }
+  return actor.roles.some((r) => ADMIN_MESSAGING_ROLES.has(r.toLowerCase()));
 }
 
 export type WebMessagingAuthResult =
@@ -296,6 +356,7 @@ export async function resolveWebMessagingActor(
 
   let linkedStudentIds: Set<string> | null = null;
   let allowedClassIds: Set<string> | null = null;
+  let messagingBlocked = false;
 
   if (classified.kind === "guardian") {
     const linked = await linkedStudents(i);
@@ -312,9 +373,17 @@ export async function resolveWebMessagingActor(
     );
   } else if (classified.kind === "teacher") {
     const scope = await teacherScope(i);
-    allowedClassIds = new Set(
+    const defaultClassIds = new Set<string>(
       (scope.classes || []).map((c: any) => String(c?.id || "").trim()).filter(Boolean),
     );
+    const controlled = await applyTeacherAccessControl(
+      i.db,
+      madrasaId,
+      String(i.user.id),
+      defaultClassIds,
+    );
+    allowedClassIds = controlled.allowedClassIds;
+    messagingBlocked = controlled.blocked;
   }
 
   const name =
@@ -342,6 +411,7 @@ export async function resolveWebMessagingActor(
       participantRole: classified.participantRole,
       linkedStudentIds,
       allowedClassIds,
+      messagingBlocked,
       roles,
       permissions,
       deniedPermissions,

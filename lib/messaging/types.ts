@@ -28,8 +28,10 @@ export interface MessagingActor {
   participantRole: ParticipantRole;
   /** Non-null for guardians: strictly linked child student IDs in this tenant. */
   linkedStudentIds: Set<string> | null;
-  /** Non-null for teachers: strictly assigned + in-charge class IDs in this tenant. */
+  /** Non-null for teachers: strictly assigned + in-charge class IDs in this tenant (after admin access control). */
   allowedClassIds: Set<string> | null;
+  /** True when admin explicitly set this teacher's messaging access mode to BLOCKED. */
+  messagingBlocked?: boolean;
   roles: string[];
   permissions: string[];
   deniedPermissions: string[];

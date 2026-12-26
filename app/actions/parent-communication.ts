@@ -27,22 +27,34 @@ import {
   FeeAlertStudentInfo,
   DEFAULT_ABSENCE_SETTINGS,
   DEFAULT_FEE_ALERT_TEMPLATE,
+  type AdminMessagingClassOption,
+  type AdminMessagingControlOverview,
+  type AdminTeacherAccessRow,
   type ConversationSummary,
   type ConversationType,
   type EligibleTeacherOption,
   type MessageView,
+  type MessagingAccessControlConfig,
   type MessagingErrorCode,
   type MessagingStudentOption,
+  type MessagingUiPreferences,
 } from "./parent-communication-types";
 import {
+  canManageMessagingAccessControl,
+  DEFAULT_MESSAGING_ACCESS_CONTROL,
+  DEFAULT_MESSAGING_UI_PREFS,
   findOrCreateConversation,
   getUnreadSummary,
+  getUserMessagingUiPrefs,
   listConversations,
   listEligibleTeachersForStudent,
   listMessages,
   listMessagingStudents,
+  loadAdminMessagingControlOverview,
   markConversationRead,
   resolveWebMessagingActor,
+  saveMessagingAccessControl,
+  saveUserMessagingUiPrefs,
   sendMessage,
 } from "@/lib/messaging";
 
@@ -51,12 +63,17 @@ export type {
   AbsenceAlertSettings,
   AbsentStudentInfo,
   FeeAlertStudentInfo,
+  AdminMessagingClassOption,
+  AdminMessagingControlOverview,
+  AdminTeacherAccessRow,
   ConversationSummary,
   ConversationType,
   EligibleTeacherOption,
   MessageView,
+  MessagingAccessControlConfig,
   MessagingErrorCode,
   MessagingStudentOption,
+  MessagingUiPreferences,
 };
 
 // -------------------------------------------------------------
@@ -1548,5 +1565,153 @@ export async function listMessagingStudentsAction(): Promise<{
     students: res.data,
   };
 }
+
+export async function getMessagingAccessControlAction(): Promise<{
+  success: boolean;
+  config: MessagingAccessControlConfig;
+  teachers: AdminTeacherAccessRow[];
+  classes: AdminMessagingClassOption[];
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return {
+      success: false,
+      config: DEFAULT_MESSAGING_ACCESS_CONTROL,
+      teachers: [],
+      classes: [],
+      error: auth.error,
+      code: auth.code,
+    };
+  }
+  if (!canManageMessagingAccessControl(auth.actor)) {
+    return {
+      success: false,
+      config: DEFAULT_MESSAGING_ACCESS_CONTROL,
+      teachers: [],
+      classes: [],
+      error: "মেসেজিং অ্যাক্সেস কন্ট্রোল দেখার অনুমতি কেবল প্রশাসনের আছে।",
+      code: "PERMISSION_DENIED",
+    };
+  }
+
+  const overview = await loadAdminMessagingControlOverview(auth.db, auth.actor.madrasaId);
+  return {
+    success: true,
+    config: overview.config,
+    teachers: overview.teachers,
+    classes: overview.classes,
+  };
+}
+
+export async function saveMessagingAccessControlAction(
+  input: Partial<MessagingAccessControlConfig>,
+): Promise<{
+  success: boolean;
+  config?: MessagingAccessControlConfig;
+  storage?: "sql" | "fallback";
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("write");
+  if (!auth.ok) {
+    return { success: false, error: auth.error, code: auth.code };
+  }
+  if (!canManageMessagingAccessControl(auth.actor)) {
+    return {
+      success: false,
+      error: "মেসেজিং অ্যাক্সেস কন্ট্রোল পরিবর্তনের অনুমতি কেবল প্রশাসনের আছে।",
+      code: "PERMISSION_DENIED",
+    };
+  }
+
+  const saved = await saveMessagingAccessControl(
+    auth.db,
+    auth.actor.madrasaId,
+    input,
+    auth.actor.userId,
+  );
+  if (!saved.ok) {
+    return { success: false, error: saved.error, code: "INTERNAL_ERROR" };
+  }
+
+  await logAuditEvent({
+    madrasaId: auth.actor.madrasaId,
+    actorId: auth.actor.userId,
+    actorName: auth.actor.name,
+    actorEmail: auth.actor.email,
+    actorRole: auth.actor.roles[0] || "admin",
+    module: "communication",
+    action: "MESSAGING_ACCESS_CONTROL_UPDATED",
+    entityType: "madrasa_settings",
+    entityId: auth.actor.madrasaId,
+    summary: "শিক্ষক-জামাত গার্ডিয়ান মেসেজিং অ্যাক্সেস কন্ট্রোল হালনাগাদ করা হয়েছে।",
+    newValue: saved.config,
+    severity: "WARNING",
+  }).catch(() => {});
+
+  revalidatePath("/dashboard/communication/messages");
+  revalidatePath("/teacher-portal/messages");
+  revalidatePath("/portal/messages");
+
+  return {
+    success: true,
+    config: saved.config,
+    storage: saved.storage,
+  };
+}
+
+export async function getMyMessagingUiPrefsAction(): Promise<{
+  success: boolean;
+  prefs: MessagingUiPreferences;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return {
+      success: false,
+      prefs: DEFAULT_MESSAGING_UI_PREFS,
+      error: auth.error,
+      code: auth.code,
+    };
+  }
+
+  const res = await getUserMessagingUiPrefs(auth.actor.madrasaId, auth.actor.userId);
+  return {
+    success: true,
+    prefs: res.prefs,
+  };
+}
+
+export async function saveMyMessagingUiPrefsAction(
+  input: Partial<MessagingUiPreferences>,
+): Promise<{
+  success: boolean;
+  prefs?: MessagingUiPreferences;
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return { success: false, error: auth.error, code: auth.code };
+  }
+
+  const saved = await saveUserMessagingUiPrefs(
+    auth.actor.madrasaId,
+    auth.actor.userId,
+    input,
+  );
+  if (!saved.ok) {
+    return { success: false, error: saved.error, code: "INTERNAL_ERROR" };
+  }
+
+  return {
+    success: true,
+    prefs: saved.prefs,
+  };
+}
+
 
 
