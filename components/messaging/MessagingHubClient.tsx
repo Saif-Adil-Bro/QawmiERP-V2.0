@@ -784,7 +784,10 @@ export default function MessagingHubClient({
   const rootHeightClass =
     portalVariant === "dashboard"
       ? "h-full"
-      : "h-[calc(100dvh-4.5rem)] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm";
+      : // Mobile: reserve the fixed bottom-nav height (md:hidden in the
+        // portal shells, ~3.75rem + safe-area) so the composer stays
+        // visible above the bottom menu instead of sliding under it.
+        "h-[calc(100dvh-4.5rem-3.75rem-env(safe-area-inset-bottom,0px))] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm md:h-[calc(100dvh-4.5rem)]";
 
   return (
     <div
@@ -1084,12 +1087,19 @@ export default function MessagingHubClient({
           </div>
         </aside>
 
-        {/* RIGHT COLUMN: Active Thread (full-screen overlay on mobile, right pane on desktop) */}
+        {/* RIGHT COLUMN: Active Thread (full-screen overlay on mobile, right pane on desktop).
+            Mobile overlay stops above the fixed bottom menu (dashboard nav is
+            lg:hidden, portal navs are md:hidden) so the composer/input box is
+            never covered by it; desktop layout is unchanged. */}
         <section
           aria-label="বার্তা থ্রেড"
           className={
             selectedConvId
-              ? "fixed inset-0 z-40 flex h-dvh min-h-0 flex-col bg-white dark:bg-slate-950 lg:static lg:inset-auto lg:z-auto lg:h-full lg:flex-1"
+              ? `fixed inset-x-0 top-0 z-40 flex min-h-0 flex-col bg-white dark:bg-slate-950 lg:static lg:inset-auto lg:z-auto lg:h-full lg:flex-1 ${
+                  portalVariant === "dashboard"
+                    ? "bottom-[calc(3.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-auto"
+                    : "bottom-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:bottom-0 lg:bottom-auto"
+                }`
               : "hidden min-h-0 flex-1 flex-col bg-slate-50/50 dark:bg-slate-950 lg:flex"
           }
         >

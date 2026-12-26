@@ -41,8 +41,10 @@ export default async function DashboardCommunicationMessagesPage() {
       ])
     : [null, null];
 
+  // Mobile: also reserve the fixed bottom-nav height (lg:hidden, ~3.75rem
+  // + safe-area) so the composer never slides under the bottom menu.
   return (
-    <div className="flex h-[calc(100dvh-4rem)] w-full flex-col overflow-hidden">
+    <div className="flex h-[calc(100dvh-4rem-3.75rem-env(safe-area-inset-bottom,0px))] w-full flex-col overflow-hidden lg:h-[calc(100dvh-4rem)]">
       <ModuleIntro />
       <div className="min-h-0 flex-1 overflow-hidden">
         <MessagingHubClient

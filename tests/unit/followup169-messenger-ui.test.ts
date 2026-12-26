@@ -174,4 +174,30 @@ describe("FOLLOWUP169 (Batch 25C) — Messenger UI helpers & full-page wiring", 
     expect(pageSrc).toContain("<ModuleIntro");
     expect(pageSrc).toContain("<MessagingHubClient");
   });
+
+  it("reserves fixed bottom-nav space on mobile so the composer is not covered", () => {
+    const pageSrc = fs.readFileSync(
+      path.join(process.cwd(), "app/dashboard/communication/messages/page.tsx"),
+      "utf8",
+    );
+    const hubSrc = fs.readFileSync(
+      path.join(process.cwd(), "components/messaging/MessagingHubClient.tsx"),
+      "utf8",
+    );
+    // Dashboard page height subtracts header + bottom nav on mobile only.
+    expect(pageSrc).toContain(
+      "h-[calc(100dvh-4rem-3.75rem-env(safe-area-inset-bottom,0px))]",
+    );
+    expect(pageSrc).toContain("lg:h-[calc(100dvh-4rem)]");
+    // Portal root height subtracts bottom nav below md only.
+    expect(hubSrc).toContain(
+      "h-[calc(100dvh-4.5rem-3.75rem-env(safe-area-inset-bottom,0px))]",
+    );
+    expect(hubSrc).toContain("md:h-[calc(100dvh-4.5rem)]");
+    // Mobile thread overlay stops above the bottom menu.
+    expect(hubSrc).toContain(
+      "bottom-[calc(3.75rem+env(safe-area-inset-bottom,0px))]",
+    );
+    expect(hubSrc).not.toContain("fixed inset-0 z-40 flex h-dvh");
+  });
 });
