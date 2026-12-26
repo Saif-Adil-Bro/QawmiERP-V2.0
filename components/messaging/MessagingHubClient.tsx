@@ -2,15 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   Building2,
+  Clock,
   GraduationCap,
   Loader2,
   MessageSquare,
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Shield,
@@ -43,6 +47,16 @@ import {
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import MessagingUiSettingsDrawer from "./MessagingUiSettingsDrawer";
 import MessagingAccessControlDrawer from "./MessagingAccessControlDrawer";
+import {
+  formatBubbleTimeBn,
+  formatConversationListTimeBn,
+  getAvatarInitial,
+  getAvatarToneClass,
+  getConversationCounterpartyLabel,
+  groupMessagesForThread,
+  mergeServerAndOptimisticMessages,
+  type DisplayMessage,
+} from "./messaging-ui-helpers";
 
 export interface MessagingHubClientProps {
   currentUserId: string;
@@ -62,6 +76,8 @@ export interface MessagingHubClientProps {
 }
 
 const POLL_INTERVAL_MS = 15_000;
+const NEAR_BOTTOM_THRESHOLD_PX = 100;
+const MAX_TEXTAREA_HEIGHT_PX = 128;
 
 function generateClientMessageId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -91,31 +107,49 @@ function playSubtleNotificationChime() {
   }
 }
 
-function formatMessageTimeBn(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return "";
-  try {
-    const d = new Date(ms);
-    const now = new Date();
-    const sameDay =
-      d.toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" }) ===
-      now.toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
-    if (sameDay) {
-      return d.toLocaleTimeString("bn-BD", {
-        timeZone: "Asia/Dhaka",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    }
-    return d.toLocaleDateString("bn-BD", {
-      timeZone: "Asia/Dhaka",
-      day: "numeric",
-      month: "short",
-    });
-  } catch {
-    return "";
-  }
+function ConversationListSkeleton() {
+  return (
+    <div className="space-y-1 p-2" aria-label="কথোপকথন লোড হচ্ছে" aria-busy="true">
+      {Array.from({ length: 6 }).map((_, idx) => (
+        <div key={idx} className="flex items-center gap-3 rounded-xl px-3 py-2.5">
+          <div className="h-11 w-11 shrink-0 animate-pulse rounded-full bg-slate-200 dark:bg-slate-800" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-3.5 w-28 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+              <div className="h-2.5 w-10 animate-pulse rounded bg-slate-200/80 dark:bg-slate-800/80" />
+            </div>
+            <div className="h-3 w-44 animate-pulse rounded bg-slate-200/70 dark:bg-slate-800/70" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ThreadMessagesSkeleton() {
+  const rows = [
+    { mine: false, width: "w-52" },
+    { mine: false, width: "w-36" },
+    { mine: true, width: "w-48" },
+    { mine: false, width: "w-60" },
+    { mine: true, width: "w-40" },
+  ];
+  return (
+    <div className="space-y-3 py-4" aria-label="বার্তা লোড হচ্ছে" aria-busy="true">
+      <div className="mx-auto h-5 w-16 animate-pulse rounded-full bg-slate-200 dark:bg-slate-800" />
+      {rows.map((r, i) => (
+        <div key={i} className={`flex ${r.mine ? "justify-end" : "justify-start"}`}>
+          <div
+            className={`h-11 ${r.width} animate-pulse rounded-2xl ${
+              r.mine
+                ? "bg-emerald-200/60 dark:bg-emerald-900/40"
+                : "bg-slate-200/80 dark:bg-slate-800"
+            }`}
+          />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export default function MessagingHubClient({
@@ -152,6 +186,7 @@ export default function MessagingHubClient({
 
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageView[]>([]);
+  const [optimisticByConv, setOptimisticByConv] = useState<Record<string, DisplayMessage[]>>({});
   const [msgNextCursor, setMsgNextCursor] = useState<string | null>(null);
   const [msgHasMore, setMsgHasMore] = useState<boolean>(false);
   const [threadLoading, setThreadLoading] = useState<boolean>(false);
@@ -159,10 +194,14 @@ export default function MessagingHubClient({
   const [threadError, setThreadError] = useState<string | null>(null);
 
   const [composerText, setComposerText] = useState<string>("");
-  const [sending, setSending] = useState<boolean>(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const pendingClientMsgIdRef = useRef<string | null>(null);
+  const [newIncomingCount, setNewIncomingCount] = useState<number>(0);
+
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isNearBottomRef = useRef<boolean>(true);
+  const prevThreadIdRef = useRef<string | null>(null);
+  const prevServerLastMsgIdRef = useRef<string | null>(null);
   const prevUnreadRef = useRef<number>(initialTotalUnread);
 
   // Derived permissions for new-conversation button
@@ -199,17 +238,27 @@ export default function MessagingHubClient({
   const theme = MESSAGING_THEME_PRESETS[uiPrefs.accentTheme] || MESSAGING_THEME_PRESETS.emerald;
   const msgFontClass =
     uiPrefs.fontSize === "sm" ? "text-xs" : uiPrefs.fontSize === "lg" ? "text-base" : "text-sm";
-  const bubblePadClass = uiPrefs.density === "compact" ? "px-3 py-1.5" : "px-3.5 py-2.5";
-  const listRowPadClass = uiPrefs.density === "compact" ? "px-3.5 py-2" : "px-4 py-3";
-  const threadGapClass = uiPrefs.density === "compact" ? "space-y-1.5" : "space-y-3";
-  const mineBubbleRadius =
-    uiPrefs.bubbleStyle === "minimal" ? "rounded-lg" : "rounded-2xl rounded-br-sm";
-  const otherBubbleRadius =
-    uiPrefs.bubbleStyle === "minimal" ? "rounded-lg" : "rounded-2xl rounded-bl-sm";
+  const bubblePadClass = uiPrefs.density === "compact" ? "px-3 py-1.5" : "px-3.5 py-2";
+  const listRowPadClass = uiPrefs.density === "compact" ? "px-3 py-2" : "px-3.5 py-2.5";
 
   const selectedConversation = useMemo(
     () => conversations.find((c) => c.id === selectedConvId) || null,
     [conversations, selectedConvId],
+  );
+
+  const activeOptimistic = useMemo(
+    () => (selectedConvId ? optimisticByConv[selectedConvId] || [] : []),
+    [optimisticByConv, selectedConvId],
+  );
+
+  const displayMessages = useMemo(
+    () => mergeServerAndOptimisticMessages(messages, activeOptimistic),
+    [messages, activeOptimistic],
+  );
+
+  const groupedMessages = useMemo(
+    () => groupMessagesForThread(displayMessages),
+    [displayMessages],
   );
 
   const filteredConversations = useMemo(() => {
@@ -235,6 +284,36 @@ export default function MessagingHubClient({
       ),
     );
   }, [initialStudents, studentSearch]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior, block: "end" });
+    } else if (threadScrollRef.current) {
+      threadScrollRef.current.scrollTo({
+        top: threadScrollRef.current.scrollHeight,
+        behavior,
+      });
+    }
+    isNearBottomRef.current = true;
+    setNewIncomingCount(0);
+  }, []);
+
+  const handleThreadScroll = useCallback(() => {
+    const el = threadScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= NEAR_BOTTOM_THRESHOLD_PX;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setNewIncomingCount(0);
+    }
+  }, []);
+
+  const resizeTextarea = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT_PX)}px`;
+  }, []);
 
   const markRead = useCallback(async (conversationId: string, lastMessageId?: string | null) => {
     const res = await markConversationReadAction(conversationId, lastMessageId ?? undefined);
@@ -307,12 +386,50 @@ export default function MessagingHubClient({
           return;
         }
         const chronological = [...res.items].reverse();
+        const confirmedClientIds = new Set(
+          chronological.map((m) => m.client_message_id).filter(Boolean) as string[],
+        );
+
+        // Reconcile optimistic items that are now confirmed by server
+        if (confirmedClientIds.size > 0) {
+          setOptimisticByConv((prev) => {
+            const existing = prev[conversationId];
+            if (!existing || existing.length === 0) return prev;
+            const remaining = existing.filter(
+              (opt) => !opt.client_message_id || !confirmedClientIds.has(opt.client_message_id),
+            );
+            if (remaining.length === existing.length) return prev;
+            return { ...prev, [conversationId]: remaining };
+          });
+        }
+
+        const prevLastId = prevServerLastMsgIdRef.current;
+        const newLastMsg = chronological[chronological.length - 1] || null;
+        const isSameThread = prevThreadIdRef.current === conversationId;
+
         setMessages(chronological);
         setMsgNextCursor(res.nextCursor);
         setMsgHasMore(res.hasMore);
         setThreadError(null);
 
-        const latestMsgId = chronological[chronological.length - 1]?.id || null;
+        if (!isSameThread) {
+          prevThreadIdRef.current = conversationId;
+          prevServerLastMsgIdRef.current = newLastMsg?.id || null;
+          requestAnimationFrame(() => scrollToBottom("auto"));
+        } else if (newLastMsg && newLastMsg.id !== prevLastId) {
+          const prevIdx = prevLastId ? chronological.findIndex((m) => m.id === prevLastId) : -1;
+          const addedCount =
+            prevIdx >= 0 ? chronological.length - 1 - prevIdx : 1;
+          prevServerLastMsgIdRef.current = newLastMsg.id;
+
+          if (newLastMsg.sender_id === currentUserId || isNearBottomRef.current) {
+            requestAnimationFrame(() => scrollToBottom("smooth"));
+          } else {
+            setNewIncomingCount((c) => c + Math.max(1, addedCount));
+          }
+        }
+
+        const latestMsgId = newLastMsg?.id || null;
         if (autoMarkRead) {
           await markRead(conversationId, latestMsgId);
         }
@@ -322,25 +439,23 @@ export default function MessagingHubClient({
         if (!silent) setThreadLoading(false);
       }
     },
-    [markRead],
+    [currentUserId, markRead, scrollToBottom],
   );
 
   const handleSelectConversation = useCallback(
     (convId: string) => {
       setSelectedConvId(convId);
-      setSendError(null);
-      pendingClientMsgIdRef.current = null;
+      setNewIncomingCount(0);
+      isNearBottomRef.current = true;
+      prevThreadIdRef.current = null;
+      prevServerLastMsgIdRef.current = null;
+      setMessages([]);
       void loadThread(convId, { silent: false, autoMarkRead: true });
     },
     [loadThread],
   );
 
-  useEffect(() => {
-    if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [selectedConvId, messages.length]);
-
+  // 15s polling for list + active thread + unread count
   useEffect(() => {
     if (migrationPending) return;
     const timer = setInterval(() => {
@@ -353,6 +468,7 @@ export default function MessagingHubClient({
     return () => clearInterval(timer);
   }, [migrationPending, selectedConvId, refreshConversations, loadThread]);
 
+  // Load class-scoped eligible teachers when creating a GUARDIAN_TEACHER thread
   useEffect(() => {
     if (!newModalOpen || newConvType !== "GUARDIAN_TEACHER" || actorKind === "teacher") {
       return;
@@ -420,6 +536,10 @@ export default function MessagingHubClient({
 
   const handleLoadOlderMessages = async () => {
     if (!selectedConvId || !msgHasMore || !msgNextCursor || loadingOlderMsgs) return;
+    const scrollEl = threadScrollRef.current;
+    const prevScrollHeight = scrollEl?.scrollHeight || 0;
+    const prevScrollTop = scrollEl?.scrollTop || 0;
+
     setLoadingOlderMsgs(true);
     try {
       const res = await listConversationMessagesAction(selectedConvId, {
@@ -434,72 +554,171 @@ export default function MessagingHubClient({
         });
         setMsgNextCursor(res.nextCursor);
         setMsgHasMore(res.hasMore);
+        // Preserve scroll position when prepending older messages
+        requestAnimationFrame(() => {
+          if (scrollEl) {
+            const nextScrollHeight = scrollEl.scrollHeight;
+            scrollEl.scrollTop = prevScrollTop + (nextScrollHeight - prevScrollHeight);
+          }
+        });
       }
     } finally {
       setLoadingOlderMsgs(false);
     }
   };
 
+  const dispatchMessage = useCallback(
+    async (convId: string, bodyText: string, clientMessageId: string) => {
+      try {
+        const res = await sendConversationMessageAction({
+          conversationId: convId,
+          body: bodyText,
+          clientMessageId,
+        });
+
+        if (res.code === "MIGRATION_PENDING") {
+          setMigrationPending(true);
+          setOptimisticByConv((prev) => ({
+            ...prev,
+            [convId]: (prev[convId] || []).map((m) =>
+              m.client_message_id === clientMessageId
+                ? {
+                    ...m,
+                    optimisticStatus: "failed",
+                    optimisticError:
+                      res.error || "মেসেজিং ডেটাবেজ মাইগ্রেশন এখনো সম্পন্ন হয়নি।",
+                  }
+                : m,
+            ),
+          }));
+          return;
+        }
+
+        if (!res.success || !res.message) {
+          setOptimisticByConv((prev) => ({
+            ...prev,
+            [convId]: (prev[convId] || []).map((m) =>
+              m.client_message_id === clientMessageId
+                ? {
+                    ...m,
+                    optimisticStatus: "failed",
+                    optimisticError: res.error || "বার্তা পাঠানো যায়নি।",
+                  }
+                : m,
+            ),
+          }));
+          return;
+        }
+
+        const sentMsg = res.message;
+        // Remove optimistic placeholder & add confirmed server message
+        setOptimisticByConv((prev) => ({
+          ...prev,
+          [convId]: (prev[convId] || []).filter(
+            (m) => m.client_message_id !== clientMessageId,
+          ),
+        }));
+        if (selectedConvId === convId) {
+          prevServerLastMsgIdRef.current = sentMsg.id;
+          setMessages((prev) =>
+            prev.some((m) => m.id === sentMsg.id) ? prev : [...prev, sentMsg],
+          );
+        }
+        setConversations((prev) =>
+          prev
+            .map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    last_message_id: sentMsg.id,
+                    last_message_at: sentMsg.created_at,
+                    last_message_preview: sentMsg.body.slice(0, 120),
+                    unread_count: 0,
+                  }
+                : c,
+            )
+            .sort(
+              (a, b) =>
+                (Date.parse(b.last_message_at || b.created_at || "") || 0) -
+                (Date.parse(a.last_message_at || a.created_at || "") || 0),
+            ),
+        );
+      } catch {
+        setOptimisticByConv((prev) => ({
+          ...prev,
+          [convId]: (prev[convId] || []).map((m) =>
+            m.client_message_id === clientMessageId
+              ? {
+                  ...m,
+                  optimisticStatus: "failed",
+                  optimisticError: "নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।",
+                }
+              : m,
+          ),
+        }));
+      }
+    },
+    [selectedConvId],
+  );
+
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!selectedConvId || sending || messagingBlocked) return;
+    if (!selectedConvId || migrationPending || messagingBlocked) return;
     const text = composerText.trim();
     if (!text) return;
 
-    setSending(true);
-    setSendError(null);
+    const clientMessageId = generateClientMessageId();
+    const optimisticMsg: DisplayMessage = {
+      id: `optimistic:${clientMessageId}`,
+      conversation_id: selectedConvId,
+      madrasa_id: selectedConversation?.madrasa_id || "",
+      sender_id: currentUserId,
+      sender_name: "আপনি",
+      sender_role: null,
+      client_message_id: clientMessageId,
+      body: text,
+      attachment_url: null,
+      edited_at: null,
+      deleted_at: null,
+      created_at: new Date().toISOString(),
+      optimisticStatus: "sending",
+    };
 
-    if (!pendingClientMsgIdRef.current) {
-      pendingClientMsgIdRef.current = generateClientMessageId();
+    setComposerText("");
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
     }
-    const clientMessageId = pendingClientMsgIdRef.current;
+    setOptimisticByConv((prev) => ({
+      ...prev,
+      [selectedConvId]: [...(prev[selectedConvId] || []), optimisticMsg],
+    }));
+    requestAnimationFrame(() => scrollToBottom("smooth"));
 
-    try {
-      const res = await sendConversationMessageAction({
-        conversationId: selectedConvId,
-        body: text,
-        clientMessageId,
-      });
-      if (res.code === "MIGRATION_PENDING") {
-        setMigrationPending(true);
-        setSendError(res.error || "মেসেজিং ডেটাবেজ মাইগ্রেশন এখনো সম্পন্ন হয়নি।");
-        return;
-      }
-      if (!res.success || !res.message) {
-        setSendError(res.error || "বার্তা পাঠানো যায়নি। আবার চেষ্টা করুন।");
-        return;
-      }
+    await dispatchMessage(selectedConvId, text, clientMessageId);
+  };
 
-      const sentMsg = res.message;
-      pendingClientMsgIdRef.current = null;
-      setComposerText("");
-      setMessages((prev) =>
-        prev.some((m) => m.id === sentMsg.id) ? prev : [...prev, sentMsg],
-      );
-      setConversations((prev) =>
-        prev
-          .map((c) =>
-            c.id === selectedConvId
-              ? {
-                  ...c,
-                  last_message_id: sentMsg.id,
-                  last_message_at: sentMsg.created_at,
-                  last_message_preview: sentMsg.body.slice(0, 120),
-                  unread_count: 0,
-                }
-              : c,
-          )
-          .sort(
-            (a, b) =>
-              (Date.parse(b.last_message_at || b.created_at || "") || 0) -
-              (Date.parse(a.last_message_at || a.created_at || "") || 0),
-          ),
-      );
-    } catch {
-      setSendError("নেটওয়ার্ক সমস্যার কারণে বার্তা পাঠানো যায়নি।");
-    } finally {
-      setSending(false);
-    }
+  const handleRetryMessage = async (msg: DisplayMessage) => {
+    if (!msg.client_message_id || !msg.conversation_id) return;
+    const convId = msg.conversation_id;
+    const clientMessageId = msg.client_message_id;
+
+    setOptimisticByConv((prev) => ({
+      ...prev,
+      [convId]: (prev[convId] || []).map((m) =>
+        m.client_message_id === clientMessageId
+          ? { ...m, optimisticStatus: "sending", optimisticError: undefined }
+          : m,
+      ),
+    }));
+    await dispatchMessage(convId, msg.body, clientMessageId);
+  };
+
+  const handleDismissFailedMessage = (convId: string, clientMessageId: string | null) => {
+    if (!clientMessageId) return;
+    setOptimisticByConv((prev) => ({
+      ...prev,
+      [convId]: (prev[convId] || []).filter((m) => m.client_message_id !== clientMessageId),
+    }));
   };
 
   const handleCreateConversation = async (e: React.FormEvent) => {
@@ -560,297 +779,391 @@ export default function MessagingHubClient({
   };
 
   const pageTitle =
-    portalVariant === "guardian"
-      ? "উস্তাদ ও অফিস বার্তা"
-      : portalVariant === "teacher"
-        ? "অভিভাবক বার্তা"
-        : "অভিভাবক বার্তা";
+    portalVariant === "guardian" ? "উস্তাদ ও অফিস বার্তা" : "অভিভাবক বার্তা";
 
-  const pageSubtitle =
-    portalVariant === "guardian"
-      ? "আপনার সন্তানের নির্ধারিত উস্তাদ ও মাদরাসা অফিসের সাথে সরাসরি যোগাযোগ করুন"
-      : portalVariant === "teacher"
-        ? "আপনার অনুমোদিত জামাতের শিক্ষার্থীদের অভিভাবকদের সাথে সরাসরি যোগাযোগ করুন"
-        : "শিক্ষার্থীভিত্তিক অভিভাবক, শ্রেণি শিক্ষক ও মাদরাসা অফিসের সরাসরি দ্বিমুখী বার্তা আদান-প্রদান";
+  const rootHeightClass =
+    portalVariant === "dashboard"
+      ? "h-full"
+      : "h-[calc(100dvh-4.5rem)] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm";
 
   return (
-    <div className="space-y-4 p-4 md:p-6">
-      {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
-            <MessageSquare className={`h-6 w-6 ${theme.iconAccentClass}`} />
-            {pageTitle}
-            {totalUnread > 0 && (
-              <span
-                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${theme.unreadBadgeClass}`}
+    <div
+      className={`flex w-full flex-col overflow-hidden bg-white dark:bg-slate-950 ${rootHeightClass}`}
+    >
+      {/* Compact status banners (only shown when blocked / migration pending / list error) */}
+      {(messagingBlocked || migrationPending || (listError && !migrationPending)) && (
+        <div className="shrink-0 space-y-1.5 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+          {messagingBlocked && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              <ShieldBan className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <div>
+                <p className="font-semibold">অভিভাবক মেসেজিং অ্যাক্সেস বর্তমানে বন্ধ রয়েছে</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed">
+                  মাদরাসা প্রশাসন আপনার অ্যাকাউন্টের জন্য অভিভাবক মেসেজিং বন্ধ রেখেছে। প্রয়োজনে মুহতামিম বা অফিস প্রশাসনের সাথে যোগাযোগ করুন।
+                </p>
+              </div>
+            </div>
+          )}
+
+          {migrationPending && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div>
+                <p className="font-semibold">মেসেজিং ডেটাবেজ এখনো সক্রিয় করা হয়নি</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed">
+                  সরাসরি বার্তা আদান-প্রদান চালু করতে প্রশাসক কর্তৃক মেসেজিং ডেটাবেজ মাইগ্রেশন সম্পন্ন করা প্রয়োজন।
+                </p>
+              </div>
+            </div>
+          )}
+
+          {listError && !migrationPending && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
+              <span>{listError}</span>
+              <button
+                type="button"
+                onClick={() => void refreshConversations(false)}
+                className="shrink-0 rounded-md bg-rose-100 px-2.5 py-1 text-[11px] font-semibold text-rose-900 hover:bg-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:bg-rose-900/50 dark:text-rose-200"
               >
-                {toBanglaNumber(totalUnread)} অপঠিত
-              </span>
-            )}
-          </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{pageSubtitle}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void refreshConversations(false)}
-            disabled={listLoading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-          >
-            <RefreshCw className={`h-4 w-4 ${listLoading ? "animate-spin" : ""}`} />
-            <span className="hidden sm:inline">রিফ্রেশ</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setUiDrawerOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-          >
-            <Palette className={`h-4 w-4 ${theme.iconAccentClass}`} />
-            ডিসপ্লে সেটিংস
-          </button>
-
-          {canManageAccessControl && (
-            <button
-              type="button"
-              onClick={() => setAccessDrawerOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
-            >
-              <Shield className="h-4 w-4" />
-              অ্যাক্সেস কন্ট্রোল
-            </button>
-          )}
-
-          {canCreateAnyConversation && (
-            <button
-              type="button"
-              onClick={() => {
-                setCreateError(null);
-                setNewConvType(
-                  canStartTeacherThread && (actorKind === "teacher" || !canStartOfficeThread)
-                    ? "GUARDIAN_TEACHER"
-                    : "GUARDIAN_OFFICE",
-                );
-                setNewModalOpen(true);
-              }}
-              disabled={migrationPending}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-50 ${theme.primaryButtonClass}`}
-            >
-              <Plus className="h-4 w-4" />
-              নতুন কথোপকথন
-            </button>
+                আবার চেষ্টা করুন
+              </button>
+            </div>
           )}
         </div>
-      </div>
-
-      {/* Admin-blocked teacher notice */}
-      {messagingBlocked && (
-        <div className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
-          <ShieldBan className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400" />
-          <div>
-            <p className="font-semibold">অভিভাবক মেসেজিং অ্যাক্সেস বর্তমানে বন্ধ রয়েছে</p>
-            <p className="mt-0.5 text-xs leading-relaxed">
-              মাদরাসা প্রশাসন আপনার অ্যাকাউন্টের জন্য অভিভাবক মেসেজিং বন্ধ রেখেছে। প্রয়োজনে মুহতামিম বা অফিস প্রশাসনের সাথে যোগাযোগ করুন।
-            </p>
-          </div>
-        </div>
       )}
 
-      {/* Migration pending graceful banner */}
-      {migrationPending && (
-        <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <div>
-            <p className="font-semibold">মেসেজিং ডেটাবেজ এখনো সক্রিয় করা হয়নি</p>
-            <p className="mt-0.5 text-xs leading-relaxed">
-              সরাসরি বার্তা আদান-প্রদান চালু করতে প্রশাসক কর্তৃক মেসেজিং ডেটাবেজ মাইগ্রেশন সম্পন্ন করা প্রয়োজন। মাইগ্রেশন সম্পন্ন হলে এই পাতাটি স্বয়ংক্রিয়ভাবে চালু হবে।
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* List error banner */}
-      {listError && !migrationPending && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
-          <span>{listError}</span>
-          <button
-            type="button"
-            onClick={() => void refreshConversations(false)}
-            className="rounded-md bg-rose-100 px-2.5 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-200 dark:bg-rose-900/50 dark:text-rose-200"
-          >
-            আবার চেষ্টা করুন
-          </button>
-        </div>
-      )}
-
-      {/* Main Split Messaging Layout */}
-      <div className="grid h-[calc(100vh-15rem)] min-h-[520px] grid-cols-1 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:grid-cols-12">
-        {/* LEFT PANE: Conversation List */}
+      {/* Full-Height Split Messenger Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* LEFT COLUMN: Conversation List (independent scroll) */}
         <aside
-          className={`flex flex-col border-slate-200 dark:border-slate-800 lg:col-span-4 lg:border-r ${
+          aria-label="কথোপকথন তালিকা"
+          className={`flex min-h-0 w-full flex-col border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:w-[340px] lg:shrink-0 lg:border-r xl:w-[380px] ${
             selectedConvId ? "hidden lg:flex" : "flex"
           }`}
         >
-          <div className="border-b border-slate-200 p-3 dark:border-slate-800">
-            <div className="relative">
+          {/* Left Top Header */}
+          <div className="shrink-0 border-b border-slate-200/80 px-3.5 py-3 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <h1 className="truncate text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                  {pageTitle}
+                </h1>
+                {totalUnread > 0 && (
+                  <span
+                    className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-bold ${theme.unreadBadgeClass}`}
+                  >
+                    {toBanglaNumber(totalUnread)}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void refreshConversations(false)}
+                  disabled={listLoading}
+                  title="রিফ্রেশ করুন"
+                  aria-label="কথোপকথন তালিকা রিফ্রেশ করুন"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <RefreshCw className={`h-4 w-4 ${listLoading ? "animate-spin" : ""}`} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setUiDrawerOpen(true)}
+                  title="ডিসপ্লে সেটিংস"
+                  aria-label="ডিসপ্লে সেটিংস খুলুন"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <Palette className={`h-4 w-4 ${theme.iconAccentClass}`} />
+                </button>
+
+                {canManageAccessControl && (
+                  <button
+                    type="button"
+                    onClick={() => setAccessDrawerOpen(true)}
+                    title="অ্যাক্সেস কন্ট্রোল"
+                    aria-label="অ্যাক্সেস কন্ট্রোল সেটিংস খুলুন"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-700 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                  >
+                    <Shield className="h-4 w-4" />
+                  </button>
+                )}
+
+                {canCreateAnyConversation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateError(null);
+                      setNewConvType(
+                        canStartTeacherThread && (actorKind === "teacher" || !canStartOfficeThread)
+                          ? "GUARDIAN_TEACHER"
+                          : "GUARDIAN_OFFICE",
+                      );
+                      setNewModalOpen(true);
+                    }}
+                    disabled={migrationPending}
+                    title="নতুন কথোপকথন"
+                    aria-label="নতুন কথোপকথন শুরু করুন"
+                    className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-semibold shadow-2xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 ${theme.primaryButtonClass}`}
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span className="hidden sm:inline">নতুন</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative mt-2.5">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="শিক্ষার্থী, জামাত বা বার্তা খুঁজুন..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-800 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                placeholder="নাম বা শিক্ষার্থী খুঁজুন..."
+                aria-label="কথোপকথন খুঁজুন"
+                className="w-full rounded-full border border-slate-200 bg-slate-100/80 py-2 pl-9 pr-8 text-sm text-slate-800 placeholder:text-slate-400 transition focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-800"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="অনুসন্ধান মুছুন"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
+          {/* Scrollable Conversation Rows */}
+          <div
+            className={`min-h-0 flex-1 overflow-y-auto px-2 py-1.5 ${
+              portalVariant === "dashboard" ? "pb-20 lg:pb-2" : "pb-2"
+            }`}
+          >
             {listLoading && conversations.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-2 p-10 text-sm text-slate-500">
-                <Loader2 className={`h-6 w-6 animate-spin ${theme.iconAccentClass}`} />
-                <span>কথোপকথন লোড হচ্ছে...</span>
-              </div>
+              <ConversationListSkeleton />
             ) : filteredConversations.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-2 p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                <MessageSquare className="h-9 w-9 text-slate-300 dark:text-slate-600" />
-                <p className="font-medium text-slate-700 dark:text-slate-300">
-                  কোনো কথোপকথন পাওয়া যায়নি
+              <div className="flex h-full flex-col items-center justify-center gap-2.5 px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
+                  <MessageSquare className="h-6 w-6 text-slate-400 dark:text-slate-500" />
+                </div>
+                <p className="font-semibold text-slate-700 dark:text-slate-300">
+                  {searchQuery ? "অনুসন্ধানে কিছু পাওয়া যায়নি" : "কোনো কথোপকথন নেই"}
                 </p>
-                {canCreateAnyConversation && (
-                  <p className="text-xs">
-                    নতুন বার্তা পাঠাতে উপরের &ldquo;নতুন কথোপকথন&rdquo; বোতামে ক্লিক করুন।
+                {!searchQuery && canCreateAnyConversation && (
+                  <p className="max-w-[220px] text-xs leading-relaxed">
+                    নতুন বার্তা পাঠাতে উপরের &ldquo;নতুন&rdquo; বোতামে ক্লিক করুন।
                   </p>
                 )}
               </div>
             ) : (
-              <>
+              <div className="space-y-0.5" role="list">
                 {filteredConversations.map((conv) => {
                   const isActive = conv.id === selectedConvId;
-                  const timeText = formatMessageTimeBn(conv.last_message_at || conv.created_at);
+                  const hasUnread = conv.unread_count > 0;
+                  const timeText = formatConversationListTimeBn(
+                    conv.last_message_at || conv.created_at,
+                  );
+                  const avatarInitial = getAvatarInitial(conv.student_name);
+                  const avatarTone = getAvatarToneClass(conv.student_id || conv.student_name);
+                  const counterparty = getConversationCounterpartyLabel(conv, currentUserId);
+
                   return (
                     <button
                       key={conv.id}
                       type="button"
+                      role="listitem"
+                      aria-current={isActive ? "true" : undefined}
                       onClick={() => handleSelectConversation(conv.id)}
-                      className={`w-full text-left transition ${listRowPadClass} ${
+                      className={`group flex w-full items-center gap-3 rounded-xl text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${listRowPadClass} ${
                         isActive
-                          ? theme.activeListClass
-                          : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                          ? `${theme.activeListClass} ring-1 ring-inset ring-emerald-500/20`
+                          : "hover:bg-slate-100/80 dark:hover:bg-slate-800/60"
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                              {conv.student_name}
-                            </p>
+                      {/* Avatar */}
+                      <div className="relative shrink-0">
+                        <div
+                          className={`flex h-11 w-11 items-center justify-center rounded-full text-sm font-bold shadow-2xs ${avatarTone}`}
+                          aria-hidden="true"
+                        >
+                          {avatarInitial}
+                        </div>
+                        <span
+                          title={conv.type === "GUARDIAN_OFFICE" ? "অফিস" : "উস্তাদ"}
+                          className={`absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border-2 border-white text-[9px] dark:border-slate-900 ${
+                            conv.type === "GUARDIAN_OFFICE"
+                              ? "bg-indigo-500 text-white"
+                              : "bg-emerald-500 text-white"
+                          }`}
+                        >
+                          {conv.type === "GUARDIAN_OFFICE" ? (
+                            <Building2 className="h-2.5 w-2.5" />
+                          ) : (
+                            <GraduationCap className="h-2.5 w-2.5" />
+                          )}
+                        </span>
+                      </div>
+
+                      {/* Text content */}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p
+                            className={`truncate text-sm ${
+                              hasUnread
+                                ? "font-bold text-slate-950 dark:text-white"
+                                : "font-semibold text-slate-800 dark:text-slate-100"
+                            }`}
+                          >
+                            {conv.student_name}
+                          </p>
+                          {uiPrefs.showTimestamps && timeText && (
                             <span
-                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                conv.type === "GUARDIAN_OFFICE"
-                                  ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
-                                  : "bg-teal-100 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300"
+                              className={`shrink-0 text-[11px] ${
+                                hasUnread
+                                  ? `font-semibold ${theme.iconAccentClass}`
+                                  : "text-slate-400 dark:text-slate-500"
                               }`}
                             >
-                              {conv.type === "GUARDIAN_OFFICE" ? "অফিস" : "উস্তাদ"}
-                            </span>
-                          </div>
-                          {conv.class_name && (
-                            <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                              {conv.class_name}
-                              {conv.student_roll ? ` · রোল ${toBanglaNumber(conv.student_roll)}` : ""}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 flex-col items-end gap-1">
-                          {uiPrefs.showTimestamps && timeText && (
-                            <span className="text-[11px] text-slate-400 dark:text-slate-500">
                               {timeText}
                             </span>
                           )}
-                          {conv.unread_count > 0 && (
-                            <span
-                              className={`inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold ${theme.unreadBadgeClass}`}
-                            >
-                              {toBanglaNumber(conv.unread_count)}
-                            </span>
-                          )}
                         </div>
-                      </div>
-                      {uiPrefs.showPreview && (
-                        <p className="mt-1 truncate text-xs text-slate-600 dark:text-slate-300">
-                          {conv.last_message_preview ||
-                            conv.subject ||
-                            "কোনো বার্তা এখনো পাঠানো হয়নি"}
+
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {[conv.class_name, counterparty].filter(Boolean).join(" · ")}
                         </p>
-                      )}
+
+                        {uiPrefs.showPreview && (
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            <p
+                              className={`truncate text-xs ${
+                                hasUnread
+                                  ? "font-semibold text-slate-900 dark:text-slate-100"
+                                  : "text-slate-500 dark:text-slate-400"
+                              }`}
+                            >
+                              {conv.last_message_preview ||
+                                conv.subject ||
+                                "কোনো বার্তা এখনো পাঠানো হয়নি"}
+                            </p>
+                            {hasUnread && (
+                              <span
+                                className={`inline-flex h-5 min-w-[1.25rem] shrink-0 items-center justify-center rounded-full px-1.5 text-[10px] font-bold ${theme.unreadBadgeClass}`}
+                              >
+                                {toBanglaNumber(conv.unread_count)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </button>
                   );
                 })}
 
                 {convHasMore && (
-                  <div className="p-3 text-center">
+                  <div className="py-2 text-center">
                     <button
                       type="button"
                       onClick={() => void handleLoadMoreConversations()}
                       disabled={loadingMoreConvs}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       {loadingMoreConvs && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       আরও কথোপকথন দেখুন
                     </button>
                   </div>
                 )}
-              </>
+              </div>
             )}
           </div>
         </aside>
 
-        {/* RIGHT PANE: Thread + Composer */}
+        {/* RIGHT COLUMN: Active Thread (full-screen overlay on mobile, right pane on desktop) */}
         <section
-          className={`flex flex-col lg:col-span-8 ${
-            selectedConvId ? "flex" : "hidden lg:flex"
-          }`}
+          aria-label="বার্তা থ্রেড"
+          className={
+            selectedConvId
+              ? "fixed inset-0 z-40 flex h-dvh min-h-0 flex-col bg-white dark:bg-slate-950 lg:static lg:inset-auto lg:z-auto lg:h-full lg:flex-1"
+              : "hidden min-h-0 flex-1 flex-col bg-slate-50/50 dark:bg-slate-950 lg:flex"
+          }
         >
           {!selectedConversation ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-slate-500 dark:text-slate-400">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800">
-                <MessageSquare className={`h-7 w-7 ${theme.iconAccentClass}`} />
+              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 shadow-inner dark:bg-slate-800/80">
+                <MessageSquare className={`h-8 w-8 ${theme.iconAccentClass}`} />
               </div>
-              <h2 className="text-base font-semibold text-slate-800 dark:text-slate-200">
+              <h2 className="text-base font-bold text-slate-800 dark:text-slate-200">
                 একটি কথোপকথন নির্বাচন করুন
               </h2>
-              <p className="max-w-sm text-xs leading-relaxed">
-                বাম পাশের তালিকা থেকে কোনো কথোপকথন খুলুন অথবা নতুন কথোপকথন শুরু করে সরাসরি যোগাযোগ করুন।
+              <p className="max-w-xs text-xs leading-relaxed">
+                বাম পাশের তালিকা থেকে কোনো কথোপকথন খুলুন অথবা নতুন কথোপকথন শুরু করে সরাসরি বার্তা পাঠান।
               </p>
+              {canCreateAnyConversation && !migrationPending && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateError(null);
+                    setNewConvType(
+                      canStartTeacherThread && (actorKind === "teacher" || !canStartOfficeThread)
+                        ? "GUARDIAN_TEACHER"
+                        : "GUARDIAN_OFFICE",
+                    );
+                    setNewModalOpen(true);
+                  }}
+                  className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${theme.primaryButtonClass}`}
+                >
+                  <Plus className="h-4 w-4" />
+                  নতুন কথোপকথন শুরু করুন
+                </button>
+              )}
             </div>
           ) : (
             <>
               {/* Thread Header */}
-              <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-900/80">
-                <div className="flex min-w-0 items-center gap-3">
+              <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95 sm:px-4">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => setSelectedConvId(null)}
-                    aria-label="তালিকায় ফিরে যান"
-                    className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 lg:hidden"
+                    aria-label="কথোপকথন তালিকায় ফিরে যান"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-200 dark:hover:bg-slate-800 lg:hidden"
                   >
-                    <ArrowLeft className="h-4 w-4" />
+                    <ArrowLeft className="h-5 w-5" />
                   </button>
+
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${getAvatarToneClass(
+                      selectedConversation.student_id || selectedConversation.student_name,
+                    )}`}
+                    aria-hidden="true"
+                  >
+                    {getAvatarInitial(selectedConversation.student_name)}
+                  </div>
+
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <h2 className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
                         {selectedConversation.student_name}
                       </h2>
-                      <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                        {selectedConversation.type === "GUARDIAN_OFFICE"
-                          ? "অভিভাবক ↔ অফিস"
-                          : "অভিভাবক ↔ উস্তাদ"}
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          selectedConversation.type === "GUARDIAN_OFFICE"
+                            ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                            : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                        }`}
+                      >
+                        {selectedConversation.type === "GUARDIAN_OFFICE" ? "অফিস" : "উস্তাদ"}
                       </span>
                     </div>
                     <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                       {[
+                        getConversationCounterpartyLabel(selectedConversation, currentUserId),
                         selectedConversation.class_name,
                         selectedConversation.student_roll
                           ? `রোল ${toBanglaNumber(selectedConversation.student_roll)}`
@@ -863,122 +1176,282 @@ export default function MessagingHubClient({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    void loadThread(selectedConversation.id, { silent: false, autoMarkRead: true })
-                  }
-                  disabled={threadLoading}
-                  className="rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                  title="বার্তা রিফ্রেশ করুন"
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void loadThread(selectedConversation.id, {
+                        silent: false,
+                        autoMarkRead: true,
+                      })
+                    }
+                    disabled={threadLoading}
+                    aria-label="বার্তা রিফ্রেশ করুন"
+                    title="বার্তা রিফ্রেশ করুন"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${threadLoading ? "animate-spin" : ""}`} />
+                  </button>
+                </div>
+              </header>
+
+              {/* Messages Scroll Container + Floating "New Messages" Pill */}
+              <div className="relative min-h-0 flex-1 overflow-hidden bg-slate-50/70 dark:bg-slate-950">
+                <div
+                  ref={threadScrollRef}
+                  onScroll={handleThreadScroll}
+                  className="h-full overflow-y-auto px-3 py-3 sm:px-5 sm:py-4"
                 >
-                  <RefreshCw className={`h-4 w-4 ${threadLoading ? "animate-spin" : ""}`} />
-                </button>
-              </div>
-
-              {/* Messages Area */}
-              <div
-                className={`flex-1 overflow-y-auto bg-slate-50/40 p-4 dark:bg-slate-950/30 ${threadGapClass}`}
-              >
-                {msgHasMore && (
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      onClick={() => void handleLoadOlderMessages()}
-                      disabled={loadingOlderMsgs}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                    >
-                      {loadingOlderMsgs && <Loader2 className="h-3 w-3 animate-spin" />}
-                      পূর্বের বার্তা লোড করুন
-                    </button>
-                  </div>
-                )}
-
-                {threadLoading && messages.length === 0 ? (
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-slate-500">
-                    <Loader2 className={`h-6 w-6 animate-spin ${theme.iconAccentClass}`} />
-                    <span>বার্তা লোড হচ্ছে...</span>
-                  </div>
-                ) : threadError ? (
-                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-center text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
-                    {threadError}
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-slate-500 dark:text-slate-400">
-                    <MessageSquare className="h-8 w-8 text-slate-300 dark:text-slate-600" />
-                    <p>এই কথোপকথনে এখনো কোনো বার্তা নেই। নিচের বক্স থেকে প্রথম বার্তা পাঠান।</p>
-                  </div>
-                ) : (
-                  messages.map((m) => {
-                    const isMine = m.sender_id === currentUserId;
-                    return (
-                      <div
-                        key={m.id}
-                        className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
+                  {msgHasMore && (
+                    <div className="mb-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() => void handleLoadOlderMessages()}
+                        disabled={loadingOlderMsgs}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1 text-xs font-medium text-slate-600 shadow-2xs hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
                       >
-                        <div
-                          className={`max-w-[82%] shadow-xs ${bubblePadClass} ${msgFontClass} ${
-                            isMine
-                              ? `${mineBubbleRadius} ${theme.mineBubbleClass}`
-                              : `${otherBubbleRadius} border border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100`
-                          }`}
-                        >
-                          {!isMine && (
-                            <p className={`mb-1 text-[11px] font-semibold ${theme.senderNameClass}`}>
-                              {m.sender_name}
-                            </p>
-                          )}
-                          {m.deleted_at ? (
-                            <p className="italic opacity-75">এই বার্তাটি মুছে ফেলা হয়েছে।</p>
-                          ) : (
-                            <p className="whitespace-pre-wrap break-words leading-relaxed">
-                              {m.body}
-                            </p>
-                          )}
-                          {m.attachment_url && !m.deleted_at && (
-                            <a
-                              href={m.attachment_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={`mt-1.5 inline-block text-xs underline ${
-                                isMine ? theme.mineLinkClass : theme.senderNameClass
-                              }`}
-                            >
-                              সংযুক্তি দেখুন
-                            </a>
-                          )}
-                          {uiPrefs.showTimestamps && (
-                            <p
-                              className={`mt-1 text-right text-[10px] ${
-                                isMine ? theme.mineTimeClass : "text-slate-400 dark:text-slate-500"
-                              }`}
-                            >
-                              {formatMessageTimeBn(m.created_at)}
-                            </p>
-                          )}
-                        </div>
+                        {loadingOlderMsgs && <Loader2 className="h-3 w-3 animate-spin" />}
+                        পূর্বের বার্তা দেখুন
+                      </button>
+                    </div>
+                  )}
+
+                  {threadLoading && displayMessages.length === 0 ? (
+                    <ThreadMessagesSkeleton />
+                  ) : threadError ? (
+                    <div className="mx-auto my-8 max-w-md rounded-xl border border-rose-200 bg-rose-50 p-4 text-center text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
+                      <p>{threadError}</p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void loadThread(selectedConversation.id, {
+                            silent: false,
+                            autoMarkRead: true,
+                          })
+                        }
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg bg-rose-100 px-3 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-200 dark:bg-rose-900/50 dark:text-rose-200"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        আবার চেষ্টা করুন
+                      </button>
+                    </div>
+                  ) : displayMessages.length === 0 ? (
+                    <div className="flex h-full flex-col items-center justify-center gap-2 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white shadow-2xs dark:bg-slate-900">
+                        <MessageSquare className={`h-6 w-6 ${theme.iconAccentClass}`} />
                       </div>
-                    );
-                  })
+                      <p className="font-semibold text-slate-700 dark:text-slate-300">
+                        কথোপকথন শুরু করুন
+                      </p>
+                      <p className="max-w-xs">
+                        এই কথোপকথনে এখনো কোনো বার্তা নেই। নিচের বক্সে লিখে প্রথম বার্তা পাঠান।
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="mx-auto flex max-w-3xl flex-col">
+                      {groupedMessages.map((item) => {
+                        const m = item.message;
+                        const isMine = m.sender_id === currentUserId;
+                        const isSending = m.optimisticStatus === "sending";
+                        const isFailed = m.optimisticStatus === "failed";
+
+                        // Messenger-style grouped corner radii
+                        let radiusClass: string;
+                        if (uiPrefs.bubbleStyle === "minimal") {
+                          radiusClass = "rounded-xl";
+                        } else if (isMine) {
+                          if (item.isFirstInGroup && item.isLastInGroup) {
+                            radiusClass = "rounded-2xl rounded-br-sm";
+                          } else if (item.isFirstInGroup) {
+                            radiusClass = "rounded-2xl rounded-br-md";
+                          } else if (item.isLastInGroup) {
+                            radiusClass = "rounded-2xl rounded-tr-md rounded-br-sm";
+                          } else {
+                            radiusClass = "rounded-2xl rounded-r-md";
+                          }
+                        } else {
+                          if (item.isFirstInGroup && item.isLastInGroup) {
+                            radiusClass = "rounded-2xl rounded-bl-sm";
+                          } else if (item.isFirstInGroup) {
+                            radiusClass = "rounded-2xl rounded-bl-md";
+                          } else if (item.isLastInGroup) {
+                            radiusClass = "rounded-2xl rounded-tl-md rounded-bl-sm";
+                          } else {
+                            radiusClass = "rounded-2xl rounded-l-md";
+                          }
+                        }
+
+                        const spacingClass = item.isFirstInGroup
+                          ? uiPrefs.density === "compact"
+                            ? "mt-2.5"
+                            : "mt-3.5"
+                          : "mt-0.5";
+
+                        return (
+                          <div key={m.id}>
+                            {/* Date Separator */}
+                            {item.showDateSeparator && item.dateSeparatorLabel && (
+                              <div className="my-4 flex items-center justify-center">
+                                <span className="rounded-full bg-slate-200/80 px-3 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  {item.dateSeparatorLabel}
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Message Row */}
+                            <div
+                              className={`flex items-end gap-2 ${spacingClass} ${
+                                isMine ? "justify-end" : "justify-start"
+                              }`}
+                            >
+                              {/* Other sender small avatar aligned to last bubble of group */}
+                              {!isMine && (
+                                <div className="w-7 shrink-0">
+                                  {item.isLastInGroup ? (
+                                    <div
+                                      className={`flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold ${getAvatarToneClass(
+                                        m.sender_id || m.sender_name,
+                                      )}`}
+                                      aria-hidden="true"
+                                    >
+                                      {getAvatarInitial(m.sender_name)}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              )}
+
+                              <div
+                                className={`flex max-w-[82%] flex-col sm:max-w-[72%] ${
+                                  isMine ? "items-end" : "items-start"
+                                }`}
+                              >
+                                {!isMine && item.isFirstInGroup && (
+                                  <span
+                                    className={`mb-0.5 ml-1 text-[11px] font-semibold ${theme.senderNameClass}`}
+                                  >
+                                    {m.sender_name}
+                                  </span>
+                                )}
+
+                                <div
+                                  className={`shadow-2xs transition-opacity ${bubblePadClass} ${msgFontClass} ${radiusClass} ${
+                                    isMine
+                                      ? `${theme.mineBubbleClass} ${
+                                          isSending ? "opacity-80" : ""
+                                        } ${isFailed ? "ring-2 ring-rose-400 dark:ring-rose-500" : ""}`
+                                      : "bg-slate-200/75 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
+                                  }`}
+                                >
+                                  {m.deleted_at ? (
+                                    <p className="italic opacity-75">
+                                      এই বার্তাটি মুছে ফেলা হয়েছে।
+                                    </p>
+                                  ) : (
+                                    <p className="whitespace-pre-wrap break-words leading-relaxed">
+                                      {m.body}
+                                    </p>
+                                  )}
+
+                                  {m.attachment_url && !m.deleted_at && (
+                                    <a
+                                      href={m.attachment_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className={`mt-1.5 inline-block text-xs underline ${
+                                        isMine ? theme.mineLinkClass : theme.senderNameClass
+                                      }`}
+                                    >
+                                      সংযুক্তি দেখুন
+                                    </a>
+                                  )}
+
+                                  {(uiPrefs.showTimestamps || isSending) && (
+                                    <div
+                                      className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
+                                        isMine
+                                          ? theme.mineTimeClass
+                                          : "text-slate-500 dark:text-slate-400"
+                                      }`}
+                                    >
+                                      {isSending && <Clock className="h-2.5 w-2.5 animate-pulse" />}
+                                      <span>
+                                        {isSending
+                                          ? "পাঠানো হচ্ছে..."
+                                          : formatBubbleTimeBn(m.created_at)}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Failed optimistic retry bar */}
+                                {isFailed && (
+                                  <div className="mt-1 flex items-center gap-2 text-[11px] text-rose-600 dark:text-rose-400">
+                                    <span className="inline-flex items-center gap-1">
+                                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                                      {m.optimisticError || "পাঠানো যায়নি"}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRetryMessage(m)}
+                                      className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 font-semibold text-rose-800 hover:bg-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:bg-rose-950/60 dark:text-rose-200 dark:hover:bg-rose-900/60"
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                      আবার চেষ্টা করুন
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDismissFailedMessage(
+                                          m.conversation_id,
+                                          m.client_message_id,
+                                        )
+                                      }
+                                      aria-label="ব্যর্থ বার্তা সরান"
+                                      className="rounded-full p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div ref={messagesEndRef} className="h-1" />
+                </div>
+
+                {/* Floating "New Messages" Jump Button when scrolled up */}
+                {newIncomingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom("smooth")}
+                    aria-label="নতুন বার্তায় যান"
+                    className={`absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold shadow-lg transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${theme.primaryButtonClass}`}
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                    <span>
+                      {toBanglaNumber(newIncomingCount)}টি নতুন বার্তা
+                    </span>
+                  </button>
                 )}
-                <div ref={messagesEndRef} />
               </div>
 
-              {/* Composer */}
+              {/* Composer (pinned above mobile keyboard with safe-area padding) */}
               <form
                 onSubmit={handleSendMessage}
-                className="border-t border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"
+                className="shrink-0 border-t border-slate-200 bg-white px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900 sm:px-4"
               >
-                {sendError && (
-                  <p className="mb-2 text-xs text-rose-600 dark:text-rose-400">{sendError}</p>
-                )}
-                <div className="flex items-end gap-2">
+                <div className="mx-auto flex max-w-3xl items-end gap-2">
                   <textarea
-                    rows={2}
+                    ref={textareaRef}
+                    rows={1}
                     value={composerText}
                     onChange={(e) => {
                       setComposerText(e.target.value);
-                      pendingClientMsgIdRef.current = null;
+                      resizeTextarea(e.currentTarget);
                     }}
                     onKeyDown={(e) => {
                       if (uiPrefs.enterToSend && e.key === "Enter" && !e.shiftKey) {
@@ -988,26 +1461,23 @@ export default function MessagingHubClient({
                     }}
                     placeholder={
                       uiPrefs.enterToSend
-                        ? "আপনার বার্তা লিখুন... (পাঠাতে Enter চাপুন)"
-                        : "আপনার বার্তা লিখুন..."
+                        ? "বার্তা লিখুন... (Enter পাঠান, Shift+Enter নতুন লাইন)"
+                        : "বার্তা লিখুন..."
                     }
-                    disabled={sending || migrationPending || messagingBlocked}
+                    aria-label="বার্তা লিখুন"
+                    disabled={migrationPending || messagingBlocked}
                     maxLength={2000}
-                    className={`flex-1 resize-none rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-slate-900 focus:border-emerald-500 focus:bg-white focus:outline-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${msgFontClass}`}
+                    className={`max-h-32 min-h-[42px] flex-1 resize-none overflow-y-auto rounded-2xl border border-slate-200 bg-slate-100/80 px-4 py-2.5 text-slate-900 placeholder:text-slate-400 transition focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 ${msgFontClass}`}
                   />
                   <button
                     type="submit"
-                    disabled={
-                      sending || !composerText.trim() || migrationPending || messagingBlocked
-                    }
-                    className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-sm font-medium disabled:opacity-50 ${theme.primaryButtonClass}`}
+                    disabled={!composerText.trim() || migrationPending || messagingBlocked}
+                    aria-label="বার্তা পাঠান"
+                    title="বার্তা পাঠান"
+                    className={`inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:gap-1.5 sm:px-4 ${theme.primaryButtonClass}`}
                   >
-                    {sending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4" />
-                    )}
-                    <span className="hidden sm:inline">পাঠান</span>
+                    <Send className="h-4 w-4" />
+                    <span className="hidden text-sm font-semibold sm:inline">পাঠান</span>
                   </button>
                 </div>
               </form>
@@ -1016,19 +1486,28 @@ export default function MessagingHubClient({
         </section>
       </div>
 
-      {/* New Conversation Modal */}
+      {/* New Conversation Modal (class-scoped picker rules preserved) */}
       {newModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-conversation-title"
+        >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-              <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100">
+              <h3
+                id="new-conversation-title"
+                className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100"
+              >
                 <MessageSquare className={`h-5 w-5 ${theme.iconAccentClass}`} />
                 নতুন কথোপকথন শুরু করুন
               </h3>
               <button
                 type="button"
                 onClick={() => setNewModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                aria-label="বন্ধ করুন"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1052,6 +1531,7 @@ export default function MessagingHubClient({
                     value={studentSearch}
                     onChange={(e) => setStudentSearch(e.target.value)}
                     placeholder="শিক্ষার্থীর নাম বা রোল লিখুন..."
+                    aria-label="শিক্ষার্থী খুঁজুন"
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 )}
@@ -1062,7 +1542,8 @@ export default function MessagingHubClient({
                     setCreateError(null);
                   }}
                   required
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  aria-label="শিক্ষার্থী নির্বাচন করুন"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 >
                   <option value="">-- শিক্ষার্থী বাছাই করুন --</option>
                   {filteredStudents.map((s) => (
@@ -1093,7 +1574,7 @@ export default function MessagingHubClient({
                         setNewConvType("GUARDIAN_TEACHER");
                         setCreateError(null);
                       }}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                         newConvType === "GUARDIAN_TEACHER"
                           ? "border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200"
                           : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
@@ -1110,7 +1591,7 @@ export default function MessagingHubClient({
                         setNewConvType("GUARDIAN_OFFICE");
                         setCreateError(null);
                       }}
-                      className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                         newConvType === "GUARDIAN_OFFICE"
                           ? "border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200"
                           : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
@@ -1152,7 +1633,8 @@ export default function MessagingHubClient({
                         setCreateError(null);
                       }}
                       required
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      aria-label="নির্ধারিত শিক্ষক বাছাই করুন"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                     >
                       <option value="">-- শিক্ষক বাছাই করুন --</option>
                       {eligibleTeachers.map((t) => (
@@ -1183,7 +1665,8 @@ export default function MessagingHubClient({
                   onChange={(e) => setNewSubject(e.target.value)}
                   maxLength={200}
                   placeholder="যেমন: হিফজ অগ্রগতি বা উপস্থিতি সংক্রান্ত"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  aria-label="কথোপকথনের বিষয়"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
 
@@ -1191,7 +1674,7 @@ export default function MessagingHubClient({
                 <button
                   type="button"
                   onClick={() => setNewModalOpen(false)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
                   বাতিল
                 </button>
@@ -1204,7 +1687,7 @@ export default function MessagingHubClient({
                       actorKind !== "teacher" &&
                       !selectedTeacherUserId)
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-50 ${theme.primaryButtonClass}`}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 ${theme.primaryButtonClass}`}
                 >
                   {creatingConv && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   কথোপকথন খুলুন

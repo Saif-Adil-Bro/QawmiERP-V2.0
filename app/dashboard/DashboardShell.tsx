@@ -763,8 +763,14 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
           {/* Archived Session Notice Banner */}
           <ArchivedSessionBanner />
 
-          {/* Page Content: Dedicated smooth scrolling main viewport */}
-          <main className="flex-1 w-full overflow-y-auto p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 print:p-0 print:overflow-visible">
+          {/* Page Content: Dedicated smooth scrolling main viewport (full-bleed for Messenger page) */}
+          <main
+            className={
+              normalizedPathname === "/dashboard/communication/messages"
+                ? "flex-1 flex flex-col w-full overflow-hidden p-0 print:p-0 print:overflow-visible"
+                : "flex-1 w-full overflow-y-auto p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 print:p-0 print:overflow-visible"
+            }
+          >
             {isCurrentRouteBlocked ? (
               normalizedPathname === "/dashboard" && firstAllowedHref ? (
                 <div className="flex min-h-[40vh] items-center justify-center text-sm text-slate-500">

@@ -42,28 +42,30 @@ export default async function DashboardCommunicationMessagesPage() {
     : [null, null];
 
   return (
-    <>
+    <div className="flex h-[calc(100dvh-4rem)] w-full flex-col overflow-hidden">
       <ModuleIntro />
-      <MessagingHubClient
-        currentUserId={actorAuth.ok ? actorAuth.actor.userId : user.id}
-        actorKind={actorAuth.ok ? actorAuth.actor.kind : "admin"}
-        portalVariant="dashboard"
-        canManageAccessControl={
-          actorAuth.ok ? canManageMessagingAccessControl(actorAuth.actor) : false
-        }
-        messagingBlocked={actorAuth.ok ? Boolean(actorAuth.actor.messagingBlocked) : false}
-        initialAccessControl={accessControlRes?.config}
-        initialUiPrefs={uiPrefsRes?.prefs}
-        initialConversations={convRes.items}
-        initialNextCursor={convRes.nextCursor}
-        initialHasMore={convRes.hasMore}
-        initialTotalUnread={unreadRes.success ? unreadRes.totalUnread : convRes.totalUnread}
-        initialMigrationPending={Boolean(
-          convRes.migrationPending || convRes.code === "MIGRATION_PENDING",
-        )}
-        initialError={!convRes.success ? convRes.error || null : null}
-        initialStudents={studentsRes.success ? studentsRes.students : []}
-      />
-    </>
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <MessagingHubClient
+          currentUserId={actorAuth.ok ? actorAuth.actor.userId : user.id}
+          actorKind={actorAuth.ok ? actorAuth.actor.kind : "admin"}
+          portalVariant="dashboard"
+          canManageAccessControl={
+            actorAuth.ok ? canManageMessagingAccessControl(actorAuth.actor) : false
+          }
+          messagingBlocked={actorAuth.ok ? Boolean(actorAuth.actor.messagingBlocked) : false}
+          initialAccessControl={accessControlRes?.config}
+          initialUiPrefs={uiPrefsRes?.prefs}
+          initialConversations={convRes.items}
+          initialNextCursor={convRes.nextCursor}
+          initialHasMore={convRes.hasMore}
+          initialTotalUnread={unreadRes.success ? unreadRes.totalUnread : convRes.totalUnread}
+          initialMigrationPending={Boolean(
+            convRes.migrationPending || convRes.code === "MIGRATION_PENDING",
+          )}
+          initialError={!convRes.success ? convRes.error || null : null}
+          initialStudents={studentsRes.success ? studentsRes.students : []}
+        />
+      </div>
+    </div>
   );
 }
