@@ -104,8 +104,11 @@ export type {
   ConversationSummary,
   ConversationType,
   CursorPage,
+  EligibleTeacherAssignmentRole,
+  EligibleTeacherOption,
   MessageView,
   MessagingErrorCode,
+  MessagingStudentOption,
   ParticipantRole,
 } from "@/lib/messaging/types";
 

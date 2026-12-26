@@ -64,6 +64,26 @@ export interface ConversationSummary {
   updated_at: string;
 }
 
+export type EligibleTeacherAssignmentRole =
+  | "class_teacher"
+  | "in_charge"
+  | "subject_teacher";
+
+export interface EligibleTeacherOption {
+  user_id: string;
+  name: string;
+  role: EligibleTeacherAssignmentRole;
+  role_label: string;
+}
+
+export interface MessagingStudentOption {
+  id: string;
+  name: string;
+  roll_number: string | null;
+  class_id: string | null;
+  class_name: string;
+}
+
 export interface MessageView {
   id: string;
   conversation_id: string;

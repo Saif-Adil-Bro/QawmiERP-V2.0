@@ -1,4 +1,5 @@
 import { isMissingTableError } from "@/lib/audit-log";
+import { readJsonStore } from "@/lib/madrasa-store";
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
 import { teacherRoles } from "@/lib/portal/rules";
 import {
@@ -16,9 +17,12 @@ import {
   type ConversationSummary,
   type ConversationType,
   type CursorPage,
+  type EligibleTeacherAssignmentRole,
+  type EligibleTeacherOption,
   type MessageView,
   type MessagingActor,
   type MessagingResult,
+  type MessagingStudentOption,
   type ParticipantRole,
 } from "./types";
 
@@ -441,6 +445,263 @@ function hydrateConversationSummary(params: {
   };
 }
 
+const ASSIGNMENT_ROLE_PRIORITY: Record<EligibleTeacherAssignmentRole, number> = {
+  class_teacher: 1,
+  in_charge: 2,
+  subject_teacher: 3,
+};
+
+const ASSIGNMENT_ROLE_LABEL_BN: Record<EligibleTeacherAssignmentRole, string> = {
+  class_teacher: "শ্রেণি শিক্ষক",
+  in_charge: "জামাত ইন-চার্জ",
+  subject_teacher: "বিষয় শিক্ষক",
+};
+
+/**
+ * Resolves teachers assigned to `classId` (class teacher, in-charge, or subject teacher)
+ * who also have a tenant-matched user account in `users`.
+ * Strictly returns `{ user_id, name, role, role_label }` — NEVER phone or email.
+ */
+async function resolveEligibleTeachersForClass(
+  db: any,
+  madrasaId: string,
+  classId: string | null,
+): Promise<EligibleTeacherOption[]> {
+  if (!madrasaId || !classId) return [];
+
+  const [classRes, tsRes, teachersRes, usersRes, meta] = await Promise.all([
+    Promise.resolve(
+      db
+        .from("classes")
+        .select("*")
+        .eq("madrasa_id", madrasaId)
+        .eq("id", classId)
+        .maybeSingle(),
+    ).catch(() => ({ data: null })),
+    Promise.resolve(
+      db
+        .from("teacher_subjects")
+        .select("teacher_id, class_id, madrasa_id")
+        .eq("madrasa_id", madrasaId)
+        .eq("class_id", classId),
+    ).catch(() => ({ data: [] })),
+    Promise.resolve(
+      db
+        .from("teachers")
+        .select("*")
+        .eq("madrasa_id", madrasaId),
+    ).catch(() => ({ data: [] })),
+    Promise.resolve(
+      db
+        .from("users")
+        .select("id, madrasa_id, full_name, role, teacher_id")
+        .eq("madrasa_id", madrasaId),
+    ).catch(() => ({ data: [] })),
+    Promise.resolve(readJsonStore(madrasaId, "meta")).catch(() => ({})),
+  ]);
+
+  const classRow =
+    classRes?.data && String(classRes.data.madrasa_id || "") === madrasaId
+      ? classRes.data
+      : null;
+  const tsRows = Array.isArray(tsRes?.data)
+    ? tsRes.data.filter(
+        (r: any) =>
+          r &&
+          String(r.madrasa_id || "") === madrasaId &&
+          String(r.class_id || "") === classId,
+      )
+    : [];
+  const teacherRows = Array.isArray(teachersRes?.data)
+    ? teachersRes.data.filter((t: any) => t && String(t.madrasa_id || "") === madrasaId)
+    : [];
+  const userRows = Array.isArray(usersRes?.data)
+    ? usersRes.data.filter((u: any) => u?.id && String(u.madrasa_id || "") === madrasaId)
+    : [];
+
+  // Collect (teacherOrUserKey, assignmentRole) strictly for this classId
+  const assignments: Array<{ key: string; role: EligibleTeacherAssignmentRole }> = [];
+  if (classRow?.class_teacher_id) {
+    assignments.push({ key: String(classRow.class_teacher_id).trim(), role: "class_teacher" });
+  }
+  if (classRow?.in_charge_teacher_id) {
+    assignments.push({ key: String(classRow.in_charge_teacher_id).trim(), role: "in_charge" });
+  }
+
+  const metaClassTeacher = (meta as any)?.class_teachers?.[classId];
+  if (typeof metaClassTeacher === "string" && metaClassTeacher.trim()) {
+    assignments.push({ key: metaClassTeacher.trim(), role: "class_teacher" });
+  } else if (metaClassTeacher && typeof metaClassTeacher === "object") {
+    const metaTid = String(metaClassTeacher.teacher_id || "").trim();
+    if (metaTid) {
+      assignments.push({ key: metaTid, role: "class_teacher" });
+    }
+  }
+
+  for (const ts of tsRows) {
+    const tid = String(ts?.teacher_id || "").trim();
+    if (tid) {
+      assignments.push({ key: tid, role: "subject_teacher" });
+    }
+  }
+
+  if (assignments.length === 0 || userRows.length === 0) return [];
+
+  const teacherByKey = new Map<string, any>();
+  for (const t of teacherRows) {
+    if (t.id) teacherByKey.set(String(t.id), t);
+    if (t.user_id) teacherByKey.set(String(t.user_id), t);
+    if (t.auth_user_id) teacherByKey.set(String(t.auth_user_id), t);
+  }
+
+  const userById = new Map<string, any>();
+  const userByTeacherId = new Map<string, any>();
+  for (const u of userRows) {
+    userById.set(String(u.id), u);
+    if (u.teacher_id) {
+      userByTeacherId.set(String(u.teacher_id), u);
+    }
+  }
+
+  const resolvedMap = new Map<
+    string,
+    { user: any; teacher: any; roles: Set<EligibleTeacherAssignmentRole> }
+  >();
+
+  for (const item of assignments) {
+    if (!item.key) continue;
+    const teacher = teacherByKey.get(item.key) || null;
+    const user =
+      userById.get(item.key) ||
+      (teacher?.user_id ? userById.get(String(teacher.user_id)) : null) ||
+      (teacher?.auth_user_id ? userById.get(String(teacher.auth_user_id)) : null) ||
+      userByTeacherId.get(item.key) ||
+      (teacher?.id ? userByTeacherId.get(String(teacher.id)) : null) ||
+      null;
+
+    // Only include teachers who have a tenant-matched user account
+    if (!user?.id || String(user.madrasa_id || "") !== madrasaId) continue;
+
+    const uid = String(user.id);
+    const existing = resolvedMap.get(uid);
+    if (existing) {
+      existing.roles.add(item.role);
+      if (!existing.teacher && teacher) existing.teacher = teacher;
+    } else {
+      resolvedMap.set(uid, { user, teacher, roles: new Set([item.role]) });
+    }
+  }
+
+  const results: EligibleTeacherOption[] = [];
+  for (const [uid, entry] of resolvedMap.entries()) {
+    const orderedRoles = Array.from(entry.roles).sort(
+      (a, b) => ASSIGNMENT_ROLE_PRIORITY[a] - ASSIGNMENT_ROLE_PRIORITY[b],
+    );
+    const primaryRole = orderedRoles[0];
+    const teacherName = entry.teacher
+      ? [entry.teacher.first_name, entry.teacher.last_name].filter(Boolean).join(" ").trim()
+      : "";
+    // Never fall back to email or phone for display name
+    const safeName = String(entry.user.full_name || "").trim() || teacherName || "উস্তাদ";
+
+    results.push({
+      user_id: uid,
+      name: safeName,
+      role: primaryRole,
+      role_label: orderedRoles.map((r) => ASSIGNMENT_ROLE_LABEL_BN[r]).join(" ও "),
+    });
+  }
+
+  results.sort((a, b) => {
+    const diff = ASSIGNMENT_ROLE_PRIORITY[a.role] - ASSIGNMENT_ROLE_PRIORITY[b.role];
+    if (diff !== 0) return diff;
+    return a.name.localeCompare(b.name, "bn");
+  });
+
+  return results;
+}
+
+/**
+ * Lists eligible teachers (class teacher / in-charge / subject teacher with user account)
+ * for `studentId`'s class. Enforces guardian linked-child, teacher own-class, and admin tenant scope.
+ * Never returns phone or email.
+ */
+export async function listEligibleTeachersForStudent(
+  db: any,
+  actor: MessagingActor,
+  studentId: string,
+): Promise<MessagingResult<EligibleTeacherOption[]>> {
+  const studentRes = await verifyStudentAccess(db, actor, studentId);
+  if (!studentRes.ok) return studentRes;
+
+  const teachers = await resolveEligibleTeachersForClass(
+    db,
+    actor.madrasaId,
+    studentRes.data.classId,
+  );
+  return { ok: true, data: teachers };
+}
+
+/**
+ * Lists students the actor is authorized to start a conversation for (new-conversation picker).
+ * Strictly scoped by role & tenant; returns id/name/roll/class only (no phone/email).
+ */
+export async function listMessagingStudents(
+  db: any,
+  actor: MessagingActor,
+): Promise<MessagingResult<MessagingStudentOption[]>> {
+  if (actor.kind === "guardian" && (!actor.linkedStudentIds || actor.linkedStudentIds.size === 0)) {
+    return { ok: true, data: [] };
+  }
+  if (actor.kind === "teacher" && (!actor.allowedClassIds || actor.allowedClassIds.size === 0)) {
+    return { ok: true, data: [] };
+  }
+
+  let query = db
+    .from("students")
+    .select("id, madrasa_id, first_name, last_name, roll_number, class_id, classes(id, name)")
+    .eq("madrasa_id", actor.madrasaId)
+    .order("roll_number", { ascending: true });
+
+  if (actor.kind === "guardian") {
+    query = query.in("id", Array.from(actor.linkedStudentIds!));
+  } else if (actor.kind === "teacher") {
+    query = query.in("class_id", Array.from(actor.allowedClassIds!));
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    return {
+      ok: false,
+      status: 500,
+      code: "INTERNAL_ERROR",
+      error: "শিক্ষার্থী তালিকা লোড করা যায়নি।",
+    };
+  }
+
+  const options: MessagingStudentOption[] = [];
+  for (const s of Array.isArray(data) ? data : []) {
+    if (!s?.id || String(s.madrasa_id || "") !== actor.madrasaId) continue;
+    const sid = String(s.id);
+    const cid = s.class_id ? String(s.class_id).trim() : null;
+    if (actor.kind === "guardian" && !actor.linkedStudentIds?.has(sid)) continue;
+    if (actor.kind === "teacher" && (!cid || !actor.allowedClassIds?.has(cid))) continue;
+    const joinedClass = Array.isArray(s.classes) ? s.classes[0] : s.classes;
+    options.push({
+      id: sid,
+      name: [s.first_name, s.last_name].filter(Boolean).join(" ").trim() || "শিক্ষার্থী",
+      roll_number:
+        s.roll_number !== undefined && s.roll_number !== null && String(s.roll_number).trim()
+          ? String(s.roll_number).trim()
+          : null,
+      class_id: cid,
+      class_name: String(joinedClass?.name || s.class_name || "").trim(),
+    });
+  }
+
+  return { ok: true, data: options };
+}
+
 /**
  * Find-or-create a student-based conversation (GUARDIAN_TEACHER or GUARDIAN_OFFICE).
  * Prevents duplicate threads via deterministic `(madrasa_id, thread_key)` uniqueness.
@@ -566,7 +827,7 @@ export async function findOrCreateConversation(
 
   const threadKey = buildConversationThreadKey(convType, student.id, targetTeacherUserId);
 
-  // 1. Check existing conversation first (idempotent no-duplicate find)
+  // 1. Check existing conversation first (idempotent no-duplicate find; existing threads stay intact)
   const { data: existingConv, error: findErr } = await db
     .from("conversations")
     .select("*")
@@ -595,6 +856,23 @@ export async function findOrCreateConversation(
   let created = false;
 
   if (!convRow) {
+    // Enforce class-scoped teacher eligibility when creating a NEW GUARDIAN_TEACHER thread
+    if (convType === "GUARDIAN_TEACHER" && targetTeacherUserId) {
+      const eligibleTeachers = await resolveEligibleTeachersForClass(
+        db,
+        actor.madrasaId,
+        student.classId,
+      );
+      if (!eligibleTeachers.some((t) => t.user_id === targetTeacherUserId)) {
+        return {
+          ok: false,
+          status: 400,
+          code: "VALIDATION_ERROR",
+          error: "নির্বাচিত শিক্ষক এই শিক্ষার্থীর জামাতের নির্ধারিত শিক্ষক নন।",
+        };
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const { data: inserted, error: insertErr } = await db
       .from("conversations")

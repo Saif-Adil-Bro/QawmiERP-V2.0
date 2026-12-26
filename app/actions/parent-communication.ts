@@ -29,14 +29,18 @@ import {
   DEFAULT_FEE_ALERT_TEMPLATE,
   type ConversationSummary,
   type ConversationType,
+  type EligibleTeacherOption,
   type MessageView,
   type MessagingErrorCode,
+  type MessagingStudentOption,
 } from "./parent-communication-types";
 import {
   findOrCreateConversation,
   getUnreadSummary,
   listConversations,
+  listEligibleTeachersForStudent,
   listMessages,
+  listMessagingStudents,
   markConversationRead,
   resolveWebMessagingActor,
   sendMessage,
@@ -49,8 +53,10 @@ export type {
   FeeAlertStudentInfo,
   ConversationSummary,
   ConversationType,
+  EligibleTeacherOption,
   MessageView,
   MessagingErrorCode,
+  MessagingStudentOption,
 };
 
 // -------------------------------------------------------------
@@ -1478,4 +1484,69 @@ export async function getMessagingUnreadSummaryAction(): Promise<{
     ...(res.data.migrationPending ? { migrationPending: true } : {}),
   };
 }
+
+export async function listEligibleTeachersForStudentAction(studentId: string): Promise<{
+  success: boolean;
+  teachers: EligibleTeacherOption[];
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return {
+      success: false,
+      teachers: [],
+      error: auth.error,
+      code: auth.code,
+    };
+  }
+
+  const res = await listEligibleTeachersForStudent(auth.db, auth.actor, studentId);
+  if (!res.ok) {
+    return {
+      success: false,
+      teachers: [],
+      error: res.error,
+      code: res.code,
+    };
+  }
+
+  return {
+    success: true,
+    teachers: res.data,
+  };
+}
+
+export async function listMessagingStudentsAction(): Promise<{
+  success: boolean;
+  students: MessagingStudentOption[];
+  error?: string;
+  code?: MessagingErrorCode;
+}> {
+  const auth = await resolveWebMessagingActor("read");
+  if (!auth.ok) {
+    return {
+      success: false,
+      students: [],
+      error: auth.error,
+      code: auth.code,
+    };
+  }
+
+  const res = await listMessagingStudents(auth.db, auth.actor);
+  if (!res.ok) {
+    return {
+      success: false,
+      students: [],
+      error: res.error,
+      code: res.code,
+    };
+  }
+
+  return {
+    success: true,
+    students: res.data,
+  };
+}
+
 

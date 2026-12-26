@@ -83,7 +83,7 @@ describe("Navigation Group Organization & Legacy Migration", () => {
     expect(widgetsStandalone).toBeDefined();
   });
 
-  it("matches the director's exact F95 (amended) 31-block sequence (15 standalone items + 16 groups with 63 items = 78 entries)", () => {
+  it("matches the director's exact F95 (amended) + F168 31-block sequence (15 standalone items + 16 groups with 64 items = 79 entries)", () => {
     expect(INITIAL_NAV_BLOCKS).toHaveLength(31);
 
     const expectedSequence: Array<
@@ -109,7 +109,7 @@ describe("Navigation Group Organization & Legacy Migration", () => {
       { kind: "item", id: "boarding", href: "/dashboard/boarding" },
       { kind: "group", id: "admin_assets", count: 3 },
       { kind: "item", id: "inventory_shop", href: "/dashboard/inventory/shop" },
-      { kind: "group", id: "communication", count: 5 },
+      { kind: "group", id: "communication", count: 6 },
       { kind: "group", id: "print_hub", count: 1 },
       { kind: "item", id: "system_committees", href: "/dashboard/committees" },
       { kind: "item", id: "system_users", href: "/dashboard/users" },
@@ -147,9 +147,10 @@ describe("Navigation Group Organization & Legacy Migration", () => {
 
     expect(standaloneCount).toBe(15);
     expect(groupCount).toBe(16);
-    expect(groupItemCount).toBe(63);
-    expect(standaloneCount + groupItemCount).toBe(78);
-    expect(new Set(allHrefs).size).toBe(78);
+    expect(groupItemCount).toBe(64);
+    expect(standaloneCount + groupItemCount).toBe(79);
+    expect(new Set(allHrefs).size).toBe(79);
+    expect(allHrefs).toContain("/dashboard/communication/messages");
     expect(allHrefs).not.toContain("/dashboard/ai-assistant");
 
     const websiteBlock = INITIAL_NAV_BLOCKS[25];
@@ -494,12 +495,12 @@ describe("Navigation Group Organization & Legacy Migration", () => {
       expect(securityGroup.items[1].badge).toBe("ওয়ার্কফ্লো");
     }
 
-    // Zero duplicate hrefs across all 78 entries
+    // Zero duplicate hrefs across all 79 entries
     const allHrefs = migrated.flatMap((b) =>
       b.kind === "item" ? [b.href] : b.items.map((it) => it.href)
     );
-    expect(allHrefs).toHaveLength(78);
-    expect(new Set(allHrefs).size).toBe(78);
+    expect(allHrefs).toHaveLength(79);
+    expect(new Set(allHrefs).size).toBe(79);
 
     // Idempotent on second sanitize (e.g., customizer save-without-changes + reload)
     const secondPass = sanitizeNavGroups(migrated);

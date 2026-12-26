@@ -34,6 +34,7 @@ import {
   ShieldAlert,
   CreditCard,
   FileText,
+  MessageSquare,
 } from "lucide-react";
 
 export interface BasicTileItem {
@@ -508,6 +509,21 @@ export const ALL_BASIC_TILES: BasicTileItem[] = [
     badge: "শুরা ও সভা",
     badgeColor: "bg-indigo-400/20 text-indigo-100 border-indigo-400/30",
     category: "management",
+    defaultPinned: false,
+  },
+  {
+    id: "parent_messages",
+    title: "অভিভাবক বার্তা",
+    subtitle: "শিক্ষার্থীভিত্তিক অভিভাবক, শ্রেণি শিক্ষক ও অফিসের দ্বিমুখী বার্তা",
+    href: "/dashboard/communication/messages",
+    icon: MessageSquare,
+    gradient: "from-emerald-600 to-teal-700",
+    borderColor: "border-emerald-400/40",
+    shadowColor: "shadow-emerald-500/25",
+    accentBg: "bg-emerald-500/20 text-emerald-200",
+    badge: "বার্তা",
+    badgeColor: "bg-emerald-400/20 text-emerald-100 border-emerald-400/30",
+    category: "services",
     defaultPinned: false,
   },
   {

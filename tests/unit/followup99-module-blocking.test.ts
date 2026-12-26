@@ -74,14 +74,14 @@ function createMockSettingsDb(initialRows: Array<{ namespace: string; setting_ke
 }
 
 describe("FOLLOWUP99 — Single Module Registry & Nav Parity", () => {
-  it("contains all 31 nav blocks from INITIAL_NAV_BLOCKS in exact order with all 78 nav entries covered", () => {
+  it("contains all 31 nav blocks from INITIAL_NAV_BLOCKS in exact order with all 79 nav entries covered", () => {
     expect(MODULE_REGISTRY).toHaveLength(INITIAL_NAV_BLOCKS.length);
     expect(MODULE_REGISTRY).toHaveLength(31);
 
     expect(MODULE_REGISTRY.map((m) => m.id)).toEqual(INITIAL_NAV_BLOCKS.map((b) => b.id));
 
     const totalNavItems = MODULE_REGISTRY.reduce((sum, m) => sum + m.navItemIds.length, 0);
-    expect(totalNavItems).toBe(78);
+    expect(totalNavItems).toBe(79);
 
     // Spot-check dashboard home, hifz, finance, settings_general, system_website
     expect(MODULE_REGISTRY_BY_ID.get("dashboard")?.exactRoutes).toEqual(["/dashboard"]);

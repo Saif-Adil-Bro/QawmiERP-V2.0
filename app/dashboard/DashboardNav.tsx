@@ -728,7 +728,7 @@ const navBlocks: NavBlock[] = [
     roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "accountant", "hostel_manager"],
     keywords: ["shop", "canteen", "pos", "দোকান", "ক্যান্টিন", "বিক্রয়"],
   },
-  // 20. [group] যোগাযোগ ও এসএমএস (5)
+  // 20. [group] যোগাযোগ ও এসএমএস (6)
   {
     kind: "group",
     id: "communication",
@@ -743,6 +743,15 @@ const navBlocks: NavBlock[] = [
         permission: "notification.view",
         roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher"],
         keywords: ["notification", "notice", "নোটিশ", "বিজ্ঞপ্তি"],
+      },
+      {
+        id: "parent_messages",
+        name: "অভিভাবক বার্তা",
+        href: "/dashboard/communication/messages",
+        icon: MessageSquare,
+        permission: "notification.view",
+        roles: ["super_admin", "muhtamim", "naib_muhtamim", "admin", "office_staff", "teacher"],
+        keywords: ["messages", "chat", "guardian", "অভিভাবক বার্তা", "বার্তা", "মেসেজ"],
       },
       {
         id: "feedback",
