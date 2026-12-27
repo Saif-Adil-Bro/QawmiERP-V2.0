@@ -3,7 +3,7 @@
 import { HEALTH_ROLES } from "@/lib/student-health/model";
 import { normalizeBengaliSearchText } from "@/lib/search-normalize";
 import { Fragment, useState, useEffect, useMemo } from "react";
-import Link from "next/link";
+import SmartNavLink from "@/components/common/SmartNavLink";
 import { usePathname } from "next/navigation";
 import {
   Calculator,
@@ -1273,7 +1273,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
     <nav className="p-3 space-y-2.5">
       {/* Customize Menu Link (Opens full-page organizer route) */}
       {showMenuCustomizerLink && (
-        <Link
+        <SmartNavLink
           href="/dashboard/settings/menu-customizer"
           onClick={() => {
             if (onItemClick) onItemClick();
@@ -1293,7 +1293,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
           <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
             কাস্টমাইজ
           </span>
-        </Link>
+        </SmartNavLink>
       )}
 
       {/* Quick Menu Search */}
@@ -1361,7 +1361,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
             const Icon = block.icon;
             return (
               <Fragment key={block.id || block.href}>
-                <Link
+                <SmartNavLink
                   href={block.href}
                   onClick={() => {
                     if (onItemClick) onItemClick();
@@ -1399,7 +1399,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
                   {active && (
                     <span className="w-2 h-2 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
                   )}
-                </Link>
+                </SmartNavLink>
                 {divider}
               </Fragment>
             );
@@ -1461,7 +1461,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
                       const SubIcon = item.icon;
 
                       return (
-                        <Link
+                        <SmartNavLink
                           key={item.id || item.href}
                           href={item.href}
                           title={item.subtitle || item.name}
@@ -1514,7 +1514,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
                           {active && (
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 shadow-[0_0_8px_#a7f3d0] shrink-0" />
                           )}
-                        </Link>
+                        </SmartNavLink>
                       );
                     })}
                   </div>

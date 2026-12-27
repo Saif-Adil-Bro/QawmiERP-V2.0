@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { toBanglaNumber } from "@/lib/numberToBangla";
+import { StatCardsSkeleton, TableSkeleton } from "@/components/common/PageSkeletons";
 import {
   boardingCharge,
   classifyBoardingCategory,
@@ -360,9 +361,9 @@ export default function MonthlyReportsPage() {
       </div>
 
       {loading ? (
-        <div className="p-16 text-center text-slate-500 flex flex-col items-center justify-center space-y-3 bg-white rounded-3xl border border-slate-200 shadow-xs">
-          <div className="w-8 h-8 border-4 border-slate-200 border-t-emerald-600 rounded-full animate-spin"></div>
-          <span className="text-xs font-semibold">রিয়েল-টাইম ডাটাবেজ থেকে মিল ও বাজার রিপোর্ট গণনা হচ্ছে...</span>
+        <div data-route-loading="true" className="space-y-5">
+          <StatCardsSkeleton count={4} routeLoading={false} />
+          <TableSkeleton rows={7} columns={5} showAvatar={false} routeLoading={false} />
         </div>
       ) : !report ? (
         <div className="p-12 text-center text-slate-500 bg-white rounded-3xl border border-slate-200 shadow-xs space-y-3">

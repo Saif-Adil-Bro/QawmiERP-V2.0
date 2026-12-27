@@ -1,26 +1,30 @@
 import { Suspense } from "react";
 import { getMahfils } from "@/app/actions/fundraising";
 import MahfilListClient from "./MahfilListClient";
-import { Loader2 } from "lucide-react";
 import ModuleIntro from "@/components/common/ModuleIntro";
+import { CardGridSkeleton, PageHeaderSkeleton } from "@/components/common/PageSkeletons";
 
 export const dynamic = "force-dynamic";
 
-export default async function MahfilManagementPage() {
+async function MahfilListSection() {
   const mahfils = await getMahfils();
+  return <MahfilListClient initialMahfils={mahfils} />;
+}
 
+export default function MahfilManagementPage() {
   return (
     <>
       <ModuleIntro />
       <Suspense
-      fallback={
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
-        </div>
-      }
-    >
-      <MahfilListClient initialMahfils={mahfils} />
-    </Suspense>
+        fallback={
+          <div data-route-loading="true" className="space-y-6">
+            <PageHeaderSkeleton actions={1} routeLoading={false} />
+            <CardGridSkeleton count={6} columns={3} routeLoading={false} />
+          </div>
+        }
+      >
+        <MahfilListSection />
+      </Suspense>
     </>
   );
 }

@@ -1,16 +1,21 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { getExams } from "@/app/actions/exams";
 import { getCanManageLocks } from "@/app/actions/locks";
 import { Plus, FileText, FileSignature, Sparkles, Award } from "lucide-react";
 import ExamListClient from "./ExamListClient";
 import ModuleIntro from "@/components/common/ModuleIntro";
+import { FilterBarSkeleton, TableSkeleton } from "@/components/common/PageSkeletons";
 
-export default async function ExamsPage() {
+async function ExamsListSection() {
   const [exams, canManageLocks] = await Promise.all([
     getExams(),
     getCanManageLocks(),
   ]);
+  return <ExamListClient initialExams={exams} canManageLocks={canManageLocks} />;
+}
 
+export default function ExamsPage() {
   return (
     <div className="space-y-6">
       <ModuleIntro />
@@ -58,7 +63,16 @@ export default async function ExamsPage() {
         </div>
       </div>
 
-      <ExamListClient initialExams={exams} canManageLocks={canManageLocks} />
+      <Suspense
+        fallback={
+          <div data-route-loading="true" className="space-y-4">
+            <FilterBarSkeleton filters={2} routeLoading={false} />
+            <TableSkeleton rows={6} columns={5} showAvatar={false} routeLoading={false} />
+          </div>
+        }
+      >
+        <ExamsListSection />
+      </Suspense>
     </div>
   );
 }

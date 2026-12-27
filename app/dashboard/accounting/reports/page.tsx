@@ -3,6 +3,7 @@
 import { getDhakaYear } from "@/lib/date-utils";
 import { useState, useEffect } from "react";
 import { getAccountingReport } from "@/app/actions/accounting";
+import { StatCardsSkeleton, TableSkeleton } from "@/components/common/PageSkeletons";
 import { getFundChoices } from "@/app/actions/zakat";
 import { FundItem, REVIEW_FUND } from "@/lib/fund-utils";
 import { ArrowLeft, FileText, TrendingUp, TrendingDown, Wallet, Landmark } from "lucide-react";
@@ -168,7 +169,10 @@ export default function AccountingReportPage() {
 
           {reportError && <p role="alert">{reportError}</p>}
           {loading ? (
-            <div className="py-12 text-center text-slate-500">রিপোর্ট তৈরি হচ্ছে...</div>
+            <div data-route-loading="true" className="space-y-5">
+              <StatCardsSkeleton count={4} routeLoading={false} />
+              <TableSkeleton rows={6} columns={5} showAvatar={false} routeLoading={false} />
+            </div>
           ) : report ? (
             <div className="space-y-8">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

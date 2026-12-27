@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
 import IdCardClient from "./IdCardClient";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
@@ -5,15 +6,22 @@ import { getIdCardsData } from "@/app/actions/id-card-management";
 import { getStudents, getAuthMadrasaId } from "@/app/actions/students";
 import { getStaffRoster } from "@/app/actions/staff";
 import ModuleIntro from "@/components/common/ModuleIntro";
+import {
+  CardGridSkeleton,
+  FilterBarSkeleton,
+  StatCardsSkeleton,
+} from "@/components/common/PageSkeletons";
 
 export const metadata = {
   title: "আইডি কার্ড ও ডিজিটাল আইডি সিস্টেম | QawmiERP",
 };
 
-export default async function IdCardsPage(props: {
+async function IdCardsWorkspaceSection({
+  searchParams,
+}: {
   searchParams?: Promise<{ class_id?: string; user_type?: string; status?: string; search?: string }>;
 }) {
-  const params = props.searchParams ? (await props.searchParams) || {} : {};
+  const params = searchParams ? (await searchParams) || {} : {};
   const supabase = await createClient();
   const madrasaInfo = await getMadrasaInfo();
 
@@ -56,6 +64,21 @@ export default async function IdCardsPage(props: {
   }
 
   return (
+    <IdCardClient
+      initialData={idCardData}
+      allStudents={students}
+      classes={classes || []}
+      users={users}
+      userType={userType}
+      madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
+    />
+  );
+}
+
+export default function IdCardsPage(props: {
+  searchParams?: Promise<{ class_id?: string; user_type?: string; status?: string; search?: string }>;
+}) {
+  return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       <ModuleIntro />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
@@ -67,14 +90,17 @@ export default async function IdCardsPage(props: {
         </div>
       </div>
 
-      <IdCardClient
-        initialData={idCardData}
-        allStudents={students}
-        classes={classes || []}
-        users={users}
-        userType={userType}
-        madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
-      />
+      <Suspense
+        fallback={
+          <div data-route-loading="true" className="space-y-5">
+            <StatCardsSkeleton count={4} routeLoading={false} />
+            <FilterBarSkeleton filters={3} routeLoading={false} />
+            <CardGridSkeleton count={6} columns={3} tall routeLoading={false} />
+          </div>
+        }
+      >
+        <IdCardsWorkspaceSection searchParams={props.searchParams} />
+      </Suspense>
     </div>
   );
 }

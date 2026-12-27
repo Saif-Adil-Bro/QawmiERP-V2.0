@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import SmartNavLink from "@/components/common/SmartNavLink";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   LayoutDashboard,
@@ -55,7 +55,7 @@ export default function PortalNav({ onItemClick }: PortalNavProps) {
         const targetHref = studentId ? `${link.href}?student_id=${studentId}` : link.href;
 
         return (
-          <Link
+          <SmartNavLink
             key={link.href}
             href={targetHref}
             onClick={onItemClick}
@@ -70,7 +70,7 @@ export default function PortalNav({ onItemClick }: PortalNavProps) {
             {active && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 shadow-[0_0_8px_#6ee7b7]" />
             )}
-          </Link>
+          </SmartNavLink>
         );
       })}
     </nav>

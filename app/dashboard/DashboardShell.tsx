@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import SmartNavLink from "@/components/common/SmartNavLink";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Menu,
@@ -196,7 +197,7 @@ function MobileBottomNav({
           const Icon = item.icon;
 
           return (
-            <Link
+            <SmartNavLink
               key={item.href}
               href={item.href}
               className={`flex flex-col items-center justify-center py-1 px-1.5 sm:px-2.5 rounded-xl transition-all ${
@@ -213,7 +214,7 @@ function MobileBottomNav({
                 <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
               <span className="text-[9px] sm:text-[10px] leading-tight mt-0.5">{item.label}</span>
-            </Link>
+            </SmartNavLink>
           );
         })}
       </div>
@@ -245,7 +246,7 @@ function MobileBottomNav({
           const Icon = item.icon;
 
           return (
-            <Link
+            <SmartNavLink
               key={item.href}
               href={item.href}
               className={`flex flex-col items-center justify-center py-1 px-1.5 sm:px-2.5 rounded-xl transition-all ${
@@ -262,7 +263,7 @@ function MobileBottomNav({
                 <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
               <span className="text-[9px] sm:text-[10px] leading-tight mt-0.5">{item.label}</span>
-            </Link>
+            </SmartNavLink>
           );
         })}
 

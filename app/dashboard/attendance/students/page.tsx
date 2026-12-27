@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { getStudentsForAttendance, saveAttendance } from "@/app/actions/attendance";
+import { TableSkeleton } from "@/components/common/PageSkeletons";
 import { getClasses } from "@/app/actions/students";
 import { checkHolidayForDate } from "@/app/actions/holidays";
 import {toDhakaDateString} from "@/lib/date-utils";
@@ -359,7 +360,9 @@ export default function AttendancePage() {
 
       <div className="bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-slate-500 font-medium">শিক্ষার্থী লোড হচ্ছে...</div>
+          <div className="p-4">
+            <TableSkeleton rows={8} columns={5} showAvatar />
+          </div>
         ) : filteredStudents.length === 0 ? (
           <div className="p-12 text-center text-slate-500 font-medium">কোনো শিক্ষার্থী পাওয়া যায়নি।</div>
         ) : (

@@ -1,18 +1,22 @@
+import { Suspense } from "react";
 import { toDhakaDateString } from "@/lib/date-utils";
 import Link from "next/link";
 import { Library, BookUp, BookDown, AlertCircle, Bookmark, ChevronRight, Banknote } from "lucide-react";
 import { getBooks, getBookIssues } from "@/app/actions/library";
 import { convertToBanglaNumber } from "@/lib/student-utils";
 import ModuleIntro from "@/components/common/ModuleIntro";
+import { StatCardsSkeleton } from "@/components/common/PageSkeletons";
 
 export const revalidate = 0;
 
-export default async function LibraryDashboardPage() {
-  const [books, issues] = await Promise.all([
-    getBooks(),
-    getBookIssues()
-  ]);
-
+async function LibraryStatsSection({
+  booksPromise,
+  issuesPromise,
+}: {
+  booksPromise: ReturnType<typeof getBooks>;
+  issuesPromise: ReturnType<typeof getBookIssues>;
+}) {
+  const [books, issues] = await Promise.all([booksPromise, issuesPromise]);
   const todayStr = toDhakaDateString();
 
   // Calculate stats
@@ -20,9 +24,80 @@ export default async function LibraryDashboardPage() {
   const totalCopiesCount = books.reduce((sum, book) => sum + (book.total_copies || 0), 0);
   const currentlyIssuedCount = issues.filter(i => i.status === 'Issued').length;
   const overdueCount = issues.filter(i => i.status === 'Issued' && i.due_date && i.due_date < todayStr).length;
+
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
+        <div className="bg-indigo-50 p-3 rounded-lg">
+          <Library className="w-5 h-5 text-indigo-600" />
+        </div>
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">মোট কিতাব (আইটেম)</p>
+          <p className="text-xl font-extrabold text-slate-900 font-mono mt-0.5">
+            {convertToBanglaNumber(totalUniqueBooks)}টি
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
+        <div className="bg-blue-50 p-3 rounded-lg">
+          <Bookmark className="w-5 h-5 text-blue-600" />
+        </div>
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">মোট কপি (স্টক)</p>
+          <p className="text-xl font-extrabold text-slate-900 font-mono mt-0.5">
+            {convertToBanglaNumber(totalCopiesCount)}টি
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
+        <div className="bg-amber-50 p-3 rounded-lg">
+          <BookUp className="w-5 h-5 text-amber-600" />
+        </div>
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">ইস্যু করা রয়েছে</p>
+          <p className="text-xl font-extrabold text-amber-700 font-mono mt-0.5">
+            {convertToBanglaNumber(currentlyIssuedCount)}টি
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
+        <div className={`p-3 rounded-lg ${overdueCount > 0 ? "bg-rose-50" : "bg-slate-50"}`}>
+          <AlertCircle className={`w-5 h-5 ${overdueCount > 0 ? "text-rose-600" : "text-slate-400"}`} />
+        </div>
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">ফেরত ওভারডিউ</p>
+          <p className={`text-xl font-extrabold font-mono mt-0.5 ${overdueCount > 0 ? "text-rose-600" : "text-slate-500"}`}>
+            {convertToBanglaNumber(overdueCount)}টি
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+async function LibraryDueFinesBadge({
+  issuesPromise,
+}: {
+  issuesPromise: ReturnType<typeof getBookIssues>;
+}) {
+  const issues = await issuesPromise;
   const dueFinesTotal = issues
     .filter((i: any) => String(i.fine_status || "").toUpperCase() === "DUE")
     .reduce((sum: number, i: any) => sum + Number(i.fine_amount || 0), 0);
+  if (dueFinesTotal <= 0) return null;
+  return (
+    <span className="block mt-1 font-bold text-rose-700">
+      বকেয়া: ৳{convertToBanglaNumber(dueFinesTotal)}
+    </span>
+  );
+}
+
+export default function LibraryDashboardPage() {
+  const booksPromise = getBooks();
+  const issuesPromise = getBookIssues();
 
   return (
     <div className="space-y-8">
@@ -39,55 +114,9 @@ export default async function LibraryDashboardPage() {
       </div>
 
       {/* Live Statistics Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
-          <div className="bg-indigo-50 p-3 rounded-lg">
-            <Library className="w-5 h-5 text-indigo-600" />
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">মোট কিতাব (আইটেম)</p>
-            <p className="text-xl font-extrabold text-slate-900 font-mono mt-0.5">
-              {convertToBanglaNumber(totalUniqueBooks)}টি
-            </p>
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
-          <div className="bg-blue-50 p-3 rounded-lg">
-            <Bookmark className="w-5 h-5 text-blue-600" />
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">মোট কপি (স্টক)</p>
-            <p className="text-xl font-extrabold text-slate-900 font-mono mt-0.5">
-              {convertToBanglaNumber(totalCopiesCount)}টি
-            </p>
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
-          <div className="bg-amber-50 p-3 rounded-lg">
-            <BookUp className="w-5 h-5 text-amber-600" />
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">ইস্যু করা রয়েছে</p>
-            <p className="text-xl font-extrabold text-amber-700 font-mono mt-0.5">
-              {convertToBanglaNumber(currentlyIssuedCount)}টি
-            </p>
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center space-x-4">
-          <div className={`p-3 rounded-lg ${overdueCount > 0 ? "bg-rose-50" : "bg-slate-50"}`}>
-            <AlertCircle className={`w-5 h-5 ${overdueCount > 0 ? "text-rose-600" : "text-slate-400"}`} />
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">ফেরত ওভারডিউ</p>
-            <p className={`text-xl font-extrabold font-mono mt-0.5 ${overdueCount > 0 ? "text-rose-600" : "text-slate-500"}`}>
-              {convertToBanglaNumber(overdueCount)}টি
-            </p>
-          </div>
-        </div>
-      </div>
+      <Suspense fallback={<StatCardsSkeleton count={4} />}>
+        <LibraryStatsSection booksPromise={booksPromise} issuesPromise={issuesPromise} />
+      </Suspense>
 
       {/* Main Feature Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 pb-24 lg:pb-6">
@@ -146,11 +175,9 @@ export default async function LibraryDashboardPage() {
             </div>
             <p className="text-sm text-slate-600">
               বকেয়া জরিমানা আদায়/মওকুফ এবং দৈনিক জরিমানার হার সেটিংস।
-              {dueFinesTotal > 0 && (
-                <span className="block mt-1 font-bold text-rose-700">
-                  বকেয়া: ৳{convertToBanglaNumber(dueFinesTotal)}
-                </span>
-              )}
+              <Suspense fallback={null}>
+                <LibraryDueFinesBadge issuesPromise={issuesPromise} />
+              </Suspense>
             </p>
             <div className="mt-4 flex items-center text-xs font-bold text-rose-600 group-hover:underline">
               জরিমানা দেখুন <ChevronRight className="w-3.5 h-3.5 ml-0.5" />

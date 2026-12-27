@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import {
   Wallet,
@@ -22,12 +23,25 @@ import { formatBanglaCurrency, toBanglaNumber } from "@/lib/numberToBangla";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
 import DoubleEntryHubCard from "./DoubleEntryHubCard";
 import ModuleIntro from "@/components/common/ModuleIntro";
+import {
+  BannerCardSkeleton,
+  StatCardsSkeleton,
+} from "@/components/common/PageSkeletons";
 
-export default async function AccountingDashboardPage() {
-  const [overviewData, glStatus] = await Promise.all([
-    getFeeDashboardOverview(),
-    getGlHubStatusAction(),
-  ]);
+async function AccountingGlHubSection() {
+  const glStatus = await getGlHubStatusAction();
+  return (
+    <DoubleEntryHubCard
+      schemaReady={glStatus.schemaReady}
+      openingPosted={glStatus.openingPosted}
+      openingDate={glStatus.openingDate}
+      journalCount={glStatus.journalCount}
+    />
+  );
+}
+
+async function AccountingKpiStatsSection() {
+  const overviewData = await getFeeDashboardOverview();
   const overview = overviewData || {
     totalCollected: 0,
     verifiedCollected: 0,
@@ -57,6 +71,103 @@ export default async function AccountingDashboardPage() {
       ? Math.min(100, Math.max(0, Math.round((sessionCollected / collectionBase) * 100)))
       : 0;
 
+  return (
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Total Collected */}
+      <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+            চলতি মাসের আদায়
+          </span>
+          <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+            <TrendingUp className="w-4 h-4" />
+          </div>
+        </div>
+        <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono">
+          ৳ {formatBanglaCurrency(overview.thisMonthCollection)}
+        </div>
+        <span className="text-[11px] text-emerald-700 font-medium block">
+          সর্বমোট আদায়: ৳ {formatBanglaCurrency(overview.totalCollected)}
+        </span>
+        {(overview.reviewCollected || 0) > 0 && (
+          <Link
+            href="/dashboard/zakat/funds#reconciliation"
+            data-testid="overview-review-collected"
+            className="text-[11px] text-amber-700 font-bold hover:underline block"
+          >
+            যাচাই বাকি আদায়: ৳ {formatBanglaCurrency(overview.reviewCollected)} ({toBanglaNumber(overview.reviewPaymentsCount || 0)} টি)
+          </Link>
+        )}
+      </div>
+
+      {/* Total Due */}
+      <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+            সর্বমোট বকেয়া
+          </span>
+          <div className="w-8 h-8 rounded-xl bg-red-50 text-red-600 flex items-center justify-center">
+            <AlertTriangle className="w-4 h-4" />
+          </div>
+        </div>
+        <div className="text-xl sm:text-2xl font-black text-red-700 font-mono">
+          ৳ {formatBanglaCurrency(overview.totalDue)}
+        </div>
+        <Link
+          href="/dashboard/accounting/due"
+          className="text-[11px] text-red-600 font-bold hover:underline flex items-center gap-1"
+        >
+          <span>বকেয়া তালিকা দেখুন</span>
+          <ArrowRight className="w-3 h-3" />
+        </Link>
+      </div>
+
+      {/* Collection Rate */}
+      <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+            আদায় হার (Rate)
+          </span>
+          <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+            <CheckCircle2 className="w-4 h-4" />
+          </div>
+        </div>
+        <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono">
+          {toBanglaNumber(collectionRate)}%
+        </div>
+        <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
+          <div
+            className="bg-emerald-500 h-full rounded-full transition-all"
+            style={{ width: `${Math.min(100, collectionRate)}%` }}
+          />
+        </div>
+        <span className="text-[11px] text-slate-500 font-medium block">
+          চার্জ ৳{formatBanglaCurrency(sessionPayable)} · আদায় ৳{formatBanglaCurrency(sessionCollected)} · বকেয়া ৳{formatBanglaCurrency(sessionDue)}
+        </span>
+      </div>
+
+      {/* Total Students */}
+      <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+            মোট শিক্ষার্থী
+          </span>
+          <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+            <Clock className="w-4 h-4" />
+          </div>
+        </div>
+        <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono">
+          {toBanglaNumber(overview.totalStudentsCount)} জন
+        </div>
+        <span className="text-[11px] text-slate-500 font-medium block">
+          মোট রসিদ: {toBanglaNumber(overview.totalPaymentsCount)} টি
+        </span>
+      </div>
+    </div>
+  );
+}
+
+export default function AccountingDashboardPage() {
   return (
     <PermissionGuard permission="finance.view">
       <div className="space-y-6 max-w-6xl mx-auto">
@@ -95,105 +206,14 @@ export default async function AccountingDashboardPage() {
 
       <nav aria-label="দৈনিক হিসাব" className="grid gap-2 sm:grid-cols-4">{[['cashbook','আমার ক্যাশবই'],['daybook','সকল ফান্ডের ডেবুক'],['journals','ফান্ড স্থানান্তর ও সমন্বয়'],['expense-heads','ব্যয়ের খাত']].map(([path,label])=><Link className="rounded-xl border bg-white px-4 py-3 font-semibold text-emerald-800 hover:bg-emerald-50" key={path} href={'/dashboard/accounting/'+path}>{label} →</Link>)}</nav>
 
-      <DoubleEntryHubCard
-        schemaReady={glStatus.schemaReady}
-        openingPosted={glStatus.openingPosted}
-        openingDate={glStatus.openingDate}
-        journalCount={glStatus.journalCount}
-      />
+      <Suspense fallback={<BannerCardSkeleton />}>
+        <AccountingGlHubSection />
+      </Suspense>
+
       {/* KPI Stats Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Collected */}
-        <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-              চলতি মাসের আদায়
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <TrendingUp className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-xl sm:text-2xl font-black text-emerald-950 font-mono">
-            ৳ {formatBanglaCurrency(overview.thisMonthCollection)}
-          </div>
-          <span className="text-[11px] text-emerald-700 font-medium block">
-            সর্বমোট আদায়: ৳ {formatBanglaCurrency(overview.totalCollected)}
-          </span>
-          {(overview.reviewCollected || 0) > 0 && (
-            <Link
-              href="/dashboard/zakat/funds#reconciliation"
-              data-testid="overview-review-collected"
-              className="text-[11px] text-amber-700 font-bold hover:underline block"
-            >
-              যাচাই বাকি আদায়: ৳ {formatBanglaCurrency(overview.reviewCollected)} ({toBanglaNumber(overview.reviewPaymentsCount || 0)} টি)
-            </Link>
-          )}
-        </div>
-
-        {/* Total Due */}
-        <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-              সর্বমোট বকেয়া
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-red-50 text-red-600 flex items-center justify-center">
-              <AlertTriangle className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-xl sm:text-2xl font-black text-red-700 font-mono">
-            ৳ {formatBanglaCurrency(overview.totalDue)}
-          </div>
-          <Link
-            href="/dashboard/accounting/due"
-            className="text-[11px] text-red-600 font-bold hover:underline flex items-center gap-1"
-          >
-            <span>বকেয়া তালিকা দেখুন</span>
-            <ArrowRight className="w-3 h-3" />
-          </Link>
-        </div>
-
-        {/* Collection Rate */}
-        <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-              আদায় হার (Rate)
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-              <CheckCircle2 className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono">
-            {toBanglaNumber(collectionRate)}%
-          </div>
-          <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-            <div
-              className="bg-emerald-500 h-full rounded-full transition-all"
-              style={{ width: `${Math.min(100, collectionRate)}%` }}
-            />
-          </div>
-          <span className="text-[11px] text-slate-500 font-medium block">
-            চার্জ ৳{formatBanglaCurrency(sessionPayable)} · আদায় ৳{formatBanglaCurrency(sessionCollected)} · বকেয়া ৳{formatBanglaCurrency(sessionDue)}
-          </span>
-        </div>
-
-        {/* Total Students */}
-        <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-              মোট শিক্ষার্থী
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-              <Clock className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-xl sm:text-2xl font-black text-slate-900 font-mono">
-            {toBanglaNumber(overview.totalStudentsCount)} জন
-          </div>
-          <span className="text-[11px] text-slate-500 font-medium block">
-            মোট রসিদ: {toBanglaNumber(overview.totalPaymentsCount)} টি
-          </span>
-        </div>
-      </div>
+      <Suspense fallback={<StatCardsSkeleton count={4} />}>
+        <AccountingKpiStatsSection />
+      </Suspense>
 
       {/* Modules Navigation Bento Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">

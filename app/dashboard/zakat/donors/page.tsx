@@ -4,11 +4,15 @@ import { getFundChoices } from "@/app/actions/zakat";
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import ZakatNav from "@/components/zakat/ZakatNav";
 import DonorsClient from "@/app/dashboard/fundraising/donors/DonorsClient";
-import { Loader2 } from "lucide-react";
+import {
+  FilterBarSkeleton,
+  StatCardsSkeleton,
+  TableSkeleton,
+} from "@/components/common/PageSkeletons";
 
 export const dynamic = "force-dynamic";
 
-export default async function DonorsPage() {
+async function ZakatDonorsContentSection() {
   const [{ donors, payments }, funds, madrasaInfo] = await Promise.all([
     getLifeMemberDonors(),
     getFundChoices(),
@@ -16,16 +20,31 @@ export default async function DonorsPage() {
   ]);
 
   return (
-    <div className="space-y-6">
+    <>
       <ZakatNav totalFundsCount={funds.length} totalDonorsCount={donors.length} />
+      <DonorsClient
+        funds={funds}
+        initialDonors={donors}
+        initialPayments={payments}
+        madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
+      />
+    </>
+  );
+}
+
+export default function DonorsPage() {
+  return (
+    <div className="space-y-6">
       <Suspense
         fallback={
-          <div className="flex items-center justify-center min-h-[50vh]">
-            <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
+          <div data-route-loading="true" className="space-y-6">
+            <StatCardsSkeleton count={3} routeLoading={false} />
+            <FilterBarSkeleton filters={2} routeLoading={false} />
+            <TableSkeleton rows={6} columns={5} showAvatar routeLoading={false} />
           </div>
         }
       >
-        <DonorsClient funds={funds} initialDonors={donors} initialPayments={payments} madrasaInfo={toPublicMadrasaInfo(madrasaInfo)} />
+        <ZakatDonorsContentSection />
       </Suspense>
     </div>
   );

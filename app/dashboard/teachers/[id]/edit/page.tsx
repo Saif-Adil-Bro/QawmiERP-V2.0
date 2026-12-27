@@ -4,6 +4,7 @@ import { useActionState, useEffect, useState } from "react";
 import { getTeacher, updateTeacher, deleteTeacher } from "@/app/actions/teachers";
 import Link from "next/link";
 import { ArrowLeft, Trash2, AlertTriangle, Loader2, ShieldAlert } from "lucide-react";
+import { FormBlockSkeleton, PageHeaderSkeleton } from "@/components/common/PageSkeletons";
 import { useRouter } from "next/navigation";
 import { useParams } from "next/navigation";
 import ImageUploader from "@/components/ImageUploader";
@@ -61,7 +62,12 @@ export default function EditTeacherPage() {
   };
 
   if (loading) {
-    return <div className="p-8 text-center text-slate-500">শিক্ষক/স্টাফের তথ্য লোড হচ্ছে...</div>;
+    return (
+      <div data-route-loading="true" className="max-w-3xl mx-auto space-y-6 p-2">
+        <PageHeaderSkeleton actions={0} routeLoading={false} />
+        <FormBlockSkeleton fields={6} sections={1} routeLoading={false} />
+      </div>
+    );
   }
 
   if (!teacher) {

@@ -1,5 +1,6 @@
 export const dynamic = "force-dynamic";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, BookOpen, ListTree, Scale } from "lucide-react";
 import { treasuryAccess } from "@/lib/finance/treasury-access";
@@ -11,26 +12,13 @@ import {
 import { formatBanglaCurrency } from "@/lib/numberToBangla";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
 import ReverseJournalButton from "./ReverseJournalButton";
+import { FilterBarSkeleton, TableSkeleton } from "@/components/common/PageSkeletons";
 
-export default async function GeneralLedgerPage({
+export default function GeneralLedgerPage({
   searchParams,
 }: {
   searchParams?: Promise<{ account?: string; q?: string }>;
 }) {
-  const sp = searchParams ? await searchParams : {};
-  const accountParam = typeof sp.account === "string" ? sp.account.trim() : "";
-  const queryParam = typeof sp.q === "string" ? sp.q.trim() : "";
-
-  const { db, tenant } = await treasuryAccess();
-  const {
-    schemaReady,
-    accounts,
-    selectedAccount,
-    rows,
-    recentEntries,
-    reversedEntryIds,
-  } = await getGlAccountLedger(tenant, accountParam, db, queryParam || undefined);
-
   return (
     <PermissionGuard permission="finance.view">
       <div className="mx-auto max-w-6xl space-y-6">
@@ -70,7 +58,41 @@ export default async function GeneralLedgerPage({
           </div>
         </div>
 
-        {!schemaReady ? (
+        <Suspense
+          fallback={
+            <div data-route-loading="true" className="space-y-5">
+              <FilterBarSkeleton filters={2} routeLoading={false} />
+              <TableSkeleton rows={8} columns={6} showAvatar={false} routeLoading={false} />
+            </div>
+          }
+        >
+          <GeneralLedgerContentSection searchParams={searchParams} />
+        </Suspense>
+      </div>
+    </PermissionGuard>
+  );
+}
+
+async function GeneralLedgerContentSection({
+  searchParams,
+}: {
+  searchParams?: Promise<{ account?: string; q?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : {};
+  const accountParam = typeof sp.account === "string" ? sp.account.trim() : "";
+  const queryParam = typeof sp.q === "string" ? sp.q.trim() : "";
+
+  const { db, tenant } = await treasuryAccess();
+  const {
+    schemaReady,
+    accounts,
+    selectedAccount,
+    rows,
+    recentEntries,
+    reversedEntryIds,
+  } = await getGlAccountLedger(tenant, accountParam, db, queryParam || undefined);
+
+  return !schemaReady ? (
           <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div>
@@ -302,8 +324,5 @@ export default async function GeneralLedgerPage({
               </div>
             </section>
           </>
-        )}
-      </div>
-    </PermissionGuard>
-  );
+        );
 }

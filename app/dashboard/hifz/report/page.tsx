@@ -4,6 +4,7 @@ import { EventReport, bn, ParaMarks } from "@/components/hifz/Report";
 import type { SpecialSabina, WeeklySabina } from "@/lib/hifz-utils";
 import HifzSummaryWidget from "@/components/widgets/HifzSummaryWidget";
 import { getDhakaYear } from "@/lib/date-utils";
+import { StatCardsSkeleton, TableSkeleton } from "@/components/common/PageSkeletons";
 import { useState, useEffect } from "react";
 import { getMonthlyHifzSummary } from "@/app/actions/hifz";
 import { getClasses } from "@/app/actions/students";
@@ -185,8 +186,9 @@ export default function HifzReportPage() {
       )}
       {/* Main Content Area */}
       {loading ? (
-        <div className="bg-white p-12 rounded-2xl border border-slate-200 text-center text-slate-500">
-          রিপোর্ট ডাটা প্রসেস হচ্ছে...
+        <div data-route-loading="true" className="space-y-5">
+          <StatCardsSkeleton count={4} routeLoading={false} />
+          <TableSkeleton rows={6} columns={5} showAvatar routeLoading={false} />
         </div>
       ) : !summaryData ||
         !summaryData.reports ||

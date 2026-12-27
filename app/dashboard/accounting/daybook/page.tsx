@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { getDaybook, getVoucherChoices } from "@/app/actions/treasury";
 import {
   BookShell,
@@ -8,10 +9,41 @@ import { PrintBook } from "@/components/accounting/treasury/Controls";
 import { MemoControl } from "@/components/accounting/treasury/MemoControl";
 import { formatBanglaDate, toDhakaDateString } from "@/lib/date-utils";
 import { REVIEW_FUND } from "@/lib/fund-utils";
+import {
+  FilterBarSkeleton,
+  StatCardsSkeleton,
+  TableSkeleton,
+} from "@/components/common/PageSkeletons";
 export const dynamic = "force-dynamic";
 const taka = (n: number) =>
   n.toLocaleString("bn-BD", { minimumFractionDigits: 2 });
-export default async function DaybookPage({
+
+export default function DaybookPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | undefined>>;
+}) {
+  return (
+    <BookShell
+      title="সকল ফান্ডের ডেবুক"
+      note="তারিখ, ব্যক্তি বা ভাউচারের আইটেম ধরে খুঁজুন। স্থানান্তরের দুই পাশ দেখা যায়, কিন্তু সেগুলো আয় বা ব্যয় নয়।"
+    >
+      <Suspense
+        fallback={
+          <div data-route-loading="true" className="space-y-5">
+            <FilterBarSkeleton filters={4} routeLoading={false} />
+            <StatCardsSkeleton count={3} routeLoading={false} />
+            <TableSkeleton rows={8} columns={6} showAvatar={false} routeLoading={false} />
+          </div>
+        }
+      >
+        <DaybookBodySection searchParams={searchParams} />
+      </Suspense>
+    </BookShell>
+  );
+}
+
+async function DaybookBodySection({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | undefined>>;
@@ -59,10 +91,7 @@ export default async function DaybookPage({
   );
   const studentNames = new Map(people.students.map((s) => [s.id, s.name]));
   return (
-    <BookShell
-      title="সকল ফান্ডের ডেবুক"
-      note="তারিখ, ব্যক্তি বা ভাউচারের আইটেম ধরে খুঁজুন। স্থানান্তরের দুই পাশ দেখা যায়, কিন্তু সেগুলো আয় বা ব্যয় নয়।"
-    >
+    <>
       <form className="grid gap-3 rounded-xl border bg-white p-4 text-sm sm:grid-cols-2 lg:grid-cols-4 print:hidden">
         <label>
           শুরু
@@ -217,6 +246,6 @@ export default async function DaybookPage({
         )}
         <small>বাতিল ভাউচার দেখা যায়, যোগফলে গণনা হয় না।</small>
       </section>
-    </BookShell>
+    </>
   );
 }

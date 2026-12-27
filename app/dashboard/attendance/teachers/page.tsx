@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { getTeachersForAttendance, saveTeacherAttendance } from "@/app/actions/attendance";
+import { TableSkeleton } from "@/components/common/PageSkeletons";
 import { checkHolidayForDate } from "@/app/actions/holidays";
 import { format } from "date-fns";
 import { Check, X, Clock, UserMinus, ArrowLeft, CalendarDays, CheckCircle2 } from "lucide-react";
@@ -176,7 +177,9 @@ export default function TeacherAttendancePage() {
         </div>
 
         {loading ? (
-          <div className="py-12 text-center text-slate-500">ডাটা লোড হচ্ছে...</div>
+          <div className="p-4">
+            <TableSkeleton rows={7} columns={4} showAvatar />
+          </div>
         ) : teachers.length === 0 ? (
           <div className="py-12 text-center text-slate-500">কোনো স্টাফ পাওয়া যায়নি।</div>
         ) : (

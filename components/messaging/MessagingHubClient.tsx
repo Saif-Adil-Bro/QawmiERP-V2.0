@@ -112,13 +112,13 @@ function ConversationListSkeleton() {
     <div className="space-y-1 p-2" aria-label="কথোপকথন লোড হচ্ছে" aria-busy="true">
       {Array.from({ length: 6 }).map((_, idx) => (
         <div key={idx} className="flex items-center gap-3 rounded-xl px-3 py-2.5">
-          <div className="h-11 w-11 shrink-0 animate-pulse rounded-full bg-slate-200 dark:bg-slate-800" />
+          <div className="h-11 w-11 shrink-0 skeleton-shimmer rounded-full bg-slate-200 dark:bg-slate-800" />
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="h-3.5 w-28 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-              <div className="h-2.5 w-10 animate-pulse rounded bg-slate-200/80 dark:bg-slate-800/80" />
+              <div className="h-3.5 w-28 skeleton-shimmer rounded bg-slate-200 dark:bg-slate-800" />
+              <div className="h-2.5 w-10 skeleton-shimmer rounded bg-slate-200/80 dark:bg-slate-800/80" />
             </div>
-            <div className="h-3 w-44 animate-pulse rounded bg-slate-200/70 dark:bg-slate-800/70" />
+            <div className="h-3 w-44 skeleton-shimmer rounded bg-slate-200/70 dark:bg-slate-800/70" />
           </div>
         </div>
       ))}
@@ -136,11 +136,11 @@ function ThreadMessagesSkeleton() {
   ];
   return (
     <div className="space-y-3 py-4" aria-label="বার্তা লোড হচ্ছে" aria-busy="true">
-      <div className="mx-auto h-5 w-16 animate-pulse rounded-full bg-slate-200 dark:bg-slate-800" />
+      <div className="mx-auto h-5 w-16 skeleton-shimmer rounded-full bg-slate-200 dark:bg-slate-800" />
       {rows.map((r, i) => (
         <div key={i} className={`flex ${r.mine ? "justify-end" : "justify-start"}`}>
           <div
-            className={`h-11 ${r.width} animate-pulse rounded-2xl ${
+            className={`h-11 ${r.width} skeleton-shimmer rounded-2xl ${
               r.mine
                 ? "bg-emerald-200/60 dark:bg-emerald-900/40"
                 : "bg-slate-200/80 dark:bg-slate-800"

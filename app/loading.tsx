@@ -1,24 +1,22 @@
 "use client";
 
-import { Loader2 } from "lucide-react";
-
 export default function RootLoading() {
   return (
     <div
       data-route-loading="true"
+      role="status"
+      aria-busy="true"
+      aria-label="লোড হচ্ছে..."
       className="min-h-[50vh] flex flex-col items-center justify-center space-y-5 p-8 text-center"
     >
-      <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center shadow-xs">
-        <Loader2 className="w-6 h-6 animate-spin" />
-      </div>
-      <div>
-        <p className="text-sm font-bold text-slate-800">লোড হচ্ছে, অনুগ্রহ করে অপেক্ষা করুন...</p>
-        <p className="text-xs text-slate-400 mt-0.5">তথ্য লোড হচ্ছে</p>
-      </div>
-      <div className="w-full max-w-md bg-white rounded-2xl border border-slate-100 shadow-xs p-5 space-y-3 text-left">
-        <div className="h-4 w-40 bg-slate-200 rounded-md skeleton-shimmer"></div>
-        <div className="h-3 w-full bg-slate-100 rounded skeleton-shimmer"></div>
-        <div className="h-3 w-4/5 bg-slate-100 rounded skeleton-shimmer"></div>
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs p-6 space-y-3.5 text-left">
+        <div className="h-5 w-44 bg-slate-200 dark:bg-slate-800 rounded-md skeleton-shimmer" />
+        <div className="h-3.5 w-full bg-slate-100 dark:bg-slate-800/70 rounded skeleton-shimmer" />
+        <div className="h-3.5 w-4/5 bg-slate-100 dark:bg-slate-800/70 rounded skeleton-shimmer" />
+        <div className="pt-2 grid grid-cols-2 gap-3">
+          <div className="h-16 bg-slate-100 dark:bg-slate-800/70 rounded-xl skeleton-shimmer" />
+          <div className="h-16 bg-slate-100 dark:bg-slate-800/70 rounded-xl skeleton-shimmer" />
+        </div>
       </div>
     </div>
   );

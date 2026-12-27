@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { TableSkeleton } from "@/components/common/PageSkeletons";
 import {
   BookOpen,
   Search,
@@ -348,7 +349,9 @@ export default function NooraniTrackerPage() {
       {/* Directory */}
       <div className="bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden">
         {loading ? (
-          <div className="p-12 text-center text-slate-500">তথ্য লোড হচ্ছে...</div>
+          <div className="p-4">
+            <TableSkeleton rows={7} columns={5} showAvatar />
+          </div>
         ) : filteredStudents.length === 0 ? (
           <div className="p-12 text-center text-slate-500 space-y-1">
             <BookOpen className="w-10 h-10 mx-auto text-slate-300 mb-3" />

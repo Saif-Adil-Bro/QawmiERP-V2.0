@@ -2,6 +2,7 @@
 
 import { toDhakaMonthString } from "@/lib/date-utils";
 import { useState, useEffect } from "react";
+import { TableSkeleton } from "@/components/common/PageSkeletons";
 import {
   getBazarExpenses,
   saveBazarExpense,
@@ -336,9 +337,8 @@ export default function BazarExpensesPage() {
       {/* Main Table List */}
       <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
         {loading ? (
-          <div className="p-14 text-center text-slate-500 flex flex-col items-center justify-center space-y-3">
-            <div className="w-8 h-8 border-4 border-slate-200 border-t-emerald-600 rounded-full animate-spin"></div>
-            <span className="text-xs sm:text-sm font-semibold">বাজার খরচ ও ভাউচার রেকর্ড লোড হচ্ছে...</span>
+          <div className="p-4">
+            <TableSkeleton rows={7} columns={5} showAvatar={false} />
           </div>
         ) : filteredExpenses.length === 0 ? (
           <div className="p-14 text-center text-slate-500">

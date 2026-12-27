@@ -278,14 +278,33 @@ function TopProgressBarContent() {
       fastSettleTimeoutRef.current = setTimeout(() => {
         evaluateFinish();
       }, TOP_PROGRESS_FAST_PAGE_SETTLE_MS);
+    } else if (!isActiveRef.current && urlChanged && hasRouteLoadingElement()) {
+      // Programmatic navigation (e.g., router.push) mounted a [data-route-loading] skeleton:
+      // attach progress bar immediately and finish as soon as the skeleton unmounts.
+      startLoader();
+      urlChangedRef.current = true;
+      urlChangedAtRef.current = Date.now();
+      sawSkeletonAfterUrlChangeRef.current = true;
+      if (noopSettleTimeoutRef.current !== null) {
+        clearTimeout(noopSettleTimeoutRef.current);
+        noopSettleTimeoutRef.current = null;
+      }
+      evaluateFinish();
     }
-  }, [pathname, searchParams, hasRouteLoadingElement, evaluateFinish]);
+  }, [pathname, searchParams, hasRouteLoadingElement, startLoader, evaluateFinish]);
 
   /* ─── click, popstate & custom event listeners ─── */
   useEffect(() => {
     const handleClick = (event: MouseEvent) => {
-      // Ignore right clicks or clicks with modifier keys
-      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+      // Ignore prevented clicks (e.g., unsaved-changes guard), right clicks, or modifier-key clicks
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
         return;
       }
 

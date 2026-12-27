@@ -4,6 +4,7 @@ import { getDhakaYear,toDhakaMonthString } from "@/lib/date-utils";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import { useState, useEffect } from "react";
 import { getAttendanceReport } from "@/app/actions/attendance";
+import { TableSkeleton } from "@/components/common/PageSkeletons";
 import { format } from "date-fns";
 import { ArrowLeft, Download, FileText, Search, Filter, BookOpen, UserCheck, UserX, Clock, FileSpreadsheet } from "lucide-react";
 import Link from "next/link";
@@ -285,7 +286,7 @@ export default function AttendanceReportPage() {
           </div>
 
           {loading ? (
-            <div className="py-12 text-center text-slate-500">রিপোর্ট তৈরি হচ্ছে...</div>
+            <TableSkeleton rows={7} columns={5} showAvatar />
           ) : data.length === 0 ? (
             <div className="py-12 text-center text-slate-500">কোনো তথ্য পাওয়া যায়নি।</div>
           ) : filteredData.length === 0 ? (

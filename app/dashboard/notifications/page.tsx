@@ -1,7 +1,14 @@
+import { Suspense } from "react";
 import { getGlobalNotifications } from "@/app/actions/notifications";
 import { getActivityLogs } from "@/app/actions/activity-logs";
 import NotificationsClient from "./NotificationsClient";
 import ModuleIntro from "@/components/common/ModuleIntro";
+import {
+  FilterBarSkeleton,
+  ListRowsSkeleton,
+  PageHeaderSkeleton,
+  StatCardsSkeleton,
+} from "@/components/common/PageSkeletons";
 
 export const metadata = {
   title: "বিজ্ঞপ্তি ও অ্যাক্টিভিটি লগ | QawmiERP",
@@ -10,7 +17,7 @@ export const metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default async function NotificationsPage() {
+async function NotificationsContentSection() {
   const [notifData, activityData] = await Promise.all([
     getGlobalNotifications(100).catch((err) => {
       console.error("NotificationsPage getGlobalNotifications fallback:", err);
@@ -23,9 +30,7 @@ export default async function NotificationsPage() {
   ]);
 
   return (
-    <>
-      <ModuleIntro />
-      <NotificationsClient
+    <NotificationsClient
       initialNotifications={notifData?.notifications || []}
       initialStats={
         notifData?.stats || {
@@ -50,6 +55,25 @@ export default async function NotificationsPage() {
         }
       }
     />
+  );
+}
+
+export default function NotificationsPage() {
+  return (
+    <>
+      <ModuleIntro />
+      <Suspense
+        fallback={
+          <div data-route-loading="true" className="space-y-6">
+            <PageHeaderSkeleton actions={1} routeLoading={false} />
+            <StatCardsSkeleton count={4} routeLoading={false} />
+            <FilterBarSkeleton filters={1} hasTabs routeLoading={false} />
+            <ListRowsSkeleton rows={6} routeLoading={false} />
+          </div>
+        }
+      >
+        <NotificationsContentSection />
+      </Suspense>
     </>
   );
 }

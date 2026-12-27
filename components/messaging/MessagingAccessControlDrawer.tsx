@@ -24,6 +24,7 @@ import {
   saveMessagingAccessControlAction,
 } from "@/app/actions/parent-communication";
 import { toBanglaNumber } from "@/lib/numberToBangla";
+import { ListRowsSkeleton } from "@/components/common/PageSkeletons";
 
 interface MessagingAccessControlDrawerProps {
   open: boolean;
@@ -226,10 +227,7 @@ export default function MessagingAccessControlDrawer({
           )}
 
           {loading ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-16 text-sm text-slate-500">
-              <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
-              <span>অ্যাক্সেস কন্ট্রোল তালিকা লোড হচ্ছে...</span>
-            </div>
+            <ListRowsSkeleton rows={4} withAvatar={false} routeLoading={false} />
           ) : (
             <>
               {/* Section 1: Global Messaging Policy */}

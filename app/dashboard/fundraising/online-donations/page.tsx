@@ -3,12 +3,17 @@ import { getOnlineDonations, getOnlineDonationSettings } from "@/app/actions/fun
 import { getMadrasaInfo, toPublicMadrasaInfo } from "@/lib/getMadrasaInfo";
 import { getFundChoices } from "@/app/actions/zakat";
 import OnlineDonationsClient from "./OnlineDonationsClient";
-import { Loader2 } from "lucide-react";
 import ModuleIntro from "@/components/common/ModuleIntro";
+import {
+  FilterBarSkeleton,
+  PageHeaderSkeleton,
+  StatCardsSkeleton,
+  TableSkeleton,
+} from "@/components/common/PageSkeletons";
 
 export const dynamic = "force-dynamic";
 
-export default async function OnlineDonationsPage() {
+async function OnlineDonationsContentSection() {
   // ⛔ গেটওয়ে কনফিগ ক্লায়েন্টে ব্যবহৃত হয় না — পূর্ণ কনফিগ (store_passwd/app_secret)
   // prop হিসেবে পাঠানো মানে সেটি browser-এ সিরিয়ালাইজ হয়ে ফাঁস হওয়া। বাদ দেওয়া হলো।
   const [donations, donationSettings, madrasaInfo, funds] = await Promise.all([
@@ -19,22 +24,31 @@ export default async function OnlineDonationsPage() {
   ]);
 
   return (
+    <OnlineDonationsClient
+      initialDonations={donations}
+      initialSettings={donationSettings}
+      madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
+      funds={funds}
+    />
+  );
+}
+
+export default function OnlineDonationsPage() {
+  return (
     <>
       <ModuleIntro />
       <Suspense
-      fallback={
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
-        </div>
-      }
-    >
-      <OnlineDonationsClient
-        initialDonations={donations}
-        initialSettings={donationSettings}
-        madrasaInfo={toPublicMadrasaInfo(madrasaInfo)}
-        funds={funds}
-      />
-    </Suspense>
+        fallback={
+          <div data-route-loading="true" className="space-y-6">
+            <PageHeaderSkeleton actions={1} routeLoading={false} />
+            <StatCardsSkeleton count={4} routeLoading={false} />
+            <FilterBarSkeleton filters={2} routeLoading={false} />
+            <TableSkeleton rows={6} columns={5} showAvatar={false} routeLoading={false} />
+          </div>
+        }
+      >
+        <OnlineDonationsContentSection />
+      </Suspense>
     </>
   );
 }

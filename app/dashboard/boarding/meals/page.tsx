@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { getStudentsForMeals, saveMealEntries } from "@/app/actions/boarding";
+import { TableSkeleton } from "@/components/common/PageSkeletons";
 import { getClasses } from "@/app/actions/students";
 import { format } from "date-fns";
 import { ArrowLeft, Check, X, Utensils, UtensilsCrossed, CalendarDays, Layers } from "lucide-react";
@@ -188,9 +189,8 @@ export default function DailyMealsPage() {
         </div>
 
         {loading ? (
-          <div className="p-12 text-center text-slate-500 flex flex-col items-center justify-center space-y-2">
-            <div className="w-8 h-8 border-4 border-slate-300 border-t-orange-600 rounded-full animate-spin"></div>
-            <span>শিক্ষার্থী লোড হচ্ছে...</span>
+          <div className="p-4">
+            <TableSkeleton rows={7} columns={5} showAvatar />
           </div>
         ) : students.length === 0 ? (
           <div className="p-12 text-center text-slate-500">

@@ -2,6 +2,7 @@
 
 import React from "react";
 import { useRouter } from "next/navigation";
+import { shouldStartTopProgressForHref } from "@/lib/top-progress";
 import {
   X,
   UserPlus,
@@ -40,6 +41,12 @@ export function MobileActionSheet({
 
   const navigateTo = (path: string) => {
     onClose();
+    if (
+      typeof window !== "undefined" &&
+      shouldStartTopProgressForHref(path, window.location.pathname, window.location.search)
+    ) {
+      window.dispatchEvent(new Event("toploader:start"));
+    }
     router.push(path);
   };
 

@@ -1,5 +1,6 @@
 export const dynamic = "force-dynamic";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -14,14 +15,9 @@ import { getGlTrialBalance } from "@/lib/finance/double-entry-server";
 import { GL_ACCOUNT_TYPE_LABELS_BN } from "@/lib/finance/double-entry";
 import { formatBanglaCurrency } from "@/lib/numberToBangla";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
+import { BannerCardSkeleton, TableSkeleton } from "@/components/common/PageSkeletons";
 
-export default async function TrialBalancePage() {
-  const { db, tenant } = await treasuryAccess();
-  const { schemaReady, report } = await getGlTrialBalance(tenant, db);
-  const activeRows = report.rows.filter(
-    (r) => r.debitBalance > 0 || r.creditBalance > 0
-  );
-
+export default function TrialBalancePage() {
   return (
     <PermissionGuard permission="finance.view">
       <div className="mx-auto max-w-6xl space-y-6">
@@ -61,7 +57,29 @@ export default async function TrialBalancePage() {
           </div>
         </div>
 
-        {!schemaReady ? (
+        <Suspense
+          fallback={
+            <div data-route-loading="true" className="space-y-5">
+              <BannerCardSkeleton routeLoading={false} />
+              <TableSkeleton rows={8} columns={5} showAvatar={false} routeLoading={false} />
+            </div>
+          }
+        >
+          <TrialBalanceContentSection />
+        </Suspense>
+      </div>
+    </PermissionGuard>
+  );
+}
+
+async function TrialBalanceContentSection() {
+  const { db, tenant } = await treasuryAccess();
+  const { schemaReady, report } = await getGlTrialBalance(tenant, db);
+  const activeRows = report.rows.filter(
+    (r) => r.debitBalance > 0 || r.creditBalance > 0
+  );
+
+  return !schemaReady ? (
           <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div>
@@ -174,8 +192,5 @@ export default async function TrialBalancePage() {
               </div>
             </div>
           </>
-        )}
-      </div>
-    </PermissionGuard>
-  );
+        );
 }

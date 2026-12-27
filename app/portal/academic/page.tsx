@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { readHifz } from "@/lib/hifz/read";
 import FamilyReport from "@/components/hifz/FamilyReport";
 import LiveStudentHifzReport from "@/components/hifz/LiveStudentHifzReport";
@@ -12,8 +13,104 @@ import {
 import Link from "next/link";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import { getPortalStudentData } from "@/lib/portal-data";
+import { ListRowsSkeleton, StatCardsSkeleton } from "@/components/common/PageSkeletons";
 
 export const dynamic = "force-dynamic";
+
+async function PortalAcademicProgressSection({
+  adminClient,
+  madrasaId,
+  child,
+  studentProfiles,
+  activeTab,
+}: {
+  adminClient: any;
+  madrasaId: string;
+  child: any;
+  studentProfiles: any;
+  activeTab: string;
+}) {
+  const [hifz, kitabLogs, paraRevisions] = await Promise.all([
+    readHifz(adminClient, madrasaId, [child], studentProfiles, true),
+    childLogs(adminClient, madrasaId, "kitab_logs", [child.id]),
+    getStudentParaRevisions(madrasaId, child.id),
+  ]);
+
+  if (activeTab === "hifz") {
+    return (
+      <div className="space-y-6">
+        <HifzAnalyticsPanel
+          studentId={child.id}
+          studentName={`${child.first_name} ${child.last_name || ""}`.trim()}
+          bundle={hifz}
+          revisionsMap={paraRevisions}
+        />
+        <LiveStudentHifzReport
+          studentId={child.id}
+          studentName={`${child.first_name} ${child.last_name || ""}`.trim()}
+          rollNumber={child.roll_number}
+          bundle={hifz}
+          initialRevisions={paraRevisions}
+          canEditRevision={false}
+        />
+        <FamilyReport bundle={hifz} studentId={child.id} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {kitabLogs && kitabLogs.length > 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {kitabLogs.map((log: any) => (
+            <div
+              key={log.id}
+              className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="text-xs font-bold text-slate-800">
+                  {new Date(log.log_date || log.created_at).toLocaleDateString("bn-BD", {
+                    weekday: "long",
+                    day: "numeric",
+                    month: "long",
+                    year: "numeric",
+                  })}
+                </span>
+                <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
+                  {log.performance_rating || "—"}
+                </span>
+              </div>
+
+              <div className="space-y-1 text-sm text-slate-800">
+                <p><strong>কিতাবের নাম:</strong> {log.kitab_name || log.subject_name || "—"}</p>
+                <p className="text-xs text-slate-600"><strong>পঠিত অংশ / পৃষ্ঠা:</strong> {log.page_from ? `পৃষ্ঠা ${toBanglaNumber(log.page_from)} হতে ${toBanglaNumber(log.page_to || log.page_from)}` : "-"}</p>
+              </div>
+
+              {(log.notes || log.teacher_remarks) && (
+                <div className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                  <strong>শিক্ষক মূল্যায়ন:</strong> {log.notes || log.teacher_remarks}
+                </div>
+              )}
+
+              {log.teachers && (
+                <div className="text-[11px] text-slate-400 flex items-center justify-end gap-1">
+                  <User className="w-3.5 h-3.5" />
+                  <span>উস্তাদ: {Array.isArray(log.teachers) ? `${log.teachers[0]?.first_name} ${log.teachers[0]?.last_name}` : `${log.teachers.first_name} ${log.teachers.last_name}`}</span>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="p-12 bg-white rounded-2xl border border-slate-200 text-center text-slate-500">
+          <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+          <h4 className="font-bold text-slate-700">কোন কিতাবাত রেকর্ড পাওয়া যায়নি</h4>
+          <p className="text-xs text-slate-400 mt-1">শিক্ষক কর্তৃক কিতাব পাঠ ডায়েরি এন্ট্রি হলে এখানে দেখা যাবে।</p>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default async function ParentPortalAcademic(props: {
   searchParams?: Promise<{ student_id?: string; tab?: string }>;
@@ -35,11 +132,6 @@ export default async function ParentPortalAcademic(props: {
 
   const activeTab = params.tab || "hifz";
 
-  const [hifz, kitabLogs, paraRevisions] = await Promise.all([
-    readHifz(adminClient, portalData.madrasaId, [child], portalData.meta.student_profiles, true),
-    childLogs(adminClient, portalData.madrasaId, "kitab_logs", [child.id]),
-    getStudentParaRevisions(portalData.madrasaId, child.id),
-  ]);
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -120,80 +212,24 @@ export default async function ParentPortalAcademic(props: {
         </Link>
       </div>
 
-      {/* HIFZ TAB CONTENT */}
-      {activeTab === "hifz" && (
-        <div className="space-y-6">
-          <HifzAnalyticsPanel
-            studentId={child.id}
-            studentName={`${child.first_name} ${child.last_name || ""}`.trim()}
-            bundle={hifz}
-            revisionsMap={paraRevisions}
-          />
-          <LiveStudentHifzReport
-            studentId={child.id}
-            studentName={`${child.first_name} ${child.last_name || ""}`.trim()}
-            rollNumber={child.roll_number}
-            bundle={hifz}
-            initialRevisions={paraRevisions}
-            canEditRevision={false}
-          />
-          <FamilyReport bundle={hifz} studentId={child.id} />
-        </div>
-      )}
-
-      {/* KITAB TAB CONTENT */}
-      {activeTab === "kitab" && (
-        <div className="space-y-4">
-          {kitabLogs && kitabLogs.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {kitabLogs.map((log: any) => (
-                <div
-                  key={log.id}
-                  className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3"
-                >
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <span className="text-xs font-bold text-slate-800">
-                      {new Date(log.log_date || log.created_at).toLocaleDateString("bn-BD", {
-                        weekday: "long",
-                        day: "numeric",
-                        month: "long",
-                        year: "numeric",
-                      })}
-                    </span>
-                    <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
-                      {log.performance_rating || "—"}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1 text-sm text-slate-800">
-                    <p><strong>কিতাবের নাম:</strong> {log.kitab_name || log.subject_name || "—"}</p>
-                    <p className="text-xs text-slate-600"><strong>পঠিত অংশ / পৃষ্ঠা:</strong> {log.page_from ? `পৃষ্ঠা ${toBanglaNumber(log.page_from)} হতে ${toBanglaNumber(log.page_to || log.page_from)}` : "-"}</p>
-                  </div>
-
-                  {(log.notes || log.teacher_remarks) && (
-                    <div className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                      <strong>শিক্ষক মূল্যায়ন:</strong> {log.notes || log.teacher_remarks}
-                    </div>
-                  )}
-
-                  {log.teachers && (
-                    <div className="text-[11px] text-slate-400 flex items-center justify-end gap-1">
-                      <User className="w-3.5 h-3.5" />
-                      <span>উস্তাদ: {Array.isArray(log.teachers) ? `${log.teachers[0]?.first_name} ${log.teachers[0]?.last_name}` : `${log.teachers.first_name} ${log.teachers.last_name}`}</span>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="p-12 bg-white rounded-2xl border border-slate-200 text-center text-slate-500">
-              <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-              <h4 className="font-bold text-slate-700">কোন কিতাবাত রেকর্ড পাওয়া যায়নি</h4>
-              <p className="text-xs text-slate-400 mt-1">শিক্ষক কর্তৃক কিতাব পাঠ ডায়েরি এন্ট্রি হলে এখানে দেখা যাবে।</p>
-            </div>
-          )}
-        </div>
-      )}
+      {/* Streamed Tab Content */}
+      <Suspense
+        key={`${child.id}:${activeTab}`}
+        fallback={
+          <div data-route-loading="true" className="space-y-5">
+            <StatCardsSkeleton count={3} routeLoading={false} />
+            <ListRowsSkeleton rows={4} routeLoading={false} />
+          </div>
+        }
+      >
+        <PortalAcademicProgressSection
+          adminClient={adminClient}
+          madrasaId={portalData.madrasaId}
+          child={child}
+          studentProfiles={portalData.meta.student_profiles}
+          activeTab={activeTab}
+        />
+      </Suspense>
     </div>
   );
 }

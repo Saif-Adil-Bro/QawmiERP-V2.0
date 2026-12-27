@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { shouldStartTopProgressForHref } from "@/lib/top-progress";
 import {
   Search,
   Command,
@@ -474,6 +475,12 @@ export function UniversalCommandPalette({
           selected.onClick();
         } else if (selected.href) {
           onClose();
+          if (
+            typeof window !== "undefined" &&
+            shouldStartTopProgressForHref(selected.href, window.location.pathname, window.location.search)
+          ) {
+            window.dispatchEvent(new Event("toploader:start"));
+          }
           router.push(selected.href);
         }
       }
@@ -559,6 +566,12 @@ export function UniversalCommandPalette({
                     item.onClick();
                   } else if (item.href) {
                     onClose();
+                    if (
+                      typeof window !== "undefined" &&
+                      shouldStartTopProgressForHref(item.href, window.location.pathname, window.location.search)
+                    ) {
+                      window.dispatchEvent(new Event("toploader:start"));
+                    }
                     router.push(item.href);
                   }
                 }}

@@ -1,5 +1,6 @@
 export const dynamic = "force-dynamic";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, BookOpen, ListTree, Scale } from "lucide-react";
 import { treasuryAccess } from "@/lib/finance/treasury-access";
@@ -10,13 +11,11 @@ import {
 } from "@/lib/finance/double-entry";
 import { formatBanglaCurrency } from "@/lib/numberToBangla";
 import PermissionGuard from "@/components/permissions/PermissionGuard";
+import { TableSkeleton } from "@/components/common/PageSkeletons";
 
 const TYPE_ORDER: GlAccountType[] = ["asset", "liability", "fund", "income", "expense"];
 
-export default async function ChartOfAccountsPage() {
-  const { db, tenant } = await treasuryAccess();
-  const { schemaReady, report } = await getGlTrialBalance(tenant, db);
-
+export default function ChartOfAccountsPage() {
   return (
     <PermissionGuard permission="finance.view">
       <div className="mx-auto max-w-6xl space-y-6">
@@ -56,7 +55,26 @@ export default async function ChartOfAccountsPage() {
           </div>
         </div>
 
-        {!schemaReady ? (
+        <Suspense
+          fallback={
+            <div data-route-loading="true" className="space-y-5">
+              <TableSkeleton rows={5} columns={6} showAvatar={false} showToolbar routeLoading={false} />
+              <TableSkeleton rows={5} columns={6} showAvatar={false} showToolbar routeLoading={false} />
+            </div>
+          }
+        >
+          <ChartOfAccountsContentSection />
+        </Suspense>
+      </div>
+    </PermissionGuard>
+  );
+}
+
+async function ChartOfAccountsContentSection() {
+  const { db, tenant } = await treasuryAccess();
+  const { schemaReady, report } = await getGlTrialBalance(tenant, db);
+
+  return !schemaReady ? (
           <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div>
@@ -144,8 +162,5 @@ export default async function ChartOfAccountsPage() {
               );
             })}
           </div>
-        )}
-      </div>
-    </PermissionGuard>
-  );
+        );
 }

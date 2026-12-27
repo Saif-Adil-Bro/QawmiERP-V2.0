@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { randomUUID } from "node:crypto";
 import { getCashbook, recordCash } from "@/app/actions/treasury";
 import { BookForm, PrintBook } from "@/components/accounting/treasury/Controls";
@@ -7,12 +8,43 @@ import {
   fieldClass,
 } from "@/components/accounting/treasury/BookShell";
 import { toDhakaDateString } from "@/lib/date-utils";
+import {
+  FilterBarSkeleton,
+  FormBlockSkeleton,
+  StatCardsSkeleton,
+} from "@/components/common/PageSkeletons";
 export const dynamic = "force-dynamic";
 const format = (n: number | null) =>
   n === null
     ? "—"
     : `৳ ${n.toLocaleString("bn-BD", { minimumFractionDigits: 2 })}`;
-export default async function CashbookPage({
+
+export default function CashbookPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ date?: string }>;
+}) {
+  return (
+    <BookShell
+      title="আমার দৈনিক ক্যাশবই"
+      note="কেবল আপনার হাতে থাকা ভৌত নগদ। ব্যাংক, বিকাশ, নগদ ওয়ালেট, গেটওয়ে এবং পদ্ধতি বা অপারেটর অজানা এমন পুরোনো রসিদ এখানে আসে না।"
+    >
+      <Suspense
+        fallback={
+          <div data-route-loading="true" className="space-y-5">
+            <FilterBarSkeleton filters={1} routeLoading={false} />
+            <StatCardsSkeleton count={3} routeLoading={false} />
+            <FormBlockSkeleton fields={4} sections={1} hasTextarea={false} routeLoading={false} />
+          </div>
+        }
+      >
+        <CashbookBodySection searchParams={searchParams} />
+      </Suspense>
+    </BookShell>
+  );
+}
+
+async function CashbookBodySection({
   searchParams,
 }: {
   searchParams: Promise<{ date?: string }>;
@@ -52,10 +84,7 @@ export default async function CashbookPage({
     </label>
   );
   return (
-    <BookShell
-      title="আমার দৈনিক ক্যাশবই"
-      note="কেবল আপনার হাতে থাকা ভৌত নগদ। ব্যাংক, বিকাশ, নগদ ওয়ালেট, গেটওয়ে এবং পদ্ধতি বা অপারেটর অজানা এমন পুরোনো রসিদ এখানে আসে না।"
-    >
+    <>
       <form className="flex items-end gap-3 print:hidden">
         <label>
           তারিখ
@@ -205,6 +234,6 @@ export default async function CashbookPage({
             </div>
           </>
         ))}
-    </BookShell>
+    </>
   );
 }
