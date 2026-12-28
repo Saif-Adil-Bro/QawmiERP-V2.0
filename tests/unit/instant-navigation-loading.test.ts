@@ -204,6 +204,7 @@ describe("Instant Navigation — Shared Skeletons, Per-Route Loading, Suspense &
       "app/dashboard/fundraising/mahfil/page.tsx",
       "app/dashboard/fundraising/online-donations/page.tsx",
       "app/dashboard/zakat/donors/page.tsx",
+      "app/dashboard/settings/page.tsx",
       "app/portal/academic/page.tsx",
     ];
 
@@ -216,6 +217,18 @@ describe("Instant Navigation — Shared Skeletons, Per-Route Loading, Suspense &
         );
         expect(src, `${rel} must not use raw Loader2 spinner fallback`).not.toContain("<Loader2");
       }
+
+      // Regression guard for /dashboard/settings & /dashboard/library (Batch 26 follow-up):
+      // settings outer shell must stay synchronous (no top-level async page export blocking route switch)
+      // while preserving PermissionGuard + ModuleIntro; library must export force-dynamic alongside revalidate=0.
+      const settingsSrc = readSrc("app/dashboard/settings/page.tsx");
+      expect(settingsSrc).toContain("export default function SettingsPage");
+      expect(settingsSrc).toContain("<PermissionGuard");
+      expect(settingsSrc).toContain("<ModuleIntro");
+      expect(settingsSrc).toContain("FormBlockSkeleton");
+
+      const librarySrc = readSrc("app/dashboard/library/page.tsx");
+      expect(librarySrc).toContain('export const dynamic = "force-dynamic"');
     });
   });
 
@@ -227,6 +240,8 @@ describe("Instant Navigation — Shared Skeletons, Per-Route Loading, Suspense &
       expect(shouldAutoPrefetchRoute("/dashboard/students")).toBe(true);
       expect(shouldAutoPrefetchRoute("/dashboard/students?tab=active#top")).toBe(true);
       expect(shouldAutoPrefetchRoute("/dashboard/accounting/")).toBe(true);
+      expect(shouldAutoPrefetchRoute("/dashboard/settings")).toBe(true);
+      expect(shouldAutoPrefetchRoute("/dashboard/library")).toBe(true);
       expect(shouldAutoPrefetchRoute("/portal/fees?student_id=s-1")).toBe(true);
       expect(shouldAutoPrefetchRoute("/teacher-portal/attendance")).toBe(true);
 
@@ -244,7 +259,7 @@ describe("Instant Navigation — Shared Skeletons, Per-Route Loading, Suspense &
       expect(normalizeNavPrefetchHref("/dashboard/students/?q=1#x")).toBe("/dashboard/students");
     });
 
-    it("wires SmartNavLink into DashboardNav, PortalNav, TeacherNav, and DashboardShell", () => {
+    it("wires SmartNavLink into DashboardNav, PortalNav, TeacherNav, and DashboardShell with expanded-group eager prefetch", () => {
       for (const navFile of [
         "app/dashboard/DashboardNav.tsx",
         "app/portal/PortalNav.tsx",
@@ -253,6 +268,14 @@ describe("Instant Navigation — Shared Skeletons, Per-Route Loading, Suspense &
       ]) {
         expect(readSrc(navFile), `${navFile} must use SmartNavLink`).toContain("SmartNavLink");
       }
+
+      const smartLinkSrc = readSrc("components/common/SmartNavLink.tsx");
+      expect(smartLinkSrc).toContain("eagerPrefetch");
+      expect(smartLinkSrc).toContain("onPointerEnter");
+
+      const dashNavSrc = readSrc("app/dashboard/DashboardNav.tsx");
+      expect(dashNavSrc).toContain("allowExpandedGroupPrefetch");
+      expect(dashNavSrc).toContain("eagerPrefetch={allowExpandedGroupPrefetch}");
     });
 
     it("keeps middleware.ts auth and tenant guards intact without spoofable prefetch bypass", () => {

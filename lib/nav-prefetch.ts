@@ -17,6 +17,8 @@ export const PRIMARY_PREFETCH_ROUTES: ReadonlySet<string> = new Set([
   "/dashboard/accounting",
   "/dashboard/exams",
   "/dashboard/hifz",
+  "/dashboard/library",
+  "/dashboard/settings",
   "/dashboard/communication/messages",
   // Guardian/Student portal primary routes
   "/portal",

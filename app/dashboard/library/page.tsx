@@ -7,6 +7,7 @@ import { convertToBanglaNumber } from "@/lib/student-utils";
 import ModuleIntro from "@/components/common/ModuleIntro";
 import { StatCardsSkeleton } from "@/components/common/PageSkeletons";
 
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 async function LibraryStatsSection({

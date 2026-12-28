@@ -1410,6 +1410,8 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
           const isOpen = isSearching || !!openGroups[group.id];
           const hasActiveChild = group.hasActiveChild;
           const GroupIcon = group.icon;
+          const openGroupsCount = Object.values(openGroups).filter(Boolean).length;
+          const allowExpandedGroupPrefetch = !isSearching && openGroupsCount <= 3;
 
           return (
             <Fragment key={group.id}>
@@ -1464,6 +1466,7 @@ export default function DashboardNav({ onItemClick }: DashboardNavProps = {}) {
                         <SmartNavLink
                           key={item.id || item.href}
                           href={item.href}
+                          eagerPrefetch={allowExpandedGroupPrefetch}
                           title={item.subtitle || item.name}
                           onClick={() => {
                             if (onItemClick) onItemClick();
