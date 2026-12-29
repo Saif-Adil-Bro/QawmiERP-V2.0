@@ -260,9 +260,13 @@ $$;
 
 REVOKE ALL ON FUNCTION public.sync_bump_madrasas_meta_revision() FROM PUBLIC, anon, authenticated;
 
+-- NOTE: no `UPDATE OF metadata, registration_no` column list here — Postgres
+-- forbids transition tables on triggers with column lists (0A000). The
+-- function itself checks metadata/registration_no DISTINCT, so firing on
+-- every UPDATE is equivalent.
 DROP TRIGGER IF EXISTS zz_sync_madrasas_meta_rev ON public.madrasas;
 CREATE TRIGGER zz_sync_madrasas_meta_rev
-  AFTER UPDATE OF metadata, registration_no ON public.madrasas
+  AFTER UPDATE ON public.madrasas
   REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
   FOR EACH STATEMENT
   EXECUTE FUNCTION public.sync_bump_madrasas_meta_revision();
