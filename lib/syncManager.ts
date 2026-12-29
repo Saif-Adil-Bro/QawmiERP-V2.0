@@ -227,9 +227,91 @@ export async function processSyncQueue(): Promise<SyncProcessResult> {
   return { processed, succeeded, failed, skippedOffline: false };
 }
 
+export const DELTA_SYNC_PILOT_ENTITIES: ReadonlySet<OfflineEntity> = new Set<OfflineEntity>([
+  "students",
+  "classes",
+]);
+export const DELTA_OVERLAP_MS = 2 * 60 * 1000; // 2-minute overlap for commit/clock skew safety
+const INITIAL_DELTA_EPOCH = "1970-01-01T00:00:00.000Z";
+const MAX_DELTA_PAGES = 100;
+
+export interface SyncManifestTableEntry {
+  revision: number;
+  last_changed_at: string;
+}
+
+export interface SyncManifestResult {
+  ok: boolean;
+  tables: Record<string, SyncManifestTableEntry>;
+  serverTime: string | null;
+  migrationPending?: boolean;
+}
+
+const inFlightManifests = new Map<string, Promise<SyncManifestResult>>();
+
+export function fetchSyncManifest(
+  owner = ownerKey(browserSession()),
+): Promise<SyncManifestResult> {
+  const empty: SyncManifestResult = { ok: false, tables: {}, serverTime: null };
+  if (!owner || !owner.endsWith(":admin")) return Promise.resolve(empty);
+  const existing = inFlightManifests.get(owner);
+  if (existing) return existing;
+
+  const run = (async (): Promise<SyncManifestResult> => {
+    try {
+      if (owner !== ownerKey(browserSession())) return empty;
+      const res = await fetch(apiUrl("/api/mobile/sync-manifest"), {
+        headers: buildAuthHeaders(owner),
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (!res.ok) return empty;
+      const json = await res.json().catch(() => null);
+      if (!json?.success || !json?.data || typeof json.data !== "object") return empty;
+      const serverTime =
+        typeof json?.meta?.server_time === "string"
+          ? json.meta.server_time
+          : res.headers.get("x-server-time") || null;
+      return {
+        ok: true,
+        tables: json.data as Record<string, SyncManifestTableEntry>,
+        serverTime,
+        migrationPending: Boolean(json?.meta?.migration_pending),
+      };
+    } catch {
+      return empty;
+    }
+  })().finally(() => {
+    inFlightManifests.delete(owner);
+  });
+
+  inFlightManifests.set(owner, run);
+  return run;
+}
+
+function parseDeltaLimit(query: string): number {
+  const params = new URLSearchParams(query.replace(/^\?/, ""));
+  const raw = parseInt(params.get("limit") || "100", 10);
+  if (!Number.isFinite(raw) || raw <= 0) return 100;
+  return Math.min(100, raw);
+}
+
+export function computeDeltaUpdatedSince(serverCursor?: string | null): string {
+  if (!serverCursor) return INITIAL_DELTA_EPOCH;
+  const ms = Date.parse(serverCursor);
+  if (!Number.isFinite(ms)) return INITIAL_DELTA_EPOCH;
+  return new Date(Math.max(0, ms - DELTA_OVERLAP_MS)).toISOString();
+}
+
+export interface PullEntityOptions {
+  force?: boolean;
+  manifest?: SyncManifestResult | null;
+}
+
 export async function pullEntityFromServer(
   entity: OfflineEntity,
-  query = "limit=200"
+  query = "limit=200",
+  options?: PullEntityOptions,
 ): Promise<OfflineRecord[]> {
   const owner=ownerKey(browserSession());
   if(!owner.endsWith(':admin')) return [];
@@ -245,6 +327,124 @@ export async function pullEntityFromServer(
   try {
     const endpoint = ENTITY_API_PATHS[entity];
     const separator = endpoint.includes("?") ? "&" : "?";
+
+    // Web delta sync pilot (students + classes ONLY): check revision manifest first.
+    // - Same revision & not forced -> 0 data requests.
+    // - Revision changed -> updated_since delta (server cursor minus 2-min overlap)
+    //   with has_more / next_cursor pagination loop + bulkPut.
+    // - Pre-migration (table absent from manifest) -> fail-soft to legacy pull below.
+    if (DELTA_SYNC_PILOT_ENTITIES.has(entity)) {
+      const manifest = options?.manifest ?? (await fetchSyncManifest(owner));
+      if (owner !== ownerKey(browserSession())) return [];
+      const manifestEntry = manifest.ok ? manifest.tables?.[entity] : undefined;
+
+      if (manifestEntry && Number.isFinite(Number(manifestEntry.revision))) {
+        const remoteRevision = Number(manifestEntry.revision);
+        const localMeta = await db.syncMeta.get(entity);
+        const isForce = Boolean(options?.force);
+
+        if (!isForce && localMeta && localMeta.revision === remoteRevision) {
+          return table.filter((r) => !r._deleted).toArray();
+        }
+
+        const deltaLimit = parseDeltaLimit(query);
+        const useIncrementalCursor =
+          !isForce &&
+          localMeta?.revision !== undefined &&
+          typeof localMeta.serverCursor === "string" &&
+          localMeta.serverCursor.length > 0;
+        const updatedSince = useIncrementalCursor
+          ? computeDeltaUpdatedSince(localMeta!.serverCursor)
+          : INITIAL_DELTA_EPOCH;
+
+        const collected: OfflineRecord[] = [];
+        let cursor: string | null = null;
+        let firstPageServerTime: string | null = null;
+        let deltaFallback = false;
+
+        for (let pageIdx = 0; pageIdx < MAX_DELTA_PAGES; pageIdx++) {
+          if (owner !== ownerKey(browserSession())) return [];
+          const qs = new URLSearchParams();
+          qs.set("limit", String(deltaLimit));
+          qs.set("updated_since", updatedSince);
+          if (cursor) qs.set("cursor", cursor);
+
+          const res = await fetch(apiUrl(`${endpoint}${separator}${qs.toString()}`), {
+            headers: buildAuthHeaders(owner),
+            credentials: "include",
+            cache: "no-store",
+          });
+          if (res.status === 401 || res.status === 403) {
+            await table.filter((r) => !r._offlinePending).delete();
+          }
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+          const packet = await res.json();
+          if (!packet?.success || !Array.isArray(packet?.data)) {
+            throw new Error("অসম্পূর্ণ ডেল্টা সিঙ্ক।");
+          }
+          if (pageIdx === 0) {
+            firstPageServerTime =
+              typeof packet?.meta?.server_time === "string"
+                ? packet.meta.server_time
+                : res.headers.get("x-server-time") || manifest.serverTime || null;
+          }
+          if (packet?.meta?.delta_fallback) {
+            deltaFallback = true;
+          }
+          for (const row of packet.data) {
+            if (row && row.id) collected.push(row);
+          }
+
+          const hasMore = Boolean(packet?.meta?.has_more);
+          const nextCursor =
+            typeof packet?.meta?.next_cursor === "string" && packet.meta.next_cursor
+              ? packet.meta.next_cursor
+              : null;
+          if (!hasMore || !nextCursor || nextCursor === cursor) break;
+          cursor = nextCursor;
+        }
+
+        if (owner !== ownerKey(browserSession())) return [];
+
+        const existingPending = await table
+          .filter((r) => Boolean(r._offlinePending))
+          .toArray();
+        const pendingIds = new Set(existingPending.map((r) => r.id));
+
+        const cleanRows = collected
+          .filter((r) => r && r.id && !pendingIds.has(String(r.id)))
+          .map((r) => ({
+            ...r,
+            id: String(r.id),
+            _offlinePending: false,
+          }));
+
+        if (cleanRows.length > 0) {
+          await table.bulkPut(cleanRows);
+        }
+
+        const nextServerCursor =
+          firstPageServerTime ||
+          manifest.serverTime ||
+          manifestEntry.last_changed_at ||
+          localMeta?.serverCursor;
+
+        await db.syncMeta.put({
+          entity,
+          lastSyncedAt: Date.now(),
+          ...(deltaFallback
+            ? {}
+            : {
+                revision: remoteRevision,
+                ...(nextServerCursor ? { serverCursor: nextServerCursor } : {}),
+              }),
+        });
+
+        return table.filter((r) => !r._deleted).toArray();
+      }
+    }
+
     // A full Hifz pull is authoritative only after every page succeeds. Keep
     // pending admin edits and the last good copy on transport/shape failures.
     if (entity.startsWith("hifz") && /^limit=\d+$/.test(query)) {
@@ -337,9 +537,11 @@ export async function pullEntityFromServer(
   } catch (err: unknown) {
     if (owner!==ownerKey(browserSession())) return [];
     const message = err instanceof Error ? err.message : "Pull failed";
+    const prevMeta = await db.syncMeta.get(entity).catch(() => undefined);
     await db.syncMeta.put({
+      ...(prevMeta || {}),
       entity,
-      lastSyncedAt: Date.now(),
+      lastSyncedAt: prevMeta?.lastSyncedAt || Date.now(),
       lastError: message,
     });
     return table.filter((r) => !r._deleted).toArray();
@@ -347,12 +549,23 @@ export async function pullEntityFromServer(
 }
 
 export async function pullAllCoreEntities(): Promise<void> {
-  const session=browserSession(); if (!ownerKey(session) || resolvePortalTypeFromRole(session?.role)!=='admin') return;
+  const session=browserSession();
+  const owner = ownerKey(session);
+  if (!owner || resolvePortalTypeFromRole(session?.role)!=='admin') return;
   const online = await checkIsOnline();
   if (!online) return;
 
+  // Fetch revision manifest ONCE for pilot entities (students + classes)
+  const manifest = await fetchSyncManifest(owner);
+
   await Promise.allSettled(
-    CORE_PULL_ENTITIES.map((entity) => pullEntityFromServer(entity, "limit=100"))
+    CORE_PULL_ENTITIES.map((entity) =>
+      pullEntityFromServer(
+        entity,
+        "limit=100",
+        DELTA_SYNC_PILOT_ENTITIES.has(entity) ? { manifest } : undefined,
+      ),
+    ),
   );
 }
 

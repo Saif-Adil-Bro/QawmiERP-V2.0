@@ -67,6 +67,9 @@ export interface OfflineOutboxItem {
 export interface SyncMetaRecord {
   entity: OfflineEntity | string;
   lastSyncedAt: number;
+  revision?: number;
+  /** Server-issued ISO timestamp cursor (never client clock) for next delta pull. */
+  serverCursor?: string;
   lastError?: string;
 }
 
@@ -200,9 +203,46 @@ export class QawmiERPOfflineDB extends Dexie {
       this.hifzSpecialSabina,
     ];
   }
+  get cachedTables() {
+    return [
+      this.students,
+      this.teachers,
+      this.classes,
+      this.subjects,
+      this.attendance,
+      this.fees,
+      this.feePayments,
+      this.expenses,
+      this.hifzLogs,
+      this.kitabLogs,
+      this.notices,
+      this.exams,
+      this.examResults,
+      this.examSummaries,
+      this.portalProfiles,
+      this.routines,
+      this.academicCalendar,
+      this.homework,
+      this.syncMeta,
+      ...this.privateTables,
+    ];
+  }
   clearPrivatePortalData() {
     return this.transaction("rw", this.privateTables, () =>
       Promise.all(this.privateTables.map((t) => t.clear())),
+    );
+  }
+  /** Clears all locally cached entity tables, syncMeta revisions/cursors, and private portal data. */
+  clearCachedData() {
+    return this.transaction("rw", this.cachedTables, () =>
+      Promise.all(this.cachedTables.map((t) => t.clear())),
+    );
+  }
+  /** Full wipe including pending queues (used when switching tenants on a shared device). */
+  clearAllOfflineData() {
+    const allTables = [...this.cachedTables, this.syncQueue, this.offlineOutbox];
+    return this.transaction("rw", allTables, () =>
+      Promise.all(allTables.map((t) => t.clear())),
     );
   }
   getEntityTable(entity: OfflineEntity): Table<OfflineRecord, string> {
@@ -218,6 +258,32 @@ export function getOfflineDb(owner = ownerKey(browserSession())):QawmiERPOffline
   const name = `QawmiERP-scope-${owner || 'guest'}`;
   if (!databases.has(name)) databases.set(name,new QawmiERPOfflineDB(name));
   return databases.get(name)!;
+}
+
+export async function clearOfflineDataForOwners(
+  owners: Iterable<string>,
+  options?: { includeQueues?: boolean },
+): Promise<void> {
+  if (typeof window === "undefined" || typeof indexedDB === "undefined") return;
+  const uniqueOwners = Array.from(
+    new Set(
+      Array.from(owners)
+        .map((o) => String(o || "").trim())
+        .filter(Boolean),
+    ),
+  );
+  for (const owner of uniqueOwners) {
+    try {
+      const db = getOfflineDb(owner);
+      if (options?.includeQueues) {
+        await db.clearAllOfflineData();
+      } else {
+        await db.clearCachedData();
+      }
+    } catch {
+      // Ignore unavailable IndexedDB in restricted contexts
+    }
+  }
 }
 
 export function generateOfflineId(prefix = "offline"): string {

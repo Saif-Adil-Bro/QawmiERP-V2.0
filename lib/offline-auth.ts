@@ -33,6 +33,19 @@ export function browserSession(): OfflineAuthSession | null {
     return null;
   }
 }
+function sessionOwnerKeys(
+  s?: Pick<OfflineAuthSession, "madrasaId" | "userId" | "role" | "roles"> | null,
+): string[] {
+  if (!s?.madrasaId || !s?.userId) return [];
+  const keys = new Set<string>();
+  const primary = ownerKey(s);
+  if (primary) keys.add(primary);
+  for (const portal of resolvePortalTypesFromRoles(s.role, s.roles)) {
+    keys.add(`${s.madrasaId}:${s.userId}:${portal}`);
+  }
+  return Array.from(keys);
+}
+
 export async function saveOfflineAuthSession(
   session: OfflineAuthSession,
 ): Promise<void> {
@@ -42,6 +55,33 @@ export async function saveOfflineAuthSession(
     previous &&
     previous.madrasaId === session.madrasaId &&
     previous.userId === session.userId;
+  const tenantChanged = Boolean(
+    previous?.madrasaId &&
+      session.madrasaId &&
+      previous.madrasaId !== session.madrasaId,
+  );
+  const accountChanged = Boolean(
+    previous &&
+      previous.madrasaId &&
+      previous.userId &&
+      !sameAccount,
+  );
+
+  // If tenant or signed-in user changed on this device, clear previous local Dexie cache immediately
+  if (accountChanged && typeof indexedDB !== "undefined") {
+    try {
+      const { clearOfflineDataForOwners } = await import("./offlineDb");
+      await clearOfflineDataForOwners(sessionOwnerKeys(previous), {
+        includeQueues: tenantChanged,
+      });
+    } catch {
+      // Non-fatal in environments without IndexedDB
+    }
+    try {
+      window.localStorage.removeItem("qawmi_last_full_pull_at");
+    } catch {}
+  }
+
   const mergedRoles = Array.from(
     new Set(
       [
@@ -107,12 +147,14 @@ export async function getOfflineAuthSession(): Promise<OfflineAuthSession | null
 export async function clearOfflineAuthSession(): Promise<void> {
   if (typeof window === "undefined") return;
 
-  const owner = ownerKey(browserSession());
+  const current = browserSession();
+  const owners = sessionOwnerKeys(current);
   try {
     window.localStorage.removeItem(AUTH_PREF_KEY);
     window.localStorage.removeItem("qawmi_access_token");
     window.localStorage.removeItem("qawmi_perm_summary");
     window.localStorage.removeItem("qawmi_perm_profile");
+    window.localStorage.removeItem("qawmi_last_full_pull_at");
   } catch {}
   try {
     await Preferences.remove({ key: AUTH_PREF_KEY });
@@ -122,11 +164,49 @@ export async function clearOfflineAuthSession(): Promise<void> {
     for (const key of Object.keys(window.sessionStorage))
       if (key.startsWith("health-seen:")) window.sessionStorage.removeItem(key);
   } catch { /* storage can be unavailable in private browsing */ }
+  // Clear all cached Dexie entity tables, syncMeta revisions/cursors, and private portal data.
   // Pending writes stay quarantined in the owner's database for their next verified login.
-  if (owner && typeof indexedDB !== "undefined") {
-    const { getOfflineDb } = await import("./offlineDb");
-    await getOfflineDb(owner).clearPrivatePortalData();
+  if (owners.length > 0 && typeof indexedDB !== "undefined") {
+    const { clearOfflineDataForOwners } = await import("./offlineDb");
+    await clearOfflineDataForOwners(owners, { includeQueues: false });
   }
+}
+
+/**
+ * Ensures any stale local Dexie cache from a previous tenant or user is wiped
+ * immediately when the server-authenticated session belongs to a different
+ * `madrasaId` or `userId` (even without an explicit logout click).
+ */
+export async function reconcileOfflineTenantSession(active: {
+  madrasaId?: string | null;
+  userId?: string | null;
+}): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const activeMadrasaId = String(active?.madrasaId || "").trim();
+  const activeUserId = String(active?.userId || "").trim();
+  if (!activeMadrasaId || !activeUserId) return false;
+
+  const previous = browserSession();
+  if (!previous?.madrasaId || !previous?.userId) return false;
+
+  const tenantChanged = previous.madrasaId !== activeMadrasaId;
+  const userChanged = previous.userId !== activeUserId;
+  if (!tenantChanged && !userChanged) return false;
+
+  const prevOwners = sessionOwnerKeys(previous);
+  try {
+    window.localStorage.removeItem(AUTH_PREF_KEY);
+    window.localStorage.removeItem("qawmi_access_token");
+    window.localStorage.removeItem("qawmi_last_full_pull_at");
+  } catch {}
+  try {
+    await Preferences.remove({ key: AUTH_PREF_KEY });
+  } catch {}
+  if (prevOwners.length > 0 && typeof indexedDB !== "undefined") {
+    const { clearOfflineDataForOwners } = await import("./offlineDb");
+    await clearOfflineDataForOwners(prevOwners, { includeQueues: tenantChanged });
+  }
+  return true;
 }
 
 export function resolvePortalTypeFromRole(

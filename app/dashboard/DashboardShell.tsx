@@ -26,7 +26,10 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import DashboardNav from "./DashboardNav";
-import { clearOfflineAuthSession } from "@/lib/offline-auth";
+import {
+  clearOfflineAuthSession,
+  reconcileOfflineTenantSession,
+} from "@/lib/offline-auth";
 import { logout } from "@/app/actions/auth";
 import { SessionProvider } from "@/components/sessions/SessionContext";
 import SessionSelector from "@/components/sessions/SessionSelector";
@@ -297,9 +300,18 @@ function MobileBottomNav({
 
 function DashboardShellContent({ children }: { children: React.ReactNode }) {
   const { mode, isStartMenuOpen, toggleStartMenu, openStartMenu } = useAppMode();
-  const { summary } = usePermissions();
+  const { summary, profile } = usePermissions();
   const { blockedModules, isRouteBlocked } = useModuleAccess();
   const isBasic = mode === "basic";
+
+  useEffect(() => {
+    if (profile?.madrasaId && profile?.userId) {
+      void reconcileOfflineTenantSession({
+        madrasaId: profile.madrasaId,
+        userId: profile.userId,
+      });
+    }
+  }, [profile?.madrasaId, profile?.userId]);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);

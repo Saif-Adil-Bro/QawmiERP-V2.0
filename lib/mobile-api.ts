@@ -578,6 +578,48 @@ export interface TableCrudConfig {
   };
 }
 
+const DELTA_CURSOR_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+export function encodeDeltaCursor(ts: string, id: string): string | null {
+  const parsed = Date.parse(ts);
+  const cleanId = String(id || "").trim();
+  if (!Number.isFinite(parsed) || !DELTA_CURSOR_ID_RE.test(cleanId)) return null;
+  const iso = new Date(parsed).toISOString();
+  return Buffer.from(JSON.stringify({ ts: iso, id: cleanId }), "utf8").toString("base64url");
+}
+
+export function decodeDeltaCursor(raw: string): { ts: string; id: string } | null {
+  if (!raw || raw.length > 512) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    const rawTs = typeof parsed.ts === "string" ? parsed.ts.trim() : "";
+    const rawId = typeof parsed.id === "string" ? parsed.id.trim() : "";
+    const ms = Date.parse(rawTs);
+    if (!Number.isFinite(ms) || !DELTA_CURSOR_ID_RE.test(rawId)) return null;
+    return { ts: new Date(ms).toISOString(), id: rawId };
+  } catch {
+    return null;
+  }
+}
+
+function ensureSelectIncludesUpdatedAt(selectExpr: string | undefined): string {
+  const base = (selectExpr || "*").trim();
+  if (!base || base === "*" || /(^|[,\s])updated_at(\b|$)/.test(base)) {
+    return base || "*";
+  }
+  return `${base}, updated_at`;
+}
+
+function isMissingUpdatedAtError(err: any): boolean {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "");
+  return (
+    (code === "42703" || code === "PGRST204") ||
+    (/updated_at/i.test(msg) && /does not exist|could not find|unknown/i.test(msg))
+  );
+}
+
 /**
  * Generates standardized GET (list) and POST (create) handlers for any Supabase table.
  */
@@ -609,44 +651,146 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
       const { page, limit, search, sortBy, ascending, from, to, searchParams } =
         parsePagination(req);
 
-      let query = auth.adminClient
-        .from(config.table)
-        .select(config.select || "*", { count: "exact" });
-
-      if (tenantCol) {
-        query = query.eq(tenantCol, auth.ctx.madrasaId);
-      }
-      if (portalStudentIds && config.portalTeacher) {
-        if (portalStudentIds.length === 0) {
-          return mobileSuccess([], "Success", { page, limit, total: 0, totalPages: 1 }, 200, req);
+      const rawUpdatedSince = (searchParams.get("updated_since") || "").trim();
+      const rawCursor = (searchParams.get("cursor") || "").trim();
+      let updatedSinceIso: string | null = null;
+      if (rawUpdatedSince) {
+        const ms = Date.parse(rawUpdatedSince);
+        if (!/^\d{4}-\d{2}-\d{2}/.test(rawUpdatedSince) || !Number.isFinite(ms)) {
+          return mobileError("অবৈধ updated_since তারিখ।", 400, "INVALID_UPDATED_SINCE");
         }
-        query = query.in(config.portalTeacher.column, portalStudentIds);
+        updatedSinceIso = new Date(ms).toISOString();
+      }
+      let decodedCursor: { ts: string; id: string } | null = null;
+      if (rawCursor) {
+        decodedCursor = decodeDeltaCursor(rawCursor);
+        if (!decodedCursor) {
+          return mobileError("অবৈধ delta cursor।", 400, "INVALID_CURSOR");
+        }
+      }
+
+      const isDeltaMode = Boolean(updatedSinceIso || decodedCursor);
+      const serverTime = new Date().toISOString();
+
+      if (portalStudentIds && config.portalTeacher && portalStudentIds.length === 0) {
+        const emptyMeta: MobileMeta = isDeltaMode
+          ? {
+              page,
+              limit,
+              total: 0,
+              totalPages: 1,
+              server_time: serverTime,
+              has_more: false,
+              next_cursor: null,
+            }
+          : { page, limit, total: 0, totalPages: 1 };
+        const emptyRes = mobileSuccess([], "Success", emptyMeta, 200, req);
+        emptyRes.headers.set("X-Server-Time", serverTime);
+        return emptyRes;
       }
 
       const searchColumns = config.readSearchColumns?.(auth.ctx) ?? config.searchColumns;
-      if (search && searchColumns?.length) {
+      const buildSearchOrExpr = () => {
+        if (!search || !searchColumns?.length) return null;
         // Keep search text a single PostgREST literal, including commas, quotes and parentheses.
         const pattern = JSON.stringify(`%${search}%`);
-        const orExpr = searchColumns
-          .map((col) => `${col}.ilike.${pattern}`)
-          .join(",");
-        query = query.or(orExpr);
-      }
+        return searchColumns.map((col) => `${col}.ilike.${pattern}`).join(",");
+      };
 
-      if (config.filterColumns) {
-        for (const col of config.filterColumns) {
-          const val = searchParams.get(col);
-          if (val !== null && val !== "") {
+      const applySharedFilters = (query: any, extraOrExpr?: string | null) => {
+        if (tenantCol) {
+          query = query.eq(tenantCol, auth.ctx.madrasaId);
+        }
+        if (portalStudentIds && config.portalTeacher) {
+          query = query.in(config.portalTeacher.column, portalStudentIds);
+        }
+        const searchOr = buildSearchOrExpr();
+        if (searchOr && extraOrExpr) {
+          query = query.or(`and(or(${searchOr}),or(${extraOrExpr}))`);
+        } else if (searchOr) {
+          query = query.or(searchOr);
+        } else if (extraOrExpr) {
+          query = query.or(extraOrExpr);
+        }
+        if (config.filterColumns) {
+          for (const col of config.filterColumns) {
+            const val = searchParams.get(col);
+            if (val !== null && val !== "") {
+              query = query.eq(col, val);
+            }
+          }
+        }
+        for (const [param, col] of Object.entries(config.filterAliases || {})) {
+          const val = searchParams.get(param);
+          if (val !== null && val !== "" && searchParams.get(col) === null) {
             query = query.eq(col, val);
           }
         }
-      }
-      for (const [param, col] of Object.entries(config.filterAliases || {})) {
-        const val = searchParams.get(param);
-        if (val !== null && val !== "" && searchParams.get(col) === null) {
-          query = query.eq(col, val);
+        return query;
+      };
+
+      if (isDeltaMode) {
+        const deltaSelect = ensureSelectIncludesUpdatedAt(config.select);
+        const cursorOrExpr = decodedCursor
+          ? `updated_at.gt.${decodedCursor.ts},and(updated_at.eq.${decodedCursor.ts},id.gt.${decodedCursor.id})`
+          : null;
+
+        let deltaQuery = auth.adminClient
+          .from(config.table)
+          .select(deltaSelect, { count: "exact" });
+        deltaQuery = applySharedFilters(deltaQuery, cursorOrExpr);
+        if (updatedSinceIso && typeof deltaQuery.gte === "function") {
+          deltaQuery = deltaQuery.gte("updated_at", updatedSinceIso);
         }
+        deltaQuery = deltaQuery
+          .order("updated_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(0, limit);
+
+        const { data: deltaData, count: deltaCount, error: deltaError } = await deltaQuery;
+        if (!deltaError) {
+          const rawRows = Array.isArray(deltaData) ? deltaData : [];
+          const hasMore = rawRows.length > limit;
+          const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+          const lastRow = pageRows[pageRows.length - 1];
+          const nextCursor =
+            hasMore && lastRow?.id
+              ? encodeDeltaCursor(
+                  String(lastRow.updated_at || lastRow.created_at || serverTime),
+                  String(lastRow.id),
+                )
+              : null;
+          const total = typeof deltaCount === "number" ? deltaCount : pageRows.length;
+          const res = mobileSuccess(
+            config.presentRow
+              ? pageRows.map((r: any) => config.presentRow!(r, auth.ctx))
+              : pageRows,
+            "Success",
+            {
+              page,
+              limit,
+              total,
+              totalPages: Math.max(1, Math.ceil(total / limit)),
+              server_time: serverTime,
+              has_more: hasMore,
+              next_cursor: nextCursor,
+            },
+            200,
+            req,
+          );
+          res.headers.set("X-Server-Time", serverTime);
+          return res;
+        }
+        if (!isMissingUpdatedAtError(deltaError)) {
+          return mobileError(deltaError.message, 400, "DB_QUERY_ERROR");
+        }
+        // Fail-soft fallback before FOLLOWUP171B SQL migration adds `updated_at`
       }
+
+      let query = auth.adminClient
+        .from(config.table)
+        .select(config.select || "*", { count: "exact" });
+      query = applySharedFilters(query);
 
       const orderCol = (sortBy && (!config.sortColumns || config.sortColumns.includes(sortBy)) ? sortBy : config.defaultSort) || "created_at";
       query=query.order(orderCol,{ascending});
@@ -659,18 +803,33 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
       }
 
       const total = count ?? (data?.length || 0);
-      return mobileSuccess(
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const meta: MobileMeta = isDeltaMode
+        ? {
+            page,
+            limit,
+            total,
+            totalPages,
+            server_time: serverTime,
+            has_more: page < totalPages,
+            next_cursor: null,
+            delta_fallback: true,
+          }
+        : {
+            page,
+            limit,
+            total,
+            totalPages,
+          };
+      const res = mobileSuccess(
         config.presentRow?(data||[]).map((r:any)=>config.presentRow!(r,auth.ctx)):data||[],
         "Success",
-        {
-          page,
-          limit,
-          total,
-          totalPages: Math.max(1, Math.ceil(total / limit)),
-        },
+        meta,
         200,
         req
       );
+      res.headers.set("X-Server-Time", serverTime);
+      return res;
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
     }
