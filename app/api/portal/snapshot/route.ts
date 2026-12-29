@@ -1,6 +1,7 @@
 import { SessionUnavailableError } from "@/lib/current-app-session";
 import { webIdentity } from "@/lib/portal/identity";
 import { portalSnapshot } from "@/lib/portal/snapshot";
+import { computePortalSnapshotEtag, matchesIfNoneMatch } from "@/lib/portal/etag";
 import { privateResponseHeaders as headers } from "@/lib/private-response";
 
 export const dynamic = "force-dynamic";
@@ -33,7 +34,25 @@ export async function GET(req: Request) {
     ) {
       return new Response(null, { status: 403, headers });
     }
-    return Response.json({ data }, { headers });
+
+    const etag = computePortalSnapshotEtag({
+      tenantId: i.tenant,
+      userId: i.user?.id ?? "",
+      portal,
+      roles: [
+        i.userRow?.role,
+        i.perms?.role,
+        ...(Array.isArray(i.perms?.roles) ? i.perms.roles : []),
+      ],
+      studentId: requestedStudentId,
+      classId: requestedClassId,
+      payload: data,
+    });
+    const responseHeaders = { ...headers, ETag: etag };
+    if (matchesIfNoneMatch(req.headers.get("if-none-match"), etag)) {
+      return new Response(null, { status: 304, headers: responseHeaders });
+    }
+    return Response.json({ data }, { headers: responseHeaders });
   } catch (err) {
     return new Response(null, {
       status: err instanceof SessionUnavailableError ? 503 : 500,

@@ -111,7 +111,7 @@ export function useNetworkSync(portalType?: PortalSyncType) {
             .filter((i) => !i.rejected && (i.status === "pending" || i.status === "syncing"))
             .count();
           const drainedLocalWrites = pendingBefore > 0 && pendingAfter < pendingBefore;
-          if (drainedLocalWrites || options?.refreshOnSuccess) {
+          if (drainedLocalWrites || (options?.refreshOnSuccess && !result.notModified)) {
             router.refresh();
           }
         }

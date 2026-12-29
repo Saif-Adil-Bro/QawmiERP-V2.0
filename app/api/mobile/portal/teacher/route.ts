@@ -14,6 +14,8 @@ import {
   mobileSuccess,
 } from "@/lib/mobile-api";
 import { portalSnapshot } from "@/lib/portal/snapshot";
+import { computePortalSnapshotEtag, matchesIfNoneMatch } from "@/lib/portal/etag";
+import { privateResponseHeaders } from "@/lib/private-response";
 export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, { allowPortalRoles: true });
@@ -26,6 +28,7 @@ export async function GET(req: NextRequest) {
     return mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
   try {
     const requestedClassId = req.nextUrl.searchParams.get("class_id")?.trim() || null;
+    const requestedStudentId = req.nextUrl.searchParams.get("student_id")?.trim() || null;
     const data = await portalSnapshot(
       {
         db,
@@ -35,7 +38,7 @@ export async function GET(req: NextRequest) {
         perms: ctx.permCtx,
       },
       "teacher",
-      req.nextUrl.searchParams.get("student_id"),
+      requestedStudentId,
     );
     if (!data) {
       return mobileError("অনুমতি নেই।", 403, "FORBIDDEN");
@@ -48,7 +51,29 @@ export async function GET(req: NextRequest) {
     ) {
       return mobileError("এই জামাতের তথ্য দেখার অনুমতি নেই।", 403, "FORBIDDEN");
     }
-    return mobileSuccess(data, "Success", undefined, 200, req);
+    const etag = computePortalSnapshotEtag({
+      tenantId: ctx.madrasaId,
+      userId: ctx.user?.id ?? ctx.userId ?? "",
+      portal: "teacher",
+      roles: [
+        ctx.userRow?.role,
+        ctx.role,
+        ...(Array.isArray(ctx.roles) ? ctx.roles : []),
+        ...(Array.isArray(ctx.permCtx?.roles) ? ctx.permCtx.roles : []),
+      ],
+      studentId: requestedStudentId,
+      classId: requestedClassId,
+      payload: data,
+    });
+    if (matchesIfNoneMatch(req.headers.get("if-none-match"), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: { ...privateResponseHeaders, ETag: etag },
+      });
+    }
+    const res = mobileSuccess(data, "Success", undefined, 200, req);
+    res.headers.set("ETag", etag);
+    return res;
   } catch (err) {
     console.error("Portal snapshot failed", err);
     return mobileError("পোর্টালের তথ্য লোড হয়নি।", 500, "READ_FAILED");

@@ -5,9 +5,7 @@ import type {HifzSummary} from "@/lib/hifz-utils";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { redirect } from "next/navigation";
 import { webIdentity, hasRole } from "@/lib/portal/identity";
-import { studentRoles, teacherRoles, published } from "@/lib/portal/rules";
-import { publicationFlags } from "@/lib/portal/exams";
-import { getMadrasaMetadata } from "@/lib/sessions";
+import { studentRoles, teacherRoles } from "@/lib/portal/rules";
 import { createClient } from "@/lib/supabase/server";
 import { getStaffRoster } from "@/app/actions/staff";
 import { getFeeMetadata } from "@/app/actions/fee-management";
@@ -43,8 +41,10 @@ import {
   DEFAULT_PRAYER_TIMES_CONFIG,
 } from "@/lib/prayer-times";
 import { autoMarkHolidayAttendanceForDate } from "@/lib/automation/attendance-cron-service";
-import { computeDashboardExamPassRates } from "@/lib/exam-grading";
-import { getStructuredExamGradingConfig } from "@/lib/structured-config";
+import {
+  getDashboardAttendance30dSummary,
+  getDashboardExamPassSummary,
+} from "@/lib/dashboard-summaries";
 
 async function DashboardEarlyWarningSection({
   promise,
@@ -370,7 +370,22 @@ export default async function DashboardPage() {
           holidayAutoMarkPromise.then(() =>
             Promise.all([
               fetchAttendanceForBranch(needAttendanceQueries),
-              fetchAttendanceForBranch(widgetAccess.attendanceChart, thirtyDaysAgo),
+              !widgetAccess.attendanceChart
+                ? Promise.resolve({
+                    summary: { present: 0, absent: 0, leave: 0, late: 0 },
+                    rawRows: null as any[] | null,
+                  })
+                : !isSingleBranchFilter
+                  ? getDashboardAttendance30dSummary(
+                      profile.madrasa_id,
+                      today,
+                      thirtyDaysAgo,
+                      { fallbackClient: supabase },
+                    ).then((summary) => ({ summary, rawRows: null as any[] | null }))
+                  : fetchAttendanceForBranch(true, thirtyDaysAgo).then((res) => ({
+                      summary: null,
+                      rawRows: res.data,
+                    })),
             ])
           ),
         ]);
@@ -382,7 +397,8 @@ export default async function DashboardPage() {
           scopedTeachersCount,
           scopedClassesCount,
           rawTodayAttRows: attendancePair[0].data,
-          rawAttendanceAllData: attendancePair[1].data,
+          attendance30dSummary: attendancePair[1].summary,
+          rawAttendanceAllData: attendancePair[1].rawRows,
         };
       });
 
@@ -404,30 +420,13 @@ export default async function DashboardPage() {
               }).catch(() => null)
             : Promise.resolve(null),
           widgetAccess.examsChart
-            ? Promise.all([
-                supabase
-                  .from("exam_results")
-                  .select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title, status), students(class_id)")
-                  .eq("madrasa_id", profile.madrasa_id),
-                supabase
-                  .from("exam_subjects")
-                  .select("exam_id, class_id, subject_name, total_marks, pass_marks")
-                  .eq("madrasa_id", profile.madrasa_id),
-                getStructuredExamGradingConfig(profile.madrasa_id).catch(() => undefined),
-                supabase
-                  .from("exam_settings")
-                  .select("scope_key, setting_key, setting_value")
-                  .eq("madrasa_id", profile.madrasa_id)
-                  .in("setting_key", ["compulsory_subjects", "evaluation_rules"]),
-                getMadrasaMetadata(profile.madrasa_id).catch(() => ({} as Record<string, any>)),
-              ])
-            : Promise.resolve([
-                { data: [] as any[] },
-                { data: [] as any[] },
-                undefined,
-                { data: [] as any[] },
-                {} as Record<string, any>,
-              ] as const),
+            ? // Published exams only (enforced via dashboard_exam_pass_summary RPC & fail-soft publicationFlags + published)
+              getDashboardExamPassSummary(profile.madrasa_id, {
+                fallbackClient: supabase,
+                unknownExamLabel: "অজানা পরীক্ষা",
+                includeStudentJoin: true,
+              }).catch(() => [] as Array<{ exam: string; passRate: number }>)
+            : Promise.resolve([] as Array<{ exam: string; passRate: number }>),
           widgetAccess.staffCard ? getStaffRoster().catch(()=>[]) : Promise.resolve([]),
         ]).then(data => ({ ok: true as const, data }), error => ({ ok: false as const, error })),
       ]);
@@ -441,16 +440,9 @@ export default async function DashboardPage() {
       const [
         branchStats,
         finance,
-        examChartBundle,
+        computedExamPassRateData,
         staffFullData,
       ] = stats.data;
-      const [
-        { data: examResultsData },
-        { data: examSubjectsData },
-        examGradingConfig,
-        { data: examSettingsData },
-        examMeta,
-      ] = examChartBundle;
       branchScope = branchStats.resolvedBranchScope;
       const {
         isSingleBranchFilter,
@@ -458,6 +450,7 @@ export default async function DashboardPage() {
         scopedTeachersCount,
         scopedClassesCount,
         rawTodayAttRows,
+        attendance30dSummary,
         rawAttendanceAllData,
       } = branchStats;
 
@@ -480,7 +473,6 @@ export default async function DashboardPage() {
       };
 
       const todayAttRows = filterAttendanceByActiveBranch(rawTodayAttRows);
-      const attendanceAllData = filterAttendanceByActiveBranch(rawAttendanceAllData);
 
       const truth = computeAttendanceTruthFromCount(scopedStudentsCount, todayAttRows);
 
@@ -504,45 +496,20 @@ export default async function DashboardPage() {
       else if(finance) ({totalIncome,totalExpense,todayIncome,todayExpense,expensesSum,bazarSum,balance:fundBalance,reviewBalance,reviewCount}=finance);
       const monthlyData=finance?.monthlyData || {};
 
-      // Process Attendance Rate (restricted to active branch students)
-      let presentTotal = 0;
-      let absentTotal = 0;
-      let leaveTotal = 0;
-      let lateTotal = 0;
-      attendanceAllData.forEach((a: any) => {
-        if (a.status === 'Present') presentTotal++;
-        else if (a.status === 'Absent') absentTotal++;
-        else if (a.status === 'Leave') leaveTotal++;
-        else if (a.status === 'Late') lateTotal++;
-      });
-
-      // Process Exam Pass Rate (per-student, published exams only, matching tabulation computeStudentExamSummary)
-      const examSubjectsByExam: Record<string, any[]> = {};
-      for (const s of examSubjectsData || []) {
-        if (!s?.exam_id) continue;
-        if (!examSubjectsByExam[s.exam_id]) examSubjectsByExam[s.exam_id] = [];
-        examSubjectsByExam[s.exam_id].push(s);
+      // Process Attendance Rate (RPC summary for all-branches; branch-filtered rows for single branch)
+      let presentTotal = attendance30dSummary?.present ?? 0;
+      let absentTotal = attendance30dSummary?.absent ?? 0;
+      let leaveTotal = attendance30dSummary?.leave ?? 0;
+      let lateTotal = attendance30dSummary?.late ?? 0;
+      if (!attendance30dSummary && rawAttendanceAllData) {
+        const attendanceAllData = filterAttendanceByActiveBranch(rawAttendanceAllData);
+        attendanceAllData.forEach((a: any) => {
+          if (a.status === 'Present') presentTotal++;
+          else if (a.status === 'Absent') absentTotal++;
+          else if (a.status === 'Leave') leaveTotal++;
+          else if (a.status === 'Late') lateTotal++;
+        });
       }
-      const compulsorySubjectsByExam: Record<string, Record<string, boolean>> = {
-        ...((examMeta as any)?.exam_compulsory_subjects || {}),
-      };
-      const failPolicyByExam: Record<string, string> = {};
-      for (const [eid, rule] of Object.entries(
-        (((examMeta as any)?.exam_evaluation_rules || {}) as Record<string, any>)
-      )) {
-        if (rule?.fail_policy) failPolicyByExam[eid] = String(rule.fail_policy);
-      }
-      for (const row of examSettingsData || []) {
-        if (!row?.scope_key) continue;
-        if (row.setting_key === "compulsory_subjects" && row.setting_value && typeof row.setting_value === "object") {
-          compulsorySubjectsByExam[row.scope_key] = row.setting_value;
-        } else if (row.setting_key === "evaluation_rules" && row.setting_value?.fail_policy) {
-          failPolicyByExam[row.scope_key] = String(row.setting_value.fail_policy);
-        }
-      }
-      const pubFlags = widgetAccess.examsChart
-        ? await publicationFlags(supabase, profile.madrasa_id, examMeta || {}).catch(() => ({}))
-        : {};
 
       incomeExpenseData = Object.keys(monthlyData).sort().map(month => ({
         month,
@@ -565,15 +532,7 @@ export default async function DashboardPage() {
         { name: 'অনুপস্থিত', value: absentTotal },
       ].filter(d => d.value > 0);
 
-      examPassRateData = computeDashboardExamPassRates(examResultsData || [], {
-        gradingConfig: examGradingConfig,
-        examSubjectsByExam,
-        compulsorySubjectsByExam,
-        failPolicyByExam,
-        unknownExamLabel: "অজানা পরীক্ষা",
-        isExamPublished: (examId, joinedExam) =>
-          published(pubFlags, { id: examId, status: joinedExam?.status }),
-      }).map(({ exam, passRate }) => ({ exam, passRate }));
+      examPassRateData = computedExamPassRateData;
     } else {
       [dashboardWidgets, prayerConfig] = await Promise.all([
         widgetsPromise,

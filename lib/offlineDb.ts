@@ -111,6 +111,7 @@ export class QawmiERPOfflineDB extends Dexie {
       owner: string;
       studentId: string | null;
       syncedAt: number;
+      etag?: string;
       data: PortalSnapshotData;
     },
     string

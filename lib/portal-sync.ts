@@ -23,6 +23,7 @@ export interface PortalSyncResult {
   portal: PortalSyncType;
   syncedAt: number;
   counts: Record<string, number>;
+  notModified?: boolean;
   error?: string;
 }
 export type SyncProgressCallback = (percent: number, label: string) => void;
@@ -87,6 +88,7 @@ export function initialFullSync(
       if (!(await checkIsOnline())) return fail("অফলাইন");
       options?.onProgress?.(20, "পোর্টালের তথ্য আনা হচ্ছে…");
       const db = getOfflineDb(owner);
+      const existingSnapshot = await db.portalSnapshots.get(id).catch(() => undefined);
       const params = new URLSearchParams();
       if (studentId) params.set("student_id", studentId);
       const native = !!options?.accessToken;
@@ -94,6 +96,13 @@ export function initialFullSync(
       const headers: Record<string, string> = {};
       if (options?.accessToken) {
         headers.Authorization = `Bearer ${options.accessToken}`;
+      }
+      if (
+        existingSnapshot?.etag &&
+        existingSnapshot.owner === owner &&
+        existingSnapshot.data
+      ) {
+        headers["If-None-Match"] = existingSnapshot.etag;
       }
       const res = await fetchWithTimeout(
         apiUrl(
@@ -108,7 +117,27 @@ export function initialFullSync(
       );
       if (res.status === 401 || res.status === 403)
         await db.clearPrivatePortalData();
+      if (res.status === 304 && existingSnapshot?.data) {
+        if (!sessionMatchesExpectedOwner(browserSession(), owner))
+          throw new Error("অ্যাকাউন্ট বদলেছে।");
+        const syncedAt = Date.now();
+        const nextEtag = res.headers.get("etag") || existingSnapshot.etag;
+        await db.portalSnapshots.put({
+          ...existingSnapshot,
+          syncedAt,
+          etag: nextEtag,
+        });
+        options?.onProgress?.(100, "হালনাগাদ আছে");
+        return {
+          ok: true,
+          portal,
+          syncedAt,
+          notModified: true,
+          counts: {},
+        };
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const responseEtag = res.headers.get("etag") || undefined;
       // Replacing the complete selected snapshot also removes recovered/stale health alerts.
       const data = mapPortalSnapshot(
         (await res.json()).data,
@@ -153,6 +182,7 @@ export function initialFullSync(
             owner,
             studentId: child,
             syncedAt,
+            ...(k === id && responseEtag ? { etag: responseEtag } : {}),
             data,
           });
       });
@@ -275,7 +305,7 @@ export async function postTeacherEntry(
         await db.portalSnapshots
           .where("id")
           .equals("teacher:")
-          .modify({ syncedAt: nowTs });
+          .modify({ syncedAt: nowTs, etag: undefined });
         if (typeof window !== "undefined") {
           window.dispatchEvent(
             new CustomEvent("qawmi-portal-synced", {
@@ -315,7 +345,7 @@ export async function postTeacherEntry(
         await db.portalSnapshots
           .where("id")
           .equals("teacher:")
-          .modify({ syncedAt: nowTs });
+          .modify({ syncedAt: nowTs, etag: undefined });
       } catch {
         // non-fatal
       }
