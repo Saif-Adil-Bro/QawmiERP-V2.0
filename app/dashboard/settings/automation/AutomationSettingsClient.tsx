@@ -352,15 +352,35 @@ export default function AutomationSettingsClient({ initialRules, initialLogs, in
                   </div>
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={!!rule.is_enabled}
+                    aria-label={`${rule.name_bn || rule.name} ${rule.is_enabled ? "চালু" : "বন্ধ"}`}
                     onClick={() => handleToggle(rule)}
                     disabled={isPending}
-                    className={`rounded-full px-3 py-1 text-xs font-medium ${
-                      rule.is_enabled
-                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-                        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                    }`}
+                    className="flex shrink-0 items-center gap-2 disabled:opacity-50"
                   >
-                    {rule.is_enabled ? "চালু" : "বন্ধ"}
+                    <span
+                      className={`text-xs font-medium ${
+                        rule.is_enabled
+                          ? "text-emerald-700 dark:text-emerald-300"
+                          : "text-slate-500 dark:text-slate-400"
+                      }`}
+                    >
+                      {rule.is_enabled ? "চালু" : "বন্ধ"}
+                    </span>
+                    <span
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                        rule.is_enabled
+                          ? "bg-emerald-600"
+                          : "bg-slate-300 dark:bg-slate-700"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          rule.is_enabled ? "translate-x-[22px]" : "translate-x-0.5"
+                        }`}
+                      />
+                    </span>
                   </button>
                 </div>
 
