@@ -531,7 +531,12 @@ async function liveFinance(tenant: string, session: string | null, through = toD
   const admin = await createAdminClient();
   const classesQuery: any = admin.from("classes").select("id, name");
   const [books, classesRes, studentsRes] = await Promise.all([
-    readBooks(tenant, getFeeMetadata),
+    readBooks(tenant, (t) =>
+      getFeeMetadata(t, {
+        slices: ["fee_types", "payments"],
+        includeReferencedBillFunds: true,
+      }),
+    ),
     typeof classesQuery.or === "function"
       ? classesQuery.or(`madrasa_id.eq.${tenant},madrasa_id.is.null`)
       : classesQuery.eq("madrasa_id", tenant),
@@ -1055,7 +1060,7 @@ export async function executeCustomReport(
   };
 
   if (dataset === "fees") {
-    const book = await getFeeMetadata(madrasaId);
+    const book = await getFeeMetadata(madrasaId, { slices: ["student_fees"] });
     for (const r of book.student_fees || []) {
       if (isCancelledFeeBill(r)) continue;
       if (query.sessionId && r.session_id !== query.sessionId) continue;
@@ -1075,7 +1080,18 @@ export async function executeCustomReport(
       );
     }
   } else if (dataset === "fee_payments") {
-    const books = await readBooks(madrasaId, getFeeMetadata, true);
+    const books = await readBooks(
+      madrasaId,
+      (t) =>
+        getFeeMetadata(t, {
+          slices: ["fee_types", "payments"],
+          includeReferencedBillFunds: true,
+          since: query.dateFrom || undefined,
+          through: query.dateTo || undefined,
+        }),
+      true,
+      { since: query.dateFrom || undefined, through: query.dateTo || undefined },
+    );
     for (const r of books.payments) {
       if (
         r.status !== "COMPLETED" ||

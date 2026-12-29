@@ -11,7 +11,7 @@ export default async function PaymentsHistoryPage() {
   const madrasaId = user ? await getAuthMadrasaId(supabase, user) : null;
 
   const [meta, payments] = await Promise.all([
-    madrasaId ? getFeeMetadata(madrasaId) : null,
+    madrasaId ? getFeeMetadata(madrasaId, { slices: ["audit_logs"] }) : null,
     madrasaId ? getUnifiedFeePayments(madrasaId) : [],
   ]);
   const auditLogs = meta?.audit_logs || [];

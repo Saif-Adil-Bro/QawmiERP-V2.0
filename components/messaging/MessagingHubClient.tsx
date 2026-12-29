@@ -203,6 +203,10 @@ export default function MessagingHubClient({
   const prevThreadIdRef = useRef<string | null>(null);
   const prevServerLastMsgIdRef = useRef<string | null>(null);
   const prevUnreadRef = useRef<number>(initialTotalUnread);
+  const pollInFlightRef = useRef<boolean>(false);
+  const lastMarkedReadRef = useRef<Map<string, string>>(new Map());
+  const conversationsRef = useRef<ConversationSummary[]>(initialConversations);
+  conversationsRef.current = conversations;
 
   // Derived permissions for new-conversation button
   const canStartTeacherThread =
@@ -318,47 +322,64 @@ export default function MessagingHubClient({
   const markRead = useCallback(async (conversationId: string, lastMessageId?: string | null) => {
     const res = await markConversationReadAction(conversationId, lastMessageId ?? undefined);
     if (res.success) {
+      if (lastMessageId) {
+        lastMarkedReadRef.current.set(conversationId, lastMessageId);
+      }
+      const nextConvUnread = res.unread_count ?? 0;
+      const existingConv = conversationsRef.current.find((c) => c.id === conversationId);
       setConversations((prev) =>
         prev.map((c) =>
-          c.id === conversationId ? { ...c, unread_count: res.unread_count ?? 0 } : c,
+          c.id === conversationId ? { ...c, unread_count: nextConvUnread } : c,
         ),
       );
-      const summary = await getMessagingUnreadSummaryAction();
-      if (summary.success) {
-        setTotalUnread(summary.totalUnread);
-        prevUnreadRef.current = summary.totalUnread;
+      if (existingConv) {
+        const delta = nextConvUnread - (existingConv.unread_count || 0);
+        if (delta !== 0) {
+          setTotalUnread((prev) => {
+            const next = Math.max(0, prev + delta);
+            prevUnreadRef.current = next;
+            return next;
+          });
+        }
+      } else {
+        const summary = await getMessagingUnreadSummaryAction();
+        if (summary.success) {
+          setTotalUnread(summary.totalUnread);
+          prevUnreadRef.current = summary.totalUnread;
+        }
       }
     }
   }, []);
 
   const refreshConversations = useCallback(
-    async (silent = false) => {
+    async (silent = false): Promise<ConversationSummary[] | null> => {
       if (!silent) setListLoading(true);
       try {
-        const [convRes, unreadRes] = await Promise.all([
-          listMessagingConversationsAction({ limit: 30 }),
-          getMessagingUnreadSummaryAction(),
-        ]);
+        const convRes = await listMessagingConversationsAction({ limit: 30 });
         if (convRes.migrationPending || convRes.code === "MIGRATION_PENDING") {
           setMigrationPending(true);
           setListError(null);
+          return null;
         } else if (!convRes.success) {
           setListError(convRes.error || "কথোপকথন তালিকা লোড করা যায়নি।");
+          return null;
         } else {
           setMigrationPending(false);
           setListError(null);
           setConversations(convRes.items);
           setConvNextCursor(convRes.nextCursor);
           setConvHasMore(convRes.hasMore);
-          const nextUnread = unreadRes.success ? unreadRes.totalUnread : convRes.totalUnread;
+          const nextUnread = convRes.totalUnread;
           if (silent && uiPrefs.soundEnabled && nextUnread > prevUnreadRef.current) {
             playSubtleNotificationChime();
           }
           prevUnreadRef.current = nextUnread;
           setTotalUnread(nextUnread);
+          return convRes.items;
         }
       } catch {
         if (!silent) setListError("নেটওয়ার্ক সমস্যার কারণে কথোপকথন লোড করা যায়নি।");
+        return null;
       } finally {
         if (!silent) setListLoading(false);
       }
@@ -430,7 +451,12 @@ export default function MessagingHubClient({
         }
 
         const latestMsgId = newLastMsg?.id || null;
-        if (autoMarkRead) {
+        const convUnread =
+          conversationsRef.current.find((c) => c.id === conversationId)?.unread_count ?? 0;
+        const alreadyMarkedLatest =
+          Boolean(latestMsgId) &&
+          lastMarkedReadRef.current.get(conversationId) === latestMsgId;
+        if (autoMarkRead && latestMsgId && (convUnread > 0 || !alreadyMarkedLatest)) {
           await markRead(conversationId, latestMsgId);
         }
       } catch {
@@ -455,14 +481,28 @@ export default function MessagingHubClient({
     [loadThread],
   );
 
-  // 15s polling for list + active thread + unread count
+  // 15s polling for list + unread count; reloads active thread ONLY when changed/unread
   useEffect(() => {
     if (migrationPending) return;
-    const timer = setInterval(() => {
+    const timer = setInterval(async () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void refreshConversations(true);
-      if (selectedConvId) {
-        void loadThread(selectedConvId, { silent: true, autoMarkRead: true });
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      try {
+        const latestItems = await refreshConversations(true);
+        if (selectedConvId) {
+          const updatedConv = latestItems?.find((c) => c.id === selectedConvId) || null;
+          const activeThreadChanged =
+            !updatedConv ||
+            updatedConv.unread_count > 0 ||
+            (Boolean(updatedConv.last_message_id) &&
+              updatedConv.last_message_id !== prevServerLastMsgIdRef.current);
+          if (activeThreadChanged) {
+            await loadThread(selectedConvId, { silent: true, autoMarkRead: true });
+          }
+        }
+      } finally {
+        pollInFlightRef.current = false;
       }
     }, POLL_INTERVAL_MS);
     return () => clearInterval(timer);

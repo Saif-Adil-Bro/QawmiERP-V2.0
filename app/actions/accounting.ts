@@ -21,9 +21,59 @@ import { periodLines } from "@/lib/finance/statement";
 import { financeRows, fundCatalog, postingFund } from "@/lib/finance/funds";
 import { collectionFund, expenseDescriptionForFund, storedFund, settlementIndex, unmatchedMahfil, REVIEW_FUND, type FundItem, parseExpenseFund, isVoidedExpense, isVoidDonation } from "@/lib/fund-utils";
 import { getFeeMetadata, voidFeePayment } from "./fee-management";
+import {
+  FEE_PAYMENT_ALLOCATION_COLUMNS,
+  FEE_PAYMENT_COLUMNS,
+  LEGACY_FEE_COLUMNS,
+} from "@/lib/fee-store";
 import { logAuditEvent } from "@/lib/audit-log";
 import { assertAccountingPeriodUnlocked } from "@/lib/lock-guards";
 import { submitWorkflowHookApproval } from "@/lib/approval-workflow";
+
+function mapPaymentToFeeListItem(p: any, madrasaId: string) {
+  const allocations = Array.isArray(p.allocations)
+    ? p.allocations
+    : receiptAllocations(p);
+  const feeTypeName =
+    allocations && allocations.length > 0
+      ? allocations.map((a: any) => a.fee_type_name).filter(Boolean).join(", ") || "ফি কালেকশন"
+      : "ফি কালেকশন";
+
+  const billingPeriod = allocations?.[0]?.billing_period || "";
+  const [bYear, bMonth] = billingPeriod.includes("-") ? billingPeriod.split("-") : ["", ""];
+
+  return {
+    id: p.id,
+    madrasa_id: madrasaId,
+    receipt_no: p.receipt_no || "",
+    payment_date: p.payment_date || (p.created_at ? toDhakaDateStringFrom(p.created_at) : ""),
+    student_id: p.student_id,
+    fee_type: feeTypeName,
+    fee_month: bMonth || "",
+    fee_year: bYear || "",
+    amount: Number(p.total_amount_received || 0),
+    total_amount_received: Number(p.total_amount_received || 0),
+    discount_total: Number(p.discount_total || 0),
+    fine_total: Number(p.fine_total || 0),
+    advance_amount: Number(p.advance_amount || 0),
+    payment_method: p.payment_method || "",
+    allocations,
+    collector_name: p.collector_name || "হিসাব বিভাগ",
+    notes: p.notes || "",
+    status: p.status || "COMPLETED",
+    students: {
+      first_name: p.student_name || "শিক্ষার্থী",
+      last_name: "",
+      roll_number: p.student_roll || "-",
+      class_name: p.class_name || "-",
+    },
+    created_at: p.created_at || p.payment_date || "",
+  };
+}
+
+function sanitizePostgrestIlike(raw: string): string {
+  return raw.replace(/[%_,()\\*"]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+}
 
 export async function getFees(filters?: { month?: string; year?: string; student_id?: string }) {
   const supabase = await createClient();
@@ -32,13 +82,35 @@ export async function getFees(filters?: { month?: string; year?: string; student
   const finalMadrasaId = await getAuthMadrasaId(supabase, user);
   if (!finalMadrasaId) return [];
 
-  const gate=await writeGuard('financeRead');if(!gate.allowed || gate.madrasaId!==finalMadrasaId)throw Error('হিসাব দেখার অনুমতি নেই।');
-  const db=await createAdminClient();
-  const [meta,legacy]=await Promise.all([getFeeMetadata(finalMadrasaId),financeRows(db,finalMadrasaId,'fees')]);
-  const {start,end}=expensePeriod(filters);
-  const filtered=reconcilePayments(meta.payments||[],legacy).filter(p=>{
-    const d=p.payment_date || (p.created_at?toDhakaDateStringFrom(p.created_at):'');
-    return (!filters?.student_id || p.student_id===filters.student_id) && (!start || d>=start) && (!end || d<=end);
+  const gate = await writeGuard("financeRead");
+  if (!gate.allowed || gate.madrasaId !== finalMadrasaId) {
+    throw Error("হিসাব দেখার অনুমতি নেই।");
+  }
+  const db = await createAdminClient();
+  const { start, end } = expensePeriod(filters);
+  const [meta, legacy] = await Promise.all([
+    getFeeMetadata(finalMadrasaId, {
+      slices: ["payments"],
+      since: start || undefined,
+      through: end || undefined,
+      studentId: filters?.student_id || undefined,
+    }),
+    financeRows(
+      db,
+      finalMadrasaId,
+      "fees",
+      LEGACY_FEE_COLUMNS,
+      end || undefined,
+      start || undefined,
+    ),
+  ]);
+  const filtered = reconcilePayments(meta.payments || [], legacy).filter((p) => {
+    const d = p.payment_date || (p.created_at ? toDhakaDateStringFrom(p.created_at) : "");
+    return (
+      (!filters?.student_id || p.student_id === filters.student_id) &&
+      (!start || d >= start) &&
+      (!end || d <= end)
+    );
   });
 
   // Sort descending by payment date / creation
@@ -48,43 +120,225 @@ export async function getFees(filters?: { month?: string; year?: string; student
     return dateB.localeCompare(dateA);
   });
 
-  return filtered.map((p) => {
-    const feeTypeName =
-      p.allocations && p.allocations.length > 0
-        ? p.allocations.map((a:any) => a.fee_type_name).join(", ")
-        : "ফি কালেকশন";
+  return filtered.map((p) => mapPaymentToFeeListItem(p, finalMadrasaId));
+}
 
-    const billingPeriod = p.allocations?.[0]?.billing_period || "";
-    const [bYear, bMonth] = billingPeriod.includes("-") ? billingPeriod.split("-") : ["", ""];
+export interface FeesPageFilters {
+  month?: string;
+  year?: string;
+  student_id?: string;
+  q?: string;
+  method?: string;
+  page?: number;
+  pageSize?: number;
+}
 
-    return {
-      id: p.id,
-      madrasa_id: finalMadrasaId,
-      receipt_no: p.receipt_no || "",
-      payment_date: p.payment_date || (p.created_at ? toDhakaDateStringFrom(p.created_at) : ""),
-      student_id: p.student_id,
-      fee_type: feeTypeName,
-      fee_month: bMonth || "",
-      fee_year: bYear || "",
-      amount: Number(p.total_amount_received || 0),
-      total_amount_received: Number(p.total_amount_received || 0),
-      discount_total: Number(p.discount_total || 0),
-      fine_total: Number(p.fine_total || 0),
-      advance_amount: Number(p.advance_amount || 0),
-      payment_method: p.payment_method || "",
-      allocations: p.allocations || [],
-      collector_name: p.collector_name || "হিসাব বিভাগ",
-      notes: p.notes || "",
-      status: p.status || "COMPLETED",
-      students: {
-        first_name: p.student_name || "শিক্ষার্থী",
-        last_name: "",
-        roll_number: p.student_roll || "-",
-        class_name: p.class_name || "-",
-      },
-      created_at: p.created_at || p.payment_date || "",
-    };
+export interface FeesPageResult {
+  items: ReturnType<typeof mapPaymentToFeeListItem>[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  pageTotalAmount: number;
+}
+
+/**
+ * Server-side filtered and paginated fee receipts list for `/dashboard/accounting/fees`
+ * and `/dashboard/accounting/receipts`.
+ * Uses DB-level `range()` + `count: "exact"` when the tenant has clean relational payments,
+ * and fails soft to date-bounded slice reconciliation on hybrid/legacy metadata tenants.
+ */
+export async function getFeesPage(filters?: FeesPageFilters): Promise<FeesPageResult> {
+  const page = Math.max(1, Math.floor(Number(filters?.page) || 1));
+  const pageSize = Math.max(10, Math.min(100, Math.floor(Number(filters?.pageSize) || 25)));
+  const empty: FeesPageResult = {
+    items: [],
+    totalCount: 0,
+    page,
+    pageSize,
+    totalPages: 1,
+    pageTotalAmount: 0,
+  };
+
+  const supabase = await createClient();
+  const user = await getAuthUser(supabase);
+  if (!user) return empty;
+  const finalMadrasaId = await getAuthMadrasaId(supabase, user);
+  if (!finalMadrasaId) return empty;
+
+  const gate = await writeGuard("financeRead");
+  if (!gate.allowed || gate.madrasaId !== finalMadrasaId) {
+    throw Error("হিসাব দেখার অনুমতি নেই।");
+  }
+
+  const db = await createAdminClient();
+  const { start, end } = expensePeriod({ month: filters?.month, year: filters?.year });
+  const searchRaw = String(filters?.q || "").trim();
+  const searchClean = sanitizePostgrestIlike(searchRaw);
+  const methodFilter =
+    filters?.method && filters.method !== "ALL" && filters.method !== "all"
+      ? String(filters.method).trim()
+      : "";
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  // Fast SQL pagination path when tenant is clean relational (no metadata payments & clean legacy mirror)
+  let canUseDirectSqlPage = false;
+  try {
+    const meta = await getMadrasaMetadata(finalMadrasaId, true);
+    const hasMetaPayments = Array.isArray(meta?.payments) && meta.payments.length > 0;
+    const probe: any = db.from("fee_payments").select("id");
+    const supportsRange =
+      typeof probe?.range === "function" &&
+      typeof probe?.not === "function" &&
+      typeof probe?.or === "function";
+
+    if (!hasMetaPayments && supportsRange) {
+      if (typeof (db as any)?.rpc === "function") {
+        const todayStr = toDhakaDateString();
+        const { data: check, error: rpcErr } = await (db as any).rpc(
+          "finance_fee_dashboard_summary",
+          {
+            p_madrasa_id: finalMadrasaId,
+            p_today: todayStr,
+            p_month_prefix: todayStr.slice(0, 7),
+          },
+        );
+        if (!rpcErr && check && check.fallback_required === false) {
+          canUseDirectSqlPage = true;
+        }
+      }
+      if (!canUseDirectSqlPage) {
+        // Also allow direct SQL paging when legacy `fees` table has 0 rows for this tenant
+        const legacyHead = await db
+          .from("fees")
+          .select("id", { count: "exact", head: true })
+          .eq("madrasa_id", finalMadrasaId);
+        if (!legacyHead.error && legacyHead.count === 0) {
+          canUseDirectSqlPage = true;
+        }
+      }
+    }
+  } catch {
+    canUseDirectSqlPage = false;
+  }
+
+  if (canUseDirectSqlPage) {
+    let query: any = db
+      .from("fee_payments")
+      .select(
+        `${FEE_PAYMENT_COLUMNS}, fee_payment_allocations(${FEE_PAYMENT_ALLOCATION_COLUMNS})`,
+        { count: "exact" },
+      )
+      .eq("madrasa_id", finalMadrasaId);
+
+    const statusCond = 'or(status.is.null,status.not.in.("VOID","VOIDED","REVERSED"))';
+    const notesCond = 'or(notes.is.null,notes.not.ilike."%[VOID:%")';
+    if (searchClean) {
+      const pattern = `"%${searchClean}%"`;
+      const searchCond = `or(receipt_no.ilike.${pattern},student_name.ilike.${pattern},student_roll.ilike.${pattern},class_name.ilike.${pattern})`;
+      query = query.or(`and(${statusCond},${notesCond},${searchCond})`);
+    } else {
+      query = query.or(`and(${statusCond},${notesCond})`);
+    }
+
+    if (filters?.student_id) query = query.eq("student_id", filters.student_id);
+    if (start) query = query.gte("payment_date", start);
+    if (end) query = query.lte("payment_date", end);
+    if (methodFilter) query = query.eq("payment_method", methodFilter);
+
+    const { data, count, error } = await query
+      .order("payment_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(from, to);
+
+    if (!error && Array.isArray(data)) {
+      const safeRows = data.filter((p: any) => !/\[VOID:/i.test(String(p?.notes || "")));
+      const items = safeRows.map((p: any) => mapPaymentToFeeListItem(p, finalMadrasaId));
+      const totalCount = typeof count === "number" ? count : items.length;
+      const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+      const pageTotalAmount = money(
+        items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+      );
+      return {
+        items,
+        totalCount,
+        page: Math.min(page, totalPages),
+        pageSize,
+        totalPages,
+        pageTotalAmount,
+      };
+    }
+  }
+
+  // Fail-soft fallback: date-bounded payments slice + exact reconciliation + server-side filter & slice
+  const [meta, legacy] = await Promise.all([
+    getFeeMetadata(finalMadrasaId, {
+      slices: ["payments"],
+      since: start || undefined,
+      through: end || undefined,
+      studentId: filters?.student_id || undefined,
+    }),
+    financeRows(
+      db,
+      finalMadrasaId,
+      "fees",
+      LEGACY_FEE_COLUMNS,
+      end || undefined,
+      start || undefined,
+    ),
+  ]);
+
+  const needle = searchRaw.toLowerCase();
+  const filtered = reconcilePayments(meta.payments || [], legacy).filter((p) => {
+    const d = p.payment_date || (p.created_at ? toDhakaDateStringFrom(p.created_at) : "");
+    if (filters?.student_id && p.student_id !== filters.student_id) return false;
+    if (start && d < start) return false;
+    if (end && d > end) return false;
+    if (methodFilter && String(p.payment_method || "").toLowerCase() !== methodFilter.toLowerCase()) {
+      return false;
+    }
+    if (needle) {
+      const haystack = [
+        p.receipt_no,
+        p.student_name,
+        p.student_roll,
+        p.class_name,
+        ...(p.allocations || []).map((a: any) => a?.fee_type_name),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(needle)) return false;
+    }
+    return true;
   });
+
+  filtered.sort((a, b) => {
+    const dateA = a.payment_date || a.created_at || "";
+    const dateB = b.payment_date || b.created_at || "";
+    return dateB.localeCompare(dateA);
+  });
+
+  const totalCount = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const pageItems = filtered
+    .slice(startIdx, startIdx + pageSize)
+    .map((p) => mapPaymentToFeeListItem(p, finalMadrasaId));
+  const pageTotalAmount = money(
+    pageItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+  );
+
+  return {
+    items: pageItems,
+    totalCount,
+    page: safePage,
+    pageSize,
+    totalPages,
+    pageTotalAmount,
+  };
 }
 
 export async function getFeeWithReceiptNo(feeId: string) {
@@ -100,16 +354,24 @@ export async function getFeeWithReceiptNo(feeId: string) {
   const finalMadrasaId = await getAuthMadrasaId(supabase, user);
   if (!finalMadrasaId) return null;
 
-  const gate=await writeGuard('financeRead');if(!gate.allowed || gate.madrasaId!==finalMadrasaId)throw Error('হিসাব দেখার অনুমতি নেই।');
-  const db=await createAdminClient();
-  const [meta,legacy]=await Promise.all([getFeeMetadata(finalMadrasaId),financeRows(db,finalMadrasaId,'fees')]);
-  const matches=reconcilePayments(meta.payments || [],legacy,true).filter(p=>p.id===decodedId || p.db_fee_id===decodedId || p.receipt_no===decodedId);
-  let payment=matches.length===1?matches[0]:null;
+  const gate = await writeGuard("financeRead");
+  if (!gate.allowed || gate.madrasaId !== finalMadrasaId) {
+    throw Error("হিসাব দেখার অনুমতি নেই।");
+  }
+  const db = await createAdminClient();
+  const [meta, legacy] = await Promise.all([
+    getFeeMetadata(finalMadrasaId, { slices: ["payments"] }),
+    financeRows(db, finalMadrasaId, "fees", LEGACY_FEE_COLUMNS),
+  ]);
+  const matches = reconcilePayments(meta.payments || [], legacy, true).filter(
+    (p) => p.id === decodedId || p.db_fee_id === decodedId || p.receipt_no === decodedId,
+  );
+  let payment = matches.length === 1 ? matches[0] : null;
 
   if ((!payment || payment.finance_review_reason) && decodedId.startsWith(`online:${finalMadrasaId}:`)) {
     const { data: onlineRow } = await db
       .from("fee_payments")
-      .select("*, fee_payment_allocations(*)")
+      .select(`${FEE_PAYMENT_COLUMNS}, fee_payment_allocations(${FEE_PAYMENT_ALLOCATION_COLUMNS})`)
       .eq("madrasa_id", finalMadrasaId)
       .eq("id", decodedId)
       .maybeSingle();
@@ -655,8 +917,18 @@ export async function getAccountingReport(month: string, year: string, fundId?: 
   const gate=await writeGuard('financeRead');if(!gate.allowed || gate.madrasaId!==finalMadrasaId)throw Error('হিসাব দেখার অনুমতি নেই।');
   const db=await createAdminClient();
   const [catalog,donations,expenses,bazar,meta,feeMeta,legacyFees,journals] = await Promise.all([
-    fundCatalog(finalMadrasaId,true),financeRows(db,finalMadrasaId,"donations","*",endDate),financeRows(db,finalMadrasaId,"expenses","*",endDate),
-    financeRows(db,finalMadrasaId,"bazar_expenses","*",endDate),getMadrasaMetadata(finalMadrasaId,true),getFeeMetadata(finalMadrasaId),financeRows(db,finalMadrasaId,"fees","*"),financeRows(db,finalMadrasaId,"treasury_journals","*",endDate),
+    fundCatalog(finalMadrasaId,true),
+    financeRows(db,finalMadrasaId,"donations","*",endDate),
+    financeRows(db,finalMadrasaId,"expenses","*",endDate),
+    financeRows(db,finalMadrasaId,"bazar_expenses","*",endDate),
+    getMadrasaMetadata(finalMadrasaId,true),
+    getFeeMetadata(finalMadrasaId, {
+      slices: ["fee_types", "payments"],
+      includeReferencedBillFunds: true,
+      through: endDate,
+    }),
+    financeRows(db,finalMadrasaId,"fees",LEGACY_FEE_COLUMNS,endDate),
+    financeRows(db,finalMadrasaId,"treasury_journals","*",endDate),
   ]);
   const allLines = periodLines({
     journals,
@@ -730,7 +1002,16 @@ export async function getUnifiedIncomeHistory(): Promise<UnifiedIncomeOverview> 
     throw new Error("হিসাব দেখার অনুমতি নেই।");
   }
   try {
-    const books=await readBooks(tenant,getFeeMetadata,true),funds=books.funds;
+    const books = await readBooks(
+      tenant,
+      (t) =>
+        getFeeMetadata(t, {
+          slices: ["fee_types", "payments"],
+          includeReferencedBillFunds: true,
+        }),
+      true,
+    );
+    const funds = books.funds;
     const breakdown={fee:['studentFees','STUDENT_FEE','শিক্ষার্থী ফি'],donation:['donations','DONATION','অনুদান ও যাকাত'],
       mahfil:['mahfils','MAHFIL','মাহফিল উদ্বৃত্ত'],online_donations:['onlineDonations','ONLINE','অনলাইন অনুদান'],
       donation_box_logs:['donationBoxes','DONATION_BOX','দানবাক্স কালেকশন'],donor_subscription_payments:['subscriptions','SUBSCRIPTION','সদস্য চাঁদা'],

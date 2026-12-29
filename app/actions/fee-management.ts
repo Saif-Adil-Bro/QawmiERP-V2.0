@@ -4,7 +4,15 @@ import {billingSession} from '@/lib/finance/billing-session';
 import {monthlyCharges} from '@/lib/finance/monthly-charges';
 import {financeDeniedRoles, canRestoreVoidedFinance, financeAdminDeleteRoles} from '@/lib/finance/access';
 import { ensureTenantFundPresets, postingError, postingFund } from "@/lib/finance/funds";
-import { getFeeMetadata as readFeeStore, invalidateFeeStoreCache, saveFeeMetadata, saveBillChanges } from "@/lib/fee-store";
+import {
+  getFeeMetadata as readFeeStore,
+  invalidateFeeStoreCache,
+  saveFeeMetadata,
+  saveBillChanges,
+  LEGACY_FEE_COLUMNS,
+  STUDENT_FEE_KPI_COLUMNS,
+  type FeeStoreReadOptions,
+} from "@/lib/fee-store";
 import { rows } from "@/lib/portal/queries";
 import { studentLedger, reconcilePayments } from "@/lib/portal/ledger";
 import { webIdentity, hasRole, linkedStudents } from "@/lib/portal/identity";
@@ -54,10 +62,13 @@ import {
 function canReadFinance(i:NonNullable<Awaited<ReturnType<typeof webIdentity>>>) {
   return canReadSchoolFinance([i.userRow.role,i.perms.profile.primaryRole,...i.perms.roles],i.perms.summary.effectivePermissions);
 }
-export async function getFeeMetadata(tenant:string):Promise<MadrasaFeeData> {
-  const i=await webIdentity();
-  if (!i || i.tenant!==tenant || !canReadFinance(i)) throw new Error('অনুমতি নেই।');
-  return readFeeStore(tenant);
+export async function getFeeMetadata(
+  tenant: string,
+  options?: FeeStoreReadOptions,
+): Promise<MadrasaFeeData> {
+  const i = await webIdentity();
+  if (!i || i.tenant !== tenant || !canReadFinance(i)) throw new Error("অনুমতি নেই।");
+  return readFeeStore(tenant, options);
 }
 
 /**
@@ -76,7 +87,7 @@ export async function getFeeTypes(): Promise<FeeType[]> {
     // কিছুই করা হয় না এবং স্পষ্ট বার্তা দেওয়া হয়।
     if (!madrasaId) throw Error("প্রতিষ্ঠান সনাক্ত করা যায়নি।");
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await getFeeMetadata(madrasaId, { slices: ["fee_types"] });
     return meta.fee_types || [];
   } catch (err) {
     console.error("Error in getFeeTypes:", err);
@@ -109,7 +120,7 @@ export async function saveFeeType(feeType: Partial<FeeType>) {
     });
     if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await getFeeMetadata(madrasaId, { slices: ["fee_types"] });
     const beforeFeeTypes = meta.fee_types || [];
     const feeTypes = [...beforeFeeTypes];
     const fund=await postingFund(madrasaId,feeType.fund_id,'deposit','','',feeType.fund_name);
@@ -223,7 +234,7 @@ export async function loadFeeTypePresets(): Promise<{
       adminClient,
     );
 
-    const feeData = await getFeeMetadata(madrasaId);
+    const feeData = await getFeeMetadata(madrasaId, { slices: ["fee_types"] });
     const existingFeeTypes = feeData.fee_types || [];
     const toCreate = buildMaterializedFeeTypePresets({
       madrasaId,
@@ -566,11 +577,15 @@ export async function getFeeStructures(sessionId?: string): Promise<FeeStructure
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return [];
 
-    const meta = await getFeeMetadata(madrasaId);
+    const scopedSessionId = sessionId && sessionId !== "ALL" ? sessionId : undefined;
+    const meta = await getFeeMetadata(madrasaId, {
+      slices: ["fee_structures"],
+      sessionId: scopedSessionId,
+    });
     let structures = meta.fee_structures || [];
 
-    if (sessionId && sessionId !== "ALL") {
-      structures = structures.filter((s) => s.session_id === sessionId);
+    if (scopedSessionId) {
+      structures = structures.filter((s) => s.session_id === scopedSessionId);
     }
 
     return structures;
@@ -615,7 +630,7 @@ export async function saveFeeStructure(structure: Partial<FeeStructure>) {
       return { error: itemsCheck.error };
     }
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await getFeeMetadata(madrasaId, { slices: ["fee_structures"] });
     const structures = [...(meta.fee_structures || [])];
     structure={...structure,session_id:await billingSession(await createAdminClient(),madrasaId,structure.session_id,true)};
 
@@ -715,7 +730,7 @@ export async function deleteFeeStructure(structureId: string) {
       };
     }
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await getFeeMetadata(madrasaId, { slices: ["fee_structures"] });
     const targetStruct = (meta.fee_structures || []).find((s) => s.id === structureId);
     const filtered = (meta.fee_structures || []).filter((s) => s.id !== structureId);
 
@@ -1096,15 +1111,32 @@ export async function collectFeePayment(paymentData:CashierInput) {
  */
 export async function getUnifiedFeePayments(madrasaId: string): Promise<FeePayment[]> {
   try {
-    const i=await webIdentity(); if (!i || i.tenant!==madrasaId || !canReadFinance(i)) return [];
-    const [meta,legacy,students]=await Promise.all([readFeeStore(madrasaId),rows(()=>i.db.from('fees').select('*').eq('madrasa_id',madrasaId)),rows(()=>i.db.from('students').select('id,first_name,last_name,roll_number,class_name').eq('madrasa_id',madrasaId))]);
-    const people=new Map(students.map(s=>[s.id,s]));
-    return reconcilePayments(meta.payments || [],legacy,true).map(p=>{
-      const student=people.get(p.student_id);
-      return {...p,student_name:p.student_name || [student?.first_name,student?.last_name].filter(Boolean).join(' '),student_roll:p.student_roll || student?.roll_number,class_name:p.class_name || student?.class_name};
+    const i = await webIdentity();
+    if (!i || i.tenant !== madrasaId || !canReadFinance(i)) return [];
+    const [meta, legacy, students] = await Promise.all([
+      readFeeStore(madrasaId, { slices: ["payments"] }),
+      rows(() => i.db.from("fees").select(LEGACY_FEE_COLUMNS).eq("madrasa_id", madrasaId)),
+      rows(() =>
+        i.db
+          .from("students")
+          .select("id,first_name,last_name,roll_number,class_name")
+          .eq("madrasa_id", madrasaId),
+      ),
+    ]);
+    const people = new Map(students.map((s) => [s.id, s]));
+    return reconcilePayments(meta.payments || [], legacy, true).map((p) => {
+      const student = people.get(p.student_id);
+      return {
+        ...p,
+        student_name:
+          p.student_name ||
+          [student?.first_name, student?.last_name].filter(Boolean).join(" "),
+        student_roll: p.student_roll || student?.roll_number,
+        class_name: p.class_name || student?.class_name,
+      };
     });
   } catch (err) {
-    console.error("Error in getUnifiedFeePayments:",err);
+    console.error("Error in getUnifiedFeePayments:", err);
     throw new Error("সম্পূর্ণ ফি হিসাব পড়া যায়নি।");
   }
 }
@@ -1400,7 +1432,7 @@ async function changeFeeReceipt(
         };
       } else {
         // FOLLOWUP152: Metadata-backed fee receipt restore must also re-post GL.
-        const feeMeta = await getFeeMetadata(tenant);
+        const feeMeta = await getFeeMetadata(tenant, { slices: ["payments"] });
         const metaPay = (feeMeta.payments || []).find((p: any) => String(p?.id || "") === id);
         const metaTotal = Number(metaPay?.total_amount_received || 0);
         if (metaPay && metaTotal > 0) {
@@ -1479,8 +1511,14 @@ export async function getDueManagementData(filters?: {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return null;
 
+    const scopedSessionId =
+      filters?.sessionId && filters.sessionId !== "ALL" ? filters.sessionId : undefined;
     const [meta, studentsRes] = await Promise.all([
-      getFeeMetadata(madrasaId),
+      getFeeMetadata(madrasaId, {
+        slices: ["student_fees"],
+        dueOnly: true,
+        sessionId: scopedSessionId,
+      }),
       supabase
         .from("students")
         .select("id, first_name, last_name, roll_number, parent_phone, class_id, class_name, classes(id, name)")
@@ -1658,7 +1696,7 @@ export async function getDueManagementData(filters?: {
 /**
  * 8. Get Comprehensive Fee & Finance Overview Data (for Dashboard)
  */
-export async function getFeeDashboardOverview() {
+export async function getFeeDashboardOverview(options?: { summaryOnly?: boolean }) {
   // ⛔ CR-2: সার্ভার-সাইড authorization guard — লগইন, অ্যাকাউন্ট স্ট্যাটাস,
   // টেন্যান্ট (মাদ্রাসা) ও মডিউল-পারমিশন যাচাই। আগে এখানে কেবল `if (!user)` ছিল।
   {
@@ -1674,35 +1712,118 @@ export async function getFeeDashboardOverview() {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return null;
 
-    const db=await createAdminClient();
-    const [meta,legacy,students]=await Promise.all([getFeeMetadata(madrasaId),rows(()=>db.from('fees').select('*').eq('madrasa_id',madrasaId)),rows(()=>supabase.from('students').select('id,first_name,last_name,class_name,roll_number').eq('madrasa_id',madrasaId))]);
-    const studentFees = meta.student_fees || [];
-    const people=new Map(students.map(s=>[s.id,s]));
-    const allActivePayments = reconcilePayments(meta.payments || [], legacy, true)
-      .filter(
-        (p) =>
-          !["VOID", "REVERSED", "VOIDED"].includes(
-            String(p.status || "").trim().toUpperCase(),
-          ),
-      )
-      .map((p) => ({
-        ...p,
-        student_name:
-          p.student_name ||
-          [people.get(p.student_id)?.first_name, people.get(p.student_id)?.last_name]
-            .filter(Boolean)
-            .join(" "),
-      }));
-    const verifiedPayments = allActivePayments.filter((p) => !p.finance_review_reason);
-    const reviewPayments = allActivePayments.filter((p) => Boolean(p.finance_review_reason));
-    const unifiedPayments = allActivePayments;
-    // Dates for current month and today
     const now = new Date();
     // P2-Fix: চলতি বছর/মাস ঢাকা টাইমজোনে
     const currentMonthStr = toDhakaMonthString(now); // "YYYY-MM"
-    const currentYear = Number(currentMonthStr.slice(0, 4));
-    const currentMonthNum = Number(currentMonthStr.slice(5, 7));
     const todayStr = toDhakaDateString(now);
+
+    const db = await createAdminClient();
+
+    // Fast path: DB-side aggregate RPC (1 row instead of full 7-table fee store)
+    if (typeof (db as any)?.rpc === "function") {
+      try {
+        const { data: rpcSummary, error: rpcErr } = await (db as any).rpc(
+          "finance_fee_dashboard_summary",
+          {
+            p_madrasa_id: madrasaId,
+            p_today: todayStr,
+            p_month_prefix: currentMonthStr,
+          },
+        );
+        if (
+          !rpcErr &&
+          rpcSummary &&
+          typeof rpcSummary === "object" &&
+          rpcSummary.fallback_required === false
+        ) {
+          const baseMethods: Record<string, number> = {
+            Cash: 0,
+            Bank: 0,
+            bKash: 0,
+            Nagad: 0,
+            Rocket: 0,
+            Other: 0,
+          };
+          if (rpcSummary.methodBreakdown && typeof rpcSummary.methodBreakdown === "object") {
+            for (const [k, v] of Object.entries(rpcSummary.methodBreakdown)) {
+              baseMethods[k] = Number(v) || 0;
+            }
+          }
+          const typeBreakdown: Record<string, number> = {};
+          if (rpcSummary.typeBreakdown && typeof rpcSummary.typeBreakdown === "object") {
+            for (const [k, v] of Object.entries(rpcSummary.typeBreakdown)) {
+              typeBreakdown[k] = Number(v) || 0;
+            }
+          }
+          return {
+            totalCollected: Number(rpcSummary.totalCollected) || 0,
+            verifiedCollected: Number(rpcSummary.verifiedCollected) || 0,
+            reviewCollected: Number(rpcSummary.reviewCollected) || 0,
+            reviewPaymentsCount: Number(rpcSummary.reviewPaymentsCount) || 0,
+            totalDue: Number(rpcSummary.totalDue) || 0,
+            sessionPayable: Number(rpcSummary.sessionPayable) || 0,
+            sessionCollected: Number(rpcSummary.sessionCollected) || 0,
+            sessionDue: Number(rpcSummary.sessionDue) || 0,
+            thisMonthCollection: Number(rpcSummary.thisMonthCollection) || 0,
+            todayCollection: Number(rpcSummary.todayCollection) || 0,
+            totalPaymentsCount: Number(rpcSummary.totalPaymentsCount) || 0,
+            totalStudentsCount: Number(rpcSummary.totalStudentsCount) || 0,
+            recentPayments: options?.summaryOnly
+              ? []
+              : Array.isArray(rpcSummary.recentPayments)
+                ? rpcSummary.recentPayments
+                : [],
+            typeBreakdown: options?.summaryOnly ? {} : typeBreakdown,
+            methodBreakdown: options?.summaryOnly ? baseMethods : baseMethods,
+            auditLogs: options?.summaryOnly
+              ? []
+              : Array.isArray(rpcSummary.auditLogs)
+                ? rpcSummary.auditLogs
+                : [],
+          };
+        }
+      } catch {
+        // Fail-soft fallback when SQL RPC migration hasn't been applied yet
+      }
+    }
+
+    // Fail-soft fallback: only requested narrow slices + head count on students (0 student rows!)
+    const summaryOnly = Boolean(options?.summaryOnly);
+    const [meta, legacy, studentsCountRes] = await Promise.all([
+      getFeeMetadata(madrasaId, {
+        slices: summaryOnly
+          ? ["student_fees", "payments"]
+          : ["student_fees", "payments", "audit_logs"],
+        studentFeeColumns: STUDENT_FEE_KPI_COLUMNS,
+        auditLogLimit: 5,
+      }),
+      rows(() =>
+        db.from("fees").select(LEGACY_FEE_COLUMNS).eq("madrasa_id", madrasaId),
+      ),
+      supabase
+        .from("students")
+        .select("id", { count: "exact", head: true })
+        .eq("madrasa_id", madrasaId),
+    ]);
+
+    const totalStudentsCount =
+      typeof studentsCountRes.count === "number"
+        ? studentsCountRes.count
+        : Array.isArray(studentsCountRes.data)
+          ? studentsCountRes.data.length
+          : 0;
+
+    const studentFees = meta.student_fees || [];
+    const allActivePayments = reconcilePayments(meta.payments || [], legacy, true).filter(
+      (p) =>
+        !["VOID", "REVERSED", "VOIDED"].includes(
+          String(p.status || "").trim().toUpperCase(),
+        ),
+    );
+
+    const verifiedPayments = allActivePayments.filter((p) => !p.finance_review_reason);
+    const reviewPayments = allActivePayments.filter((p) => Boolean(p.finance_review_reason));
+    const unifiedPayments = allActivePayments;
 
     // Total Collection (reconciles with payments history active sum; review portion shown separately)
     const totalCollected = unifiedPayments.reduce((sum, p) => sum + (Number(p.total_amount_received) || 0), 0);
@@ -1749,18 +1870,52 @@ export async function getFeeDashboardOverview() {
       })
       .reduce((sum, p) => sum + (Number(p.total_amount_received) || 0), 0);
 
+    // Hydrate student names ONLY for top 10 recentPayments if missing and caller wants full detail
+    let recentPayments: any[] = [];
+    if (!summaryOnly) {
+      const top10 = unifiedPayments.slice(0, 10);
+      const missingNameStudentIds = Array.from(
+        new Set(
+          top10
+            .filter((p) => !p.student_name && p.student_id)
+            .map((p) => String(p.student_id)),
+        ),
+      );
+      const people = new Map<string, any>();
+      if (missingNameStudentIds.length > 0) {
+        const { data: stuRows } = await supabase
+          .from("students")
+          .select("id,first_name,last_name,class_name,roll_number")
+          .eq("madrasa_id", madrasaId)
+          .in("id", missingNameStudentIds);
+        for (const s of Array.isArray(stuRows) ? stuRows : []) {
+          people.set(String(s.id), s);
+        }
+      }
+      recentPayments = top10.map((p) => ({
+        ...p,
+        student_name:
+          p.student_name ||
+          [people.get(String(p.student_id))?.first_name, people.get(String(p.student_id))?.last_name]
+            .filter(Boolean)
+            .join(" "),
+      }));
+    }
+
     // Fee Type breakdown
     const typeBreakdown: Record<string, number> = {};
-    unifiedPayments.forEach((p) => {
-      if (p.allocations && p.allocations.length > 0) {
-        p.allocations.forEach((a:any) => {
-          typeBreakdown[a.fee_type_name] = (typeBreakdown[a.fee_type_name] || 0) + (Number(a.allocated_amount) || 0);
-        });
-      } else {
-        const defaultType = "মাসিক ফি";
-        typeBreakdown[defaultType] = (typeBreakdown[defaultType] || 0) + (Number(p.total_amount_received) || 0);
-      }
-    });
+    if (!summaryOnly) {
+      unifiedPayments.forEach((p) => {
+        if (p.allocations && p.allocations.length > 0) {
+          p.allocations.forEach((a: any) => {
+            typeBreakdown[a.fee_type_name] = (typeBreakdown[a.fee_type_name] || 0) + (Number(a.allocated_amount) || 0);
+          });
+        } else {
+          const defaultType = "মাসিক ফি";
+          typeBreakdown[defaultType] = (typeBreakdown[defaultType] || 0) + (Number(p.total_amount_received) || 0);
+        }
+      });
+    }
 
     // Payment Method breakdown
     const methodBreakdown: Record<string, number> = {
@@ -1771,10 +1926,12 @@ export async function getFeeDashboardOverview() {
       Rocket: 0,
       Other: 0,
     };
-    unifiedPayments.forEach((p) => {
-      const method = p.payment_method || "Cash";
-      methodBreakdown[method] = (methodBreakdown[method] || 0) + (Number(p.total_amount_received) || 0);
-    });
+    if (!summaryOnly) {
+      unifiedPayments.forEach((p) => {
+        const method = p.payment_method || "Cash";
+        methodBreakdown[method] = (methodBreakdown[method] || 0) + (Number(p.total_amount_received) || 0);
+      });
+    }
 
     return {
       totalCollected,
@@ -1789,11 +1946,11 @@ export async function getFeeDashboardOverview() {
       thisMonthCollection,
       todayCollection,
       totalPaymentsCount: unifiedPayments.length,
-      totalStudentsCount: students.length,
-      recentPayments: unifiedPayments.slice(0, 10),
+      totalStudentsCount,
+      recentPayments,
       typeBreakdown,
       methodBreakdown,
-      auditLogs: (meta.audit_logs || []).slice(0, 5),
+      auditLogs: summaryOnly ? [] : (meta.audit_logs || []).slice(0, 5),
     };
   } catch (err) {
     console.error("Error in getFeeDashboardOverview:", err);
@@ -1822,7 +1979,7 @@ export async function deleteStudentFee(feeId: string): Promise<{ success?: boole
     });
     if (!guard.allowed) return { error: guard.error || "এই কাজটি করার অনুমতি নেই।" };
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await getFeeMetadata(madrasaId, { slices: ["student_fees"] });
     const studentFees = meta.student_fees || [];
     const targetFee = studentFees.find((f) => f.id === feeId);
 
@@ -1910,7 +2067,7 @@ export async function deleteGeneratedFeeBatch(params: {
       };
     }
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await getFeeMetadata(madrasaId, { slices: ["student_fees"] });
     const studentFees = meta.student_fees || [];
 
     let deletedCount = 0;
@@ -1991,7 +2148,7 @@ export async function getGeneratedFeeBatches() {
     const madrasaId = await getAuthMadrasaId(supabase, user);
     if (!madrasaId) return [];
 
-    const meta = await getFeeMetadata(madrasaId);
+    const meta = await getFeeMetadata(madrasaId, { slices: ["student_fees"] });
     const studentFees = meta.student_fees || [];
 
     // Group by billing_period

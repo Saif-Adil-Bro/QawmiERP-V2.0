@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 const { GET } = createMobileTableHandlers({
   table: "sms_logs",
   module: "communication",
-  select: "*",
+  select: "id, madrasa_id, recipient_name, recipient_phone, message, message_type, status, sent_at",
   searchColumns: ["recipient_phone", "recipient_name", "message", "status"],
   filterColumns: ["status"],
   defaultSort: "sent_at",

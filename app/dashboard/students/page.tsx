@@ -17,7 +17,7 @@ export const metadata = {
 
 async function StudentsListSection() {
   const [allStudents, classes, sessions, currentSession, madrasaInfo] = await Promise.all([
-    getStudents(),
+    getStudents({ listProjection: true }),
     getClasses(),
     getAcademicSessions(),
     getCurrentSession(),

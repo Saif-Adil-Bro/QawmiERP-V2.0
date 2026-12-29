@@ -1,7 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
 import {
-  getMessagingUnreadSummaryAction,
   listMessagingConversationsAction,
   listMessagingStudentsAction,
 } from "@/app/actions/parent-communication";
@@ -27,10 +26,9 @@ export default async function DashboardCommunicationMessagesPage() {
     redirect("/login");
   }
 
-  const [actorAuth, convRes, unreadRes, studentsRes] = await Promise.all([
+  const [actorAuth, convRes, studentsRes] = await Promise.all([
     resolveWebMessagingActor("read"),
     listMessagingConversationsAction({ limit: 30 }),
-    getMessagingUnreadSummaryAction(),
     listMessagingStudentsAction(),
   ]);
 
@@ -60,7 +58,7 @@ export default async function DashboardCommunicationMessagesPage() {
           initialConversations={convRes.items}
           initialNextCursor={convRes.nextCursor}
           initialHasMore={convRes.hasMore}
-          initialTotalUnread={unreadRes.success ? unreadRes.totalUnread : convRes.totalUnread}
+          initialTotalUnread={convRes.totalUnread}
           initialMigrationPending={Boolean(
             convRes.migrationPending || convRes.code === "MIGRATION_PENDING",
           )}

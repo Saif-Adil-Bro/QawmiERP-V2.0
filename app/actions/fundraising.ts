@@ -1207,7 +1207,12 @@ export async function settleMahfilFund(mahfilId: string, payload: MahfilSettleme
     // FOLLOWUP153 Part D: Prevent overdrawing target fund on deficit cover
     if (!surplus) {
       try {
-        const booksData = await readBooks(activeMadrasaId, getFeeMetadata);
+        const booksData = await readBooks(activeMadrasaId, (t) =>
+          getFeeMetadata(t, {
+            slices: ["fee_types", "payments"],
+            includeReferencedBillFunds: true,
+          }),
+        );
         const overview = aggregateFundOverview({
           funds: booksData.funds,
           entries: ledgerEntries(booksData),

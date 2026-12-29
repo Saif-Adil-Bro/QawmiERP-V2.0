@@ -50,6 +50,11 @@ const FALLBACK_TEMPLATES_KEY = "notification_templates";
 const FALLBACK_QUEUE_KEY = "notification_queue";
 const ALLOWED_CHANNELS = new Set<NotificationChannel>(ALL_NOTIFICATION_CHANNELS);
 
+const NOTIFICATION_TEMPLATE_LIST_COLUMNS =
+  "id, madrasa_id, template_key, title, title_bn, event_name, channel, subject, body, variables, is_active, created_at, updated_at";
+const NOTIFICATION_QUEUE_LIST_COLUMNS =
+  "id, madrasa_id, event_name, channel, recipient_user_id, recipient_student_id, recipient_phone, recipient_email, subject, body, status, attempts, max_attempts, last_error, sent_at, created_at, updated_at";
+
 export async function getNotificationTemplatesAction() {
   const authz = await writeGuard("communication");
   if (!authz.allowed) return { error: authz.error || "অনুমতি নেই", templates: [] };
@@ -58,9 +63,10 @@ export async function getNotificationTemplatesAction() {
   const admin = await createAdminClient();
   const { data, error } = await admin
     .from("notification_templates")
-    .select("*")
+    .select(NOTIFICATION_TEMPLATE_LIST_COLUMNS)
     .eq("madrasa_id", authz.madrasaId)
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .limit(200);
 
   if (!error) {
     return { templates: data || [], source: "sql" as const };
@@ -250,7 +256,7 @@ export async function getNotificationQueueAction(limit = 50) {
   const admin = await createAdminClient();
   const { data, error } = await admin
     .from("notification_queue")
-    .select("*")
+    .select(NOTIFICATION_QUEUE_LIST_COLUMNS)
     .eq("madrasa_id", authz.madrasaId)
     .order("created_at", { ascending: false })
     .limit(safeLimit);

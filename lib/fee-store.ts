@@ -197,16 +197,109 @@ function computeMaxReceiptCounter(payments: FeePayment[]): number {
   return receiptCounter;
 }
 
+export const FEE_TYPE_COLUMNS =
+  "id, madrasa_id, name, code, category, frequency, default_amount, is_active, is_system, fund_id, fund_name, created_at, updated_at";
+export const FEE_STRUCTURE_COLUMNS =
+  "id, madrasa_id, session_id, class_id, class_name, student_category, name, total_monthly_amount, total_onetime_amount, created_at, updated_at";
+export const FEE_STRUCTURE_ITEM_COLUMNS =
+  "id, structure_id, fee_type_id, fee_type_name, amount, frequency, created_at";
+export const STUDENT_FEE_COLUMNS =
+  "id, madrasa_id, session_id, student_id, student_name, student_roll, class_id, class_name, fee_type_id, fee_type_name, fund_id, fund_name, billing_period, month_name, year, due_date, base_amount, discount_amount, discount_reason, fine_amount, fine_reason, payable_amount, paid_amount, due_amount, status, created_at, updated_at";
+export const STUDENT_FEE_FUND_REF_COLUMNS = "id, fund_id, fund_name, fee_type_id";
+export const STUDENT_FEE_KPI_COLUMNS = "id, payable_amount, paid_amount, due_amount, status";
+export const FEE_PAYMENT_COLUMNS =
+  "id, receipt_no, db_fee_id, madrasa_id, session_id, student_id, student_name, student_roll, class_name, fund_id, fund_name, total_amount_received, payment_date, payment_method, transaction_ref, discount_total, fine_total, advance_amount, collector_name, notes, status, reversal_reason, reversed_at, reversed_by, idempotency_key, created_at";
+export const FEE_PAYMENT_ALLOCATION_COLUMNS =
+  "id, payment_id, student_fee_id, fee_type_id, fee_type_name, billing_period, allocated_amount, discount_applied, fine_applied, fund_id, fund_name, created_at";
+export const FEE_AUDIT_LOG_COLUMNS =
+  "id, madrasa_id, action, user_name, user_role, record_id, details, created_at";
+export const FEE_WAIVER_COLUMNS =
+  "id, madrasa_id, session_id, student_id, discount_type, value, fee_type_id, reason, status, approved_by, created_at";
+export const LEGACY_FEE_COLUMNS =
+  "id, madrasa_id, student_id, fee_type, amount, payment_date, fee_month, fee_year, notes, status, created_at";
+
+export type FeeStoreSlice =
+  | "fee_types"
+  | "fee_structures"
+  | "student_fees"
+  | "payments"
+  | "discounts"
+  | "audit_logs";
+
+export interface FeeStoreReadOptions {
+  /** Restrict relational reads to only the specified slices (e.g. `["fee_types"]`). */
+  slices?: readonly FeeStoreSlice[];
+  /** Inclusive lower bound (YYYY-MM-DD) for `fee_payments.payment_date`. */
+  since?: string;
+  /** Inclusive upper bound (YYYY-MM-DD) for `fee_payments.payment_date`. */
+  through?: string;
+  /** Filter `student_fees` / `fee_payments` to a single student. */
+  studentId?: string;
+  /** Filter `student_fees` to unpaid bills (`due_amount > 0`). */
+  dueOnly?: boolean;
+  /** Filter `student_fees` or `fee_structures` by `session_id`. */
+  sessionId?: string;
+  /** Filter `student_fees` by `billing_period`. */
+  billingPeriod?: string;
+  /** Narrow column projection for `student_fees` (defaults to `STUDENT_FEE_COLUMNS`). */
+  studentFeeColumns?: string;
+  /** Limit for `fee_audit_logs` (defaults to 100). */
+  auditLogLimit?: number;
+  /** When reading `payments` without full `student_fees`, load only referenced bill fund refs needed by `feePortions`. */
+  includeReferencedBillFunds?: boolean;
+}
+
+const ALL_FEE_SLICES: readonly FeeStoreSlice[] = [
+  "fee_types",
+  "fee_structures",
+  "student_fees",
+  "payments",
+  "discounts",
+  "audit_logs",
+];
+
+function serializeFeeStoreOptions(options?: FeeStoreReadOptions): string {
+  if (!options) return "full";
+  const slices = options.slices?.length
+    ? Array.from(new Set(options.slices)).sort().join(",")
+    : "all";
+  return [
+    slices,
+    options.since || "",
+    options.through || "",
+    options.studentId || "",
+    options.dueOnly ? "due1" : "",
+    options.sessionId || "",
+    options.billingPeriod || "",
+    options.studentFeeColumns || "",
+    options.auditLogLimit ?? "",
+    options.includeReferencedBillFunds ? "bref1" : "",
+  ].join("|");
+}
+
+function effectivePaymentDateStr(p: any): string {
+  if (p?.payment_date) {
+    const raw = String(p.payment_date);
+    return raw.includes("T") ? toDhakaDateString(new Date(raw)) : raw.slice(0, 10);
+  }
+  if (p?.created_at) {
+    return toDhakaDateString(new Date(String(p.created_at)));
+  }
+  return "";
+}
+
 /**
  * Fetch fee data directly from relational PostgreSQL tables
  * merged with any legacy JSON metadata records (deduplicated by id; relational wins).
- * Deduplicated per request (keyed by tenant + write revision) with cloned snapshots.
+ * Supports selective slice loading (`options.slices`), date bounds (`since`/`through`),
+ * narrow column projection, and per-request deduplication with cloned snapshots.
  */
 export async function getFeeMetadata(
   madrasaId: string,
+  options?: FeeStoreReadOptions,
 ): Promise<MadrasaFeeData> {
   if (!madrasaId) {
-    return fetchFeeMetadataUncached(madrasaId);
+    return fetchFeeMetadataUncached(madrasaId, options);
   }
   let cacheMap: Map<string, Promise<MadrasaFeeData>> | null = null;
   let cacheKey = "";
@@ -214,16 +307,19 @@ export async function getFeeMetadata(
     cacheMap = getRequestFeeStoreCache();
     const metaRev = getRequestJsonStoreRevision(madrasaId, "meta");
     const feeRev = getRequestFeeStoreRevisionMap().get(madrasaId) || 0;
-    cacheKey = `${madrasaId}:${metaRev}:${feeRev}`;
+    const optsKey = serializeFeeStoreOptions(options);
+    cacheKey = `${madrasaId}:${metaRev}:${feeRev}:${optsKey}`;
     const existing = cacheMap.get(cacheKey);
     if (existing) {
       return cloneFeeData(await existing);
     }
+    // If a full-store read is already cached for this exact revision and no narrower filter requires exclusion,
+    // wait — only reuse exact cacheKey so filtered slices never leak extra rows.
   } catch {
     cacheMap = null;
   }
 
-  const pending = fetchFeeMetadataUncached(madrasaId).catch((err) => {
+  const pending = fetchFeeMetadataUncached(madrasaId, options).catch((err) => {
     if (cacheMap && cacheKey) cacheMap.delete(cacheKey);
     throw err;
   });
@@ -235,79 +331,175 @@ export async function getFeeMetadata(
 
 async function fetchFeeMetadataUncached(
   madrasaId: string,
+  options?: FeeStoreReadOptions,
 ): Promise<MadrasaFeeData> {
   try {
     const adminClient = await createAdminClient();
+    const requestedSlices = new Set<FeeStoreSlice>(
+      options?.slices && options.slices.length > 0 ? options.slices : ALL_FEE_SLICES,
+    );
 
-    // 1. Fire metadata + waiver reads concurrently with the 5 relational table reads
+    const wantTypes = requestedSlices.has("fee_types");
+    const wantStructures = requestedSlices.has("fee_structures");
+    const wantStudentFees = requestedSlices.has("student_fees");
+    const wantPayments = requestedSlices.has("payments");
+    const wantDiscounts = requestedSlices.has("discounts");
+    const wantAuditLogs = requestedSlices.has("audit_logs");
+    const auditLimit = Math.max(1, Math.min(200, Math.floor(Number(options?.auditLogLimit) || 100)));
+    const sfColumns = options?.studentFeeColumns || STUDENT_FEE_COLUMNS;
+
+    // 1. Fire metadata + ONLY requested relational table reads concurrently in 1 parallel wave
     const metaPromise = getMadrasaMetadata(madrasaId, true);
     const metaCatchGuard = metaPromise.catch(() => null);
-    const waiversPromise = rows(
-      () =>
-        adminClient
-          .from("fee_discount_waivers")
-          .select("*")
-          .eq("madrasa_id", madrasaId),
-      true,
-    );
+
+    const waiversPromise = wantDiscounts
+      ? rows(
+          () =>
+            adminClient
+              .from("fee_discount_waivers")
+              .select(FEE_WAIVER_COLUMNS)
+              .eq("madrasa_id", madrasaId),
+          true,
+        )
+      : Promise.resolve([] as any[]);
     const waiversCatchGuard = waiversPromise.catch(() => []);
 
     const [ftRes, fsRes, sfRes, fpRes, alRes] = await Promise.all([
-      rows(()=>adminClient.from('fee_types').select('*').eq('madrasa_id',madrasaId).order('created_at'),true).then(data=>({data})),
-      rows(()=>adminClient.from('fee_structures').select('*, fee_structure_items(*)').eq('madrasa_id',madrasaId),true).then(data=>({data})),
-      rows(
-        () =>
-          adminClient
-            .from("student_fees")
-            .select("*")
+      wantTypes
+        ? rows(
+            () =>
+              adminClient
+                .from("fee_types")
+                .select(FEE_TYPE_COLUMNS)
+                .eq("madrasa_id", madrasaId)
+                .order("created_at"),
+            true,
+          ).then((data) => ({ data }))
+        : Promise.resolve({ data: [] as any[] }),
+      wantStructures
+        ? rows(
+            () => {
+              let q = adminClient
+                .from("fee_structures")
+                .select(`${FEE_STRUCTURE_COLUMNS}, fee_structure_items(${FEE_STRUCTURE_ITEM_COLUMNS})`)
+                .eq("madrasa_id", madrasaId);
+              if (options?.sessionId) q = q.eq("session_id", options.sessionId);
+              return q;
+            },
+            true,
+          ).then((data) => ({ data }))
+        : Promise.resolve({ data: [] as any[] }),
+      wantStudentFees
+        ? rows(
+            () => {
+              let q: any = adminClient
+                .from("student_fees")
+                .select(sfColumns)
+                .eq("madrasa_id", madrasaId);
+              if (options?.studentId) q = q.eq("student_id", options.studentId);
+              if (options?.sessionId) q = q.eq("session_id", options.sessionId);
+              if (options?.billingPeriod) q = q.eq("billing_period", options.billingPeriod);
+              if (options?.dueOnly && typeof q.gt === "function") {
+                q = q.gt("due_amount", 0);
+              }
+              return q.order("created_at", { ascending: false });
+            },
+            true,
+          ).then((data) => ({ data }))
+        : Promise.resolve({ data: [] as any[] }),
+      wantPayments
+        ? rows(
+            () => {
+              let q: any = adminClient
+                .from("fee_payments")
+                .select(
+                  `${FEE_PAYMENT_COLUMNS}, fee_payment_allocations(${FEE_PAYMENT_ALLOCATION_COLUMNS})`,
+                )
+                .eq("madrasa_id", madrasaId);
+              if (options?.studentId) q = q.eq("student_id", options.studentId);
+              if (options?.since && typeof q.gte === "function") {
+                q = q.gte("payment_date", options.since);
+              }
+              if (options?.through && typeof q.lte === "function") {
+                q = q.lte("payment_date", options.through);
+              }
+              return q.order("created_at", { ascending: false });
+            },
+            true,
+          ).then((data) => ({ data }))
+        : Promise.resolve({ data: [] as any[] }),
+      wantAuditLogs
+        ? adminClient
+            .from("fee_audit_logs")
+            .select(FEE_AUDIT_LOG_COLUMNS)
             .eq("madrasa_id", madrasaId)
-            .order("created_at", { ascending: false }),
-        true,
-      ).then((data) => ({ data })),
-      rows(
-        () =>
-          adminClient
-            .from("fee_payments")
-            .select("*, fee_payment_allocations(*)")
-            .eq("madrasa_id", madrasaId)
-            .order("created_at", { ascending: false }),
-        true,
-      ).then((data) => ({ data })),
-      adminClient
-        .from("fee_audit_logs")
-        .select("*")
-        .eq("madrasa_id", madrasaId)
-        .order("created_at", { ascending: false })
-        .limit(100),
+            .order("created_at", { ascending: false })
+            .limit(auditLimit)
+        : Promise.resolve({ data: [] as any[], error: null as any }),
     ]);
 
-    if (alRes.error && !['42P01','PGRST205'].includes(alRes.error.code)) {
+    if (wantAuditLogs && alRes.error && !["42P01", "PGRST205"].includes(alRes.error.code)) {
       await Promise.all([metaCatchGuard, waiversCatchGuard]);
       throw new Error(alRes.error.message);
     }
-    const feeStructures: FeeStructure[] = (fsRes.data || []).map((fs: any) =>
-      normalizeFeeStructureRow(fs),
-    );
 
-    const payments: FeePayment[] = (fpRes.data || []).map((p: any) =>
-      normalizeFeePaymentRow(p),
-    );
+    const feeStructures: FeeStructure[] = wantStructures
+      ? (fsRes.data || []).map((fs: any) => normalizeFeeStructureRow(fs))
+      : [];
 
-    const studentFees: StudentFee[] = (sfRes.data || []).map((sf: any) =>
-      normalizeStudentFeeRow(sf),
-    );
+    const payments: FeePayment[] = wantPayments
+      ? (fpRes.data || []).map((p: any) => normalizeFeePaymentRow(p))
+      : [];
 
-    const sqlFeeTypes: FeeType[] = (ftRes.data || []).map((ft: any) => ({
-      ...ft,
-      default_amount: Number(ft.default_amount) || 0,
-    }));
+    let studentFees: StudentFee[] = wantStudentFees
+      ? (sfRes.data || []).map((sf: any) => normalizeStudentFeeRow(sf))
+      : [];
 
-    const auditLogs: FeeAuditLog[] = (alRes.data || []).map((al: any) => ({
-      ...al,
-    }));
+    const sqlFeeTypes: FeeType[] = wantTypes
+      ? (ftRes.data || []).map((ft: any) => ({
+          ...ft,
+          default_amount: Number(ft.default_amount) || 0,
+        }))
+      : [];
+
+    const auditLogs: FeeAuditLog[] = wantAuditLogs
+      ? (alRes.data || []).map((al: any) => ({ ...al }))
+      : [];
 
     const [meta, rawWaivers] = await Promise.all([metaPromise, waiversPromise]);
-    const discounts = mergeWaivers(meta.discounts, rawWaivers);
+
+    // When caller loaded `payments` without full `student_fees`, load ONLY the specific
+    // relational bill rows referenced by allocations that lack explicit fund metadata
+    // (needed by `feePortions` fallback). On modern tenants this fetches 0 rows!
+    if (wantPayments && !wantStudentFees && options?.includeReferencedBillFunds) {
+      const neededBillIds = new Set<string>();
+      for (const p of payments) {
+        for (const a of p.allocations || []) {
+          const aid = (a as any)?.fund_id;
+          const aname = (a as any)?.fund_name;
+          const billId = (a as any)?.student_fee_id;
+          if (billId && !aname && (!aid || aid === "fund-general")) {
+            neededBillIds.add(String(billId));
+          }
+        }
+      }
+      if (neededBillIds.size > 0) {
+        const idsArr = Array.from(neededBillIds);
+        const refRows: any[] = [];
+        for (let i = 0; i < idsArr.length; i += 200) {
+          const chunk = idsArr.slice(i, i + 200);
+          const { data } = await adminClient
+            .from("student_fees")
+            .select(STUDENT_FEE_FUND_REF_COLUMNS)
+            .eq("madrasa_id", madrasaId)
+            .in("id", chunk);
+          if (Array.isArray(data)) refRows.push(...data);
+        }
+        studentFees = refRows.map((sf: any) => normalizeStudentFeeRow(sf));
+      }
+    }
+
+    const discounts = wantDiscounts ? mergeWaivers(meta.discounts, rawWaivers) : [];
     const includeVirtual = usesVirtualDefaults(meta);
     const overrides = (meta as any)?.fee_type_overrides || null;
 
@@ -322,47 +514,130 @@ async function fetchFeeMetadataUncached(
 
     // FOLLOWUP140: Always merge relational rows and metadata rows deduplicated by `id`
     // (relational wins on same id, tombstoned deleted metadata rows excluded).
-    // Never discard metadata bills/payments/structures simply because relational rows exist.
-    const metaStudentFees: StudentFee[] = Array.isArray(meta.student_fees)
-      ? meta.student_fees.map((sf: any) => normalizeStudentFeeRow(sf))
-      : [];
-    const metaPayments: FeePayment[] = Array.isArray(meta.payments)
-      ? meta.payments.map((p: any) => normalizeFeePaymentRow(p))
-      : [];
-    const metaFeeStructures: FeeStructure[] = Array.isArray(meta.fee_structures)
-      ? meta.fee_structures.map((fs: any) => normalizeFeeStructureRow(fs))
-      : [];
-    const metaFeeTypes: FeeType[] = Array.isArray(meta.fee_types)
-      ? meta.fee_types.map((ft: any) => ({
-          ...ft,
-          default_amount: Number(ft?.default_amount) || 0,
-        }))
-      : [];
-    const metaAuditLogs: FeeAuditLog[] = Array.isArray(meta.audit_logs)
-      ? meta.audit_logs
-      : [];
+    const metaStudentFees: StudentFee[] =
+      (wantStudentFees || options?.includeReferencedBillFunds) && Array.isArray(meta.student_fees)
+        ? meta.student_fees
+            .filter((sf: any) => {
+              if (options?.studentId && sf?.student_id !== options.studentId) return false;
+              if (options?.sessionId && sf?.session_id !== options.sessionId) return false;
+              if (options?.billingPeriod && sf?.billing_period !== options.billingPeriod) return false;
+              if (options?.dueOnly && !(Number(sf?.due_amount) > 0)) return false;
+              return true;
+            })
+            .map((sf: any) => normalizeStudentFeeRow(sf))
+        : [];
+    const metaPayments: FeePayment[] =
+      wantPayments && Array.isArray(meta.payments)
+        ? meta.payments
+            .filter((p: any) => {
+              if (options?.studentId && p?.student_id !== options.studentId) return false;
+              if (options?.since || options?.through) {
+                const d = effectivePaymentDateStr(p);
+                if (options?.since && d && d < options.since) return false;
+                if (options?.through && d && d > options.through) return false;
+              }
+              return true;
+            })
+            .map((p: any) => normalizeFeePaymentRow(p))
+        : [];
+    const metaFeeStructures: FeeStructure[] =
+      wantStructures && Array.isArray(meta.fee_structures)
+        ? meta.fee_structures
+            .filter((fs: any) => !options?.sessionId || fs?.session_id === options.sessionId)
+            .map((fs: any) => normalizeFeeStructureRow(fs))
+        : [];
+    const metaFeeTypes: FeeType[] =
+      wantTypes && Array.isArray(meta.fee_types)
+        ? meta.fee_types.map((ft: any) => ({
+            ...ft,
+            default_amount: Number(ft?.default_amount) || 0,
+          }))
+        : [];
+    const metaAuditLogs: FeeAuditLog[] =
+      wantAuditLogs && Array.isArray(meta.audit_logs) ? meta.audit_logs : [];
 
-    const mergedStudentFees = mergeFeeRecordsById(
-      studentFees,
-      metaStudentFees,
-      deletedMetaBillIds,
-    );
-    const mergedPayments = mergeFeeRecordsById(payments, metaPayments);
-    const mergedFeeStructures = mergeFeeRecordsById(
-      feeStructures,
-      metaFeeStructures,
-      deletedMetaStructureIds,
-    );
-    const mergedBaseFeeTypes = mergeFeeRecordsById(sqlFeeTypes, metaFeeTypes);
-    const mergedFeeTypes = mergeFeeTypesWithOverrides({
-      baseFeeTypes: mergedBaseFeeTypes,
-      overrides,
-      includeVirtualDefaults: includeVirtual,
-    });
-    const mergedAuditLogs = mergeFeeRecordsById(auditLogs, metaAuditLogs);
+    // Also enforce JS-side filter on relational rows when mock DBs ignore `.gt`/`.gte`/`.lte`
+    const filteredSqlStudentFees = options?.dueOnly
+      ? studentFees.filter((sf) => Number(sf.due_amount) > 0)
+      : studentFees;
+    const filteredSqlPayments =
+      options?.since || options?.through
+        ? payments.filter((p) => {
+            const d = effectivePaymentDateStr(p);
+            if (options?.since && d && d < options.since) return false;
+            if (options?.through && d && d > options.through) return false;
+            return true;
+          })
+        : payments;
+
+    // FOLLOWUP140 + FOLLOWUP170 split-brain guard: when `dueOnly` filters relational rows to
+    // `due_amount > 0`, a bill that is already PAID (due_amount = 0) in SQL must NEVER be
+    // resurrected from a stale unpaid copy in `meta.student_fees`. Zero extra queries on clean tenants.
+    let effectiveBillTombstones: ReadonlySet<string> = deletedMetaBillIds;
+    if (wantStudentFees && options?.dueOnly && metaStudentFees.length > 0) {
+      const paidOverlap = new Set<string>(deletedMetaBillIds);
+      const relDueIds = new Set(
+        filteredSqlStudentFees.map((sf) => String(sf?.id || "").trim()).filter(Boolean),
+      );
+      // Include any relational rows already fetched in memory (e.g. paid rows when mock ignores `.gt`)
+      for (const sf of studentFees) {
+        const id = String(sf?.id || "").trim();
+        if (id && !relDueIds.has(id)) paidOverlap.add(id);
+      }
+      const candidateMetaIds = metaStudentFees
+        .map((sf) => String(sf?.id || "").trim())
+        .filter((id) => id && !relDueIds.has(id) && !paidOverlap.has(id));
+      if (candidateMetaIds.length > 0) {
+        for (let i = 0; i < candidateMetaIds.length; i += 200) {
+          const chunk = candidateMetaIds.slice(i, i + 200);
+          const { data: overlapRows } = await adminClient
+            .from("student_fees")
+            .select("id")
+            .eq("madrasa_id", madrasaId)
+            .in("id", chunk);
+          for (const r of overlapRows || []) {
+            const oid = String((r as any)?.id || "").trim();
+            if (oid) paidOverlap.add(oid);
+          }
+        }
+      }
+      effectiveBillTombstones = paidOverlap;
+    }
+
+    const mergedStudentFees =
+      wantStudentFees || options?.includeReferencedBillFunds
+        ? mergeFeeRecordsById(
+            filteredSqlStudentFees,
+            metaStudentFees,
+            effectiveBillTombstones,
+          )
+        : [];
+    const mergedPayments = wantPayments
+      ? mergeFeeRecordsById(filteredSqlPayments, metaPayments)
+      : [];
+    const mergedFeeStructures = wantStructures
+      ? mergeFeeRecordsById(
+          feeStructures,
+          metaFeeStructures,
+          deletedMetaStructureIds,
+        )
+      : [];
+    const mergedBaseFeeTypes = wantTypes
+      ? mergeFeeRecordsById(sqlFeeTypes, metaFeeTypes)
+      : [];
+    const mergedFeeTypes = wantTypes
+      ? mergeFeeTypesWithOverrides({
+          baseFeeTypes: mergedBaseFeeTypes,
+          overrides,
+          includeVirtualDefaults: includeVirtual,
+        })
+      : [];
+    const mergedAuditLogs = wantAuditLogs
+      ? mergeFeeRecordsById(auditLogs, metaAuditLogs)
+      : [];
     const receiptCounter = Math.max(
       Number(meta.receipt_counter || 0),
-      computeMaxReceiptCounter(mergedPayments),
+      wantPayments ? computeMaxReceiptCounter(mergedPayments) : 0,
     );
 
     return {
@@ -1133,14 +1408,14 @@ export async function readStudentFeeCollectionContext(
   const [ftRes, sfData, meta] = await Promise.all([
     adminClient
       .from("fee_types")
-      .select("*")
+      .select(FEE_TYPE_COLUMNS)
       .eq("madrasa_id", madrasaId)
       .order("created_at", { ascending: true }),
     rows(
       () =>
         adminClient
           .from("student_fees")
-          .select("*")
+          .select(STUDENT_FEE_COLUMNS)
           .eq("madrasa_id", madrasaId)
           .eq("student_id", studentId)
           .order("created_at", { ascending: false }),
@@ -1193,88 +1468,140 @@ export async function readStudentFeeCollectionContext(
 }
 
 /**
- * Lightweight reader for fund ledgers, fund overview, and expense balance checks (B21).
- * Fetches only `fee_types` and `fee_payments` (with allocations), skipping `student_fees`,
- * `fee_structures`, and `fee_audit_logs` to avoid slow full-tenant scans, while merging
- * relational rows with legacy metadata rows deduplicated by `id`.
+ * Lightweight reader for fund ledgers, fund overview, reports, and expense balance checks.
+ * Fetches only `fee_types` and `fee_payments` (with allocations + optional date bounds),
+ * plus ONLY the narrow `student_fees(id, fund_id, fund_name, fee_type_id)` refs needed by
+ * `feePortions` when an allocation lacks explicit fund metadata (0 bill rows on modern tenants).
  */
-export async function getFeePaymentsForLedger(madrasaId: string): Promise<{
+export async function getFeePaymentsForLedger(
+  madrasaId: string,
+  opts?: { since?: string; through?: string },
+): Promise<{
   fee_types: FeeType[];
   payments: FeePayment[];
   student_fees: StudentFee[];
 }> {
+  const data = await getFeeMetadata(madrasaId, {
+    slices: ["fee_types", "payments"],
+    includeReferencedBillFunds: true,
+    since: opts?.since,
+    through: opts?.through,
+  });
+  return {
+    fee_types: data.fee_types || [],
+    payments: data.payments || [],
+    student_fees: data.student_fees || [],
+  };
+}
+
+export async function readFeeTypesSlice(madrasaId: string): Promise<FeeType[]> {
+  const data = await getFeeMetadata(madrasaId, { slices: ["fee_types"] });
+  return data.fee_types || [];
+}
+
+export async function readFeeStructuresSlice(
+  madrasaId: string,
+  opts?: { sessionId?: string },
+): Promise<FeeStructure[]> {
+  const data = await getFeeMetadata(madrasaId, {
+    slices: ["fee_structures"],
+    sessionId: opts?.sessionId,
+  });
+  return data.fee_structures || [];
+}
+
+export async function readStudentFeesSlice(
+  madrasaId: string,
+  opts?: {
+    studentId?: string;
+    dueOnly?: boolean;
+    sessionId?: string;
+    billingPeriod?: string;
+    columns?: string;
+  },
+): Promise<{ student_fees: StudentFee[]; student_profiles: Record<string, any> }> {
+  const data = await getFeeMetadata(madrasaId, {
+    slices: ["student_fees"],
+    studentId: opts?.studentId,
+    dueOnly: opts?.dueOnly,
+    sessionId: opts?.sessionId,
+    billingPeriod: opts?.billingPeriod,
+    studentFeeColumns: opts?.columns,
+  });
+  return {
+    student_fees: data.student_fees || [],
+    student_profiles: data.student_profiles || {},
+  };
+}
+
+export async function readFeePaymentsSlice(
+  madrasaId: string,
+  opts?: { since?: string; through?: string; studentId?: string },
+): Promise<FeePayment[]> {
+  const data = await getFeeMetadata(madrasaId, {
+    slices: ["payments"],
+    since: opts?.since,
+    through: opts?.through,
+    studentId: opts?.studentId,
+  });
+  return data.payments || [];
+}
+
+export async function readFeeAuditLogsSlice(
+  madrasaId: string,
+  limit = 100,
+): Promise<FeeAuditLog[]> {
+  const data = await getFeeMetadata(madrasaId, {
+    slices: ["audit_logs"],
+    auditLogLimit: limit,
+  });
+  return data.audit_logs || [];
+}
+
+/**
+ * O(1) existence check for `deleteStudent` guard: checks `limit(1)` on `student_fees`
+ * and `fee_payments` plus legacy metadata arrays instead of downloading the entire fee store.
+ */
+export async function readStudentFeeExistenceCheck(
+  madrasaId: string,
+  studentId: string,
+): Promise<{ hasBills: boolean; hasPayments: boolean }> {
   const adminClient = await createAdminClient();
-  const [ftData, fpData, meta] = await Promise.all([
-    rows(
-      () =>
-        adminClient
-          .from("fee_types")
-          .select("*")
-          .eq("madrasa_id", madrasaId)
-          .order("created_at"),
-      true,
-    ),
-    rows(
-      () =>
-        adminClient
-          .from("fee_payments")
-          .select("*, fee_payment_allocations(*)")
-          .eq("madrasa_id", madrasaId)
-          .order("created_at", { ascending: false }),
-      true,
-    ),
-    getMadrasaMetadata(madrasaId).catch(() => ({} as Record<string, any>)),
+  const [billRes, payRes, meta] = await Promise.all([
+    adminClient
+      .from("student_fees")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("student_id", studentId)
+      .limit(1),
+    adminClient
+      .from("fee_payments")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .eq("student_id", studentId)
+      .limit(1),
+    getMadrasaMetadata(madrasaId, true).catch(() => ({} as Record<string, any>)),
   ]);
 
-  const sqlFeeTypes: FeeType[] = ftData.map((ft: any) => ({
-    id: ft.id,
-    name: ft.name,
-    code: ft.code || "",
-    category: ft.category,
-    frequency: ft.frequency,
-    default_amount: Number(ft.default_amount),
-    is_active: ft.is_active !== false,
-    is_system: ft.is_system,
-    fund_id: ft.fund_id,
-    fund_name: ft.fund_name,
-  }));
-  const metaFeeTypes: FeeType[] = Array.isArray(meta.fee_types)
-    ? meta.fee_types.map((ft: any) => ({
-        ...ft,
-        default_amount: Number(ft?.default_amount) || 0,
-      }))
-    : [];
+  const deletedMetaBillIds = readMetaTombstoneSet(meta, "deleted_meta_student_fee_ids");
+  const hasSqlBill = Array.isArray(billRes.data) && billRes.data.length > 0;
+  const hasMetaBill =
+    !hasSqlBill &&
+    Array.isArray(meta.student_fees) &&
+    meta.student_fees.some(
+      (sf: any) =>
+        sf?.student_id === studentId &&
+        !deletedMetaBillIds.has(String(sf?.id || "").trim()),
+    );
 
-  const sqlPayments: FeePayment[] = fpData.map((fp: any) => ({
-    ...normalizeFeePaymentRow(fp),
-    roll_number: fp.roll_number,
-    collected_by: fp.collected_by,
-    collector_name: fp.collector_name || fp.collected_by_name || "",
-    collected_by_name: fp.collected_by_name,
-  }));
-  const metaPayments: FeePayment[] = Array.isArray(meta.payments)
-    ? meta.payments.map((p: any) => normalizeFeePaymentRow(p))
-    : [];
-
-  const includeVirtual = usesVirtualDefaults(meta);
-  const overrides = (meta as any)?.fee_type_overrides || null;
-  const deletedMetaBillIds = readMetaTombstoneSet(
-    meta,
-    "deleted_meta_student_fee_ids",
-  );
-  const metaStudentFees: StudentFee[] = Array.isArray(meta.student_fees)
-    ? meta.student_fees
-        .filter((sf: any) => !deletedMetaBillIds.has(String(sf?.id || "").trim()))
-        .map((sf: any) => normalizeStudentFeeRow(sf))
-    : [];
+  const hasSqlPay = Array.isArray(payRes.data) && payRes.data.length > 0;
+  const hasMetaPay =
+    !hasSqlPay &&
+    Array.isArray(meta.payments) &&
+    meta.payments.some((p: any) => p?.student_id === studentId);
 
   return {
-    fee_types: mergeFeeTypesWithOverrides({
-      baseFeeTypes: mergeFeeRecordsById(sqlFeeTypes, metaFeeTypes),
-      overrides,
-      includeVirtualDefaults: includeVirtual,
-    }),
-    payments: mergeFeeRecordsById(sqlPayments, metaPayments),
-    student_fees: metaStudentFees,
+    hasBills: hasSqlBill || hasMetaBill,
+    hasPayments: hasSqlPay || hasMetaPay,
   };
 }

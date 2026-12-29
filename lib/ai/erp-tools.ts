@@ -683,7 +683,20 @@ export function createErpTools(ctx: ServerPermissionContext) {
         };
 
         if (includeFinance && hasPerm(ctx, "finance.view", FINANCE_ROLES)) {
-          const posted=ledgerEntries(await readBooks(ctx.madrasaId,getFeeMetadata)).filter(e=>e.status!=="VOID" && e.date===today);
+          const posted = ledgerEntries(
+            await readBooks(
+              ctx.madrasaId,
+              (t) =>
+                getFeeMetadata(t, {
+                  slices: ["fee_types", "payments"],
+                  includeReferencedBillFunds: true,
+                  since: today,
+                  through: today,
+                }),
+              false,
+              { since: today, through: today },
+            ),
+          ).filter((e) => e.status !== "VOID" && e.date === today);
           const todayFeeCollection=posted.filter(e=>e.source==='fee').reduce((s,e)=>s+e.amount,0);
           const todayExpense=posted.filter(e=>!e.income).reduce((s,e)=>s+e.amount,0);
           summary.todayFinance = {

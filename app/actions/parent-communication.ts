@@ -117,7 +117,7 @@ export async function getParentFeedbacks(filter?: {
       : canViewUnmaskedField(i.perms?.summary, "leaves", "phone");
     const records = await rows(()=>adminClient
       .from("fee_audit_logs")
-      .select("*")
+      .select("id, madrasa_id, action, user_name, user_role, record_id, details, created_at")
       .eq("madrasa_id", madrasaId)
       .like("action", "PARENT_FEEDBACK%")
       .order("created_at", { ascending: false }), false, "id", 300);

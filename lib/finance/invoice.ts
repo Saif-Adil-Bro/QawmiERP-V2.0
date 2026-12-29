@@ -28,7 +28,7 @@ export async function saveUnpaidBill(
       .eq("madrasa_id", tenant)
       .eq("id", String(student))
       .single(),
-    feeStore.getFeeMetadata(tenant),
+    feeStore.getFeeMetadata(tenant, { slices: ["fee_types"] }),
   ]);
   if (!book.fee_types || book.fee_types.length === 0)
     throw Error(`কোনো ফি খাত পাওয়া যায়নি। ${PRESET_EMPTY_ERROR_BN}।`);

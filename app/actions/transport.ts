@@ -564,7 +564,7 @@ export async function getTransportFeeReport(
     const [meta, allStudents, feeData] = await Promise.all([
       getMadrasaMetadata(madrasaId),
       getStudents(),
-      getFeeMetadata(madrasaId),
+      getFeeMetadata(madrasaId, { slices: ["fee_types", "student_fees"] }),
     ]);
 
     const assignments: StudentTransportAssignment[] = Array.isArray(

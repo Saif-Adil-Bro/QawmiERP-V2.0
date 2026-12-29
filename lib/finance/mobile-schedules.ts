@@ -100,7 +100,7 @@ export function mobileSchedule(
           403,
           guard.errorCode || "PERMISSION_DENIED",
         );
-      const book = await getFeeMetadata(tenant),
+      const book = await getFeeMetadata(tenant, { slices: [key] }),
         base = book[key] || [],
         before = id ? base.find((r) => r.id === id) : null,
         rid = id || crypto.randomUUID();

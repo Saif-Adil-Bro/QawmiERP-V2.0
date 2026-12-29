@@ -52,10 +52,47 @@ const SCOPED_STUDENT_SELECT =
   "id, madrasa_id, first_name, last_name, roll_number, class_id, class_name, created_at, classes(id, name)";
 const SCOPED_STUDENT_FALLBACK_SELECT =
   "id, madrasa_id, first_name, last_name, roll_number, class_id, class_name, created_at";
+const STUDENT_LIST_SELECT =
+  "id, madrasa_id, first_name, last_name, roll_number, class_id, class_name, parent_phone, father_name, photo_url, created_at, classes(id, name)";
+const STUDENT_LIST_FALLBACK_SELECT =
+  "id, madrasa_id, first_name, last_name, roll_number, class_id, class_name, parent_phone, father_name, photo_url, created_at";
+
+const STUDENT_LIST_HEAVY_UNUSED_KEYS = [
+  "medical_notes",
+  "remarks",
+  "nid_or_birth_cert",
+  "previous_madrasa",
+  "father_occupation",
+  "guardian_name",
+  "guardian_relation",
+  "room_no",
+  "seat_no",
+  "admission_fee",
+  "fee_discount_reason",
+  "total_monthly_fee",
+  "is_orphan",
+  "completed_hifz_paras",
+  "hifz_stage",
+  "updated_at",
+] as const;
+
+function trimStudentListRecord(record: Record<string, any>) {
+  const slim = { ...record };
+  for (const key of STUDENT_LIST_HEAVY_UNUSED_KEYS) {
+    delete slim[key];
+  }
+  return slim;
+}
 
 export interface GetStudentsOptions {
   classIds?: string[] | null;
   lite?: boolean;
+  /** Uses narrow list SQL projection (avoids `*, classes(*)`) and trims unused heavy metadata keys. */
+  listProjection?: boolean;
+  /** Optional 1-indexed DB page (paired with `pageSize`). */
+  page?: number;
+  /** Optional DB page size (10..200). */
+  pageSize?: number;
 }
 
 export async function getStudents(options?: GetStudentsOptions) {
@@ -75,25 +112,27 @@ export async function getStudents(options?: GetStudentsOptions) {
       return [];
     }
 
-    const i=await webIdentity();
+    const i = await webIdentity();
     if (!i) return [];
-    if (hasRole(i,studentRoles)) {
+    if (hasRole(i, studentRoles)) {
       const linked = (await linkedStudents(i)).students;
-      if (!scopedClassIds) return linked;
-      const allowedClasses = new Set(scopedClassIds);
-      return linked.filter((s: any) => {
-        const cid =
-          s.class_id ||
-          (Array.isArray(s.classes) ? s.classes[0]?.id : s.classes?.id) ||
-          "";
-        return Boolean(cid && allowedClasses.has(String(cid)));
-      });
+      const scoped = !scopedClassIds
+        ? linked
+        : linked.filter((s: any) => {
+            const cid =
+              s.class_id ||
+              (Array.isArray(s.classes) ? s.classes[0]?.id : s.classes?.id) ||
+              "";
+            return Boolean(cid && scopedClassIds.includes(String(cid)));
+          });
+      return options?.listProjection ? scoped.map(trimStudentListRecord) : scoped;
     }
-    const t=await webTeacher();
+    const t = await webTeacher();
     if (t) {
-      return scopedClassIds
-        ? teacherStudents(i, t.scope, scopedClassIds)
-        : teacherStudents(i, t.scope);
+      const rowsList = scopedClassIds
+        ? await teacherStudents(i, t.scope, scopedClassIds)
+        : await teacherStudents(i, t.scope);
+      return options?.listProjection ? rowsList.map(trimStudentListRecord) : rowsList;
     }
     const {
       getUserDataAccessScope,
@@ -106,10 +145,30 @@ export async function getStudents(options?: GetStudentsOptions) {
     ]);
 
     const useLiteSelect = Boolean(options?.lite || scopedClassIds !== null);
-    const selectClause: string = useLiteSelect ? SCOPED_STUDENT_SELECT : "*, classes(*)";
-    const fallbackSelectClause: string = useLiteSelect ? SCOPED_STUDENT_FALLBACK_SELECT : "*";
+    const useListSelect = !useLiteSelect && Boolean(options?.listProjection);
+    const selectClause: string = useLiteSelect
+      ? SCOPED_STUDENT_SELECT
+      : useListSelect
+        ? STUDENT_LIST_SELECT
+        : "*, classes(*)";
+    const fallbackSelectClause: string = useLiteSelect
+      ? SCOPED_STUDENT_FALLBACK_SELECT
+      : useListSelect
+        ? STUDENT_LIST_FALLBACK_SELECT
+        : "*";
 
-    let query = supabase
+    const useDbRange =
+      typeof options?.page === "number" &&
+      typeof options?.pageSize === "number" &&
+      options.pageSize > 0;
+    const rangePage = useDbRange ? Math.max(1, Math.floor(options!.page!)) : 1;
+    const rangeSize = useDbRange
+      ? Math.max(10, Math.min(200, Math.floor(options!.pageSize!)))
+      : 0;
+    const rangeFrom = (rangePage - 1) * rangeSize;
+    const rangeTo = rangeFrom + rangeSize - 1;
+
+    let query: any = supabase
       .from("students")
       .select(selectClause)
       .eq("madrasa_id", scope.madrasaId)
@@ -126,6 +185,10 @@ export async function getStudents(options?: GetStudentsOptions) {
       query = query.in("id", scope.allowedStudentIds);
     }
 
+    if (useDbRange && typeof query.range === "function") {
+      query = query.range(rangeFrom, rangeTo);
+    }
+
     const maskingPromise = getCurrentUserMaskingContext("students", "phone");
     const scopedMetaPromise = scope.madrasaId
       ? getMadrasaMetadata(scope.madrasaId).catch(() => null)
@@ -139,7 +202,7 @@ export async function getStudents(options?: GetStudentsOptions) {
       console.warn("Retrying students fetch with admin fallback...");
       try {
         const adminClient = await createAdminClient();
-        let adminQuery = adminClient
+        let adminQuery: any = adminClient
           .from("students")
           .select(selectClause)
           .eq("madrasa_id", scope.madrasaId)
@@ -151,11 +214,14 @@ export async function getStudents(options?: GetStudentsOptions) {
           if (scope.allowedStudentIds.length === 0) return [];
           adminQuery = adminQuery.in("id", scope.allowedStudentIds);
         }
+        if (useDbRange && typeof adminQuery.range === "function") {
+          adminQuery = adminQuery.range(rangeFrom, rangeTo);
+        }
         const { data: adminData } = await adminQuery;
         if (adminData && adminData.length > 0) {
           data = adminData as any[];
         } else {
-          let fallbackQuery = adminClient
+          let fallbackQuery: any = adminClient
             .from("students")
             .select(fallbackSelectClause)
             .eq("madrasa_id", scope.madrasaId)
@@ -166,6 +232,9 @@ export async function getStudents(options?: GetStudentsOptions) {
           if (!scope.isUnrestricted) {
             if (scope.allowedStudentIds.length === 0) return [];
             fallbackQuery = fallbackQuery.in("id", scope.allowedStudentIds);
+          }
+          if (useDbRange && typeof fallbackQuery.range === "function") {
+            fallbackQuery = fallbackQuery.range(rangeFrom, rangeTo);
           }
           const { data: fallbackData } = await fallbackQuery;
           data = (fallbackData as any[]) || [];
@@ -210,7 +279,7 @@ export async function getStudents(options?: GetStudentsOptions) {
             meta,
             sessionBadgeCtx
           );
-          return maskStudentSensitiveFields(
+          const masked = maskStudentSensitiveFields(
             {
               ...st,
               show_student_id_prefix: showPrefix,
@@ -230,6 +299,7 @@ export async function getStudents(options?: GetStudentsOptions) {
             },
             maskingCtx.allowUnmasked
           );
+          return options?.listProjection ? trimStudentListRecord(masked) : masked;
         });
       }
     } catch (hydrateErr) {
@@ -246,7 +316,7 @@ export async function getStudents(options?: GetStudentsOptions) {
       const formattedId = getStudentIdNumber(st, rawStudents, fallbackPrefix, {
         precomputed: fallbackIdCtx,
       });
-      return maskStudentSensitiveFields(
+      const masked = maskStudentSensitiveFields(
         {
           ...st,
           show_student_id_prefix: fallbackShowPrefix,
@@ -257,11 +327,71 @@ export async function getStudents(options?: GetStudentsOptions) {
         },
         maskingCtx.allowUnmasked
       );
+      return options?.listProjection ? trimStudentListRecord(masked) : masked;
     });
   } catch (err) {
     console.error("Exception in getStudents:", err);
     return [];
   }
+}
+
+/**
+ * DB-paginated lite student directory reader (uses `STUDENT_LIST_SELECT` + `.range()` + exact count).
+ */
+export async function getStudentsPage(params?: {
+  page?: number;
+  pageSize?: number;
+  classIds?: string[] | null;
+}): Promise<{
+  items: any[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}> {
+  const page = Math.max(1, Math.floor(Number(params?.page) || 1));
+  const pageSize = Math.max(10, Math.min(200, Math.floor(Number(params?.pageSize) || 30)));
+  const items = await getStudents({
+    classIds: params?.classIds,
+    listProjection: !params?.classIds,
+    page,
+    pageSize,
+  });
+
+  let totalCount = items.length;
+  try {
+    const i = await webIdentity();
+    if (i && !hasRole(i, studentRoles) && !(await webTeacher())) {
+      const { getUserDataAccessScope } = await import("@/lib/data-access-guards");
+      const [scope, supabase] = await Promise.all([getUserDataAccessScope(), createClient()]);
+      let countQuery: any = supabase
+        .from("students")
+        .select("id", { count: "exact", head: true })
+        .eq("madrasa_id", scope.madrasaId);
+      if (Array.isArray(params?.classIds) && params.classIds.length > 0) {
+        countQuery = countQuery.in("class_id", params.classIds);
+      }
+      if (!scope.isUnrestricted) {
+        if (scope.allowedStudentIds.length === 0) {
+          return { items: [], totalCount: 0, page: 1, pageSize, totalPages: 1 };
+        }
+        countQuery = countQuery.in("id", scope.allowedStudentIds);
+      }
+      const { count } = await countQuery;
+      if (typeof count === "number") totalCount = count;
+    }
+  } catch {
+    // Keep items.length fallback
+  }
+
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  return {
+    items,
+    totalCount,
+    page: Math.min(page, totalPages),
+    pageSize,
+    totalPages,
+  };
 }
 
 export async function getClasses(targetMadrasaId?: string) {
@@ -1633,7 +1763,10 @@ export async function deleteStudent(studentId: string) {
 
   try {
     const { getFeeMetadata } = await import("@/lib/fee-store");
-    const feeData = await getFeeMetadata(madrasaId);
+    const feeData = await getFeeMetadata(madrasaId, {
+      slices: ["student_fees", "payments"],
+      studentId: cleanStudentId,
+    });
     const hasFeeInvoices = (feeData.student_fees || []).some(
       (sf) => String(sf?.student_id || "") === cleanStudentId,
     );

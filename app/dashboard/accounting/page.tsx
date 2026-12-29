@@ -41,7 +41,7 @@ async function AccountingGlHubSection() {
 }
 
 async function AccountingKpiStatsSection() {
-  const overviewData = await getFeeDashboardOverview();
+  const overviewData = await getFeeDashboardOverview({ summaryOnly: true });
   const overview = overviewData || {
     totalCollected: 0,
     verifiedCollected: 0,

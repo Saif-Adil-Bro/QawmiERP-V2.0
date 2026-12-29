@@ -3,6 +3,7 @@ import {getMadrasaMetadata} from '@/lib/sessions';
 import {getFeeMetadata} from '@/lib/fee-store';
 import {studentRoles} from '@/lib/portal/rules';
 import {webIdentity,hasRole,webTeacher} from '@/lib/portal/identity';
+import { toDhakaDateString } from "@/lib/date-utils";
 
 import {
   createClient,
@@ -26,7 +27,6 @@ import {
   reconcileRiskRecordsWithLiveFees,
   updateRiskIntervention,
 } from "@/lib/early-warning-service";
-import { toDhakaDateString } from "@/lib/date-utils";
 
 function applyPhoneMaskingToSummary(
   summary: EarlyWarningSummary,
@@ -86,12 +86,10 @@ export async function getEarlyWarningAlerts(
     ]);
     const allowUnmasked = masking.allowUnmasked === true;
 
-    // 1. Fetch Students with Class / Section Filter
+    // 1. Fetch Students with Class / Section Filter (explicit narrow projection)
     let studentQuery = adminClient
       .from("students")
-      .select(
-        "*, classes(id, name)"
-      )
+      .select("id, first_name, last_name, roll_number, class_id, parent_phone, classes(id, name)")
       .eq("madrasa_id", madrasaId);
 
     if (teacher) {
@@ -137,7 +135,24 @@ export async function getEarlyWarningAlerts(
       ])
     );
 
-    // 2, 3 & 4. Independent reads: attendance, exam_results, persisted risk scores, and fee book
+    // Date-window cutoff for early warning attendance streaks (60 days covers >=5 consecutive absences cleanly)
+    const todayStr = toDhakaDateString();
+    const attCutoffDate = new Date(`${todayStr}T00:00:00Z`);
+    attCutoffDate.setUTCDate(attCutoffDate.getUTCDate() - 60);
+    const attendanceCutoff60d = attCutoffDate.toISOString().slice(0, 10);
+
+    // Bound exam_results to the latest 10 exams instead of scanning all historical exam years
+    const recentExamsRes = await adminClient
+      .from("exams")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .order("created_at", { ascending: false })
+      .limit(10);
+    const recentExamIds = Array.isArray(recentExamsRes.data)
+      ? recentExamsRes.data.map((e: any) => String(e.id)).filter(Boolean)
+      : [];
+
+    // 2, 3 & 4. Independent reads: date-windowed attendance, recent exam_results, persisted risk scores, and narrow fee slice
     const [
       { data: recentAttendance },
       { data: allExamResults },
@@ -148,13 +163,20 @@ export async function getEarlyWarningAlerts(
         .from("attendance")
         .select("date, student_id, status")
         .eq("madrasa_id", madrasaId)
+        .gte("date", attendanceCutoff60d)
         .order("date", { ascending: false }),
-      adminClient
-        .from("exam_results")
-        .select("exam_id, student_id, marks_obtained, total_marks, subject_name")
-        .eq("madrasa_id", madrasaId),
+      recentExamIds.length > 0
+        ? adminClient
+            .from("exam_results")
+            .select("exam_id, student_id, marks_obtained, total_marks")
+            .eq("madrasa_id", madrasaId)
+            .in("exam_id", recentExamIds)
+        : Promise.resolve({ data: [] as any[] }),
       getStudentRiskScores(madrasaId, { classId }),
-      getFeeMetadata(madrasaId).catch(() => ({ student_fees: [] as any[], discounts: [] as any[] })),
+      getFeeMetadata(madrasaId, { slices: ["student_fees", "discounts"] }).catch(() => ({
+        student_fees: [] as any[],
+        discounts: [] as any[],
+      })),
     ]);
 
     // 2. Attendance Drop Calculation (Check consecutive 3 or more absent days)

@@ -270,6 +270,11 @@ export async function recalculateStudentRiskScores(
   const cutoffDate = new Date(`${todayStr}T00:00:00Z`);
   cutoffDate.setUTCDate(cutoffDate.getUTCDate() - 30);
   const hifzCutoff30d = cutoffDate.toISOString().slice(0, 10);
+  const kitabCutoff30d = hifzCutoff30d;
+
+  const attCutoffDate = new Date(`${todayStr}T00:00:00Z`);
+  attCutoffDate.setUTCDate(attCutoffDate.getUTCDate() - 60);
+  const attendanceCutoff60d = attCutoffDate.toISOString().slice(0, 10);
 
   const summary: EarlyWarningSummary = {
     attendance_alerts: [],
@@ -284,7 +289,7 @@ export async function recalculateStudentRiskScores(
 
   const admin = await createAdminClient();
 
-  // 1. Fetch Students
+  // 1. Fetch Students + latest 10 exam IDs to avoid scanning years of exam_results
   let studentQuery = admin
     .from("students")
     .select(
@@ -299,14 +304,25 @@ export async function recalculateStudentRiskScores(
     studentQuery = studentQuery.eq("section_id", opts.sectionId);
   }
 
-  const { data: students, error: studentsErr } = await studentQuery;
+  const [{ data: students, error: studentsErr }, recentExamsRes] = await Promise.all([
+    studentQuery,
+    admin
+      .from("exams")
+      .select("id")
+      .eq("madrasa_id", madrasaId)
+      .order("created_at", { ascending: false })
+      .limit(10),
+  ]);
   if (studentsErr || !students || students.length === 0) {
     return summary;
   }
 
   const studentIds = students.map((s) => String(s.id));
+  const recentExamIds = Array.isArray(recentExamsRes.data)
+    ? recentExamsRes.data.map((e: any) => String(e.id)).filter(Boolean)
+    : [];
 
-  // 2. Parallel Data Fetching (using ONLY verified SQL columns + canonical fee store)
+  // 2. Parallel Data Fetching (date-windowed attendance/hifz/kitab + narrow fee slices)
   const [
     attendanceRes,
     examResultsRes,
@@ -323,11 +339,15 @@ export async function recalculateStudentRiskScores(
       .from("attendance")
       .select("student_id, date, status")
       .eq("madrasa_id", madrasaId)
+      .gte("date", attendanceCutoff60d)
       .order("date", { ascending: false }),
-    admin
-      .from("exam_results")
-      .select("exam_id, student_id, marks_obtained, total_marks")
-      .eq("madrasa_id", madrasaId),
+    recentExamIds.length > 0
+      ? admin
+          .from("exam_results")
+          .select("exam_id, student_id, marks_obtained, total_marks")
+          .eq("madrasa_id", madrasaId)
+          .in("exam_id", recentExamIds)
+      : Promise.resolve({ data: [] as any[], error: null }),
     admin
       .from("student_fees")
       .select(
@@ -337,12 +357,18 @@ export async function recalculateStudentRiskScores(
     admin
       .from("fees")
       .select("id, student_id, amount, paid_amount, status, created_at")
-      .eq("madrasa_id", madrasaId),
-    getFeeMetadata(madrasaId).catch(() => ({ student_fees: [] as any[] })),
+      .eq("madrasa_id", madrasaId)
+      .in("status", ["UNPAID", "PARTIAL", "OVERDUE", "PENDING"]),
+    getFeeMetadata(madrasaId, { slices: ["student_fees", "discounts"] }).catch(() => ({
+      student_fees: [] as any[],
+      discounts: [] as any[],
+    })),
     admin
       .from("fee_discount_waivers")
       .select("student_id, discount_type, status")
-      .eq("madrasa_id", madrasaId),
+      .eq("madrasa_id", madrasaId)
+      .eq("status", "APPROVED")
+      .eq("discount_type", "FULL_WAIVER"),
     admin
       .from("hifz_logs")
       .select("student_id, log_date, sabak_para, performance_rating, notes")
@@ -353,6 +379,7 @@ export async function recalculateStudentRiskScores(
       .from("kitab_logs")
       .select("student_id, log_date, performance_rating")
       .eq("madrasa_id", madrasaId)
+      .gte("log_date", kitabCutoff30d)
       .order("log_date", { ascending: false }),
     import("@/lib/sessions")
       .then(({ getMadrasaMetadata }) => getMadrasaMetadata(madrasaId))
@@ -827,7 +854,7 @@ export async function getStudentRiskScores(
 
   if (list.length > 0) {
     try {
-      const feeBook = await getFeeMetadata(madrasaId);
+      const feeBook = await getFeeMetadata(madrasaId, { slices: ["student_fees", "discounts"] });
       list = reconcileRiskRecordsWithLiveFees(list, feeBook, toDhakaDateString());
     } catch {
       // keep existing scores if canonical fee store cannot be loaded

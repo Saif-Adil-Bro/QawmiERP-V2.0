@@ -149,13 +149,19 @@ export async function getFundOverview() {
   if (!guard.allowed) return { funds: [], review: [], reviewTotals: { ...EMPTY_REVIEW_TOTALS }, error: "অনুমতি নেই।" };
   return loadFundOverview(guard.madrasaId);
 }
+const readLedgerFeeSlice = (tenant: string) =>
+  getFeeMetadata(tenant, {
+    slices: ["fee_types", "payments"],
+    includeReferencedBillFunds: true,
+  });
+
 async function loadFundOverview(expectedTenant?: string): Promise<{funds: FundItem[]; review: ReviewRow[]; reviewTotals: FundReviewTotals; error?: string}> {
   try {
     const supabase = await createClient();
     const user = await getAuthUser(supabase);
     const finalMadrasaId = user && await getAuthMadrasaId(supabase,user);
     if (!finalMadrasaId || (expectedTenant && expectedTenant !== finalMadrasaId)) return {funds: [],review: [],reviewTotals: { ...EMPTY_REVIEW_TOTALS },error:"প্রতিষ্ঠানের পরিচয় মেলেনি।"};
-    const books = await readBooks(finalMadrasaId, getFeeMetadata);
+    const books = await readBooks(finalMadrasaId, readLedgerFeeSlice);
     const { funds, review, reviewTotals } = aggregateFundOverview({
       funds: books.funds,
       entries: ledgerEntries(books),
@@ -739,7 +745,7 @@ export async function getDonations(filters?: {
   if (!tenant) throw new Error("অনুমতি নেই।");
   const {getCurrentUserMaskingContext}=await import('@/lib/data-access-guards');
   const {allowUnmasked}=await getCurrentUserMaskingContext('zakat','phone');
-  const books=await readBooks(tenant,getFeeMetadata,true);
+  const books=await readBooks(tenant,readLedgerFeeSlice,true);
   const fundByLabel=filters?.donation_type && filters.donation_type!=='ALL' ? exactFundLabel(books.funds,filters.donation_type)?.id || 'unknown' : null;
   return ledgerEntries(books).filter(e=>isDonationIncomeEntry(e) && (!filters?.fund_id || e.fund_id===filters.fund_id) &&
     (!fundByLabel || e.fund_id===fundByLabel) && (!filters?.donor_id || e.donor_id===filters.donor_id) &&
@@ -772,7 +778,7 @@ export async function getFundLedgerData(fundIdentifier: string): Promise<{
 
   try {
     const tenant=await getAuthMadrasaId();
-    const books=await readBooks(tenant,getFeeMetadata);
+    const books=await readBooks(tenant,readLedgerFeeSlice);
     const targetFund=books.funds.find(f=>f.id===fundIdentifier);
     if (!targetFund) throw new Error('অপরিচিত ফান্ড');
     const hiddenPay = salaryAccess(access, "read") ? new Set() : new Set(books.expenses.filter(isSalaryVoucher).map(e => e.id));
@@ -837,7 +843,7 @@ async function changeFundTransaction(
     // (including a real remainder), and never accept the caller's receipt number.
     let feeId:string|undefined;
     if (type==='INCOME') {
-      const books=await readBooks(guard.madrasaId,getFeeMetadata,true);
+      const books=await readBooks(guard.madrasaId,readLedgerFeeSlice,true);
       const matches=books.payments.filter(p=>p.id===id || feePortions(p,books.funds).some(part=>part.id===id));
       if (matches[0]?.finance_review_reason || matches.length>1 || (matches.length && ledgerEntries({...books,payments:[]}).some(e=>e.income && e.id===id))) throw new Error('একই আইডিতে একাধিক মূল রসিদ রয়েছে।');
       feeId=matches[0]?.id;
@@ -1514,7 +1520,7 @@ export async function getZakatReportStats() {
 
     const { getCurrentUserMaskingContext } = await import("@/lib/data-access-guards");
     const [books, donors, maskingCtx] = await Promise.all([
-      readBooks(finalMadrasaId, getFeeMetadata),
+      readBooks(finalMadrasaId, readLedgerFeeSlice),
       getDonors().catch(() => [] as DonorItem[]),
       getCurrentUserMaskingContext("zakat", "phone"),
     ]);

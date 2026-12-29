@@ -27,6 +27,8 @@ import {
   LayoutGrid,
   LayoutList,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   X,
   UserCheck,
   Building2,
@@ -523,6 +525,37 @@ export default function StudentsListClient({
     selectedGender,
     selectedBloodGroup,
     sortBy,
+  ]);
+
+  // Pagination state (keeps DOM & Image loads bounded to 1 page at a time)
+  const [currentPage, setCurrentPage] = useState<number>(() => {
+    const raw = Number(searchParams?.get("page"));
+    return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
+  });
+  const [pageSize, setPageSize] = useState<number>(30);
+
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedStudents = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredStudents.slice(start, start + pageSize);
+  }, [filteredStudents, safePage, pageSize]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    searchQuery,
+    selectedClass,
+    selectedSection,
+    selectedSystem,
+    selectedFeeCategory,
+    selectedSession,
+    selectedResidential,
+    selectedStatus,
+    selectedGender,
+    selectedBloodGroup,
+    sortBy,
+    pageSize,
   ]);
 
   // Bulk Selection Handlers
@@ -1539,8 +1572,8 @@ export default function StudentsListClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700 text-xs sm:text-sm">
-                {filteredStudents.length > 0 ? (
-                  filteredStudents.map((student) => {
+                {paginatedStudents.length > 0 ? (
+                  paginatedStudents.map((student) => {
                     const studentId = getStudentIdNumber(student, students, madrasaPrefix);
                     const className =
                       (Array.isArray(student.classes)
@@ -1766,8 +1799,8 @@ export default function StudentsListClient({
         {/* Card View (Mobile Friendly Layout) */}
         {viewMode === "card" && (
           <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 bg-slate-50/50">
-            {filteredStudents.length > 0 ? (
-              filteredStudents.map((student) => {
+            {paginatedStudents.length > 0 ? (
+              paginatedStudents.map((student) => {
                 const studentId = getStudentIdNumber(student, students, madrasaPrefix);
                 const className =
                   (Array.isArray(student.classes)
@@ -1928,23 +1961,68 @@ export default function StudentsListClient({
           </div>
         )}
 
-        {/* Footer info bar */}
-        <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <div>
-            মোট প্রদর্শিত:{" "}
-            <span className="font-bold text-slate-800">
-              {convertToBanglaNumber(filteredStudents.length)}
-            </span>{" "}
-            জন (মোট {convertToBanglaNumber(students.length)} জনের মধ্যে)
-          </div>
-
-          <div className="flex items-center gap-3">
+        {/* Footer info & pagination bar */}
+        <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              প্রদর্শিত:{" "}
+              <strong className="text-slate-800">
+                {filteredStudents.length === 0
+                  ? "০"
+                  : `${convertToBanglaNumber((safePage - 1) * pageSize + 1)}–${convertToBanglaNumber(Math.min(safePage * pageSize, filteredStudents.length))}`}
+              </strong>{" "}
+              / মোট{" "}
+              <strong className="text-slate-800">
+                {convertToBanglaNumber(filteredStudents.length)}
+              </strong>{" "}
+              জন (সর্বমোট {convertToBanglaNumber(students.length)} জন)
+            </span>
             {currentSession && (
-              <span className="text-slate-600">
-                শিক্ষাবর্ষ:{" "}
-                <strong className="text-slate-900">{currentSession.name}</strong>
+              <span className="text-slate-600 hidden md:inline">
+                • শিক্ষাবর্ষ: <strong className="text-slate-900">{currentSession.name}</strong>
               </span>
             )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-slate-600">
+              <span>প্রতি পৃষ্ঠায়:</span>
+              <select
+                aria-label="প্রতি পৃষ্ঠায় শিক্ষার্থী"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value) || 30)}
+                className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium"
+              >
+                <option value={25}>২৫</option>
+                <option value={30}>৩০</option>
+                <option value={50}>৫০</option>
+                <option value={100}>১০০</option>
+              </select>
+            </label>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-medium disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>পূর্ববর্তী</span>
+              </button>
+              <span className="px-2 font-semibold text-slate-700">
+                পৃষ্ঠা {convertToBanglaNumber(safePage)} / {convertToBanglaNumber(totalPages)}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-medium disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition"
+              >
+                <span>পরবর্তী</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

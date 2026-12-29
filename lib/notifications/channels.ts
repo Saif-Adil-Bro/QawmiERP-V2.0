@@ -73,7 +73,7 @@ async function resolveDeviceTokens(input: ChannelSendInput): Promise<string[]> {
     const admin = await createAdminClient();
     let query = admin
       .from("notification_device_tokens")
-      .select("*")
+      .select("token")
       .eq("madrasa_id", input.madrasaId)
       .eq("is_active", true);
 
@@ -83,7 +83,7 @@ async function resolveDeviceTokens(input: ChannelSendInput): Promise<string[]> {
       query = query.eq("student_id", input.recipientStudentId);
     }
 
-    const { data, error } = await query;
+    const { data, error } = await query.limit(50);
     if (!error && Array.isArray(data)) {
       return data
         .map((r: any) => String(r.token || r.device_token || "").trim())

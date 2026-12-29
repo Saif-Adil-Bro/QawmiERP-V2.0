@@ -107,7 +107,12 @@ export async function recordCash(
 }
 export async function getDaybook(filters: DayFilters) {
   const { tenant, gate } = await treasuryAccess();
-  const books = await readBooks(tenant, getFeeMetadata);
+  const books = await readBooks(tenant, (t) =>
+    getFeeMetadata(t, {
+      slices: ["fee_types", "payments"],
+      includeReferencedBillFunds: true,
+    }),
+  );
   const rows = daybook(books, filters, salaryAccess(gate, "read"));
   return { rows, funds: books.funds.map(({ id, name }) => ({ id, name })) };
 }
@@ -148,7 +153,16 @@ export async function recordJournal(
             .eq("madrasa_id", tenant)
             .maybeSingle(),
         )?.revision || 0;
-      available = spendable(await readBooks(tenant, getFeeMetadata), src, d);
+      available = spendable(
+        await readBooks(tenant, (t) =>
+          getFeeMetadata(t, {
+            slices: ["fee_types", "payments"],
+            includeReferencedBillFunds: true,
+          }),
+        ),
+        src,
+        d,
+      );
     }
     if (kind === "OPENING" && dst) {
       const { postFundOpeningJournal } = await import(

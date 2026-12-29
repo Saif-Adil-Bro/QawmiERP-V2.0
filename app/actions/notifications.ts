@@ -289,7 +289,8 @@ export async function getUnreadNotificationCount(): Promise<{
                   .select("id, details")
                   .eq("madrasa_id", madrasaId)
                   .like("action", "PARENT_FEEDBACK%")
-                  .order("created_at", { ascending: false });
+                  .order("created_at", { ascending: false })
+                  .limit(300);
                 return Array.isArray(data) ? data : [];
               } catch {
                 return [];

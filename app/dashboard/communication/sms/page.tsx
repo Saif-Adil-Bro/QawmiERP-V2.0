@@ -41,7 +41,7 @@ export default async function SMSPage() {
   try {
     const { data } = await supabase
       .from("sms_logs")
-      .select("*")
+      .select("id, recipient_name, recipient_phone, message, message_type, status, sent_at")
       .order("sent_at", { ascending: false })
       .limit(50);
     logs = data || [];

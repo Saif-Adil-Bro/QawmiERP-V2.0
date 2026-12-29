@@ -1,10 +1,9 @@
 import { NextRequest } from "next/server";
 import { authenticateMobileRequest, mobileError, mobileSuccess } from "@/lib/mobile-api";
 import { toDhakaDateString, toDhakaDateStringFrom } from "@/lib/date-utils";
-import {canReadSchoolFinance} from "@/lib/action-authorization";
-import {dashboardFinance} from "@/lib/finance/dashboard";
-import {readBooks} from "@/lib/finance/read-books";
-import {getFeeMetadata} from "@/lib/fee-store";
+import { canReadSchoolFinance } from "@/lib/action-authorization";
+import { getDashboardFinanceSummary } from "@/lib/finance/dashboard-summary";
+import { getFeeMetadata } from "@/lib/fee-store";
 import { readJsonStore } from "@/lib/madrasa-store";
 import { computeRosterAttendanceTruth } from "@/lib/attendance-truth";
 import { computeDashboardExamPassRates } from "@/lib/exam-grading";
@@ -42,7 +41,17 @@ export async function GET(req: NextRequest) {
       auth.adminClient.from("teachers").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       auth.adminClient.from("classes").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
       auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).eq("date", today),
-      canReadSchoolFinance([auth.ctx.role,...auth.ctx.roles],auth.ctx.permissions) ? readBooks(madrasaId,getFeeMetadata).then(b=>dashboardFinance(b,today)) : null,
+      canReadSchoolFinance([auth.ctx.role, ...auth.ctx.roles], auth.ctx.permissions)
+        ? getDashboardFinanceSummary(madrasaId, today, {
+            adminClient: auth.adminClient,
+            fallbackReadFees: (t) =>
+              getFeeMetadata(t, {
+                slices: ["fee_types", "payments"],
+                includeReferencedBillFunds: true,
+                through: today,
+              }),
+          })
+        : null,
       auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).gte("date", thirtyDaysAgo).lte("date", today),
       auth.adminClient.from("exam_results").select("exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title, status)").eq("madrasa_id", madrasaId),
       auth.adminClient

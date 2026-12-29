@@ -191,7 +191,12 @@ async function postLoanMoneyOut(params: {
   }
 
   const rev = Number(epochRow?.revision || 0);
-  const books = await readBooks(params.madrasaId, getFeeMetadata);
+  const books = await readBooks(params.madrasaId, (t) =>
+    getFeeMetadata(t, {
+      slices: ["fee_types", "payments"],
+      includeReferencedBillFunds: true,
+    }),
+  );
   const available = spendable(books, params.fundId, params.date);
 
   if (available < params.amount) {

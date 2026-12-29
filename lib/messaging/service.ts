@@ -41,6 +41,13 @@ const OFFICE_STAFF_ROLES = [
 const MIGRATION_PENDING_MSG =
   "মেসেজিং ডেটাবেজ টেবিল এখনো যুক্ত করা হয়নি। প্রশাসকের সাথে যোগাযোগ করুন।";
 
+export const CONVERSATION_SELECT_COLUMNS =
+  "id, madrasa_id, student_id, type, thread_key, teacher_user_id, subject, last_message_id, last_message_at, last_message_preview, created_by, created_at, updated_at";
+export const MESSAGE_SELECT_COLUMNS =
+  "id, conversation_id, madrasa_id, sender_id, client_message_id, body, attachment_url, edited_at, deleted_at, created_at";
+export const PARTICIPANT_SELECT_COLUMNS =
+  "id, conversation_id, madrasa_id, user_id, role, last_read_message_id, last_read_at, muted_at, joined_at, updated_at";
+
 function isUniqueViolation(err: any): boolean {
   if (!err) return false;
   const code = String(err.code || "");
@@ -51,6 +58,17 @@ function isUniqueViolation(err: any): boolean {
 function isMessagingTableMissing(err: any): boolean {
   if (!err) return false;
   return isMissingTableError(err);
+}
+
+function isMessagingRpcMissing(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || "");
+  return (
+    code === "PGRST202" ||
+    code === "42883" ||
+    /could not find the function|function .* does not exist/i.test(msg)
+  );
 }
 
 function compareIsoAsc(aTs: string, aId: string, bTs: string, bId: string): number {
@@ -325,6 +343,7 @@ async function loadTenantUserDirectory(
   db: any,
   madrasaId: string,
   userIds: string[],
+  includeContact = false,
 ): Promise<Map<string, { id: string; name: string; role: string; email: string | null; phone: string | null }>> {
   const map = new Map<
     string,
@@ -334,9 +353,12 @@ async function loadTenantUserDirectory(
   if (cleanIds.length === 0) return map;
 
   try {
+    const selectCols = includeContact
+      ? "id, madrasa_id, full_name, email, phone, role"
+      : "id, madrasa_id, full_name, email, role";
     const { data } = await db
       .from("users")
-      .select("id, madrasa_id, full_name, email, phone, role")
+      .select(selectCols)
       .eq("madrasa_id", madrasaId)
       .in("id", cleanIds);
     for (const u of Array.isArray(data) ? data : []) {
@@ -346,7 +368,7 @@ async function loadTenantUserDirectory(
         name: String(u.full_name || u.email || "ব্যবহারকারী").trim(),
         role: String(u.role || "").toLowerCase(),
         email: u.email ? String(u.email).trim() : null,
-        phone: u.phone ? String(u.phone).trim() : null,
+        phone: includeContact && u.phone ? String(u.phone).trim() : null,
       });
     }
   } catch {
@@ -1378,6 +1400,7 @@ export async function sendMessage(
       db,
       actor.madrasaId,
       recipients.map((r: any) => String(r.user_id)),
+      true,
     );
     const subject = `নতুন বার্তা — ${student.name}`;
     const notifBody = `${actor.name}: ${safePreview}`;
@@ -1434,6 +1457,223 @@ export async function sendMessage(
 /**
  * Lists conversations accessible to the actor with cursor pagination & unread counts.
  * Fail-soft when messaging tables are not yet migrated.
+ */
+/**
+ * Lightweight unread summary across accessible conversations.
+ * Uses DB RPC `messaging_unread_summary` when available (1 aggregate query, 0 message rows);
+ * falls back fail-soft to narrow scoped queries without scanning user directory or message bodies.
+ */
+async function computeLightweightUnreadSummary(
+  db: any,
+  actor: MessagingActor,
+): Promise<
+  MessagingResult<{
+    totalUnread: number;
+    byConversation: Record<string, number>;
+    migrationPending?: boolean;
+  }>
+> {
+  if (actor.kind === "guardian" && (!actor.linkedStudentIds || actor.linkedStudentIds.size === 0)) {
+    return { ok: true, data: { totalUnread: 0, byConversation: {} } };
+  }
+  if (actor.kind === "teacher" && (!actor.allowedClassIds || actor.allowedClassIds.size === 0)) {
+    return { ok: true, data: { totalUnread: 0, byConversation: {} } };
+  }
+
+  // Fast path: additive SQL aggregate RPC (fail-soft if migration not yet applied)
+  if (typeof db?.rpc === "function") {
+    try {
+      const { data: rpcRows, error: rpcErr } = await db.rpc("messaging_unread_summary", {
+        p_madrasa_id: actor.madrasaId,
+        p_actor_kind: actor.kind,
+        p_user_id: actor.userId,
+        p_linked_student_ids:
+          actor.kind === "guardian" ? Array.from(actor.linkedStudentIds || []) : null,
+        p_allowed_class_ids:
+          actor.kind === "teacher" ? Array.from(actor.allowedClassIds || []) : null,
+      });
+      if (!rpcErr && Array.isArray(rpcRows)) {
+        const byConversation: Record<string, number> = {};
+        let totalUnread = 0;
+        for (const r of rpcRows) {
+          const cid = String(r?.conversation_id || "").trim();
+          const count = Math.max(0, Number(r?.unread_count || 0));
+          if (cid && count > 0) {
+            byConversation[cid] = count;
+            totalUnread += count;
+          }
+        }
+        return { ok: true, data: { totalUnread, byConversation } };
+      }
+      if (rpcErr && isMessagingTableMissing(rpcErr)) {
+        return { ok: true, data: { totalUnread: 0, byConversation: {}, migrationPending: true } };
+      }
+      // If RPC missing or errored, fall through to fail-soft PostgREST path
+    } catch {
+      // Fail-soft fallback
+    }
+  }
+
+  // Fail-soft fallback: narrow scoped queries (no user directory, no message bodies, no deleted msgs)
+  let convQuery = db
+    .from("conversations")
+    .select("id, madrasa_id, student_id, type, teacher_user_id")
+    .eq("madrasa_id", actor.madrasaId);
+
+  if (actor.kind === "guardian") {
+    convQuery = convQuery.in("student_id", Array.from(actor.linkedStudentIds || []));
+  } else if (actor.kind === "teacher") {
+    convQuery = convQuery.eq("type", "GUARDIAN_TEACHER");
+  }
+
+  const { data: rawConvs, error: convErr } = await convQuery;
+  if (convErr) {
+    if (isMessagingTableMissing(convErr)) {
+      return { ok: true, data: { totalUnread: 0, byConversation: {}, migrationPending: true } };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: "INTERNAL_ERROR",
+      error: "অপঠিত বার্তার সংখ্যা লোড করা যায়নি।",
+    };
+  }
+
+  const tenantConvs = (Array.isArray(rawConvs) ? rawConvs : []).filter(
+    (c: any) => c?.id && String(c.madrasa_id || "") === actor.madrasaId,
+  );
+  if (tenantConvs.length === 0) {
+    return { ok: true, data: { totalUnread: 0, byConversation: {} } };
+  }
+
+  const convIds = tenantConvs.map((c: any) => String(c.id));
+  const studentIds = Array.from(
+    new Set(tenantConvs.map((c: any) => String(c.student_id || "")).filter(Boolean)),
+  );
+
+  const [{ data: studentRows }, { data: selfPartRows, error: partErr }] = await Promise.all([
+    studentIds.length > 0
+      ? db
+          .from("students")
+          .select("id, madrasa_id, class_id")
+          .eq("madrasa_id", actor.madrasaId)
+          .in("id", studentIds)
+      : Promise.resolve({ data: [] }),
+    db
+      .from("conversation_participants")
+      .select("conversation_id, madrasa_id, user_id, last_read_message_id, last_read_at")
+      .eq("madrasa_id", actor.madrasaId)
+      .eq("user_id", actor.userId)
+      .in("conversation_id", convIds),
+  ]);
+
+  if (partErr && isMessagingTableMissing(partErr)) {
+    return { ok: true, data: { totalUnread: 0, byConversation: {}, migrationPending: true } };
+  }
+
+  const studentClassMap = new Map<string, string | null>();
+  for (const s of Array.isArray(studentRows) ? studentRows : []) {
+    if (!s?.id || String(s.madrasa_id || "") !== actor.madrasaId) continue;
+    studentClassMap.set(String(s.id), s.class_id ? String(s.class_id).trim() : null);
+  }
+
+  const selfPartByConv = new Map<string, any>();
+  for (const p of Array.isArray(selfPartRows) ? selfPartRows : []) {
+    if (
+      !p?.conversation_id ||
+      String(p.madrasa_id || "") !== actor.madrasaId ||
+      String(p.user_id || "") !== actor.userId
+    ) {
+      continue;
+    }
+    selfPartByConv.set(String(p.conversation_id), p);
+  }
+
+  const accessibleConvIds: string[] = [];
+  for (const c of tenantConvs) {
+    const cid = String(c.id);
+    const sid = String(c.student_id || "");
+    if (!studentClassMap.has(sid)) continue;
+    if (actor.kind === "guardian") {
+      if (!actor.linkedStudentIds?.has(sid)) continue;
+    } else if (actor.kind === "teacher") {
+      if (String(c.type || "") !== "GUARDIAN_TEACHER") continue;
+      const classId = studentClassMap.get(sid);
+      if (!classId || !actor.allowedClassIds?.has(classId)) continue;
+      if (String(c.teacher_user_id || "") !== actor.userId && !selfPartByConv.has(cid)) continue;
+    }
+    accessibleConvIds.push(cid);
+  }
+
+  if (accessibleConvIds.length === 0) {
+    return { ok: true, data: { totalUnread: 0, byConversation: {} } };
+  }
+
+  const pointerIds = Array.from(
+    new Set(
+      accessibleConvIds
+        .map((cid) => String(selfPartByConv.get(cid)?.last_read_message_id || "").trim())
+        .filter(Boolean),
+    ),
+  );
+
+  let msgQuery = db
+    .from("messages")
+    .select("id, conversation_id, madrasa_id, sender_id, created_at, deleted_at")
+    .eq("madrasa_id", actor.madrasaId)
+    .in("conversation_id", accessibleConvIds);
+
+  if (typeof msgQuery.is === "function") {
+    msgQuery = msgQuery.is("deleted_at", null);
+  }
+  if (typeof msgQuery.or === "function" && pointerIds.length > 0 && pointerIds.length <= 100) {
+    msgQuery = msgQuery.or(`sender_id.neq.${actor.userId},id.in.(${pointerIds.join(",")})`);
+  } else if (typeof msgQuery.neq === "function" && pointerIds.length === 0) {
+    msgQuery = msgQuery.neq("sender_id", actor.userId);
+  }
+
+  const { data: msgRows, error: msgErr } = await msgQuery;
+  if (msgErr) {
+    if (isMessagingTableMissing(msgErr)) {
+      return { ok: true, data: { totalUnread: 0, byConversation: {}, migrationPending: true } };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: "INTERNAL_ERROR",
+      error: "অপঠিত বার্তার সংখ্যা লোড করা যায়নি।",
+    };
+  }
+
+  const msgsByConv = new Map<string, any[]>();
+  for (const m of Array.isArray(msgRows) ? msgRows : []) {
+    if (!m?.conversation_id || String(m.madrasa_id || "") !== actor.madrasaId) continue;
+    const cid = String(m.conversation_id);
+    if (!msgsByConv.has(cid)) msgsByConv.set(cid, []);
+    msgsByConv.get(cid)!.push(m);
+  }
+
+  const byConversation: Record<string, number> = {};
+  let totalUnread = 0;
+  for (const cid of accessibleConvIds) {
+    const unread = computeUnreadCountForThread(
+      msgsByConv.get(cid) || [],
+      actor.userId,
+      selfPartByConv.get(cid) || null,
+    );
+    if (unread > 0) {
+      byConversation[cid] = unread;
+      totalUnread += unread;
+    }
+  }
+
+  return { ok: true, data: { totalUnread, byConversation } };
+}
+
+/**
+ * Lists conversations accessible to `actor` with reverse-chronological cursor pagination.
+ * Uses DB-level ORDER + LIMIT (RPC `messaging_list_conversations_page` or scoped PostgREST
+ * order+limit) and a lightweight separate unread query instead of whole-tenant scans.
  */
 export async function listConversations(
   db: any,
@@ -1493,21 +1733,222 @@ export async function listConversations(
     }
   }
 
+  // Helper to hydrate ONLY the final page of conversations (never the whole tenant)
+  const hydratePage = async (
+    pageConvs: any[],
+    hasMore: boolean,
+    unreadByConv: Record<string, number>,
+    totalUnread: number,
+    preloadedStudents?: Map<string, VerifiedStudentRow>,
+    preloadedParts?: Map<string, any[]>,
+  ): Promise<MessagingResult<CursorPage<ConversationSummary> & { totalUnread: number }>> => {
+    if (pageConvs.length === 0) {
+      return { ok: true, data: { items: [], nextCursor: null, hasMore: false, totalUnread } };
+    }
+
+    const pageConvIds = pageConvs.map((c: any) => String(c.id));
+    const pageStudentIds = Array.from(
+      new Set(pageConvs.map((c: any) => String(c.student_id || "")).filter(Boolean)),
+    );
+
+    const [studentRowsRes, partRowsRes] = await Promise.all([
+      preloadedStudents
+        ? Promise.resolve({ data: null, error: null })
+        : pageStudentIds.length > 0
+          ? db
+              .from("students")
+              .select("id, madrasa_id, first_name, last_name, roll_number, class_id, classes(id, name)")
+              .eq("madrasa_id", actor.madrasaId)
+              .in("id", pageStudentIds)
+          : Promise.resolve({ data: [], error: null }),
+      preloadedParts
+        ? Promise.resolve({ data: null, error: null })
+        : db
+            .from("conversation_participants")
+            .select(PARTICIPANT_SELECT_COLUMNS)
+            .eq("madrasa_id", actor.madrasaId)
+            .in("conversation_id", pageConvIds),
+    ]);
+
+    if (partRowsRes.error && isMessagingTableMissing(partRowsRes.error)) {
+      return {
+        ok: true,
+        data: { items: [], nextCursor: null, hasMore: false, totalUnread: 0, migrationPending: true },
+      };
+    }
+
+    const studentMap = preloadedStudents || new Map<string, VerifiedStudentRow>();
+    if (!preloadedStudents) {
+      for (const s of Array.isArray(studentRowsRes.data) ? studentRowsRes.data : []) {
+        if (!s?.id || String(s.madrasa_id || "") !== actor.madrasaId) continue;
+        const joinedClass = Array.isArray(s.classes) ? s.classes[0] : s.classes;
+        studentMap.set(String(s.id), {
+          id: String(s.id),
+          madrasaId: String(s.madrasa_id),
+          name: [s.first_name, s.last_name].filter(Boolean).join(" ").trim() || "শিক্ষার্থী",
+          rollNumber:
+            s.roll_number !== undefined && s.roll_number !== null && String(s.roll_number).trim()
+              ? String(s.roll_number).trim()
+              : null,
+          classId: s.class_id ? String(s.class_id).trim() : null,
+          className: String(joinedClass?.name || s.class_name || "").trim(),
+        });
+      }
+    }
+
+    const partsByConv = preloadedParts || new Map<string, any[]>();
+    if (!preloadedParts) {
+      for (const p of Array.isArray(partRowsRes.data) ? partRowsRes.data : []) {
+        if (!p?.conversation_id || String(p.madrasa_id || "") !== actor.madrasaId) continue;
+        const cid = String(p.conversation_id);
+        if (!partsByConv.has(cid)) partsByConv.set(cid, []);
+        partsByConv.get(cid)!.push(p);
+      }
+    }
+
+    const pageUserIds: string[] = [];
+    for (const c of pageConvs) {
+      for (const p of partsByConv.get(String(c.id)) || []) {
+        if (p?.user_id) pageUserIds.push(String(p.user_id));
+      }
+    }
+    const userDir = await loadTenantUserDirectory(db, actor.madrasaId, pageUserIds);
+
+    const items = pageConvs.map((c: any) => {
+      const cid = String(c.id);
+      return hydrateConversationSummary({
+        conv: c,
+        student: studentMap.get(String(c.student_id)) || null,
+        participants: partsByConv.get(cid) || [],
+        userDir,
+        unreadCount: unreadByConv[cid] || 0,
+      });
+    });
+
+    const lastConv = pageConvs[pageConvs.length - 1];
+    const nextCursor =
+      hasMore && lastConv
+        ? encodeMessagingCursor({
+            ts: String(lastConv.last_message_at || lastConv.created_at || new Date(0).toISOString()),
+            id: String(lastConv.id),
+          })
+        : null;
+
+    return {
+      ok: true,
+      data: {
+        items,
+        nextCursor,
+        hasMore,
+        totalUnread,
+      },
+    };
+  };
+
+  // Fast path: DB-side ORDER + LIMIT + scope RPC paired with lightweight unread RPC
+  if (typeof db?.rpc === "function") {
+    try {
+      const [pageRpc, unreadRes] = await Promise.all([
+        db.rpc("messaging_list_conversations_page", {
+          p_madrasa_id: actor.madrasaId,
+          p_actor_kind: actor.kind,
+          p_user_id: actor.userId,
+          p_linked_student_ids:
+            actor.kind === "guardian" ? Array.from(actor.linkedStudentIds || []) : null,
+          p_allowed_class_ids:
+            actor.kind === "teacher" ? Array.from(actor.allowedClassIds || []) : null,
+          p_student_id: studentFilter,
+          p_type: typeFilter,
+          p_cursor_ts: decodedCursor?.ts ?? null,
+          p_cursor_id: decodedCursor?.id ?? null,
+          p_limit: limit,
+        }),
+        computeLightweightUnreadSummary(db, actor),
+      ]);
+
+      if (pageRpc.error && isMessagingTableMissing(pageRpc.error)) {
+        return {
+          ok: true,
+          data: {
+            items: [],
+            nextCursor: null,
+            hasMore: false,
+            totalUnread: 0,
+            migrationPending: true,
+          },
+        };
+      }
+
+      if (!pageRpc.error && Array.isArray(pageRpc.data) && unreadRes.ok) {
+        if (unreadRes.data.migrationPending) {
+          return {
+            ok: true,
+            data: {
+              items: [],
+              nextCursor: null,
+              hasMore: false,
+              totalUnread: 0,
+              migrationPending: true,
+            },
+          };
+        }
+        const verifiedRows = pageRpc.data.filter(
+          (c: any) => c?.id && String(c.madrasa_id || "") === actor.madrasaId,
+        );
+        const hasMore = verifiedRows.length > limit;
+        const pageConvs = verifiedRows.slice(0, limit);
+        return hydratePage(
+          pageConvs,
+          hasMore,
+          unreadRes.data.byConversation,
+          unreadRes.data.totalUnread,
+        );
+      }
+      // If RPC not installed yet (`isMessagingRpcMissing`), fall through fail-soft
+    } catch {
+      // Fall through fail-soft
+    }
+  }
+
+  // Fail-soft fallback: scoped PostgREST query with DB-level ORDER + LIMIT + lightweight unread
   let query = db
     .from("conversations")
-    .select("*")
+    .select(CONVERSATION_SELECT_COLUMNS)
     .eq("madrasa_id", actor.madrasaId);
 
   if (studentFilter) {
     query = query.eq("student_id", studentFilter);
+  } else if (actor.kind === "guardian") {
+    query = query.in("student_id", Array.from(actor.linkedStudentIds || []));
   }
+
   if (typeFilter) {
     query = query.eq("type", typeFilter);
   } else if (actor.kind === "teacher") {
     query = query.eq("type", "GUARDIAN_TEACHER");
   }
 
-  const { data: rawConvs, error: convErr } = await query;
+  const supportsDbPaging = typeof query.or === "function";
+  if (supportsDbPaging) {
+    // `updated_at` tracks `COALESCE(last_message_at, created_at)` on insert & sendMessage
+    query = query
+      .order("updated_at", { ascending: false })
+      .order("id", { ascending: false });
+    if (decodedCursor) {
+      query = query.or(
+        `updated_at.lt.${decodedCursor.ts},and(updated_at.eq.${decodedCursor.ts},id.lt.${decodedCursor.id})`,
+      );
+    }
+    const dbFetchLimit =
+      actor.kind === "teacher" ? Math.min(200, (limit + 1) * 4) : limit + 1;
+    query = query.limit(dbFetchLimit);
+  }
+
+  const [{ data: rawConvs, error: convErr }, unreadRes] = await Promise.all([
+    query,
+    computeLightweightUnreadSummary(db, actor),
+  ]);
+
   if (convErr) {
     if (isMessagingTableMissing(convErr)) {
       return {
@@ -1528,45 +1969,51 @@ export async function listConversations(
       error: "কথোপকথন তালিকা লোড করা যায়নি।",
     };
   }
+  if (!unreadRes.ok) return unreadRes;
+  if (unreadRes.data.migrationPending) {
+    return {
+      ok: true,
+      data: {
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+        totalUnread: 0,
+        migrationPending: true,
+      },
+    };
+  }
 
   const tenantConvs = (Array.isArray(rawConvs) ? rawConvs : []).filter(
     (c: any) => c?.id && String(c.madrasa_id || "") === actor.madrasaId,
   );
   if (tenantConvs.length === 0) {
-    return { ok: true, data: { items: [], nextCursor: null, hasMore: false, totalUnread: 0 } };
+    return {
+      ok: true,
+      data: { items: [], nextCursor: null, hasMore: false, totalUnread: unreadRes.data.totalUnread },
+    };
   }
 
-  // Load students & participants for tenant conversations
   const studentIds = Array.from(
     new Set(tenantConvs.map((c: any) => String(c.student_id || "")).filter(Boolean)),
   );
   const convIds = tenantConvs.map((c: any) => String(c.id));
 
-  const [{ data: studentRows }, { data: allPartRows, error: partErr }, { data: allMsgRows, error: msgErr }] =
-    await Promise.all([
-      studentIds.length > 0
-        ? db
-            .from("students")
-            .select("id, madrasa_id, first_name, last_name, roll_number, class_id, classes(id, name)")
-            .eq("madrasa_id", actor.madrasaId)
-            .in("id", studentIds)
-        : Promise.resolve({ data: [] }),
-      db
-        .from("conversation_participants")
-        .select("*")
-        .eq("madrasa_id", actor.madrasaId)
-        .in("conversation_id", convIds),
-      db
-        .from("messages")
-        .select("id, conversation_id, madrasa_id, sender_id, created_at, deleted_at")
-        .eq("madrasa_id", actor.madrasaId)
-        .in("conversation_id", convIds),
-    ]);
+  const [{ data: studentRows }, { data: allPartRows, error: partErr }] = await Promise.all([
+    studentIds.length > 0
+      ? db
+          .from("students")
+          .select("id, madrasa_id, first_name, last_name, roll_number, class_id, classes(id, name)")
+          .eq("madrasa_id", actor.madrasaId)
+          .in("id", studentIds)
+      : Promise.resolve({ data: [] }),
+    db
+      .from("conversation_participants")
+      .select(PARTICIPANT_SELECT_COLUMNS)
+      .eq("madrasa_id", actor.madrasaId)
+      .in("conversation_id", convIds),
+  ]);
 
-  if (
-    (partErr && isMessagingTableMissing(partErr)) ||
-    (msgErr && isMessagingTableMissing(msgErr))
-  ) {
+  if (partErr && isMessagingTableMissing(partErr)) {
     return {
       ok: true,
       data: {
@@ -1625,26 +2072,6 @@ export async function listConversations(
     return true;
   });
 
-  const msgsByConv = new Map<string, any[]>();
-  for (const m of Array.isArray(allMsgRows) ? allMsgRows : []) {
-    if (!m?.conversation_id || String(m.madrasa_id || "") !== actor.madrasaId) continue;
-    const cid = String(m.conversation_id);
-    if (!msgsByConv.has(cid)) msgsByConv.set(cid, []);
-    msgsByConv.get(cid)!.push(m);
-  }
-
-  // Compute unread counts across all accessible conversations
-  const unreadByConv = new Map<string, number>();
-  let totalUnread = 0;
-  for (const c of accessibleConvs) {
-    const cid = String(c.id);
-    const parts = partsByConv.get(cid) || [];
-    const selfPart = parts.find((p: any) => String(p.user_id) === actor.userId) || null;
-    const unread = computeUnreadCountForThread(msgsByConv.get(cid) || [], actor.userId, selfPart);
-    unreadByConv.set(cid, unread);
-    totalUnread += unread;
-  }
-
   // Sort DESC by activity timestamp (last_message_at ?? created_at), tie-break by id DESC
   accessibleConvs.sort((a: any, b: any) => {
     const tsA = String(a.last_message_at || a.created_at || "");
@@ -1662,47 +2089,19 @@ export async function listConversations(
   const hasMore = afterCursor.length > limit;
   const pageConvs = afterCursor.slice(0, limit);
 
-  const pageUserIds: string[] = [];
-  for (const c of pageConvs) {
-    for (const p of partsByConv.get(String(c.id)) || []) {
-      if (p?.user_id) pageUserIds.push(String(p.user_id));
-    }
-  }
-  const userDir = await loadTenantUserDirectory(db, actor.madrasaId, pageUserIds);
-
-  const items = pageConvs.map((c: any) => {
-    const cid = String(c.id);
-    return hydrateConversationSummary({
-      conv: c,
-      student: studentMap.get(String(c.student_id)) || null,
-      participants: partsByConv.get(cid) || [],
-      userDir,
-      unreadCount: unreadByConv.get(cid) || 0,
-    });
-  });
-
-  const lastConv = pageConvs[pageConvs.length - 1];
-  const nextCursor =
-    hasMore && lastConv
-      ? encodeMessagingCursor({
-          ts: String(lastConv.last_message_at || lastConv.created_at || new Date(0).toISOString()),
-          id: String(lastConv.id),
-        })
-      : null;
-
-  return {
-    ok: true,
-    data: {
-      items,
-      nextCursor,
-      hasMore,
-      totalUnread,
-    },
-  };
+  return hydratePage(
+    pageConvs,
+    hasMore,
+    unreadRes.data.byConversation,
+    unreadRes.data.totalUnread,
+    studentMap,
+    partsByConv,
+  );
 }
 
 /**
- * Lists messages in a verified conversation with reverse-chronological cursor pagination.
+ * Lists messages in a verified conversation with DB-side reverse-chronological ORDER + LIMIT
+ * cursor pagination (no full-thread scans).
  */
 export async function listMessages(
   db: any,
@@ -1730,11 +2129,26 @@ export async function listMessages(
   const { conversation, participants } = access.data;
   const cid = String(conversation.id);
 
-  const { data: rawMsgs, error: msgErr } = await db
+  let msgQuery = db
     .from("messages")
-    .select("*")
+    .select(MESSAGE_SELECT_COLUMNS)
     .eq("conversation_id", cid)
     .eq("madrasa_id", actor.madrasaId);
+
+  const supportsDbPaging = typeof msgQuery.or === "function";
+  if (supportsDbPaging) {
+    msgQuery = msgQuery
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
+    if (decodedCursor) {
+      msgQuery = msgQuery.or(
+        `created_at.lt.${decodedCursor.ts},and(created_at.eq.${decodedCursor.ts},id.lt.${decodedCursor.id})`,
+      );
+    }
+    msgQuery = msgQuery.limit(limit + 1);
+  }
+
+  const { data: rawMsgs, error: msgErr } = await msgQuery;
 
   if (msgErr) {
     if (isMessagingTableMissing(msgErr)) {
@@ -1815,7 +2229,7 @@ export async function listMessages(
 /**
  * Advances the caller's `last_read_message_id` / `last_read_at` pointer monotonically.
  * Never moves the read pointer backwards and verifies the target message belongs to
- * this conversation & tenant.
+ * this conversation & tenant. Uses bounded point/limit(1) queries on real PostgREST.
  */
 export async function markConversationRead(
   db: any,
@@ -1849,10 +2263,184 @@ export async function markConversationRead(
 
   const access = await verifyConversationAccess(db, actor, input.conversationId);
   if (!access.ok) return access;
-  const { conversation } = access.data;
+  const { conversation, participants: verifiedParticipants } = access.data;
   const cid = String(conversation.id);
 
-  // Load thread messages to resolve pointer & compute remaining unread count cleanly
+  // Reuse already-fetched participants when caller is already enrolled
+  const alreadyParticipant = verifiedParticipants.some(
+    (p: any) => String(p.user_id) === actor.userId,
+  );
+  const participants = alreadyParticipant
+    ? verifiedParticipants
+    : await ensureParticipants(db, actor.madrasaId, cid, [
+        { userId: actor.userId, role: actor.participantRole },
+      ]);
+  const selfPart = participants.find((p: any) => String(p.user_id) === actor.userId) || null;
+
+  const probe = db.from("messages").select("id");
+  const supportsDbPaging = typeof probe?.or === "function" && typeof probe?.gt === "function";
+
+  if (supportsDbPaging) {
+    let targetMsg: any = null;
+    let markedLatestActive = false;
+
+    if (requestedMessageId) {
+      const { data: found, error: findErr } = await db
+        .from("messages")
+        .select("id, conversation_id, madrasa_id, sender_id, created_at, deleted_at")
+        .eq("conversation_id", cid)
+        .eq("madrasa_id", actor.madrasaId)
+        .eq("id", requestedMessageId)
+        .maybeSingle();
+
+      if (findErr) {
+        if (isMessagingTableMissing(findErr)) {
+          return { ok: false, status: 503, code: "MIGRATION_PENDING", error: MIGRATION_PENDING_MSG };
+        }
+        return { ok: false, status: 500, code: "INTERNAL_ERROR", error: "বার্তার তথ্য যাচাই করা যায়নি।" };
+      }
+      if (!found || String(found.madrasa_id || "") !== actor.madrasaId) {
+        return {
+          ok: false,
+          status: 404,
+          code: "NOT_FOUND",
+          error: "নির্বাচিত বার্তাটি এই কথোপকথনে পাওয়া যায়নি।",
+        };
+      }
+      targetMsg = found;
+    } else {
+      const { data: latestActive, error: latestErr } = await db
+        .from("messages")
+        .select("id, conversation_id, madrasa_id, sender_id, created_at, deleted_at")
+        .eq("conversation_id", cid)
+        .eq("madrasa_id", actor.madrasaId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1);
+
+      if (latestErr) {
+        if (isMessagingTableMissing(latestErr)) {
+          return { ok: false, status: 503, code: "MIGRATION_PENDING", error: MIGRATION_PENDING_MSG };
+        }
+        return { ok: false, status: 500, code: "INTERNAL_ERROR", error: "বার্তার তথ্য যাচাই করা যায়নি।" };
+      }
+      targetMsg = Array.isArray(latestActive) ? latestActive[0] || null : null;
+      if (targetMsg) {
+        markedLatestActive = true;
+      } else {
+        const { data: latestAny } = await db
+          .from("messages")
+          .select("id, conversation_id, madrasa_id, sender_id, created_at, deleted_at")
+          .eq("conversation_id", cid)
+          .eq("madrasa_id", actor.madrasaId)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(1);
+        targetMsg = Array.isArray(latestAny) ? latestAny[0] || null : null;
+        markedLatestActive = true;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    let nextPointerId: string | null = targetMsg ? String(targetMsg.id) : null;
+    let nextPointerAt: string | null = targetMsg ? String(targetMsg.created_at || nowIso) : nowIso;
+    let nextPointerDeleted = Boolean(targetMsg?.deleted_at);
+
+    const curId = selfPart?.last_read_message_id ? String(selfPart.last_read_message_id) : "";
+    const curAt = selfPart?.last_read_at ? String(selfPart.last_read_at) : "";
+
+    // Monotonic check without scanning the whole thread
+    if (curId || curAt) {
+      let curMsgAt = curAt;
+      let curMsgDeleted = false;
+      if (curId && nextPointerId && curId !== nextPointerId) {
+        const { data: curMsg } = await db
+          .from("messages")
+          .select("id, created_at, deleted_at")
+          .eq("conversation_id", cid)
+          .eq("madrasa_id", actor.madrasaId)
+          .eq("id", curId)
+          .maybeSingle();
+        if (curMsg?.created_at) {
+          curMsgAt = String(curMsg.created_at);
+          curMsgDeleted = Boolean(curMsg.deleted_at);
+        }
+      }
+      if (curId && nextPointerId && curMsgAt && nextPointerAt) {
+        if (compareIsoAsc(curMsgAt, curId, nextPointerAt, nextPointerId) > 0) {
+          nextPointerId = curId;
+          nextPointerAt = curAt || curMsgAt;
+          nextPointerDeleted = curMsgDeleted;
+        }
+      } else if (curAt && nextPointerAt && (Date.parse(curAt) || 0) > (Date.parse(nextPointerAt) || 0)) {
+        nextPointerId = curId || nextPointerId;
+        nextPointerAt = curAt;
+      }
+    }
+
+    const pointerUnchanged =
+      (curId || null) === (nextPointerId || null) &&
+      (curAt || null) === (nextPointerAt || null);
+
+    if (!pointerUnchanged) {
+      const { error: updErr } = await db
+        .from("conversation_participants")
+        .update({
+          last_read_message_id: nextPointerId,
+          last_read_at: nextPointerAt,
+          updated_at: nowIso,
+        })
+        .eq("conversation_id", cid)
+        .eq("madrasa_id", actor.madrasaId)
+        .eq("user_id", actor.userId);
+
+      if (updErr) {
+        if (isMessagingTableMissing(updErr)) {
+          return { ok: false, status: 503, code: "MIGRATION_PENDING", error: MIGRATION_PENDING_MSG };
+        }
+        return {
+          ok: false,
+          status: 500,
+          code: "INTERNAL_ERROR",
+          error: "পঠিত অবস্থান সংরক্ষণ করা যায়নি।",
+        };
+      }
+    }
+
+    let unreadCount = 0;
+    if (!markedLatestActive) {
+      let countQuery = db
+        .from("messages")
+        .select("id", { count: "exact", head: true })
+        .eq("conversation_id", cid)
+        .eq("madrasa_id", actor.madrasaId)
+        .is("deleted_at", null)
+        .neq("sender_id", actor.userId);
+
+      if (nextPointerId && nextPointerAt && !nextPointerDeleted) {
+        countQuery = countQuery.or(
+          `created_at.gt.${nextPointerAt},and(created_at.eq.${nextPointerAt},id.gt.${nextPointerId})`,
+        );
+      } else if (nextPointerAt) {
+        countQuery = countQuery.gt("created_at", nextPointerAt);
+      }
+      const { count } = await countQuery;
+      unreadCount = typeof count === "number" ? count : 0;
+    }
+
+    return {
+      ok: true,
+      data: {
+        conversation_id: cid,
+        last_read_message_id: nextPointerId,
+        last_read_at: nextPointerAt,
+        unread_count: unreadCount,
+      },
+    };
+  }
+
+  // Fallback for minimal mock DBs without `.or`/`.gt`
   const { data: rawMsgs, error: msgErr } = await db
     .from("messages")
     .select("id, conversation_id, madrasa_id, sender_id, created_at, deleted_at")
@@ -1897,11 +2485,6 @@ export async function markConversationRead(
     const activeMsgs = threadMsgs.filter((m: any) => !m.deleted_at);
     targetMsg = activeMsgs[activeMsgs.length - 1] || threadMsgs[threadMsgs.length - 1] || null;
   }
-
-  const participants = await ensureParticipants(db, actor.madrasaId, cid, [
-    { userId: actor.userId, role: actor.participantRole },
-  ]);
-  const selfPart = participants.find((p: any) => String(p.user_id) === actor.userId) || null;
 
   const nowIso = new Date().toISOString();
   let nextPointerId: string | null = targetMsg ? String(targetMsg.id) : null;
@@ -1970,6 +2553,7 @@ export async function markConversationRead(
 
 /**
  * Returns total & per-conversation unread counts across all threads accessible to `actor`.
+ * Uses a lightweight dedicated unread query instead of running full `listConversations`.
  * Fail-soft before SQL migration runs.
  */
 export async function getUnreadSummary(
@@ -1982,20 +2566,5 @@ export async function getUnreadSummary(
     migrationPending?: boolean;
   }>
 > {
-  const res = await listConversations(db, actor, { limit: 50 });
-  if (!res.ok) return res;
-  const byConversation: Record<string, number> = {};
-  for (const c of res.data.items) {
-    if (c.unread_count > 0) {
-      byConversation[c.id] = c.unread_count;
-    }
-  }
-  return {
-    ok: true,
-    data: {
-      totalUnread: res.data.totalUnread,
-      byConversation,
-      ...(res.data.migrationPending ? { migrationPending: true } : {}),
-    },
-  };
+  return computeLightweightUnreadSummary(db, actor);
 }

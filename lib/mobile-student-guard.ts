@@ -260,7 +260,10 @@ export const guardMobileStudentWrite: MobileWriteCheck = async ({
     // 2. Check fee invoices / payments history
     try {
       const { getFeeMetadata } = await import("@/lib/fee-store");
-      const feeData = await getFeeMetadata(tenant);
+      const feeData = await getFeeMetadata(tenant, {
+        slices: ["student_fees", "payments"],
+        studentId: cleanId,
+      });
       const hasInvoices = (feeData.student_fees || []).some(
         (sf: any) => String(sf?.student_id || "") === cleanId
       );

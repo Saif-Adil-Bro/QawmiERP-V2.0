@@ -81,7 +81,7 @@ export async function searchUniversalCommand(query: string): Promise<UniversalSe
     // 2. Fetch Metadata (Fee receipts, Donors, Mahfils, Library)
     try {
       const meta = await getMadrasaMetadata(madrasaId);
-      const feeMeta = await getFeeMetadata(madrasaId);
+      const feeMeta = await getFeeMetadata(madrasaId, { slices: ["payments"] });
 
       // 2a. Fee Payments / Receipts
       const payments = feeMeta.payments || [];

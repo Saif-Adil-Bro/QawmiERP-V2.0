@@ -15,9 +15,8 @@ import ReportingCharts from "./components/ReportingCharts";
 import { getEarlyWarningAlerts } from "@/app/actions/early-warning";
 import EarlyWarningWidget from "@/components/EarlyWarningWidget";
 import { getPortalRedirectUrl } from "@/lib/role-redirect";
-import {readBooks} from "@/lib/finance/read-books";
-import {canReadSchoolFinance, MODULE_POLICIES} from "@/lib/action-authorization";
-import {dashboardFinance} from "@/lib/finance/dashboard";
+import { canReadSchoolFinance, MODULE_POLICIES } from "@/lib/action-authorization";
+import { getDashboardFinanceSummary } from "@/lib/finance/dashboard-summary";
 import DashboardViewSwitcher from "./components/DashboardViewSwitcher";
 import SetupGuideCard from "@/components/setup/SetupGuideCard";
 import PremiumDashboardClient from "./components/PremiumDashboardClient";
@@ -394,7 +393,16 @@ export default async function DashboardPage() {
         supabase.from("madrasas").select("name").eq("id", identity.tenant).maybeSingle(),
         Promise.all([
           branchStatsPromise,
-          financeAllowed ? readBooks(identity.tenant,getFeeMetadata).then(b=>dashboardFinance(b,today)).catch(()=>null) : Promise.resolve(null),
+          financeAllowed
+            ? getDashboardFinanceSummary(identity.tenant, today, {
+                fallbackReadFees: (t) =>
+                  getFeeMetadata(t, {
+                    slices: ["fee_types", "payments"],
+                    includeReferencedBillFunds: true,
+                    through: today,
+                  }),
+              }).catch(() => null)
+            : Promise.resolve(null),
           widgetAccess.examsChart
             ? Promise.all([
                 supabase

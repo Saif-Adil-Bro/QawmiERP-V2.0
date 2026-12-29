@@ -444,6 +444,11 @@ export async function getAttendanceReport(
   const personTable = type === "student" ? "students" : "teachers";
   const personIdColumn = type === "student" ? "student_id" : "teacher_id";
 
+  const teacherClassIds =
+    teacher && type === "student"
+      ? teacher.scope.classes.map((c: any) => c.id).filter(Boolean)
+      : undefined;
+
   if (type === "student") {
     const todayStr = toDhakaDateString();
     const recentCutoff = new Date(Date.parse(`${todayStr}T00:00:00Z`) - 31 * 86400000)
@@ -451,9 +456,6 @@ export async function getAttendanceReport(
       .slice(0, 10);
     const boundedStart = startDate < recentCutoff ? recentCutoff : startDate;
     const boundedEnd = endDate > todayStr ? todayStr : endDate;
-    const teacherClassIds = teacher
-      ? teacher.scope.classes.map((c: any) => c.id).filter(Boolean)
-      : undefined;
     if (
       boundedStart <= boundedEnd &&
       (!teacherClassIds || teacherClassIds.length > 0)
@@ -469,40 +471,117 @@ export async function getAttendanceReport(
     }
   }
 
-  const [persons, records] = await Promise.all([
-    rows(() =>
-      supabase
-        .from(personTable)
-        .select(
-          type === "student"
-            ? "id,first_name,last_name,roll_number,class_id,classes(name)"
-            : "id,first_name,last_name,designation",
-        )
-        .eq("madrasa_id", finalMadrasaId),
-    ),
-    rows(() =>
-      supabase
+  if (teacherClassIds && teacherClassIds.length === 0) {
+    return [];
+  }
+
+  const personsPromise = rows(() => {
+    let q = supabase
+      .from(personTable)
+      .select(
+        type === "student"
+          ? "id,first_name,last_name,roll_number,class_id,classes(name)"
+          : "id,first_name,last_name,designation",
+      )
+      .eq("madrasa_id", finalMadrasaId);
+    if (teacherClassIds && type === "student") {
+      q = q.in("class_id", teacherClassIds);
+    }
+    return q;
+  });
+
+  // Fast path: DB-side monthly aggregate RPC (0 raw daily rows transferred)
+  let rpcStatsByPerson: Map<
+    string,
+    { present: number; absent: number; late: number; leave: number; total: number; percentage: number | null }
+  > | null = null;
+
+  const rpcPromise = (async () => {
+    try {
+      const adminClient = await createAdminClient();
+      if (typeof (adminClient as any)?.rpc !== "function") return null;
+      const { data, error } = await (adminClient as any).rpc("attendance_monthly_summary", {
+        p_madrasa_id: finalMadrasaId,
+        p_start_date: startDate,
+        p_end_date: endDate,
+        p_type: type,
+        p_class_ids: teacherClassIds ?? null,
+      });
+      if (error || !Array.isArray(data)) return null;
+      const map = new Map<
+        string,
+        { present: number; absent: number; late: number; leave: number; total: number; percentage: number | null }
+      >();
+      for (const r of data) {
+        const pid = String(r?.person_id || "").trim();
+        if (!pid) continue;
+        const present = Number(r?.present_count) || 0;
+        const absent = Number(r?.absent_count) || 0;
+        const late = Number(r?.late_count) || 0;
+        const leave = Number(r?.leave_count) || 0;
+        const total = Number(r?.total_count) || present + absent + late + leave;
+        map.set(pid, {
+          present,
+          absent,
+          late,
+          leave,
+          total,
+          percentage: total ? Math.round((present * 100) / total) : null,
+        });
+      }
+      return map;
+    } catch {
+      return null;
+    }
+  })();
+
+  const [persons, rpcMap] = await Promise.all([personsPromise, rpcPromise]);
+  rpcStatsByPerson = rpcMap;
+
+  const scopedPersons = persons.filter(
+    (s) => !teacher || teacher.scope.classes.some((c) => c.id === s.class_id),
+  );
+
+  let statsByPerson: Map<
+    string,
+    { present: number; absent: number; late: number; leave: number; total: number; percentage: number | null }
+  >;
+
+  if (rpcStatsByPerson) {
+    statsByPerson = rpcStatsByPerson;
+  } else {
+    // Fail-soft fallback before migration runs: narrow columns (status + personId only)
+    const scopedStudentIds =
+      teacher && type === "student" ? scopedPersons.map((p: any) => p.id).filter(Boolean) : null;
+    const records = await rows(() => {
+      let q = supabase
         .from(table)
-        .select(`id,date,status,${personIdColumn}`)
+        .select(`status,${personIdColumn}`)
         .eq("madrasa_id", finalMadrasaId)
         .gte("date", startDate)
-        .lte("date", endDate),
-    ),
-  ]);
-  const byPerson = new Map<string, any[]>();
-  for (const r of records) {
-    const id = r[personIdColumn];
-    if (!byPerson.has(id)) byPerson.set(id, []);
-    byPerson.get(id)!.push(r);
+        .lte("date", endDate);
+      if (scopedStudentIds && scopedStudentIds.length > 0 && scopedStudentIds.length <= 200) {
+        q = q.in("student_id", scopedStudentIds);
+      }
+      return q;
+    });
+    const byPerson = new Map<string, any[]>();
+    for (const r of records) {
+      const id = r[personIdColumn];
+      if (!byPerson.has(id)) byPerson.set(id, []);
+      byPerson.get(id)!.push(r);
+    }
+    statsByPerson = new Map();
+    for (const [id, recs] of byPerson.entries()) {
+      statsByPerson.set(id, attendanceStats(recs));
+    }
   }
-  const result = persons
-    .filter(
-      (s) => !teacher || teacher.scope.classes.some((c) => c.id === s.class_id),
-    )
-    .map((person) => ({
-      ...person,
-      stats: attendanceStats(byPerson.get(person.id) || []),
-    }));
+
+  const emptyStats = { present: 0, absent: 0, late: 0, leave: 0, total: 0, percentage: null };
+  const result = scopedPersons.map((person) => ({
+    ...person,
+    stats: statsByPerson.get(person.id) || { ...emptyStats },
+  }));
 
   if (type === "student") {
     return result.sort(
