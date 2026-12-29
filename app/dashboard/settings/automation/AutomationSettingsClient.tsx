@@ -176,6 +176,13 @@ export default function AutomationSettingsClient({ initialRules, initialLogs, in
 
   const handleToggle = (rule: any) => {
     setFeedback(null);
+    const nextEnabled = !rule.is_enabled;
+    // Optimistic: switch flips instantly; server confirms in background.
+    setRules((prev) =>
+      prev.map((r) =>
+        r.rule_key === rule.rule_key ? { ...r, is_enabled: nextEnabled } : r,
+      ),
+    );
     startTransition(async () => {
       const res = await saveAutomationRuleAction({
         rule_key: rule.rule_key,
@@ -183,17 +190,23 @@ export default function AutomationSettingsClient({ initialRules, initialLogs, in
         name_bn: rule.name_bn,
         description: rule.description,
         cron_expression: rule.cron_expression,
-        is_enabled: !rule.is_enabled,
+        is_enabled: nextEnabled,
         config: rule.config,
       });
       if (res.error) {
+        setRules((prev) =>
+          prev.map((r) =>
+            r.rule_key === rule.rule_key
+              ? { ...r, is_enabled: rule.is_enabled }
+              : r,
+          ),
+        );
         setFeedback({ type: "err", text: res.error });
       } else {
         setFeedback({
           type: "ok",
-          text: `'${rule.name_bn || rule.name}' ${!rule.is_enabled ? "চালু" : "বন্ধ"} করা হয়েছে।`,
+          text: `'${rule.name_bn || rule.name}' ${nextEnabled ? "চালু" : "বন্ধ"} করা হয়েছে।`,
         });
-        reload();
       }
     });
   };
@@ -356,8 +369,7 @@ export default function AutomationSettingsClient({ initialRules, initialLogs, in
                     aria-checked={!!rule.is_enabled}
                     aria-label={`${rule.name_bn || rule.name} ${rule.is_enabled ? "চালু" : "বন্ধ"}`}
                     onClick={() => handleToggle(rule)}
-                    disabled={isPending}
-                    className="flex shrink-0 items-center gap-2 disabled:opacity-50"
+                    className="flex shrink-0 items-center gap-2"
                   >
                     <span
                       className={`text-xs font-medium ${
