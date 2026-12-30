@@ -2,9 +2,18 @@ export const dynamic = "force-dynamic";
 
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
+import {
+  getSubscriptionPlatformSettings,
+  listSubscriptionPlans,
+} from "@/lib/subscription-server";
 import PlatformCreateMadrasaForm from "./PlatformCreateMadrasaForm";
 
-export default function PlatformCreateMadrasaPage() {
+export default async function PlatformCreateMadrasaPage() {
+  const [plansRes, settingsRes] = await Promise.all([
+    listSubscriptionPlans({ activeOnly: true }),
+    getSubscriptionPlatformSettings(),
+  ]);
+
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
@@ -24,7 +33,10 @@ export default function PlatformCreateMadrasaPage() {
         </p>
       </div>
 
-      <PlatformCreateMadrasaForm />
+      <PlatformCreateMadrasaForm
+        plans={plansRes.plans}
+        defaultTrialDays={settingsRes.settings.trialDaysDefault}
+      />
     </div>
   );
 }

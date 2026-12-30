@@ -5,9 +5,11 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import {
   Building2,
+  CreditCard,
   Inbox,
   LayoutDashboard,
   LogOut,
+  Package,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
@@ -132,7 +134,7 @@ export default async function PlatformLayout({
               </span>
             </Link>
 
-            <nav className="flex items-center gap-1 text-sm font-medium">
+            <nav className="flex flex-wrap items-center gap-1 text-sm font-medium">
               <Link
                 href="/platform"
                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-slate-700 transition hover:bg-slate-100 hover:text-slate-950"
@@ -153,6 +155,20 @@ export default async function PlatformLayout({
               >
                 <Building2 className="h-4 w-4" />
                 সকল মাদরাসা
+              </Link>
+              <Link
+                href="/platform/subscriptions"
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-slate-700 transition hover:bg-slate-100 hover:text-slate-950"
+              >
+                <CreditCard className="h-4 w-4" />
+                সাবস্ক্রিপশন
+              </Link>
+              <Link
+                href="/platform/plans"
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-slate-700 transition hover:bg-slate-100 hover:text-slate-950"
+              >
+                <Package className="h-4 w-4" />
+                প্যাকেজ
               </Link>
             </nav>
           </div>

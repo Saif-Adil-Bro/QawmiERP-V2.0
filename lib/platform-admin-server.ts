@@ -678,6 +678,9 @@ export interface CreatePlatformMadrasaResult {
   prefix?: string;
   adminName?: string;
   adminEmail?: string;
+  subscriptionStatus?: string;
+  subscriptionPlanSlug?: string | null;
+  subscriptionCreated?: boolean;
   error?: string;
 }
 
@@ -686,6 +689,8 @@ export interface CreatePlatformMadrasaResult {
  * Reuses the shared `provisionMadrasaTenant` helper with `initialStatus: 'active'`
  * and writes a `PLATFORM_MADRASA_CREATED` audit entry naming the platform admin
  * and the new madrasa (NEVER the password).
+ * Also initializes the initial subscription row (default: trial on default plan)
+ * fail-softly so subscription setup failure never blocks madrasa creation.
  */
 export async function createMadrasaFromPlatform(
   params: {
@@ -696,6 +701,9 @@ export async function createMadrasaFromPlatform(
     adminEmail: string;
     adminPassword: string;
     rawPrefix?: string;
+    subscriptionPlanId?: string | null;
+    subscriptionStatus?: "trial" | "paid" | "unpaid" | "suspended" | "free" | "lifetime";
+    trialDays?: number | null;
   },
   deps?: {
     dbClient?: any;
@@ -727,6 +735,38 @@ export async function createMadrasaFromPlatform(
     };
   }
 
+  // Batch 29A: Initialize subscription (fail-soft — never blocks tenant creation)
+  let subscriptionCreated = false;
+  let subscriptionPlanSlug: string | null = null;
+  const requestedSubStatus = params.subscriptionStatus || "trial";
+  try {
+    const { initializeSubscriptionForNewMadrasa } = await import(
+      "@/lib/subscription-server"
+    );
+    const subRes = await initializeSubscriptionForNewMadrasa(
+      {
+        actor: params.actor,
+        madrasaId: res.madrasaId,
+        madrasaName: res.madrasaName || params.madrasaName,
+        planId: params.subscriptionPlanId ?? null,
+        status: requestedSubStatus,
+        trialDays: params.trialDays ?? null,
+        writeAudit: false,
+      },
+      {
+        dbClient: deps?.dbClient,
+        auditWriter: deps?.auditWriter,
+      }
+    );
+    subscriptionCreated = subRes.ok;
+    subscriptionPlanSlug = subRes.planSlug ?? null;
+  } catch (subErr: any) {
+    console.warn(
+      "[platform-admin-server] Initial subscription setup warning (fail-soft):",
+      subErr?.message
+    );
+  }
+
   const auditWriter = deps?.auditWriter || logAuditEvent;
   await auditWriter({
     madrasaId: res.madrasaId,
@@ -747,12 +787,15 @@ export async function createMadrasaFromPlatform(
       admin_email: res.adminEmail,
       admin_name: res.adminName,
       platform_status: "active",
+      subscription_status: requestedSubStatus,
+      subscription_plan: subscriptionPlanSlug,
     },
     metadata: {
       platform_admin_id: params.actor.userId,
       platform_admin_email: params.actor.email,
       admin_email: res.adminEmail,
       prefix: res.prefix,
+      subscription_created: subscriptionCreated,
       created_at: new Date().toISOString(),
     },
     severity: "INFO",
@@ -765,5 +808,8 @@ export async function createMadrasaFromPlatform(
     prefix: res.prefix,
     adminName: res.adminName,
     adminEmail: res.adminEmail,
+    subscriptionStatus: requestedSubStatus,
+    subscriptionPlanSlug,
+    subscriptionCreated,
   };
 }

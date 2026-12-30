@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  CreditCard,
   Eye,
   EyeOff,
   Plus,
@@ -14,6 +15,20 @@ import {
 } from "lucide-react";
 import { createMadrasaFromPlatformAction } from "@/app/actions/platform";
 import { generateSuggestedPrefix } from "@/lib/madrasa-prefix";
+import {
+  SUBSCRIPTION_STATUS_LABEL_BN,
+  toBnNumber,
+  type SubscriptionPlanRecord,
+} from "@/lib/subscription";
+
+type InitialSubscriptionStatus = "trial" | "free" | "lifetime" | "paid";
+
+const INITIAL_SUBSCRIPTION_STATUSES: InitialSubscriptionStatus[] = [
+  "trial",
+  "free",
+  "lifetime",
+  "paid",
+];
 
 interface CreatedSummary {
   madrasaId: string;
@@ -23,7 +38,18 @@ interface CreatedSummary {
   adminEmail: string;
 }
 
-export default function PlatformCreateMadrasaForm() {
+export default function PlatformCreateMadrasaForm({
+  plans = [],
+  defaultTrialDays = 30,
+}: {
+  plans?: SubscriptionPlanRecord[];
+  defaultTrialDays?: number;
+}) {
+  const defaultPlan =
+    plans.find((p) => p.is_default_trial) || plans[0] || null;
+  const initialPlanId = defaultPlan?.id || "";
+  const initialTrialDays = String(defaultPlan?.trial_days ?? defaultTrialDays);
+
   const [isPending, startTransition] = useTransition();
   const [madrasaName, setMadrasaName] = useState("");
   const [prefix, setPrefix] = useState("");
@@ -33,6 +59,10 @@ export default function PlatformCreateMadrasaForm() {
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [subscriptionStatus, setSubscriptionStatus] =
+    useState<InitialSubscriptionStatus>("trial");
+  const [subscriptionPlanId, setSubscriptionPlanId] = useState(initialPlanId);
+  const [trialDays, setTrialDays] = useState(initialTrialDays);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedSummary | null>(null);
 
@@ -48,12 +78,29 @@ export default function PlatformCreateMadrasaForm() {
     setPrefix(val.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4));
   }
 
+  function handlePlanChange(nextPlanId: string) {
+    setSubscriptionPlanId(nextPlanId);
+    const matched = plans.find((p) => p.id === nextPlanId);
+    if (matched) {
+      setTrialDays(String(matched.trial_days ?? defaultTrialDays));
+    }
+  }
+
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
 
     if (adminPassword.length < 6) {
       setError("পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।");
+      return;
+    }
+
+    const parsedTrialDays = Number.parseInt(trialDays, 10);
+    if (
+      subscriptionStatus === "trial" &&
+      (!Number.isFinite(parsedTrialDays) || parsedTrialDays < 1 || parsedTrialDays > 3650)
+    ) {
+      setError("ট্রায়াল দিন ১ থেকে ৩৬৫০-এর মধ্যে হতে হবে।");
       return;
     }
 
@@ -65,6 +112,9 @@ export default function PlatformCreateMadrasaForm() {
         adminEmail: adminEmail.trim(),
         adminPassword,
         prefix: prefix.trim() || undefined,
+        subscriptionPlanId: subscriptionPlanId || null,
+        subscriptionStatus,
+        trialDays: subscriptionStatus === "trial" ? parsedTrialDays : null,
       });
 
       if (!res.success || !res.madrasaId) {
@@ -94,6 +144,9 @@ export default function PlatformCreateMadrasaForm() {
     setAdminName("");
     setAdminEmail("");
     setAdminPassword("");
+    setSubscriptionStatus("trial");
+    setSubscriptionPlanId(initialPlanId);
+    setTrialDays(initialTrialDays);
   }
 
   if (created) {
@@ -301,6 +354,82 @@ export default function PlatformCreateMadrasaForm() {
               </button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div className="space-y-4 pt-2">
+        <div className="flex items-center gap-2 border-b border-slate-100 pb-2 text-sm font-semibold text-slate-900">
+          <CreditCard className="h-4 w-4 text-emerald-700" />
+          সাবস্ক্রিপশন সেটআপ
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-sm font-medium text-slate-700">
+              শুরুর অবস্থা
+            </label>
+            <select
+              value={subscriptionStatus}
+              onChange={(e) =>
+                setSubscriptionStatus(e.target.value as InitialSubscriptionStatus)
+              }
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            >
+              {INITIAL_SUBSCRIPTION_STATUSES.map((st) => (
+                <option key={st} value={st}>
+                  {SUBSCRIPTION_STATUS_LABEL_BN[st]}
+                  {st === "trial" ? " (ডিফল্ট)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-slate-700">
+              প্যাকেজ
+            </label>
+            <select
+              value={subscriptionPlanId}
+              onChange={(e) => handlePlanChange(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            >
+              {plans.length === 0 ? (
+                <option value="">ডিফল্ট ট্রায়াল প্যাকেজ</option>
+              ) : (
+                plans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name_bn}
+                    {p.student_limit !== null
+                      ? ` (${toBnNumber(p.student_limit)} ছাত্র)`
+                      : " (সীমাহীন)"}
+                    {p.is_default_trial ? " ★" : ""}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          {subscriptionStatus === "trial" ? (
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                ট্রায়াল মেয়াদ (দিন)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={trialDays}
+                onChange={(e) => setTrialDays(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              />
+            </div>
+          ) : (
+            <div className="flex items-end pb-2 text-xs text-slate-500">
+              {subscriptionStatus === "free" || subscriptionStatus === "lifetime"
+                ? "মেয়াদহীন পূর্ণ প্রবেশাধিকার পাবে।"
+                : "তৈরির পর মাদরাসা পাতা থেকে পেমেন্ট ও মেয়াদ যোগ করুন।"}
+            </div>
+          )}
         </div>
       </div>
 

@@ -3,6 +3,10 @@ export const dynamic = "force-dynamic";
 import { AlertTriangle, Inbox } from "lucide-react";
 import { listSignupApplications } from "@/lib/signup-applications-server";
 import type { SignupApplicationStatus } from "@/lib/signup-applications";
+import {
+  getSubscriptionPlatformSettings,
+  listSubscriptionPlans,
+} from "@/lib/subscription-server";
 import { getSubdomainBaseDomain } from "@/lib/subdomain";
 import PlatformApplicationsClient from "./PlatformApplicationsClient";
 
@@ -23,9 +27,12 @@ export default async function PlatformApplicationsPage({
 }) {
   const sp = searchParams ? await searchParams : {};
   const activeStatus = normalizeStatusParam(sp.status);
-  const { schemaReady, applications, counts } = await listSignupApplications({
-    status: activeStatus,
-  });
+  const [{ schemaReady, applications, counts }, plansRes, settingsRes] =
+    await Promise.all([
+      listSignupApplications({ status: activeStatus }),
+      listSubscriptionPlans({ activeOnly: true }),
+      getSubscriptionPlatformSettings(),
+    ]);
   const baseDomain = getSubdomainBaseDomain();
 
   return (
@@ -65,6 +72,8 @@ export default async function PlatformApplicationsPage({
           counts={counts}
           baseDomain={baseDomain}
           activeStatus={activeStatus}
+          plans={plansRes.plans}
+          defaultTrialDays={settingsRes.settings.trialDaysDefault}
         />
       )}
     </div>

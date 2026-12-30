@@ -86,6 +86,9 @@ export async function createMadrasaFromPlatformAction(input: {
   adminEmail: string;
   adminPassword: string;
   prefix?: string;
+  subscriptionPlanId?: string | null;
+  subscriptionStatus?: "trial" | "paid" | "unpaid" | "suspended" | "free" | "lifetime";
+  trialDays?: number | null;
 }): Promise<CreatePlatformMadrasaActionResult> {
   const auth = await requirePlatformAdmin();
   if (!auth.authorized || !auth.actor) {
@@ -100,6 +103,9 @@ export async function createMadrasaFromPlatformAction(input: {
     adminEmail: input.adminEmail,
     adminPassword: input.adminPassword,
     rawPrefix: input.prefix,
+    subscriptionPlanId: input.subscriptionPlanId ?? null,
+    subscriptionStatus: input.subscriptionStatus || "trial",
+    trialDays: input.trialDays ?? null,
   });
 
   if (!res.ok || !res.madrasaId) {
@@ -112,6 +118,7 @@ export async function createMadrasaFromPlatformAction(input: {
 
   revalidatePath("/platform");
   revalidatePath("/platform/madrasas");
+  revalidatePath("/platform/subscriptions");
 
   return {
     success: true,

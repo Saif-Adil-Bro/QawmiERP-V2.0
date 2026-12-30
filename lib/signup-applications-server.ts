@@ -339,6 +339,9 @@ export async function approveSignupApplication(
     slugOverride?: string;
     prefixOverride?: string;
     initialPassword?: string;
+    subscriptionPlanId?: string | null;
+    subscriptionStatus?: "trial" | "paid" | "unpaid" | "suspended" | "free" | "lifetime";
+    trialDays?: number | null;
   },
   deps?: {
     dbClient?: any;
@@ -347,6 +350,14 @@ export async function approveSignupApplication(
     saveWebsiteFn?: typeof saveMadrasaWebsiteConfig;
     baseDomain?: string | null;
     syncSheetStatusFn?: typeof syncSignupStatusToGoogleSheet;
+    initSubscriptionFn?: (input: {
+      actor: PlatformAdminActor;
+      madrasaId: string;
+      madrasaName?: string;
+      planId?: string | null;
+      status?: "trial" | "paid" | "unpaid" | "suspended" | "free" | "lifetime";
+      trialDays?: number | null;
+    }) => Promise<unknown>;
   }
 ): Promise<ApproveSignupApplicationResult> {
   const { actor, applicationId } = params;
@@ -406,6 +417,7 @@ export async function approveSignupApplication(
 
   // Reuse the EXISTING platform creation path (createMadrasaFromPlatform -> provisionMadrasaTenant)
   const createFn = deps?.createMadrasaFn || createMadrasaFromPlatform;
+  const requestedSubStatus = params.subscriptionStatus || "trial";
   const created: CreatePlatformMadrasaResult = await createFn(
     {
       actor,
@@ -418,6 +430,9 @@ export async function approveSignupApplication(
         params.prefixOverride?.trim() ||
         String(appRow.prefix || "").trim() ||
         undefined,
+      subscriptionPlanId: params.subscriptionPlanId ?? null,
+      subscriptionStatus: requestedSubStatus,
+      trialDays: params.trialDays ?? null,
     },
     {
       dbClient: deps?.dbClient,
@@ -430,6 +445,22 @@ export async function approveSignupApplication(
       ok: false,
       error: created.error || "আবেদন থেকে মাদরাসা তৈরি করা যায়নি।",
     };
+  }
+
+  // If custom createMadrasaFn was injected without subscription init, allow optional fail-soft hook
+  if (!created.subscriptionCreated && deps?.initSubscriptionFn) {
+    try {
+      await deps.initSubscriptionFn({
+        actor,
+        madrasaId: created.madrasaId,
+        madrasaName: created.madrasaName,
+        planId: params.subscriptionPlanId ?? null,
+        status: requestedSubStatus,
+        trialDays: params.trialDays ?? null,
+      });
+    } catch (subErr: any) {
+      console.warn("[signup-applications] Subscription init warning (fail-soft):", subErr?.message);
+    }
   }
 
   // Persist optional phone/address onto madrasas row (best-effort)

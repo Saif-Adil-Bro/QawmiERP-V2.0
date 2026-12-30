@@ -97,6 +97,9 @@ export async function approveSignupApplicationAction(input: {
   slugOverride?: string;
   prefixOverride?: string;
   initialPassword?: string;
+  subscriptionPlanId?: string | null;
+  subscriptionStatus?: "trial" | "paid" | "unpaid" | "suspended" | "free" | "lifetime";
+  trialDays?: number | null;
 }): Promise<ApproveSignupApplicationActionResult> {
   const auth = await requirePlatformAdmin();
   if (!auth.authorized || !auth.actor) {
@@ -109,6 +112,9 @@ export async function approveSignupApplicationAction(input: {
     slugOverride: input.slugOverride,
     prefixOverride: input.prefixOverride,
     initialPassword: input.initialPassword,
+    subscriptionPlanId: input.subscriptionPlanId ?? null,
+    subscriptionStatus: input.subscriptionStatus || "trial",
+    trialDays: input.trialDays ?? null,
   });
 
   if (!res.ok) {
@@ -123,6 +129,7 @@ export async function approveSignupApplicationAction(input: {
   revalidatePath("/platform");
   revalidatePath("/platform/applications");
   revalidatePath("/platform/madrasas");
+  revalidatePath("/platform/subscriptions");
 
   return {
     success: true,

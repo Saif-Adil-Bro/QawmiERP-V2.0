@@ -17,10 +17,12 @@ import {
 } from "lucide-react";
 import { getPlatformMadrasaDetail } from "@/lib/platform-admin-server";
 import { getPlatformBlockedModulesForMadrasa } from "@/lib/module-access-server";
+import { getPlatformMadrasaSubscriptionDetail } from "@/lib/subscription-server";
 import { PLATFORM_STATUS_LABEL_BN } from "@/lib/platform-admin";
 import { getRequestHostRole } from "@/lib/subdomain-server";
 import { getSubdomainBaseDomain } from "@/lib/subdomain";
 import PlatformStatusToggle from "./PlatformStatusToggle";
+import PlatformSubscriptionPanel from "./PlatformSubscriptionPanel";
 import PlatformModuleAccessPanel from "./PlatformModuleAccessPanel";
 
 function formatDateBn(iso: string | null): string {
@@ -43,11 +45,13 @@ export default async function PlatformMadrasaDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [hostRole, detail, platformBlockedModules] = await Promise.all([
-    getRequestHostRole(),
-    getPlatformMadrasaDetail(id),
-    getPlatformBlockedModulesForMadrasa(id),
-  ]);
+  const [hostRole, detail, platformBlockedModules, subscriptionDetail] =
+    await Promise.all([
+      getRequestHostRole(),
+      getPlatformMadrasaDetail(id),
+      getPlatformBlockedModulesForMadrasa(id),
+      getPlatformMadrasaSubscriptionDetail(id),
+    ]);
   if (!detail) {
     notFound();
   }
@@ -187,6 +191,12 @@ export default async function PlatformMadrasaDetailPage({
         madrasaName={madrasa.name}
         currentStatus={madrasa.platform_status}
         schemaReady={schemaReady}
+      />
+
+      {/* Subscription & Billing Control (Platform Level) */}
+      <PlatformSubscriptionPanel
+        madrasaId={madrasa.id}
+        detail={subscriptionDetail}
       />
 
       {/* Module Access Control (Platform Level) */}

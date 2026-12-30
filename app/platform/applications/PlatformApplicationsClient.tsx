@@ -30,12 +30,28 @@ import {
   rejectSignupApplicationAction,
   type ApproveSignupApplicationActionResult,
 } from "@/app/actions/platform-applications";
+import {
+  SUBSCRIPTION_STATUS_LABEL_BN,
+  toBnNumber,
+  type SubscriptionPlanRecord,
+} from "@/lib/subscription";
+
+type InitialSubscriptionStatus = "trial" | "free" | "lifetime" | "paid";
+
+const INITIAL_SUBSCRIPTION_STATUSES: InitialSubscriptionStatus[] = [
+  "trial",
+  "free",
+  "lifetime",
+  "paid",
+];
 
 interface PlatformApplicationsClientProps {
   applications: SignupApplicationRecord[];
   counts: { all: number; pending: number; approved: number; rejected: number };
   baseDomain: string | null;
   activeStatus: SignupApplicationStatus | "all";
+  plans?: SubscriptionPlanRecord[];
+  defaultTrialDays?: number;
 }
 
 function formatDateBn(iso: string | null): string {
@@ -69,8 +85,15 @@ export default function PlatformApplicationsClient({
   counts,
   baseDomain,
   activeStatus,
+  plans = [],
+  defaultTrialDays = 30,
 }: PlatformApplicationsClientProps) {
   const router = useRouter();
+  const defaultPlan =
+    plans.find((p) => p.is_default_trial) || plans[0] || null;
+  const initialPlanId = defaultPlan?.id || "";
+  const initialTrialDays = String(defaultPlan?.trial_days ?? defaultTrialDays);
+
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
 
@@ -78,6 +101,10 @@ export default function PlatformApplicationsClient({
   const [slugOverride, setSlugOverride] = useState("");
   const [prefixOverride, setPrefixOverride] = useState("");
   const [customPassword, setCustomPassword] = useState("");
+  const [subscriptionStatus, setSubscriptionStatus] =
+    useState<InitialSubscriptionStatus>("trial");
+  const [subscriptionPlanId, setSubscriptionPlanId] = useState(initialPlanId);
+  const [trialDays, setTrialDays] = useState(initialTrialDays);
   const [slugCheckState, setSlugCheckState] = useState<
     | { status: "idle" }
     | { status: "checking" }
@@ -103,6 +130,9 @@ export default function PlatformApplicationsClient({
     setSlugOverride(app.proposed_slug);
     setPrefixOverride(app.prefix || "");
     setCustomPassword("");
+    setSubscriptionStatus("trial");
+    setSubscriptionPlanId(initialPlanId);
+    setTrialDays(initialTrialDays);
     if (app.slug_available === false) {
       setSlugCheckState({
         status: "conflict",
@@ -112,6 +142,14 @@ export default function PlatformApplicationsClient({
       });
     } else {
       setSlugCheckState({ status: "available", normalized: app.proposed_slug });
+    }
+  };
+
+  const handlePlanChange = (nextPlanId: string) => {
+    setSubscriptionPlanId(nextPlanId);
+    const matched = plans.find((p) => p.id === nextPlanId);
+    if (matched) {
+      setTrialDays(String(matched.trial_days ?? defaultTrialDays));
     }
   };
 
@@ -159,6 +197,15 @@ export default function PlatformApplicationsClient({
   }, [approvingId, slugOverride]);
 
   const handleConfirmApprove = async (applicationId: string) => {
+    const parsedTrialDays = Number.parseInt(trialDays, 10);
+    if (
+      subscriptionStatus === "trial" &&
+      (!Number.isFinite(parsedTrialDays) || parsedTrialDays < 1 || parsedTrialDays > 3650)
+    ) {
+      setActionError("ট্রায়াল দিন ১ থেকে ৩৬৫০-এর মধ্যে হতে হবে।");
+      return;
+    }
+
     setSubmitting(true);
     setActionError(null);
     try {
@@ -167,6 +214,9 @@ export default function PlatformApplicationsClient({
         slugOverride: normalizeWebsiteSlug(slugOverride),
         prefixOverride: prefixOverride.trim() || undefined,
         initialPassword: customPassword.trim() || undefined,
+        subscriptionPlanId: subscriptionPlanId || null,
+        subscriptionStatus,
+        trialDays: subscriptionStatus === "trial" ? parsedTrialDays : null,
       });
 
       if (!res.success) {
@@ -641,6 +691,78 @@ export default function PlatformApplicationsClient({
                           className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
                         />
                       </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 border-t border-emerald-200/70 pt-3 sm:grid-cols-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">
+                          শুরুর সাবস্ক্রিপশন অবস্থা
+                        </label>
+                        <select
+                          value={subscriptionStatus}
+                          onChange={(e) =>
+                            setSubscriptionStatus(
+                              e.target.value as InitialSubscriptionStatus
+                            )
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                        >
+                          {INITIAL_SUBSCRIPTION_STATUSES.map((st) => (
+                            <option key={st} value={st}>
+                              {SUBSCRIPTION_STATUS_LABEL_BN[st]}
+                              {st === "trial" ? " (ডিফল্ট)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">
+                          সাবস্ক্রিপশন প্যাকেজ
+                        </label>
+                        <select
+                          value={subscriptionPlanId}
+                          onChange={(e) => handlePlanChange(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                        >
+                          {plans.length === 0 ? (
+                            <option value="">ডিফল্ট ট্রায়াল প্যাকেজ</option>
+                          ) : (
+                            plans.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name_bn}
+                                {p.student_limit !== null
+                                  ? ` (${toBnNumber(p.student_limit)} ছাত্র)`
+                                  : " (সীমাহীন)"}
+                                {p.is_default_trial ? " ★" : ""}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+
+                      {subscriptionStatus === "trial" ? (
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-slate-700">
+                            ট্রায়াল দিন
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            value={trialDays}
+                            onChange={(e) => setTrialDays(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex items-end pb-1.5 text-[11px] text-slate-600">
+                          {subscriptionStatus === "free" ||
+                          subscriptionStatus === "lifetime"
+                            ? "মেয়াদহীন পূর্ণ প্রবেশাধিকার পাবে।"
+                            : "অনুমোদনের পর মাদরাসা পাতা থেকে পেমেন্ট যোগ করুন।"}
+                        </div>
+                      )}
                     </div>
 
                     {actionError && (
