@@ -324,7 +324,7 @@
       var item = trigger.closest ? trigger.closest(".faq-item") : null;
 
       trigger.setAttribute("aria-expanded", String(nextExpanded));
-      if (panel) panel.hidden = !nextExpanded;
+      /* smooth grid accordion: panel stays in DOM, .is-open drives 0fr->1fr */
       if (item) item.classList.toggle("is-open", nextExpanded);
     });
   }
@@ -488,7 +488,7 @@
 
   // Scrollspy Navigation
   var navLinks = document.querySelectorAll("[data-nav-link]");
-  var spySectionIds = ["features", "dashboard-preview", "website", "security", "process", "faq"];
+  var spySectionIds = ["features", "dashboard-preview", "website", "security", "process", "pricing", "faq"];
   var spySections = [];
   for (var s = 0; s < spySectionIds.length; s++) {
     var secEl = document.getElementById(spySectionIds[s]);
@@ -658,5 +658,22 @@
   if (yearEl) {
     var yr = new Date().getFullYear();
     if (yr >= 2026) yearEl.textContent = String(yr);
+  }
+
+  // YouTube lite facade: load iframe only on click
+  var videoFacade = document.getElementById("videoFacade");
+  var videoPlayBtn = document.getElementById("videoPlayBtn");
+  if (videoFacade && videoPlayBtn) {
+    videoPlayBtn.addEventListener("click", function () {
+      var vid = videoFacade.getAttribute("data-video-id");
+      if (!vid) return;
+      var iframe = document.createElement("iframe");
+      iframe.src = "https://www.youtube-nocookie.com/embed/" + vid + "?autoplay=1&rel=0";
+      iframe.title = "QawmiERP টিউটোরিয়াল পর্ব ১";
+      iframe.allow = "accelerometer; autoplay; encrypted-media; picture-in-picture";
+      iframe.allowFullscreen = true;
+      videoFacade.innerHTML = "";
+      videoFacade.appendChild(iframe);
+    });
   }
 })();
