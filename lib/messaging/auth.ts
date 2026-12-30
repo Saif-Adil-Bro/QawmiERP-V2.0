@@ -111,7 +111,7 @@ export async function authenticateMobileMessaging(
 ): Promise<MobileMessagingAuthResult> {
   const auth = await authenticateMobileRequest(req, {
     module: "communication",
-    requireWrite: false,
+    requireWrite: mode === "write",
     allowPortalRoles: true,
     portalScoped: true,
   });
@@ -300,7 +300,12 @@ export function canManageMessagingAccessControl(actor: MessagingActor): boolean 
 
 export type WebMessagingAuthResult =
   | { ok: true; db: any; actor: MessagingActor }
-  | { ok: false; status: 401 | 403; code: "UNAUTHORIZED" | "PERMISSION_DENIED" | "FORBIDDEN"; error: string };
+  | {
+      ok: false;
+      status: 401 | 403;
+      code: "UNAUTHORIZED" | "PERMISSION_DENIED" | "FORBIDDEN" | "SUBSCRIPTION_READ_ONLY";
+      error: string;
+    };
 
 export async function resolveWebMessagingActor(
   mode: MessagingAccessMode,
@@ -328,10 +333,48 @@ export async function resolveWebMessagingActor(
 
   const roles = normalizeLowerList([
     i.userRow?.role,
-    i.perms.role,
-    i.perms.profile?.primaryRole,
-    ...(i.perms.roles || []),
+    i.perms?.role,
+    i.perms?.profile?.primaryRole,
+    ...(i.perms?.roles || []),
   ]);
+
+  // Batch 29B: Block messaging writes when subscription is read_only (soft message for portal users).
+  // Fail-open on subscription lookup failure; platform admins bypass.
+  if (mode === "write" && i.userRow?.is_platform_admin !== true) {
+    try {
+      const [{ getMadrasaSubscriptionBundle }, subLib] = await Promise.all([
+        import("@/lib/subscription-server"),
+        import("@/lib/subscription"),
+      ]);
+      const subBundle = await getMadrasaSubscriptionBundle(madrasaId, i.db);
+      if (subBundle.effective.access === "read_only") {
+        const isPortal = roles.some(
+          (r) => GUARDIAN_MESSAGING_ROLES.has(r) || TEACHER_MESSAGING_ROLES.has(r),
+        );
+        return {
+          ok: false,
+          status: 403,
+          code: "SUBSCRIPTION_READ_ONLY",
+          error: isPortal
+            ? subLib.formatPortalReadOnlyErrorMessageBn()
+            : subLib.formatReadOnlyErrorMessageBn(subBundle.settings.whatsappNumber),
+        };
+      }
+      if (subBundle.effective.access === "blocked") {
+        return {
+          ok: false,
+          status: 403,
+          code: "FORBIDDEN",
+          error:
+            subBundle.effective.phase === "suspended"
+              ? subLib.formatSuspendedErrorMessageBn(subBundle.settings.whatsappNumber)
+              : subLib.formatBlockedErrorMessageBn(subBundle.settings.whatsappNumber),
+        };
+      }
+    } catch {
+      // Fail-open: never block messaging on transient subscription lookup failure
+    }
+  }
   const permissions = normalizeLowerList(i.perms.summary?.effectivePermissions || []);
   const deniedPermissions = normalizeLowerList(i.perms.summary?.deniedPermissions || []);
 

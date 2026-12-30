@@ -71,6 +71,7 @@ interface Props {
   currentUserId?: string;
   canManageUsers?: boolean;
   initialPlatformBlockedModules?: string[];
+  initialPlanBlockedModules?: string[];
   initialUserBlockedModulesMap?: Record<string, string[]>;
 }
 
@@ -112,6 +113,7 @@ export default function UserManagementClient({
   currentUserId,
   canManageUsers = true,
   initialPlatformBlockedModules = [],
+  initialPlanBlockedModules = [],
   initialUserBlockedModulesMap = {},
 }: Props) {
   const madrasaPrefix = resolveMadrasaPrefix(madrasaInfo);
@@ -1045,6 +1047,7 @@ export default function UserManagementClient({
         <UserModuleAccessModal
           user={selectedUser}
           platformBlockedModules={initialPlatformBlockedModules}
+          planBlockedModules={initialPlanBlockedModules}
           initialUserBlockedModules={userBlockedModulesMap[selectedUser.id] || []}
           onClose={() => {
             setIsModuleAccessModalOpen(false);

@@ -79,7 +79,10 @@ export async function GET(req: NextRequest) {
 
 /** Native family acknowledgment. Offline reads do not queue a receipt. */
 export async function POST(req: NextRequest) {
-  const auth = await authenticateMobileRequest(req, { allowPortalRoles: true });
+  const auth = await authenticateMobileRequest(req, {
+    allowPortalRoles: true,
+    requireWrite: true,
+  });
   if (!auth.ok) return auth.response;
   const { ctx, adminClient: db } = auth;
   if (

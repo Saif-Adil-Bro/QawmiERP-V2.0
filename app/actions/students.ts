@@ -820,6 +820,15 @@ export async function createStudent(
     return { error: "No Madrasa exists in the system. Please register a Madrasa first." };
   }
 
+  // Batch 29B (Spec §4.4): Enforce subscription student limit (counts active non-deleted students; fail-open)
+  const { checkMadrasaStudentLimit } = await import("@/lib/subscription-server");
+  const limitCheck = await checkMadrasaStudentLimit(finalMadrasaId, 1, {
+    actorUserId: __authz.userId || user.id,
+  });
+  if (!limitCheck.allowed) {
+    return { error: limitCheck.error };
+  }
+
   const firstName = (formData.get("first_name") as string)?.trim();
   const lastName = (formData.get("last_name") as string)?.trim() || "";
   let rollNumber = (formData.get("roll_number") as string)?.trim() || "";
@@ -2014,7 +2023,7 @@ export async function bulkCreateStudents(
   try {
     const __authz = await writeGuard("students");
     if (!__authz.allowed) {
-      return { success: false, count: 0, error: "অননুমোদিত অ্যাক্সেস (Unauthorized)" };
+      return { success: false, count: 0, error: __authz.error || "অননুমোদিত অ্যাক্সেস (Unauthorized)" };
     }
 
     const supabase = await createClient();
@@ -2050,6 +2059,20 @@ export async function bulkCreateStudents(
     }
 
     const adminClient = await createAdminClient();
+
+    // Batch 29B (Spec §4.4): Enforce subscription student limit on bulk import (active non-deleted count; fail-open)
+    const { checkMadrasaStudentLimit } = await import("@/lib/subscription-server");
+    const limitCheck = await checkMadrasaStudentLimit(finalMadrasaId, validRows.length, {
+      dbClient: adminClient,
+      actorUserId: __authz.userId || user.id,
+    });
+    if (!limitCheck.allowed) {
+      return {
+        success: false,
+        count: 0,
+        error: limitCheck.error || "আপনার প্যাকেজে ছাত্র সীমা পূর্ণ হয়ে গেছে।",
+      };
+    }
 
     // 1. Fetch classes strictly for caller's madrasa
     const { data: dbClasses } = await adminClient

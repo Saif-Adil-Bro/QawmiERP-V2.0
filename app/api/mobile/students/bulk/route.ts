@@ -43,6 +43,20 @@ export async function POST(req: NextRequest) {
 
     const tenant = auth.ctx.madrasaId;
 
+    // Batch 29B (Spec §4.4): Enforce subscription student limit on mobile bulk creation
+    const { checkMadrasaStudentLimit } = await import("@/lib/subscription-server");
+    const limitCheck = await checkMadrasaStudentLimit(tenant, list.length, {
+      dbClient: auth.adminClient,
+      actorUserId: auth.ctx.userId,
+    });
+    if (!limitCheck.allowed) {
+      return mobileError(
+        limitCheck.error || "আপনার প্যাকেজে ছাত্র সীমা পূর্ণ হয়ে গেছে।",
+        403,
+        limitCheck.errorCode || "SUBSCRIPTION_STUDENT_LIMIT_REACHED"
+      );
+    }
+
     // Fetch tenant's classes and existing students (including soft-deleted so issued rolls/IDs are never reused)
     const [{ data: tenantClasses, error: clsErr }, { data: existingStudents, error: stuErr }, meta, prefix] =
       await Promise.all([

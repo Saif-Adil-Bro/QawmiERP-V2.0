@@ -62,7 +62,7 @@ export async function getEarlyWarningAlerts(
   };
 
   try {
-    const auth = await writeGuard("analytics");
+    const auth = await writeGuard("analytics", undefined, { allowInReadOnly: true });
     if (!auth.allowed || !auth.madrasaId) {
       return result;
     }
@@ -499,7 +499,7 @@ export async function getRiskScoresAction(filters?: {
   scores: StudentRiskScoreRecord[];
   error?: string;
 }> {
-  const auth = await writeGuard("analytics");
+  const auth = await writeGuard("analytics", undefined, { allowInReadOnly: true });
   if (!auth.allowed) {
     return { ok: false, scores: [], error: auth.error || "অননুমোদিত অ্যাক্সেস।" };
   }

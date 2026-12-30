@@ -398,6 +398,27 @@ export async function submitAdmissionApplication(formData: {
 
     const finalMadrasaId = safeMadrasaId;
 
+    // Batch 29B (Spec §4.3): Online admission submission is closed while madrasa is
+    // read_only or blocked/suspended (public site stays visible; donations stay open).
+    // Strictly fail-open on transient lookup failures.
+    try {
+      const [{ checkMadrasaPlatformAccess }, { getEffectiveSubscriptionForMadrasa }, subLib] =
+        await Promise.all([
+          import("@/lib/platform-admin-server"),
+          import("@/lib/subscription-server"),
+          import("@/lib/subscription"),
+        ]);
+      const [platAccess, subEff] = await Promise.all([
+        checkMadrasaPlatformAccess(finalMadrasaId, adminClient),
+        getEffectiveSubscriptionForMadrasa(finalMadrasaId, adminClient),
+      ]);
+      if (!platAccess.allowed || subEff.access === "read_only" || subEff.access === "blocked") {
+        return { error: subLib.formatPublicAdmissionClosedMessageBn() };
+      }
+    } catch {
+      // Fail-open
+    }
+
     // 1. Server-side required field validation
     const applicantNameBn = String(formData.applicant_name_bn || "").trim();
     if (applicantNameBn.length < 2) {
@@ -1020,6 +1041,16 @@ export async function confirmAdmissionToStudent(params: {
     const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase, user));
     if (!madrasaId) {
       return { error: "মাদরাসা সনাক্ত করা যায়নি।" };
+    }
+
+    // Batch 29B (Spec §4.4): Enforce subscription student limit before converting admission to student
+    const { checkMadrasaStudentLimit } = await import("@/lib/subscription-server");
+    const limitCheck = await checkMadrasaStudentLimit(madrasaId, 1, {
+      dbClient: adminClient,
+      actorUserId: __authz.userId || user?.id,
+    });
+    if (!limitCheck.allowed) {
+      return { error: limitCheck.error };
     }
 
     const meta = await getMadrasaMetadata(madrasaId);

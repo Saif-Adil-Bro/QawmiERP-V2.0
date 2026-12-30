@@ -208,13 +208,67 @@ export const SUBSCRIPTION_SUSPENDED_CODE = "SUBSCRIPTION_SUSPENDED";
 export const SUBSCRIPTION_STUDENT_LIMIT_CODE = "SUBSCRIPTION_STUDENT_LIMIT_REACHED";
 
 /**
- * Write-guard module keys exempted even when subscription access is `read_only`
- * (kept centrally here for Batch 29B enforcement).
+ * Single centralized exemption list for `read_only` subscription enforcement (Spec §4.2).
+ * Write-guard module keys listed here remain allowed even when a madrasa's
+ * subscription access is `read_only` (e.g. own-account password/profile operations).
+ * Pure read-only guard keys (ending with `"Read"` or `"bi"`) are also always allowed
+ * in `read_only` mode so viewing pages, reports, exports, and printing keep working.
  */
 export const READ_ONLY_ALLOWED_WRITE_MODULES: ReadonlySet<string> = new Set([
   "self_profile",
   "self_password",
 ]);
+
+/**
+ * Pure read-only `ModuleKey` values that do NOT end in `"Read"` (e.g. `"bi"`).
+ * Kept centrally here so adding/removing read exemptions requires editing one file.
+ */
+export const READ_ONLY_PURE_READ_MODULE_KEYS: ReadonlySet<string> = new Set([
+  "bi",
+]);
+
+/**
+ * Returns true if a `writeGuard(moduleKey)` call is allowed while the tenant's
+ * effective subscription access is `read_only` (never applies to `blocked`).
+ */
+export function isReadOnlyAllowedActionModule(moduleKey: string | null | undefined): boolean {
+  const key = String(moduleKey || "").trim();
+  if (!key) return false;
+  if (READ_ONLY_ALLOWED_WRITE_MODULES.has(key)) return true;
+  if (READ_ONLY_PURE_READ_MODULE_KEYS.has(key)) return true;
+  if (key.endsWith("Read")) return true;
+  return false;
+}
+
+/**
+ * Admin roles allowed to see the subscription/billing dashboard banner (Spec §4.1).
+ * Teachers, accountants, office staff, and guardian/student portals do NOT see billing banners.
+ */
+export const SUBSCRIPTION_BANNER_ADMIN_ROLES: ReadonlySet<string> = new Set([
+  "super_admin",
+  "admin",
+  "muhtamim",
+]);
+
+export function canSeeSubscriptionBanner(roles: Iterable<string | null | undefined>): boolean {
+  for (const r of roles) {
+    const clean = String(r || "").trim().toLowerCase();
+    if (clean && SUBSCRIPTION_BANNER_ADMIN_ROLES.has(clean)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface DashboardSubscriptionBannerData {
+  level: "info" | "warning" | "danger";
+  phase: SubscriptionPhase;
+  access: SubscriptionAccess;
+  messageBn: string;
+  whatsappUrl: string;
+  whatsappNumber: string;
+  contactHoursBn: string;
+}
 
 export const SUBSCRIPTION_STATUS_VALUES: readonly SubscriptionStatus[] = [
   "trial",
@@ -474,6 +528,21 @@ export function formatSuspendedErrorMessageBn(whatsappNumber?: string | null): s
 
 export function formatStudentLimitErrorMessageBn(limit: number): string {
   return `আপনার প্যাকেজে সর্বোচ্চ ${toBnNumber(limit)} জন ছাত্র রাখা যায়। সীমা বাড়াতে যোগাযোগ করুন।`;
+}
+
+/**
+ * Gentle, non-billing Bengali notice for teacher/guardian portal writes when a
+ * madrasa is in read-only mode (Spec §4.1 & §6.4 — never show billing/WhatsApp details to parents/teachers).
+ */
+export function formatPortalReadOnlyErrorMessageBn(): string {
+  return "প্রতিষ্ঠানের সেবা নবায়ন প্রক্রিয়াধীন থাকায় এই মুহূর্তে নতুন তথ্য পাঠানো সাময়িকভাবে বন্ধ আছে। অনুগ্রহ করে মাদরাসা কর্তৃপক্ষের সাথে যোগাযোগ করুন।";
+}
+
+/**
+ * Polite public notice when online admission submission is closed due to read-only / suspended subscription (Spec §4.3).
+ */
+export function formatPublicAdmissionClosedMessageBn(): string {
+  return "বর্তমানে এই মাদরাসার অনলাইন ভর্তি আবেদন সাময়িকভাবে বন্ধ আছে। অনুগ্রহ করে মাদরাসা অফিসের সাথে যোগাযোগ করুন।";
 }
 
 export function formatExpiringSoonBannerBn(

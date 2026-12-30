@@ -25,6 +25,7 @@ export const MODULE_ACCESS_SETTING_KEY = "blocked_modules";
 export const MODULE_BLOCKED_PATH = "/dashboard/module-blocked";
 export const MODULE_BLOCKED_MESSAGE_BN = "এই মডিউলটি আপনার জন্য বন্ধ আছে";
 export const MODULE_PLATFORM_BLOCKED_BADGE_BN = "প্ল্যাটফর্ম কর্তৃক বন্ধ";
+export const MODULE_PLAN_BLOCKED_BADGE_BN = "প্যাকেজে নেই";
 
 /** Internal request header forwarded from middleware.ts to Server Component layouts. */
 export const REQUEST_PATHNAME_HEADER = "x-qawmi-pathname";
@@ -330,28 +331,40 @@ export function sanitizeModuleIdList(raw: unknown): string[] {
 }
 
 /**
- * Effective blocked modules = `tenantBlocks ∪ userBlocks`.
- * User-level settings can NEVER unblock a module blocked at the platform/tenant level.
+ * Computes modules blocked by a subscription plan's `allowed_modules` allowlist (Spec §4.5).
+ * When `allowedModules` is `null` or `undefined`, all modules are included (returns `[]`).
+ */
+export function computePlanBlockedModules(
+  allowedModules: Iterable<string> | null | undefined
+): string[] {
+  if (allowedModules === null || allowedModules === undefined) {
+    return [];
+  }
+  const allowedSet = new Set(sanitizeModuleIdList(allowedModules));
+  return MODULE_REGISTRY.map((m) => m.id).filter((id) => !allowedSet.has(id));
+}
+
+/**
+ * Effective blocked modules = `tenantBlocks ∪ userBlocks ∪ planBlocks`.
+ * User-level settings can NEVER unblock a module blocked at the platform/tenant or plan level.
  */
 export function computeEffectiveBlockedModules(
   tenantBlocked: Iterable<string> | null | undefined,
-  userBlocked: Iterable<string> | null | undefined
+  userBlocked: Iterable<string> | null | undefined,
+  planBlocked?: Iterable<string> | null | undefined
 ): string[] {
   const combined = new Set<string>();
-  if (tenantBlocked) {
-    for (const id of tenantBlocked) {
+  const addAll = (items: Iterable<string> | null | undefined) => {
+    if (!items) return;
+    for (const id of items) {
       if (typeof id === "string" && VALID_MODULE_IDS.has(id.trim())) {
         combined.add(id.trim());
       }
     }
-  }
-  if (userBlocked) {
-    for (const id of userBlocked) {
-      if (typeof id === "string" && VALID_MODULE_IDS.has(id.trim())) {
-        combined.add(id.trim());
-      }
-    }
-  }
+  };
+  addAll(tenantBlocked);
+  addAll(userBlocked);
+  addAll(planBlocked);
   return MODULE_REGISTRY.map((m) => m.id).filter((id) => combined.has(id));
 }
 

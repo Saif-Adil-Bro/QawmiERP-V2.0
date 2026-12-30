@@ -99,7 +99,13 @@ export async function getParentFeedbacks(filter?: {
     // ⛔ পোর্টাল প্রাইভেসি: অভিভাবক/শিক্ষার্থী যেন অন্য অভিভাবকের অভিযোগ,
     // পরামর্শ বা সাক্ষাতের আবেদন পড়তে না পারেন। স্টাফ/কর্মকর্তা (যাঁদের
     // communication মডিউলে অনুমতি আছে) আগের মতোই মাদ্রাসার সব ফিডব্যাক দেখবেন।
-    const staffView = (await writeGuard(filter?.leaveOnly ? "leavesRead" : "communication")).allowed;
+    const staffView = (
+      await writeGuard(
+        filter?.leaveOnly ? "leavesRead" : "communication",
+        undefined,
+        { allowInReadOnly: true }
+      )
+    ).allowed;
 
     const i = await webIdentity(true); if (!i) return [];
     const portal = hasRole(i,studentRoles);

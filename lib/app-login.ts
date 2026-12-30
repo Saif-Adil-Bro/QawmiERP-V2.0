@@ -50,6 +50,33 @@ export async function completeAppLogin(
             message: access.message || "এই প্রতিষ্ঠানের অ্যাকাউন্ট সক্রিয় নয়।",
           } as const;
         }
+
+        // Batch 29B (Spec §6.5): `read_only` / `unpaid` still allows login so users can view/print;
+        // ONLY billing-suspended (`suspended`) or `expiry_behavior = 'blocked'` denies login.
+        // Fail-open on subscription lookup failure so transient DB issues never lock out logins.
+        try {
+          const [{ getMadrasaSubscriptionBundle }, subLib] = await Promise.all([
+            import("./subscription-server"),
+            import("./subscription"),
+          ]);
+          const subBundle = await getMadrasaSubscriptionBundle(row.madrasa_id, db);
+          if (subBundle.effective.access === "blocked") {
+            const isSuspended = subBundle.effective.phase === "suspended";
+            await client.auth.signOut({ scope: "local" });
+            return {
+              ok: false,
+              status: 403,
+              code: isSuspended
+                ? subLib.SUBSCRIPTION_SUSPENDED_CODE
+                : subLib.SUBSCRIPTION_BLOCKED_CODE,
+              message: isSuspended
+                ? subLib.formatSuspendedErrorMessageBn(subBundle.settings.whatsappNumber)
+                : subLib.formatBlockedErrorMessageBn(subBundle.settings.whatsappNumber),
+            } as const;
+          }
+        } catch (subErr) {
+          console.warn("[app-login] Subscription lookup failed (fail-open):", subErr);
+        }
       }
       await registerUserSession({
         userId: session.user.id,

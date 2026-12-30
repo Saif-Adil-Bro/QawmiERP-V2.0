@@ -225,6 +225,8 @@ export function takePendingStudentMetaPatch(key: string): Record<string, unknown
 export const guardMobileStudentWrite: MobileWriteCheck = async ({
   db,
   tenant,
+  actor,
+  ctx,
   id,
   operation,
   payload,
@@ -294,6 +296,21 @@ export const guardMobileStudentWrite: MobileWriteCheck = async ({
   const op: "create" | "update" = operation === "create" ? "create" : "update";
   const validated = validateMobileStudentPayload(payload, op);
   if (!validated.ok) return validated.response;
+
+  if (op === "create") {
+    const { checkMadrasaStudentLimit } = await import("@/lib/subscription-server");
+    const limitCheck = await checkMadrasaStudentLimit(tenant, 1, {
+      dbClient: db,
+      actorUserId: ctx?.userId || actor,
+    });
+    if (!limitCheck.allowed) {
+      return mobileError(
+        limitCheck.error || "আপনার প্যাকেজে ছাত্র সীমা পূর্ণ হয়ে গেছে।",
+        403,
+        limitCheck.errorCode || "SUBSCRIPTION_STUDENT_LIMIT_REACHED"
+      );
+    }
+  }
 
   const { sqlPayload, metaPatch } = validated;
 

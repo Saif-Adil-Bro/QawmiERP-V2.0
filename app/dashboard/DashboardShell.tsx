@@ -34,6 +34,8 @@ import { logout } from "@/app/actions/auth";
 import { SessionProvider } from "@/components/sessions/SessionContext";
 import SessionSelector from "@/components/sessions/SessionSelector";
 import ArchivedSessionBanner from "@/components/sessions/ArchivedSessionBanner";
+import SubscriptionBanner from "@/components/subscription/SubscriptionBanner";
+import type { DashboardSubscriptionBannerData } from "@/lib/subscription";
 import { BranchProvider } from "@/components/branches/BranchContext";
 import BranchSelector from "@/components/branches/BranchSelector";
 import { PermissionProvider, usePermissions } from "@/components/permissions/PermissionContext";
@@ -298,7 +300,13 @@ function MobileBottomNav({
   );
 }
 
-function DashboardShellContent({ children }: { children: React.ReactNode }) {
+function DashboardShellContent({
+  children,
+  subscriptionBanner,
+}: {
+  children: React.ReactNode;
+  subscriptionBanner?: DashboardSubscriptionBannerData | null;
+}) {
   const { mode, isStartMenuOpen, toggleStartMenu, openStartMenu } = useAppMode();
   const { summary, profile } = usePermissions();
   const { blockedModules, isRouteBlocked } = useModuleAccess();
@@ -776,6 +784,9 @@ function DashboardShellContent({ children }: { children: React.ReactNode }) {
           {/* Archived Session Notice Banner */}
           <ArchivedSessionBanner />
 
+          {/* Subscription / Trial Notice Banner (Admin Roles Only — Spec §4.1) */}
+          <SubscriptionBanner banner={subscriptionBanner} />
+
           {/* Page Content: Dedicated smooth scrolling main viewport (full-bleed for Messenger page) */}
           <main
             className={
@@ -817,6 +828,7 @@ export default function DashboardShell({
   initialSummary = null,
   initialProfile = null,
   initialRoles,
+  subscriptionBanner = null,
 }: {
   children: React.ReactNode;
   initialMode?: AppMode;
@@ -824,6 +836,7 @@ export default function DashboardShell({
   initialSummary?: EffectivePermissionSummary | null;
   initialProfile?: UserSecurityProfile | null;
   initialRoles?: RoleDefinition[];
+  subscriptionBanner?: DashboardSubscriptionBannerData | null;
 }) {
   return (
     <ModeProvider initialMode={initialMode}>
@@ -835,7 +848,9 @@ export default function DashboardShell({
         <ModuleAccessProvider blockedModules={blockedModules}>
           <SessionProvider>
             <BranchProvider>
-              <DashboardShellContent>{children}</DashboardShellContent>
+              <DashboardShellContent subscriptionBanner={subscriptionBanner}>
+                {children}
+              </DashboardShellContent>
             </BranchProvider>
           </SessionProvider>
         </ModuleAccessProvider>

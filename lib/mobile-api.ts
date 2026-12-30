@@ -307,8 +307,18 @@ export async function authenticateMobileRequest(
       };
     }
 
-    if ((userRow as any)?.is_platform_admin !== true) {
-      const { checkMadrasaPlatformAccess } = await import("@/lib/platform-admin-server");
+    const isPlatformAdmin = (userRow as any)?.is_platform_admin === true;
+    let subBundlePromise: Promise<any> | null = null;
+    if (!isPlatformAdmin) {
+      const [{ checkMadrasaPlatformAccess }, { getMadrasaSubscriptionBundle }] = await Promise.all([
+        import("@/lib/platform-admin-server"),
+        import("@/lib/subscription-server"),
+      ]);
+      // Run platform access + fail-open subscription bundle lookups in parallel (zero extra RTT).
+      subBundlePromise = getMadrasaSubscriptionBundle(madrasaId, adminClient).catch((subErr) => {
+        console.warn("[mobile-api] Subscription lookup failed (fail-open):", subErr);
+        return null;
+      });
       const access = await checkMadrasaPlatformAccess(madrasaId, adminClient);
       if (!access.allowed) {
         return {
@@ -332,6 +342,55 @@ export async function authenticateMobileRequest(
 
     const isPortalUser = [String(userRow?.role).toLowerCase(),primaryRole,...roles].some(r=>PORTAL_ROLES.has(r));
     if (isPortalUser && !options.allowPortalRoles) return {ok:false,response:mobileError('পোর্টালের নির্দিষ্ট API ব্যবহার করুন।',403,'PORTAL_SCOPE_REQUIRED')};
+
+    // Batch 29B: Subscription enforcement on Mobile API (Spec §6.4).
+    // INTENTIONAL FAIL-OPEN: subscription lookup failures never lock out an active madrasa.
+    // - `blocked` / billing-suspended: denies all mobile requests for non-platform admins.
+    // - `read_only`: allows reads; blocks `requireWrite: true` routes with 403 SUBSCRIPTION_READ_ONLY
+    //   (soft non-billing message for portal teachers/guardians; spec §4.2 message for staff/admin).
+    if (!isPlatformAdmin && subBundlePromise) {
+      try {
+        const [subBundle, subLib] = await Promise.all([
+          subBundlePromise,
+          import("@/lib/subscription"),
+        ]);
+        if (subBundle) {
+          const { effective, settings } = subBundle;
+          if (effective.access === "blocked") {
+            const isSuspended = effective.phase === "suspended";
+            return {
+              ok: false,
+              response: mobileError(
+                isSuspended
+                  ? subLib.formatSuspendedErrorMessageBn(settings.whatsappNumber)
+                  : subLib.formatBlockedErrorMessageBn(settings.whatsappNumber),
+                403,
+                isSuspended ? subLib.SUBSCRIPTION_SUSPENDED_CODE : subLib.SUBSCRIPTION_BLOCKED_CODE
+              ),
+            };
+          }
+          if (
+            effective.access === "read_only" &&
+            options.requireWrite === true &&
+            !subLib.isReadOnlyAllowedActionModule(options.module)
+          ) {
+            return {
+              ok: false,
+              response: mobileError(
+                isPortalUser
+                  ? subLib.formatPortalReadOnlyErrorMessageBn()
+                  : subLib.formatReadOnlyErrorMessageBn(settings.whatsappNumber),
+                403,
+                subLib.SUBSCRIPTION_READ_ONLY_CODE
+              ),
+            };
+          }
+        }
+      } catch (subErr) {
+        console.warn("[mobile-api] Subscription lookup failed (fail-open):", subErr);
+      }
+    }
+
     const owner=req.headers.get('X-Qawmi-Sync-Owner');
     const expectedOwner =
       options.portalSyncOwner && isPortalUser

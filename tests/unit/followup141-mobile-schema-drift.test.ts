@@ -352,6 +352,16 @@ describe("FOLLOWUP141 — Mobile API schema drift regression guard", () => {
       checkMadrasaPlatformAccess: vi.fn(async () => ({ allowed: true })),
     }));
 
+    vi.doMock("@/lib/subscription-server", () => ({
+      getMadrasaSubscriptionBundle: vi.fn(async () => ({
+        schemaReady: true,
+        subscription: null,
+        plan: null,
+        settings: { whatsappNumber: "01600989555" },
+        effective: { access: "full", phase: "lifetime" },
+      })),
+    }));
+
     const { GET } = await import("@/app/api/mobile/attendance/route");
     const req = new NextRequest("https://staging.qawmierp.shop/api/mobile/attendance?date=2026-12-16", {
       headers: { authorization: "Bearer test-admin-token" },
@@ -372,5 +382,6 @@ describe("FOLLOWUP141 — Mobile API schema drift regression guard", () => {
     vi.doUnmock("@/lib/permissions-server");
     vi.doUnmock("@/lib/current-app-session");
     vi.doUnmock("@/lib/platform-admin-server");
+    vi.doUnmock("@/lib/subscription-server");
   });
 });

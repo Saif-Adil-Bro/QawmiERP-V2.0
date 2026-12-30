@@ -877,13 +877,27 @@ export interface WriteGuardStepUpOptions {
   requireStepUp?: boolean;
   stepUpToken?: string | null;
   actionScope?: string;
+  /**
+   * Explicitly exempts a read-only call site on a dual-purpose module key
+   * (e.g. `analytics` or `communication` read helpers) from subscription `read_only` blocking.
+   * Never exempts `blocked` / billing-suspended subscriptions.
+   */
+  allowInReadOnly?: boolean;
 }
 
 export type ActionGuardDenied<T = never> = {
   allowed: false;
   error: string;
   fallback: T;
-  errorCode?: "UNAUTHENTICATED" | "NO_MADRASA" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "INTERNAL";
+  errorCode?:
+    | "UNAUTHENTICATED"
+    | "NO_MADRASA"
+    | "FORBIDDEN"
+    | "STEP_UP_REQUIRED"
+    | "SUBSCRIPTION_READ_ONLY"
+    | "SUBSCRIPTION_BLOCKED"
+    | "SUBSCRIPTION_SUSPENDED"
+    | "INTERNAL";
   stepUpRequired?: boolean;
   actionScope?: string;
 };
@@ -901,6 +915,10 @@ function denied<T = never>(
   extra?: { stepUpRequired?: boolean; actionScope?: string }
 ): ActionGuardDenied<T> {
   const stepUpRequired = extra?.stepUpRequired || errorCode === "STEP_UP_REQUIRED";
+  const isSubscriptionDeny =
+    errorCode === "SUBSCRIPTION_READ_ONLY" ||
+    errorCode === "SUBSCRIPTION_BLOCKED" ||
+    errorCode === "SUBSCRIPTION_SUSPENDED";
   const runtimeFallback = stepUpRequired
     ? {
         error,
@@ -908,12 +926,14 @@ function denied<T = never>(
         errorCode: "STEP_UP_REQUIRED" as const,
         actionScope: extra?.actionScope,
       }
-    : { error };
+    : isSubscriptionDeny
+      ? { error, errorCode }
+      : { error };
 
   return {
     allowed: false,
     error,
-    // রানটাইমে `{ error }` (বা Step-Up হলে `{ error, stepUpRequired: true, errorCode }`)
+    // রানটাইমে `{ error }` (বা Step-Up / Subscription deny হলে অতিরিক্ত `errorCode`)
     fallback: runtimeFallback as unknown as T,
     errorCode,
     ...(stepUpRequired ? { stepUpRequired: true, actionScope: extra?.actionScope } : {}),
@@ -936,18 +956,49 @@ async function resolveGuardUncached(
       { checkMadrasaPlatformAccess, isUserPlatformAdmin },
       { getEffectiveBlockedModulesForUser },
       { isActionModuleKeyBlocked, MODULE_BLOCKED_MESSAGE_BN },
+      { getMadrasaSubscriptionBundle },
+      {
+        formatBlockedErrorMessageBn,
+        formatReadOnlyErrorMessageBn,
+        formatSuspendedErrorMessageBn,
+        isReadOnlyAllowedActionModule,
+        SUBSCRIPTION_BLOCKED_CODE,
+        SUBSCRIPTION_READ_ONLY_CODE,
+        SUBSCRIPTION_SUSPENDED_CODE,
+      },
     ] = await Promise.all([
       import("@/lib/platform-admin-server"),
       import("@/lib/module-access-server"),
       import("@/lib/module-access"),
+      import("@/lib/subscription-server"),
+      import("@/lib/subscription"),
     ]);
-    const [access, moduleAccess] = await Promise.all([
+
+    // INTENTIONAL FAIL-OPEN SUBSCRIPTION LOAD (Batch 29B / Spec §1.5 & §6.3):
+    // Subscription lookup is wrapped in `.catch(() => null)` so a transient DB/schema
+    // failure NEVER locks a paying/active madrasa out of its ERP. Platform suspension
+    // (`checkMadrasaPlatformAccess`) and module blocking (`getEffectiveBlockedModulesForUser`)
+    // remain fail-closed security boundaries. Both subscription and module loaders share
+    // per-request `React.cache` to keep Supabase egress minimal.
+    const [access, moduleAccess, subscriptionBundle] = await Promise.all([
       checkMadrasaPlatformAccess(madrasaId),
       getEffectiveBlockedModulesForUser(madrasaId, user.id),
+      getMadrasaSubscriptionBundle(madrasaId).catch((subErr) => {
+        console.warn("[writeGuard] Subscription lookup failed (fail-open):", subErr);
+        return null;
+      }),
     ]);
+
+    let platformAdminChecked: boolean | null = null;
+    const checkPlatformAdmin = async (): Promise<boolean> => {
+      if (platformAdminChecked === null) {
+        platformAdminChecked = await isUserPlatformAdmin(user.id);
+      }
+      return platformAdminChecked;
+    };
+
     if (!access.allowed) {
-      const platformAdmin = await isUserPlatformAdmin(user.id);
-      if (!platformAdmin) {
+      if (!(await checkPlatformAdmin())) {
         return denied(
           access.message || "এই প্রতিষ্ঠানের অ্যাকাউন্ট সক্রিয় নয়।",
           "FORBIDDEN"
@@ -955,7 +1006,39 @@ async function resolveGuardUncached(
       }
     }
 
-    // FOLLOWUP99: Enforce effective (platform ∪ user) module blocks for ALL tenant users (incl. super_admin)
+    // Batch 29B: Subscription enforcement immediately after platform access check.
+    // - `blocked` (billing-suspended or post-grace expiry_behavior='blocked'): denies ALL modules.
+    // - `read_only`: denies all write modules outside the centralized exemption list
+    //   (`lib/subscription.ts` -> `READ_ONLY_ALLOWED_WRITE_MODULES` / read-only guard keys).
+    // - Platform admins always bypass; global kill switch & per-madrasa `enforcement_override='off'`
+    //   already yield `effective.access === "full"`.
+    if (subscriptionBundle) {
+      const { effective, settings } = subscriptionBundle;
+      if (effective.access === "blocked") {
+        if (!(await checkPlatformAdmin())) {
+          const isSuspended = effective.phase === "suspended";
+          return denied(
+            isSuspended
+              ? formatSuspendedErrorMessageBn(settings.whatsappNumber)
+              : formatBlockedErrorMessageBn(settings.whatsappNumber),
+            isSuspended ? SUBSCRIPTION_SUSPENDED_CODE : SUBSCRIPTION_BLOCKED_CODE
+          );
+        }
+      } else if (
+        effective.access === "read_only" &&
+        !stepUpOptions?.allowInReadOnly &&
+        !isReadOnlyAllowedActionModule(module)
+      ) {
+        if (!(await checkPlatformAdmin())) {
+          return denied(
+            formatReadOnlyErrorMessageBn(settings.whatsappNumber),
+            SUBSCRIPTION_READ_ONLY_CODE
+          );
+        }
+      }
+    }
+
+    // FOLLOWUP99 + Batch 29B: Enforce effective (platform ∪ user ∪ plan) module blocks for ALL tenant users (incl. super_admin)
     if (isActionModuleKeyBlocked(module, moduleAccess.effectiveBlocked)) {
       logAuditEvent({
         madrasaId,
@@ -1083,17 +1166,18 @@ export async function writeGuard<T = never>(
   autoAudit?: BoundAuditPayload,
   stepUpOptions?: WriteGuardStepUpOptions
 ): Promise<ActionGuardResult<T>> {
-  const hasStepUp = Boolean(
+  const bypassCache = Boolean(
     stepUpOptions &&
       (stepUpOptions.requireStepUp ||
         stepUpOptions.riskLevel === "CRITICAL" ||
         stepUpOptions.stepUpToken ||
-        stepUpOptions.actionScope)
+        stepUpOptions.actionScope ||
+        stepUpOptions.allowInReadOnly)
   );
 
-  // Bypass React `cache()` when step-up options are supplied so earlier non-step-up calls never mask step-up enforcement
+  // Bypass React `cache()` when step-up or read-only exemption options are supplied so earlier calls never mask enforcement
   const res = (
-    hasStepUp
+    bypassCache
       ? await resolveGuardUncached(module, stepUpOptions)
       : await resolveGuard(module)
   ) as ActionGuardResult<T>;

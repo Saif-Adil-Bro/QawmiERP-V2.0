@@ -17,6 +17,7 @@ import {
 } from "@/lib/permissions-server";
 import { getMadrasaMetadata, hydrateStudentWithMetadata } from "@/lib/sessions";
 import { checkMadrasaPlatformAccess } from "@/lib/platform-admin-server";
+import { getEffectiveSubscriptionForMadrasa } from "@/lib/subscription-server";
 import { linkedIds, selected, studentRoles, teacherRoles } from "./rules";
 import { rows, routines } from "./queries";
 import { logAuditEvent } from "@/lib/audit-log";
@@ -94,7 +95,7 @@ const resolveWebIdentity = cache(async (): Promise<Identity | null> => {
   const { user, session } = verified;
   const db = await createAdminClient();
   const sessionTenant = session.madrasa_id;
-  const [userRes, prefetchedPerms, prefetchedAccess] = await Promise.all([
+  const [userRes, prefetchedPerms, prefetchedAccess, prefetchedSubEff] = await Promise.all([
     db
       .from("users")
       .select("*")
@@ -106,6 +107,9 @@ const resolveWebIdentity = cache(async (): Promise<Identity | null> => {
       : Promise.resolve(null),
     sessionTenant
       ? checkMadrasaPlatformAccess(sessionTenant)
+      : Promise.resolve(null),
+    sessionTenant
+      ? getEffectiveSubscriptionForMadrasa(sessionTenant).catch(() => null)
       : Promise.resolve(null),
   ]);
   const { data: userRow, error } = userRes;
@@ -125,6 +129,18 @@ const resolveWebIdentity = cache(async (): Promise<Identity | null> => {
         ? prefetchedAccess
         : await checkMadrasaPlatformAccess(tenant);
     if (!access.allowed) return null;
+
+    // Batch 29B: `read_only` keeps web sessions active so users can view/print;
+    // ONLY `blocked` (billing-suspended or expiry_behavior='blocked') terminates access.
+    try {
+      const subEff =
+        tenant === sessionTenant && prefetchedSubEff
+          ? prefetchedSubEff
+          : await getEffectiveSubscriptionForMadrasa(tenant);
+      if (subEff.access === "blocked") return null;
+    } catch {
+      // Fail-open: never terminate an active session on transient subscription error
+    }
   }
   return { db, user, userRow, tenant, perms };
 });

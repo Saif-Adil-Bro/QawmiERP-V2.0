@@ -299,6 +299,129 @@ export async function getEffectiveSubscriptionForMadrasa(
   return bundle.effective;
 }
 
+/**
+ * Computes plan-restricted blocked modules for a madrasa (Spec §4.5).
+ * Strictly fail-open: returns `[]` if subscription schema/row is missing,
+ * if `allowed_modules` is `null` (all modules included), if enforcement is bypassed
+ * (global kill switch off or per-madrasa `enforcement_override = 'off'`), or on DB error.
+ */
+export async function getMadrasaPlanBlockedModules(
+  madrasaId: string | null | undefined,
+  dbClient?: any,
+  now?: Date
+): Promise<string[]> {
+  if (!madrasaId) return [];
+  try {
+    const effective = await getEffectiveSubscriptionForMadrasa(madrasaId, dbClient, now);
+    if (effective.enforcementBypassed || effective.allowedModules === null) {
+      return [];
+    }
+    const { computePlanBlockedModules } = await import("@/lib/module-access");
+    return computePlanBlockedModules(effective.allowedModules);
+  } catch (err: any) {
+    console.warn("[subscription-server] getMadrasaPlanBlockedModules failed (fail-open):", err?.message);
+    return [];
+  }
+}
+
+export interface StudentLimitCheckResult {
+  allowed: boolean;
+  limit: number | null;
+  currentCount: number;
+  error?: string;
+  errorCode?: string;
+}
+
+/**
+ * Enforces subscription plan/override student cap on new student creation (Spec §4.4).
+ * - Counts active (non-soft-deleted) students only.
+ * - Existing students above limit are NEVER hidden or deleted; only adding new students is blocked.
+ * - Honors global kill switch (`enforcement_enabled = false`), per-madrasa `enforcement_override = 'off'`,
+ *   and platform admin bypass.
+ * - Strictly fail-open on transient DB/schema errors so billing glitches never block admissions.
+ */
+export async function checkMadrasaStudentLimit(
+  madrasaId: string | null | undefined,
+  addingCount = 1,
+  deps?: {
+    dbClient?: any;
+    now?: Date;
+    actorUserId?: string | null;
+  }
+): Promise<StudentLimitCheckResult> {
+  if (!madrasaId) {
+    return { allowed: true, limit: null, currentCount: 0 };
+  }
+  const toAdd = Math.max(1, Math.trunc(Number(addingCount) || 1));
+
+  try {
+    const bundle = await getMadrasaSubscriptionBundle(madrasaId, deps?.dbClient, deps?.now);
+    const { effective } = bundle;
+    if (effective.enforcementBypassed || effective.studentLimit === null) {
+      return { allowed: true, limit: effective.studentLimit, currentCount: 0 };
+    }
+
+    const db = deps?.dbClient || (await createAdminClient());
+    let currentCount: number | null = null;
+    try {
+      const activeRes = await applyActiveFilter(
+        db
+          .from("students")
+          .select("id", { count: "exact", head: true })
+          .eq("madrasa_id", madrasaId)
+      );
+      if (!activeRes.error && typeof activeRes.count === "number") {
+        currentCount = activeRes.count;
+      } else if (activeRes.error) {
+        // Fallback when deleted_at column is not yet migrated on an older DB
+        const plainRes = await db
+          .from("students")
+          .select("id", { count: "exact", head: true })
+          .eq("madrasa_id", madrasaId);
+        if (!plainRes.error && typeof plainRes.count === "number") {
+          currentCount = plainRes.count;
+        }
+      }
+    } catch {
+      // Fail-open if student count query fails
+      return { allowed: true, limit: effective.studentLimit, currentCount: 0 };
+    }
+
+    if (currentCount === null) {
+      return { allowed: true, limit: effective.studentLimit, currentCount: 0 };
+    }
+
+    if (currentCount + toAdd > effective.studentLimit) {
+      // Platform admin bypass (lazy check only when over limit)
+      if (deps?.actorUserId) {
+        try {
+          const { isUserPlatformAdmin } = await import("@/lib/platform-admin-server");
+          if (await isUserPlatformAdmin(deps.actorUserId, db)) {
+            return { allowed: true, limit: effective.studentLimit, currentCount };
+          }
+        } catch {
+          // ignore platform admin check error and enforce tenant limit
+        }
+      }
+      const { formatStudentLimitErrorMessageBn, SUBSCRIPTION_STUDENT_LIMIT_CODE } = await import(
+        "@/lib/subscription"
+      );
+      return {
+        allowed: false,
+        limit: effective.studentLimit,
+        currentCount,
+        error: formatStudentLimitErrorMessageBn(effective.studentLimit),
+        errorCode: SUBSCRIPTION_STUDENT_LIMIT_CODE,
+      };
+    }
+
+    return { allowed: true, limit: effective.studentLimit, currentCount };
+  } catch (err: any) {
+    console.warn("[subscription-server] checkMadrasaStudentLimit failed (fail-open):", err?.message);
+    return { allowed: true, limit: null, currentCount: 0 };
+  }
+}
+
 export async function listSubscriptionPlans(
   options?: { activeOnly?: boolean },
   dbClient?: any

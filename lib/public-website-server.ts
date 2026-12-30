@@ -582,6 +582,18 @@ export async function resolveTenantByWebsiteSlug(
   const access = await checkMadrasaPlatformAccess(madrasaId, db);
   if (!access.allowed) return null;
 
+  // Batch 29B (Spec §4.3): Public site stays UP during read_only/unpaid;
+  // ONLY billing-suspended (`phase === 'suspended' && access === 'blocked'`) closes it (like platform-suspended).
+  try {
+    const { getEffectiveSubscriptionForMadrasa } = await import("@/lib/subscription-server");
+    const subEff = await getEffectiveSubscriptionForMadrasa(madrasaId, db);
+    if (subEff.phase === "suspended" && subEff.access === "blocked") {
+      return null;
+    }
+  } catch {
+    // Fail-open: never take down a public website on transient subscription lookup failure
+  }
+
   const profile = await fetchMadrasaBaseProfile(madrasaId, db);
   return {
     madrasaId,
@@ -628,6 +640,18 @@ export async function resolvePublicWebsiteBySlug(
   const { checkMadrasaPlatformAccess } = await import("@/lib/platform-admin-server");
   const access = await checkMadrasaPlatformAccess(madrasaId, db);
   if (!access.allowed) return null;
+
+  // Batch 29B (Spec §4.3): Public site stays UP during read_only/unpaid;
+  // ONLY billing-suspended (`phase === 'suspended' && access === 'blocked'`) closes it.
+  try {
+    const { getEffectiveSubscriptionForMadrasa } = await import("@/lib/subscription-server");
+    const subEff = await getEffectiveSubscriptionForMadrasa(madrasaId, db);
+    if (subEff.phase === "suspended" && subEff.access === "blocked") {
+      return null;
+    }
+  } catch {
+    // Fail-open
+  }
 
   const { madrasaName, config, registrationNo } = await getMadrasaWebsiteConfig(madrasaId, db);
   if (!config.enabled || config.slug !== check.normalized) return null;

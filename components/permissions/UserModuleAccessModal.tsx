@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  MODULE_PLAN_BLOCKED_BADGE_BN,
   MODULE_PLATFORM_BLOCKED_BADGE_BN,
   MODULE_REGISTRY,
 } from "@/lib/module-access";
@@ -20,6 +21,7 @@ import { toBanglaNumber } from "@/lib/numberToBangla";
 interface Props {
   user: MadrasaUser;
   platformBlockedModules: string[];
+  planBlockedModules?: string[];
   initialUserBlockedModules: string[];
   onClose: () => void;
   onSaved: (userId: string, nextUserBlocked: string[]) => void;
@@ -28,6 +30,7 @@ interface Props {
 export default function UserModuleAccessModal({
   user,
   platformBlockedModules,
+  planBlockedModules = [],
   initialUserBlockedModules,
   onClose,
   onSaved,
@@ -36,10 +39,16 @@ export default function UserModuleAccessModal({
     () => new Set(platformBlockedModules || []),
     [platformBlockedModules]
   );
+  const planBlockedSet = useMemo(
+    () => new Set(planBlockedModules || []),
+    [planBlockedModules]
+  );
   const [userBlockedSet, setUserBlockedSet] = useState<Set<string>>(
     () =>
       new Set(
-        (initialUserBlockedModules || []).filter((id) => !platformBlockedSet.has(id))
+        (initialUserBlockedModules || []).filter(
+          (id) => !platformBlockedSet.has(id) && !planBlockedSet.has(id)
+        )
       )
   );
   const [search, setSearch] = useState("");
@@ -61,12 +70,12 @@ export default function UserModuleAccessModal({
   }, [search]);
 
   const effectiveBlockedCount = useMemo(() => {
-    const union = new Set<string>([...platformBlockedSet, ...userBlockedSet]);
+    const union = new Set<string>([...platformBlockedSet, ...planBlockedSet, ...userBlockedSet]);
     return union.size;
-  }, [platformBlockedSet, userBlockedSet]);
+  }, [platformBlockedSet, planBlockedSet, userBlockedSet]);
 
   const toggleUserBlock = (moduleId: string) => {
-    if (platformBlockedSet.has(moduleId)) return;
+    if (platformBlockedSet.has(moduleId) || planBlockedSet.has(moduleId)) return;
     setError(null);
     setSuccessMsg(null);
     setUserBlockedSet((prev) => {
@@ -187,14 +196,16 @@ export default function UserModuleAccessModal({
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {filteredModules.map((mod) => {
               const isPlatformBlocked = platformBlockedSet.has(mod.id);
+              const isPlanBlocked = !isPlatformBlocked && planBlockedSet.has(mod.id);
+              const isLockedByHigherTier = isPlatformBlocked || isPlanBlocked;
               const isUserBlocked = userBlockedSet.has(mod.id);
-              const checked = isPlatformBlocked || isUserBlocked;
+              const checked = isLockedByHigherTier || isUserBlocked;
 
               return (
                 <label
                   key={mod.id}
                   className={`flex items-start gap-3 rounded-xl border p-3 transition ${
-                    isPlatformBlocked
+                    isLockedByHigherTier
                       ? "cursor-not-allowed border-slate-200 bg-slate-100/90 opacity-85"
                       : checked
                         ? "cursor-pointer border-rose-200 bg-rose-50/70"
@@ -204,7 +215,7 @@ export default function UserModuleAccessModal({
                   <input
                     type="checkbox"
                     checked={checked}
-                    disabled={isPlatformBlocked || isPending}
+                    disabled={isLockedByHigherTier || isPending}
                     onChange={() => toggleUserBlock(mod.id)}
                     className="mt-0.5 h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 disabled:cursor-not-allowed"
                   />
@@ -217,6 +228,11 @@ export default function UserModuleAccessModal({
                         <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-white">
                           <Lock className="h-2.5 w-2.5" />
                           {MODULE_PLATFORM_BLOCKED_BADGE_BN}
+                        </span>
+                      ) : isPlanBlocked ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                          <Lock className="h-2.5 w-2.5" />
+                          {MODULE_PLAN_BLOCKED_BADGE_BN}
                         </span>
                       ) : isUserBlocked ? (
                         <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">

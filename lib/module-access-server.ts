@@ -20,6 +20,7 @@ export interface MadrasaModuleAccessState {
 export interface EffectiveUserModuleAccess {
   tenantBlocked: string[];
   userBlocked: string[];
+  planBlocked: string[];
   effectiveBlocked: string[];
 }
 
@@ -107,20 +108,44 @@ export async function getPlatformBlockedModulesForMadrasa(
   return state.tenantBlocked;
 }
 
+export async function getPlanBlockedModulesForMadrasa(
+  madrasaId: string | null | undefined,
+  dbClient?: any
+): Promise<string[]> {
+  if (!madrasaId) return [];
+  try {
+    const { getMadrasaPlanBlockedModules } = await import("@/lib/subscription-server");
+    return await getMadrasaPlanBlockedModules(madrasaId, dbClient);
+  } catch {
+    // Fail-open: subscription/plan read failure must never lock modules
+    return [];
+  }
+}
+
 export async function getEffectiveBlockedModulesForUser(
   madrasaId: string | null | undefined,
   userId: string | null | undefined,
   dbClient?: any
 ): Promise<EffectiveUserModuleAccess> {
   if (!madrasaId) {
-    return { tenantBlocked: [], userBlocked: [], effectiveBlocked: [] };
+    return { tenantBlocked: [], userBlocked: [], planBlocked: [], effectiveBlocked: [] };
   }
-  const state = await getMadrasaModuleAccessState(madrasaId, dbClient);
+  // Keep tenant/user module blocks fail-closed (FOLLOWUP99 security boundary),
+  // while subscription plan module limits remain strictly fail-open (Batch 29B).
+  const [state, planBlocked] = await Promise.all([
+    getMadrasaModuleAccessState(madrasaId, dbClient),
+    getPlanBlockedModulesForMadrasa(madrasaId, dbClient),
+  ]);
   const userBlocked = userId ? state.userBlockedByUserId[userId] || [] : [];
-  const effectiveBlocked = computeEffectiveBlockedModules(state.tenantBlocked, userBlocked);
+  const effectiveBlocked = computeEffectiveBlockedModules(
+    state.tenantBlocked,
+    userBlocked,
+    planBlocked
+  );
   return {
     tenantBlocked: state.tenantBlocked,
     userBlocked,
+    planBlocked,
     effectiveBlocked,
   };
 }
