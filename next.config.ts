@@ -16,6 +16,11 @@ const nextConfig: NextConfig = {
     serverActions: {
       bodySizeLimit: '100mb',
     },
+    // Low-memory hosts (e.g. 2GB shared) set LOW_MEMORY_BUILD=true to keep
+    // the production build inside the plan limit.
+    ...(process.env.LOW_MEMORY_BUILD === 'true'
+      ? { cpus: 1, webpackMemoryOptimizations: true }
+      : {}),
   },
   images: {
     unoptimized: true,
