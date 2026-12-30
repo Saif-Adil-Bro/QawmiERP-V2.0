@@ -1,5 +1,6 @@
 "use server";
 
+import { softDeleteRows } from "@/lib/soft-delete";
 import { writeGuard } from "@/lib/action-authorization";
 import { isMissingTableError } from "@/lib/audit-log";
 import { revalidatePath } from "next/cache";
@@ -77,7 +78,9 @@ export async function deleteNotice(id: string) {
   if (!finalMadrasaId) throw new Error("Madrasa ID not found");
 
   const supabase = await createClient();
-  const { error } = await supabase.from("notices").delete().eq("madrasa_id", finalMadrasaId).eq("id", id);
+  const { error } = await softDeleteRows(supabase, "notices", (q) =>
+    q.eq("madrasa_id", finalMadrasaId).eq("id", id),
+  );
   
   if (error) {
     throw new Error(error.message);

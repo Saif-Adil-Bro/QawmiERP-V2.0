@@ -8,6 +8,7 @@ import {
 
 type MadrasaMetadataLike = Partial<Awaited<ReturnType<typeof getMadrasaMetadata>>>;
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
+import { upsertActiveRows } from "@/lib/soft-delete";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import { runTrackedCronJob } from "@/lib/automation/cron-auth";
 import { resolveStudentClassName } from "@/lib/attendance-truth";
@@ -460,13 +461,18 @@ export async function autoMarkHolidayAttendanceForDate(opts: {
     let insertedCount = 0;
     for (let i = 0; i < plan.rowsToInsert.length; i += 250) {
       const chunk = plan.rowsToInsert.slice(i, i + 250);
-      const { data: insertedRows, error: upsertErr } = await admin
-        .from("attendance")
-        .upsert(chunk, {
+      const { data: insertedRows, error: upsertErr } = await upsertActiveRows(
+        admin,
+        "attendance",
+        chunk,
+        {
           onConflict: "student_id, date",
+          conflictColumns: ["student_id", "date"],
+          madrasaId,
           ignoreDuplicates: true,
-        })
-        .select("id");
+          select: "id",
+        },
+      );
 
       if (upsertErr) {
         return {

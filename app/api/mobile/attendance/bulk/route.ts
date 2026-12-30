@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { authenticateMobileRequest, mobileError, mobileSuccess } from "@/lib/mobile-api";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { attendanceStatuses } from "@/lib/portal/rules";
+import { softDeleteRows } from "@/lib/soft-delete";
 import {
   canEditPastAttendanceCtx,
   isAttendanceAdminOrApprover,
@@ -192,12 +193,12 @@ export async function POST(req: NextRequest) {
       };
     });
 
-    await auth.adminClient
-      .from("attendance")
-      .delete()
-      .eq("madrasa_id", auth.ctx.madrasaId)
-      .eq("date", date)
-      .in("student_id", uniqueStudentIds);
+    await softDeleteRows(auth.adminClient, "attendance", (q) =>
+      q
+        .eq("madrasa_id", auth.ctx.madrasaId)
+        .eq("date", date)
+        .in("student_id", uniqueStudentIds),
+    );
 
     const { data, error } = await auth.adminClient
       .from("attendance")

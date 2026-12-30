@@ -12,6 +12,7 @@ import {
 } from "@/lib/student-utils";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
 import { toDhakaDateString } from "@/lib/date-utils";
+import { fromIncludingDeleted } from "@/lib/soft-delete";
 
 export const dynamic = "force-dynamic";
 
@@ -42,15 +43,14 @@ export async function POST(req: NextRequest) {
 
     const tenant = auth.ctx.madrasaId;
 
-    // Fetch tenant's classes and existing students for strict ownership & roll checks
+    // Fetch tenant's classes and existing students (including soft-deleted so issued rolls/IDs are never reused)
     const [{ data: tenantClasses, error: clsErr }, { data: existingStudents, error: stuErr }, meta, prefix] =
       await Promise.all([
         auth.adminClient
           .from("classes")
           .select("id, name")
           .eq("madrasa_id", tenant),
-        auth.adminClient
-          .from("students")
+        fromIncludingDeleted(auth.adminClient, "students")
           .select("id, class_id, first_name, last_name, roll_number, created_at")
           .eq("madrasa_id", tenant),
         getMadrasaMetadata(tenant, true),
@@ -70,6 +70,10 @@ export async function POST(req: NextRequest) {
       metaPatch: Record<string, unknown>;
     }> = [];
     const batchRollSeen = new Set<string>();
+    const mergedMetaProfiles = {
+      ...(((meta as any)?.deleted_student_profiles || {}) as Record<string, any>),
+      ...(meta?.student_profiles || {}),
+    };
 
     for (let i = 0; i < list.length; i++) {
       const raw = list[i];
@@ -117,7 +121,7 @@ export async function POST(req: NextRequest) {
           classId,
           rollNumber: String(rawRoll),
           sqlStudents: existingStudents || [],
-          metaProfiles: meta?.student_profiles || null,
+          metaProfiles: mergedMetaProfiles,
         });
         if (!conflict.available) {
           return mobileError(
@@ -143,9 +147,13 @@ export async function POST(req: NextRequest) {
     // Hydrate metadata profiles (with sequential official IDs) and current-session enrollments
     const profiles: Record<string, any> = { ...(meta.student_profiles || {}) };
     const usedIds = new Set<string>();
-    for (const p of Object.values(profiles)) {
+    const collectUsed = (p: any) => {
       const code = String((p as any)?.student_id || (p as any)?.student_id_code || "").trim();
       if (code) usedIds.add(code.toUpperCase());
+    };
+    for (const p of Object.values(profiles)) collectUsed(p);
+    for (const p of Object.values(((meta as any)?.deleted_student_profiles || {}) as Record<string, any>)) {
+      collectUsed(p);
     }
 
     const allKnown = [...(existingStudents || []), ...inserted];
@@ -198,7 +206,7 @@ export async function POST(req: NextRequest) {
 
     const saved = await saveMadrasaMetadata(tenant, meta);
     if (!saved) {
-      // Compensate: remove all newly inserted SQL rows so no unhydrated orphans remain
+      // HARD DELETE (FOLLOWUP171C): compensating rollback of newly bulk-inserted rows when metadata save fails.
       const insertedIds = inserted.map((r) => r.id).filter(Boolean);
       if (insertedIds.length > 0) {
         await auth.adminClient

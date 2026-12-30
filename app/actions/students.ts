@@ -6,6 +6,11 @@ import {rows} from '@/lib/portal/queries';
 import { toDhakaDateString } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
 import { createClient, createAdminClient, getAuthUser, getWebAppSession } from "@/lib/supabase/server";
+import {
+  fromIncludingDeleted,
+  restoreSoftDeletedRows,
+  softDeleteRows,
+} from "@/lib/soft-delete";
 import { revalidatePath } from "next/cache";
 import {
   getMadrasaMetadata,
@@ -669,8 +674,8 @@ export async function getNextClassRoll(classId: string): Promise<{ nextRoll: str
       return { nextRoll: "1", existingRolls: [] };
     }
 
-    const { data: studentsData } = await adminClient
-      .from("students")
+    // Issued roll/serial numbers are never reused even after soft delete (FOLLOWUP171C)
+    const { data: studentsData } = await fromIncludingDeleted(adminClient, "students")
       .select("id, roll_number, class_id, first_name, last_name")
       .eq("class_id", cleanClassId)
       .eq("madrasa_id", authMadrasaId);
@@ -689,11 +694,16 @@ export async function getNextClassRoll(classId: string): Promise<{ nextRoll: str
       }
     };
 
-    (studentsData || []).forEach((s) => recordRoll(s.roll_number));
+    (studentsData || []).forEach((s: any) => recordRoll(s.roll_number));
 
     const meta = await getMadrasaMetadata(authMadrasaId);
     const profiles = meta?.student_profiles || {};
     for (const profile of Object.values(profiles)) {
+      if (!profile || String(profile.class_id || "").trim() !== cleanClassId) continue;
+      recordRoll(profile.roll_number);
+    }
+    const deletedProfiles = ((meta as any)?.deleted_student_profiles || {}) as Record<string, any>;
+    for (const profile of Object.values(deletedProfiles)) {
       if (!profile || String(profile.class_id || "").trim() !== cleanClassId) continue;
       recordRoll(profile.roll_number);
     }
@@ -740,8 +750,11 @@ export async function checkRollAvailability(
       return { available: false, conflictStudentName: "নির্বাচিত জামাত খুঁজে পাওয়া যায়নি" };
     }
 
-    const { data: studentsData, error: studentsErr } = await adminClient
-      .from("students")
+    // Issued roll/serial numbers are never reused even after soft delete (FOLLOWUP171C)
+    const { data: studentsData, error: studentsErr } = await fromIncludingDeleted(
+      adminClient,
+      "students",
+    )
       .select("id, roll_number, class_id, first_name, last_name")
       .eq("class_id", cleanClassId)
       .eq("madrasa_id", authMadrasaId);
@@ -751,20 +764,23 @@ export async function checkRollAvailability(
     }
 
     const meta = await getMadrasaMetadata(authMadrasaId);
+    const mergedMetaProfiles = {
+      ...(((meta as any)?.deleted_student_profiles || {}) as Record<string, any>),
+      ...(meta?.student_profiles || {}),
+    };
 
     const result = findRollConflict({
       classId: cleanClassId,
       rollNumber: cleanRoll,
       sqlStudents: studentsData || [],
-      metaProfiles: meta?.student_profiles || null,
+      metaProfiles: mergedMetaProfiles,
       excludeStudentId,
     });
 
     if (!result.available) {
       let conflictName = result.conflictStudentName;
       if (!conflictName && result.conflictStudentId) {
-        const { data: conflictRow } = await adminClient
-          .from("students")
+        const { data: conflictRow } = await fromIncludingDeleted(adminClient, "students")
           .select("first_name, last_name")
           .eq("id", result.conflictStudentId)
           .eq("madrasa_id", authMadrasaId)
@@ -1058,20 +1074,24 @@ export async function createStudent(
       const meta = await getMadrasaMetadata(finalMadrasaId);
 
       // 1. Save extended student profile with strictly unique sequential student_id
+      // Issued student_id serials are never reused even after soft delete (FOLLOWUP171C)
       if (!meta.student_profiles) meta.student_profiles = {};
       const adminForIds = await createAdminClient();
-      const { data: allMadrasaStudents } = await adminForIds
-        .from("students")
+      const { data: allMadrasaStudents } = await fromIncludingDeleted(adminForIds, "students")
         .select("id, created_at")
         .eq("madrasa_id", finalMadrasaId);
       const prefix = await getMadrasaPrefixById(finalMadrasaId, meta, adminForIds);
       const usedIds = new Set<string>();
-      Object.values(meta.student_profiles).forEach((p: any) => {
+      const collectUsedId = (p: any) => {
         const existingCode = p?.student_id_formatted || p?.student_id;
         if (existingCode && typeof existingCode === "string" && !isUuid(existingCode)) {
           usedIds.add(existingCode.trim().toUpperCase());
         }
-      });
+      };
+      Object.values(meta.student_profiles).forEach(collectUsedId);
+      Object.values(((meta as any).deleted_student_profiles || {}) as Record<string, any>).forEach(
+        collectUsedId,
+      );
       const officialStudentId = generateNextUniqueStudentId(
         allMadrasaStudents || [{ id: insertedStudent.id, created_at: new Date().toISOString() }],
         { id: insertedStudent.id, created_at: new Date().toISOString() },
@@ -1178,6 +1198,7 @@ export async function createStudent(
       console.error("Auto enrollment/metadata save error, compensating SQL student row:", sessionEnrollErr);
       try {
         const compAdmin = await createAdminClient();
+        // HARD DELETE (FOLLOWUP171C): compensating rollback of brand-new unhydrated student row when metadata save fails.
         await compAdmin
           .from("students")
           .delete()
@@ -1502,6 +1523,15 @@ export async function updateStudent(
           otherUsedIds.add(code.trim().toUpperCase());
         }
       });
+      Object.entries(((meta as any).deleted_student_profiles || {}) as Record<string, any>).forEach(
+        ([sid, p]) => {
+          if (sid === id) return;
+          const code = p?.student_id_formatted || p?.student_id;
+          if (code && typeof code === "string" && !isUuid(code)) {
+            otherUsedIds.add(code.trim().toUpperCase());
+          }
+        },
+      );
       const currentCandidate = existingProfile.student_id_formatted || existingProfile.student_id || "";
       let safeOldId =
         currentCandidate &&
@@ -1511,8 +1541,8 @@ export async function updateStudent(
           : "";
       if (!safeOldId) {
         const adminForIds = await createAdminClient();
-        const { data: allMadrasaStudents } = await adminForIds
-          .from("students")
+        // Issued student_id serials are never reused even after soft delete (FOLLOWUP171C)
+        const { data: allMadrasaStudents } = await fromIncludingDeleted(adminForIds, "students")
           .select("id, created_at")
           .eq("madrasa_id", madrasaId);
         const prefix = await getMadrasaPrefixById(madrasaId, meta, adminForIds);
@@ -1789,12 +1819,12 @@ export async function deleteStudent(studentId: string) {
     };
   }
 
-  const { data: deletedRows, error } = await adminClient
-    .from("students")
-    .delete()
-    .eq("id", cleanStudentId)
-    .eq("madrasa_id", madrasaId)
-    .select("id");
+  const { data: deletedRows, error } = await softDeleteRows(
+    adminClient,
+    "students",
+    (q) => q.eq("id", cleanStudentId).eq("madrasa_id", madrasaId),
+    { select: "id" },
+  );
 
   if (error) {
     console.error("Error deleting student:", error);
@@ -1804,11 +1834,21 @@ export async function deleteStudent(studentId: string) {
     return { error: "শিক্ষার্থী মুছে ফেলা যায়নি (রেকর্ড পাওয়া যায়নি)।" };
   }
 
-  // Clean up orphaned metadata references (profiles, enrollments, id_cards, transport assignments)
+  // Clean up active metadata references (profiles, enrollments, id_cards, transport assignments)
+  // while archiving a lightweight snapshot in `deleted_student_profiles` so issued student_id/roll
+  // are never reused and `restoreStudent` can cleanly recover profile metadata.
   try {
     const meta = await getMadrasaMetadata(madrasaId, true);
     let metaDirty = false;
     if (meta.student_profiles && cleanStudentId in meta.student_profiles) {
+      const archivedProfile = meta.student_profiles[cleanStudentId];
+      if (!(meta as any).deleted_student_profiles) {
+        (meta as any).deleted_student_profiles = {};
+      }
+      (meta as any).deleted_student_profiles[cleanStudentId] = {
+        ...archivedProfile,
+        deleted_at: new Date().toISOString(),
+      };
       delete meta.student_profiles[cleanStudentId];
       metaDirty = true;
     }
@@ -1873,6 +1913,76 @@ export async function deleteStudent(studentId: string) {
     });
   } catch (actErr) {
     console.warn("Activity log delete error:", actErr);
+  }
+
+  revalidatePath("/dashboard/students");
+  return { success: true };
+}
+
+export async function restoreStudent(studentId: string) {
+  const __authz = await writeGuard("students", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "student.restore",
+  });
+  if (!__authz.allowed) return __authz.fallback;
+
+  const cleanStudentId = String(studentId || "").trim();
+  if (!cleanStudentId) {
+    return { error: "শিক্ষার্থীর আইডি আবশ্যক।" };
+  }
+
+  const supabase = await createClient();
+  const madrasaId = __authz.madrasaId || (await getAuthMadrasaId(supabase));
+  if (!madrasaId) {
+    return { error: "মাদ্রাসা সনাক্ত করা যায়নি।" };
+  }
+
+  const adminClient = await createAdminClient();
+  const { data: restoredRows, error } = await restoreSoftDeletedRows(
+    adminClient,
+    "students",
+    (q) => q.eq("id", cleanStudentId).eq("madrasa_id", madrasaId),
+    { select: "id, first_name, last_name, roll_number, class_id" },
+  );
+
+  if (error) {
+    return { error: error.message || "শিক্ষার্থী পুনরুদ্ধার করা যায়নি।" };
+  }
+  if (!Array.isArray(restoredRows) || restoredRows.length === 0) {
+    return { error: "মুছে ফেলা শিক্ষার্থীটি এই মাদ্রাসায় খুঁজে পাওয়া যায়নি।" };
+  }
+
+  const restored = restoredRows[0];
+  try {
+    const meta = await getMadrasaMetadata(madrasaId, true);
+    const archivedMap = ((meta as any).deleted_student_profiles || {}) as Record<string, any>;
+    if (cleanStudentId in archivedMap) {
+      const { deleted_at: _ignored, ...restoredProfile } = archivedMap[cleanStudentId] || {};
+      if (!meta.student_profiles) meta.student_profiles = {};
+      meta.student_profiles[cleanStudentId] = {
+        ...restoredProfile,
+        updated_at: new Date().toISOString(),
+      };
+      delete archivedMap[cleanStudentId];
+      await saveMadrasaMetadata(madrasaId, meta);
+    }
+  } catch (metaErr) {
+    console.warn("Student restore metadata recovery warning:", metaErr);
+  }
+
+  try {
+    await __authz.logAudit({
+      action: "STUDENT_RESTORED",
+      entityType: "student",
+      entityId: cleanStudentId,
+      entityLabel:
+        `${restored.first_name || ""} ${restored.last_name || ""}`.trim() || cleanStudentId,
+      summary: `শিক্ষার্থী "${`${restored.first_name || ""} ${restored.last_name || ""}`.trim() || cleanStudentId}" পুনরুদ্ধার করা হয়েছে।`,
+      newValue: restored,
+      severity: "WARNING",
+    });
+  } catch (actErr) {
+    console.warn("Activity log restore error:", actErr);
   }
 
   revalidatePath("/dashboard/students");
@@ -2010,10 +2120,9 @@ export async function bulkCreateStudents(
       });
     }
 
-    // 2. Fetch existing rolls strictly for caller's madrasa
+    // 2. Fetch existing rolls strictly for caller's madrasa (including soft-deleted so issued rolls are never reused)
     const uniqueClassIds = Array.from(new Set(resolvedRows.map((r) => r.resolvedClassId)));
-    const { data: existingClassStudents } = await adminClient
-      .from("students")
+    const { data: existingClassStudents } = await fromIncludingDeleted(adminClient, "students")
       .select("id, class_id, roll_number")
       .eq("madrasa_id", finalMadrasaId)
       .in("class_id", uniqueClassIds);
@@ -2028,7 +2137,7 @@ export async function bulkCreateStudents(
       classRollTracker[cid] = { maxRoll: 0, usedRolls: new Set<string>() };
     });
 
-    (existingClassStudents || []).forEach((s) => {
+    (existingClassStudents || []).forEach((s: any) => {
       if (s.class_id && s.roll_number !== undefined && s.roll_number !== null) {
         const rollStr = String(s.roll_number).trim();
         if (rollStr && classRollTracker[s.class_id]) {
@@ -2152,20 +2261,23 @@ export async function bulkCreateStudents(
       const enrollments = meta.enrollments || [];
       const prefix = await getMadrasaPrefixById(finalMadrasaId, meta, adminClient);
 
-      // Fetch all students for standard ID formatting calculation
-      const { data: allMadrasaStudents } = await adminClient
-        .from("students")
+      // Fetch all students (including soft-deleted) so issued student_id serials are never reused
+      const { data: allMadrasaStudents } = await fromIncludingDeleted(adminClient, "students")
         .select("id, created_at, student_id")
         .eq("madrasa_id", finalMadrasaId);
 
       const allList = allMadrasaStudents || [];
       const usedIds = new Set<string>();
-      Object.values(studentProfiles).forEach((p: any) => {
+      const collectUsedId = (p: any) => {
         const existingCode = p?.student_id_formatted || p?.student_id;
         if (existingCode && typeof existingCode === "string" && !isUuid(existingCode)) {
           usedIds.add(existingCode.trim().toUpperCase());
         }
-      });
+      };
+      Object.values(studentProfiles).forEach(collectUsedId);
+      Object.values(((meta as any).deleted_student_profiles || {}) as Record<string, any>).forEach(
+        collectUsedId,
+      );
 
       insertedStudents.forEach((st, idx) => {
         const prep = preparedMetadataList[idx];
@@ -2215,6 +2327,7 @@ export async function bulkCreateStudents(
       try {
         const insertedIds = insertedStudents.map((s) => s.id).filter(Boolean);
         if (insertedIds.length > 0) {
+          // HARD DELETE (FOLLOWUP171C): compensating rollback of newly bulk-inserted rows when metadata hydration fails.
           await adminClient
             .from("students")
             .delete()

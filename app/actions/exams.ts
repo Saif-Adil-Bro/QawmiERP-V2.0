@@ -8,6 +8,7 @@ import {rankSummaries} from '@/lib/exam-grading';
 import {examReport,publicationFlags} from '@/lib/portal/exams';
 import {webIdentity, hasRole, teacherScope} from '@/lib/portal/identity';
 import {studentRoles,teacherRoles,published} from '@/lib/portal/rules';
+import { softDeleteRows, upsertActiveRows } from "@/lib/soft-delete";
 import {
   type ExamSubjectSubPart,
   sanitizeSubParts,
@@ -526,7 +527,7 @@ export async function createExam(prevState: any, formData: FormData) {
     meta.exam_end_dates[newExamId] = end_date;
     const saved = await saveMadrasaMetadata(finalMadrasaId, meta);
     if (!saved) {
-      // Compensate: remove the newly inserted SQL exam row so retry never creates duplicates
+      // HARD DELETE (FOLLOWUP171C): compensating rollback of brand-new exam row when metadata end_date save fails.
       const { error: compErr } = await supabase
         .from("exams")
         .delete()
@@ -706,12 +707,12 @@ export async function deleteExam(examId: string) {
     return { error: "প্রকাশিত পরীক্ষা মুছে ফেলা যাবে না। আগে প্রকাশনা স্থগিত করুন।" };
   }
 
-  const { data: deletedRows, error } = await supabase
-    .from("exams")
-    .delete()
-    .eq("id", examId)
-    .eq("madrasa_id", finalMadrasaId)
-    .select("id");
+  const { data: deletedRows, error } = await softDeleteRows(
+    supabase,
+    "exams",
+    (q) => q.eq("id", examId).eq("madrasa_id", finalMadrasaId),
+    { select: "id" },
+  );
 
   if (error) {
     console.error("Error deleting exam:", error);
@@ -719,6 +720,16 @@ export async function deleteExam(examId: string) {
   }
   if (!deletedRows || deletedRows.length === 0) {
     return { error: "পরীক্ষাটি মুছে ফেলা যায়নি (রেকর্ড পাওয়া যায়নি)।" };
+  }
+
+  // Cascade soft-delete child exam_results so orphaned marks of a soft-deleted exam never appear
+  const { error: childResErr } = await softDeleteRows(
+    supabase,
+    "exam_results",
+    (q) => q.eq("exam_id", examId).eq("madrasa_id", finalMadrasaId),
+  );
+  if (childResErr) {
+    console.warn("Soft-delete cascade on exam_results warning:", childResErr.message);
   }
 
   if (finalMadrasaId) {
@@ -985,9 +996,11 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   if (lockCheck.locked) return { error: lockCheck.error, code: lockCheck.code };
 
   if (recordsToUpsert.length > 0) {
-    const { error } = await writer
-      .from("exam_results")
-      .upsert(recordsToUpsert, { onConflict: 'exam_id, student_id, subject_name' });
+    const { error } = await upsertActiveRows(writer, "exam_results", recordsToUpsert, {
+      onConflict: "exam_id, student_id, subject_name",
+      conflictColumns: ["exam_id", "student_id", "subject_name"],
+      madrasaId: finalMadrasaId,
+    });
 
     if (error) {
       console.error("Error saving marks:", error);
@@ -996,13 +1009,13 @@ export async function saveExamMarks(examId: string, subjectName: string, marksDa
   }
 
   if (studentIdsToClear.length > 0) {
-    const { error: deleteError } = await writer
-      .from("exam_results")
-      .delete()
-      .eq("madrasa_id", finalMadrasaId)
-      .eq("exam_id", examId)
-      .eq("subject_name", subjectName)
-      .in("student_id", studentIdsToClear);
+    const { error: deleteError } = await softDeleteRows(writer, "exam_results", (q) =>
+      q
+        .eq("madrasa_id", finalMadrasaId)
+        .eq("exam_id", examId)
+        .eq("subject_name", subjectName)
+        .in("student_id", studentIdsToClear),
+    );
 
     if (deleteError) {
       console.error("Error clearing marks:", deleteError);

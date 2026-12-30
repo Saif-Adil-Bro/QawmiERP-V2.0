@@ -58,12 +58,15 @@ export async function getDashboardAttendance30dSummary(
 
   // Fail-soft legacy path
   const readDb = options?.fallbackClient || db;
-  const { data: rows } = await readDb
-    .from("attendance")
-    .select("student_id, status")
-    .eq("madrasa_id", madrasaId)
-    .gte("date", thirtyDaysAgo)
-    .lte("date", today);
+  const { applyActiveFilter } = await import("@/lib/soft-delete");
+  const { data: rows } = await applyActiveFilter(
+    readDb
+      .from("attendance")
+      .select("student_id, status")
+      .eq("madrasa_id", madrasaId)
+      .gte("date", thirtyDaysAgo)
+      .lte("date", today),
+  );
 
   const rosterIds = options?.activeRosterIds;
   const counts: DashboardAttendance30dSummary = { present: 0, absent: 0, leave: 0, late: 0 };
@@ -120,6 +123,7 @@ export async function getDashboardExamPassSummary(
 
   // Fail-soft legacy path
   const readDb = options?.fallbackClient || db;
+  const { applyActiveFilter } = await import("@/lib/soft-delete");
   const selectCols = options?.includeStudentJoin
     ? "exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title, status), students(class_id)"
     : "exam_id, student_id, subject_name, marks_obtained, total_marks, exams(id, title, status)";
@@ -131,10 +135,12 @@ export async function getDashboardExamPassSummary(
     { data: examSettingsData },
     examMeta,
   ] = await Promise.all([
-    readDb
-      .from("exam_results")
-      .select(selectCols)
-      .eq("madrasa_id", madrasaId),
+    applyActiveFilter(
+      readDb
+        .from("exam_results")
+        .select(selectCols)
+        .eq("madrasa_id", madrasaId),
+    ),
     readDb
       .from("exam_subjects")
       .select("exam_id, class_id, subject_name, total_marks, pass_marks")

@@ -10,6 +10,7 @@ import { toDhakaDateStringFrom, toDhakaDateString, getDhakaYear } from "@/lib/da
 import { PORTAL_ROLES, writeGuard } from "@/lib/action-authorization";
 import { validDate } from "@/lib/portal/rules";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
+import { softDeleteRows } from "@/lib/soft-delete";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import {
   getMadrasaMetadata,
@@ -555,6 +556,7 @@ export async function createStaffMember(payload: {
       if (!adminClientRef) return;
       if (teacherInserted) {
         try {
+          // HARD DELETE (FOLLOWUP171C): compensating rollback of a brand-new partially created teachers row on failed create.
           await adminClientRef
             .from("teachers")
             .delete()
@@ -2498,12 +2500,12 @@ export async function deleteStaffMember(staffId: string) {
       await deleteStructuredStaffLeavesForStaff(madrasaId, delId);
     }
 
-    // 3. Delete from SQL `teachers` table strictly by ID + madrasa_id (never by email!)
-    const { error: teacherDelErr } = await adminClient
-      .from("teachers")
-      .delete()
-      .in("id", idsToDelete)
-      .eq("madrasa_id", madrasaId);
+    // 3. Soft-delete from SQL `teachers` table strictly by ID + madrasa_id (never by email!)
+    const { error: teacherDelErr } = await softDeleteRows(
+      adminClient,
+      "teachers",
+      (q) => q.in("id", idsToDelete).eq("madrasa_id", madrasaId),
+    );
     if (teacherDelErr) {
       return { error: `শিক্ষক টেবিল থেকে মুছে ফেলা ব্যর্থ হয়েছে: ${teacherDelErr.message}` };
     }

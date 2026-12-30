@@ -9,6 +9,7 @@ import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata } from "@/lib/sessions";
+import { applyActiveFilter } from "@/lib/soft-delete";
 import {
   Syllabus,
   DailyClassRecord,
@@ -1284,19 +1285,23 @@ export async function reconcileDeletedKitabSessionAction(params: {
     }> = [];
     try {
       const admin = await createAdminClient();
-      const { data: classStudents } = await admin
-        .from("students")
-        .select("id")
-        .eq("madrasa_id", madrasaId)
-        .eq("class_id", params.class_id);
+      const { data: classStudents } = await applyActiveFilter(
+        admin
+          .from("students")
+          .select("id")
+          .eq("madrasa_id", madrasaId)
+          .eq("class_id", params.class_id),
+      );
       const studentIds = (classStudents || []).map((s: any) => s.id).filter(Boolean);
       if (studentIds.length > 0) {
-        const { data: dbLogs } = await admin
-          .from("kitab_logs")
-          .select("id, kitab_name, page_from, page_to, notes")
-          .eq("madrasa_id", madrasaId)
-          .eq("log_date", params.date)
-          .in("student_id", studentIds);
+        const { data: dbLogs } = await applyActiveFilter(
+          admin
+            .from("kitab_logs")
+            .select("id, kitab_name, page_from, page_to, notes")
+            .eq("madrasa_id", madrasaId)
+            .eq("log_date", params.date)
+            .in("student_id", studentIds),
+        );
         const normTarget = normalizeKitabBookTitle(params.kitab_name);
         authoritativeRemainingLogs = (dbLogs || []).filter(
           (l: any) => normalizeKitabBookTitle(l?.kitab_name) === normTarget

@@ -9,6 +9,7 @@ import {
   saveMadrasaMetadata,
 } from "./sessions";
 import { getDhakaYear, toDhakaDateString } from "./date-utils";
+import { applyActiveFilter, fromIncludingDeleted } from "./soft-delete";
 import {
   DEFAULT_FEE_TYPES,
   SYSTEM_FEE_TYPE_IDS,
@@ -392,10 +393,12 @@ async function fetchFeeMetadataUncached(
       wantStudentFees
         ? rows(
             () => {
-              let q: any = adminClient
-                .from("student_fees")
-                .select(sfColumns)
-                .eq("madrasa_id", madrasaId);
+              let q: any = applyActiveFilter(
+                adminClient
+                  .from("student_fees")
+                  .select(sfColumns)
+                  .eq("madrasa_id", madrasaId),
+              );
               if (options?.studentId) q = q.eq("student_id", options.studentId);
               if (options?.sessionId) q = q.eq("session_id", options.sessionId);
               if (options?.billingPeriod) q = q.eq("billing_period", options.billingPeriod);
@@ -488,8 +491,8 @@ async function fetchFeeMetadataUncached(
         const refRows: any[] = [];
         for (let i = 0; i < idsArr.length; i += 200) {
           const chunk = idsArr.slice(i, i + 200);
-          const { data } = await adminClient
-            .from("student_fees")
+          // Historical receipts keep fund attribution even if an unpaid bill were later soft-deleted
+          const { data } = await fromIncludingDeleted(adminClient, "student_fees")
             .select(STUDENT_FEE_FUND_REF_COLUMNS)
             .eq("madrasa_id", madrasaId)
             .in("id", chunk);
@@ -758,8 +761,7 @@ export async function promoteMetadataBillsForRelationalWrite(
   const ids = Array.from(new Set(candidateBills.map((b) => String(b.id))));
   let existingIds = new Set<string>();
   try {
-    const { data: existingRows, error } = await db
-      .from("student_fees")
+    const { data: existingRows, error } = await fromIncludingDeleted(db, "student_fees")
       .select("id")
       .eq("madrasa_id", tenant)
       .in("id", ids);
@@ -871,6 +873,7 @@ export async function rollbackPromotedMetadataBills(
   try {
     const db = dbClient || (await createAdminClient());
     if (!db || typeof db.from !== "function") return;
+    // HARD DELETE (FOLLOWUP171C): compensating rollback of freshly promoted unreferenced rows after relational RPC failure.
     await db
       .from("student_fees")
       .delete()
@@ -1413,12 +1416,13 @@ export async function readStudentFeeCollectionContext(
       .order("created_at", { ascending: true }),
     rows(
       () =>
-        adminClient
-          .from("student_fees")
-          .select(STUDENT_FEE_COLUMNS)
-          .eq("madrasa_id", madrasaId)
-          .eq("student_id", studentId)
-          .order("created_at", { ascending: false }),
+        applyActiveFilter(
+          adminClient
+            .from("student_fees")
+            .select(STUDENT_FEE_COLUMNS)
+            .eq("madrasa_id", madrasaId)
+            .eq("student_id", studentId),
+        ).order("created_at", { ascending: false }),
       true,
     ),
     getMadrasaMetadata(madrasaId, true),
@@ -1568,12 +1572,13 @@ export async function readStudentFeeExistenceCheck(
 ): Promise<{ hasBills: boolean; hasPayments: boolean }> {
   const adminClient = await createAdminClient();
   const [billRes, payRes, meta] = await Promise.all([
-    adminClient
-      .from("student_fees")
-      .select("id")
-      .eq("madrasa_id", madrasaId)
-      .eq("student_id", studentId)
-      .limit(1),
+    applyActiveFilter(
+      adminClient
+        .from("student_fees")
+        .select("id")
+        .eq("madrasa_id", madrasaId)
+        .eq("student_id", studentId),
+    ).limit(1),
     adminClient
       .from("fee_payments")
       .select("id")

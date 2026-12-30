@@ -301,9 +301,17 @@ export async function runPhaseBBackfill(options: { dryRun?: boolean; targetMadra
           };
 
           if (!dryRun) {
-            const { error: sfErr } = await adminClient
-              .from("student_fees")
-              .upsert(feePayload, { onConflict: "madrasa_id,session_id,student_id,fee_type_id,billing_period" });
+            const { upsertActiveRows } = await import("@/lib/soft-delete");
+            const { error: sfErr } = await upsertActiveRows(
+              adminClient,
+              "student_fees",
+              [feePayload],
+              {
+                onConflict: "madrasa_id,session_id,student_id,fee_type_id,billing_period",
+                conflictColumns: ["madrasa_id", "session_id", "student_id", "fee_type_id", "billing_period"],
+                madrasaId: feePayload.madrasa_id,
+              },
+            );
             if (sfErr) {
               report.errors.push(`StudentFee ${sf.id} upsert: ${sfErr.message}`);
             } else {

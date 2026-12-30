@@ -7,6 +7,7 @@ import { createClient, createAdminClient, getAuthUser, getWebAppSession } from "
 import { requirePermission } from "@/lib/permissions-server";
 import { revalidatePath } from "next/cache";
 import { logAuditEvent } from "@/lib/audit-log";
+import { applyActiveFilter, softDeleteRows } from "@/lib/soft-delete";
 import { getAuthMadrasaId, getStudents } from "./students";
 import {
   deriveCommonSessionNote,
@@ -127,12 +128,14 @@ async function fetchClassKitabSessionLogs(
     if (studentIds.length === 0) return [];
 
     // Deliberately excludes performance_rating so per-student ratings never enter syllabus
-    const { data: logs } = await admin
-      .from("kitab_logs")
-      .select("id, kitab_name, page_from, page_to, notes")
-      .eq("madrasa_id", madrasaId)
-      .eq("log_date", logDate)
-      .in("student_id", studentIds);
+    const { data: logs } = await applyActiveFilter(
+      admin
+        .from("kitab_logs")
+        .select("id, kitab_name, page_from, page_to, notes")
+        .eq("madrasa_id", madrasaId)
+        .eq("log_date", logDate)
+        .in("student_id", studentIds),
+    );
 
     return (logs || []).filter(
       (l: any) => normalizeKitabBookTitle(l?.kitab_name) === normBook
@@ -677,19 +680,15 @@ export async function deleteKitabLog(logId: string, studentId?: string) {
     }
   }
 
-  const { error } = await supabase
-    .from("kitab_logs")
-    .delete()
-    .eq("id", cleanLogId)
-    .eq("madrasa_id", finalMadrasaId);
+  const { error } = await softDeleteRows(supabase, "kitab_logs", (q) =>
+    q.eq("id", cleanLogId).eq("madrasa_id", finalMadrasaId),
+  );
 
   if (error) {
     try {
-      const { error: adminErr } = await admin
-        .from("kitab_logs")
-        .delete()
-        .eq("id", cleanLogId)
-        .eq("madrasa_id", finalMadrasaId);
+      const { error: adminErr } = await softDeleteRows(admin, "kitab_logs", (q) =>
+        q.eq("id", cleanLogId).eq("madrasa_id", finalMadrasaId),
+      );
       if (adminErr) {
         return { error: adminErr.message };
       }

@@ -310,9 +310,10 @@ async function countFeeTypeBillReferences(
 
   try {
     const adminClient = await createAdminClient();
+    const { fromIncludingDeleted } = await import("@/lib/soft-delete");
     const [sqlRefRes, legacyMeta] = await Promise.all([
-      adminClient
-        .from("student_fees")
+      // Include soft-deleted student_fees because FK student_fees.fee_type_id is ON DELETE RESTRICT
+      fromIncludingDeleted(adminClient, "student_fees")
         .select("id", { count: "exact", head: true })
         .eq("madrasa_id", madrasaId)
         .eq("fee_type_id", feeTypeId),

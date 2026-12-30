@@ -257,24 +257,29 @@ describe("FOLLOWUP124 — Blanking a saved mark deletes it while keeping 0 as a 
 
     expect(res).toEqual({ success: true, clearedCount: 1 });
 
-    // stu-1's হিদায়া row is deleted
+    // stu-1's হিদায়া row is soft-deleted (FOLLOWUP171C: removed from active rows, deleted_at stamped)
     expect(
       state.exam_results.find(
-        (r) => r.student_id === "stu-1" && r.subject_name === "হিদায়া"
+        (r) => r.student_id === "stu-1" && r.subject_name === "হিদায়া" && !(r as any).deleted_at
       )
     ).toBeUndefined();
+    expect(
+      typeof (
+        state.exam_results.find(
+          (r) => r.student_id === "stu-1" && r.subject_name === "হিদায়া"
+        ) as any
+      )?.deleted_at
+    ).toBe("string");
 
-    // Untouched student (stu-2) and other subject (stu-1 মিশকাত) are unaffected
-    expect(
-      state.exam_results.find(
-        (r) => r.student_id === "stu-2" && r.subject_name === "হিদায়া"
-      )?.marks_obtained
-    ).toBe(75);
-    expect(
-      state.exam_results.find(
-        (r) => r.student_id === "stu-1" && r.subject_name === "মিশকাত"
-      )?.marks_obtained
-    ).toBe(90);
+    // Untouched student (stu-2) and other subject (stu-1 মিশকাত) remain active and unaffected
+    const stu2Row = state.exam_results.find(
+      (r) => r.student_id === "stu-2" && r.subject_name === "হিদায়া" && !(r as any).deleted_at
+    );
+    expect(stu2Row?.marks_obtained).toBe(75);
+    const stu1OtherRow = state.exam_results.find(
+      (r) => r.student_id === "stu-1" && r.subject_name === "মিশকাত" && !(r as any).deleted_at
+    );
+    expect(stu1OtherRow?.marks_obtained).toBe(90);
 
     // Stored result_sub_part_marks cleared for stu-1:হিদায়া, preserved for stu-1:মিশকাত
     expect(state.subPartMarksSetting["stu-1:হিদায়া"]).toBeUndefined();

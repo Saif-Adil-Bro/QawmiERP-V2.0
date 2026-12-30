@@ -8,6 +8,7 @@ import {
 } from "@/lib/student-utils";
 import { getMadrasaPrefixById } from "@/lib/madrasa-prefix-server";
 import { toDhakaDateString } from "@/lib/date-utils";
+import { fromIncludingDeleted } from "@/lib/soft-delete";
 
 export const MOBILE_STUDENT_BULK_MAX_ROWS = 200;
 
@@ -338,7 +339,7 @@ export const guardMobileStudentWrite: MobileWriteCheck = async ({
     effectiveClassId = String(existingStudent.class_id || "").trim();
   }
 
-  // Enforce roll uniqueness within (tenant, class_id)
+  // Enforce roll uniqueness within (tenant, class_id) — issued rolls are never reused even after soft delete (FOLLOWUP171C)
   const incomingRoll = sqlPayload.roll_number;
   if (
     effectiveClassId &&
@@ -346,8 +347,7 @@ export const guardMobileStudentWrite: MobileWriteCheck = async ({
     incomingRoll !== null &&
     String(incomingRoll).trim() !== ""
   ) {
-    const { data: siblings, error: sibErr } = await db
-      .from("students")
+    const { data: siblings, error: sibErr } = await fromIncludingDeleted(db, "students")
       .select("id, class_id, first_name, last_name, roll_number")
       .eq("madrasa_id", tenant)
       .eq("class_id", effectiveClassId);
@@ -357,11 +357,15 @@ export const guardMobileStudentWrite: MobileWriteCheck = async ({
     }
 
     const meta = await getMadrasaMetadata(tenant, true).catch(() => ({} as any));
+    const mergedMetaProfiles = {
+      ...(((meta as any)?.deleted_student_profiles || {}) as Record<string, any>),
+      ...(meta?.student_profiles || {}),
+    };
     const conflict = findRollConflict({
       classId: effectiveClassId,
       rollNumber: String(incomingRoll),
       sqlStudents: siblings || [],
-      metaProfiles: meta?.student_profiles || null,
+      metaProfiles: mergedMetaProfiles,
       excludeStudentId: op === "update" ? id : null,
     });
     if (!conflict.available) {
@@ -428,17 +432,21 @@ export async function hydrateMobileStudentAfterCreate(
   const [meta, prefix, allStudentsRes] = await Promise.all([
     getMadrasaMetadata(tenant, true),
     getMadrasaPrefixById(tenant).catch(() => ""),
-    db
-      .from("students")
+    // Issued student_id serials are never reused even after soft delete (FOLLOWUP171C)
+    fromIncludingDeleted(db, "students")
       .select("id, created_at")
       .eq("madrasa_id", tenant),
   ]);
 
   const profiles: Record<string, any> = { ...(meta.student_profiles || {}) };
   const usedIds = new Set<string>();
-  for (const p of Object.values(profiles)) {
+  const collectUsed = (p: any) => {
     const code = String((p as any)?.student_id || (p as any)?.student_id_code || "").trim();
     if (code) usedIds.add(code.toUpperCase());
+  };
+  for (const p of Object.values(profiles)) collectUsed(p);
+  for (const p of Object.values(((meta as any)?.deleted_student_profiles || {}) as Record<string, any>)) {
+    collectUsed(p);
   }
 
   const allStudents = Array.isArray(allStudentsRes?.data) ? allStudentsRes.data : [row];
@@ -495,7 +503,7 @@ export async function hydrateMobileStudentAfterCreate(
 
   const saved = await saveMadrasaMetadata(tenant, meta);
   if (!saved) {
-    // Compensate: delete the newly created SQL student row so no unhydrated orphan remains
+    // HARD DELETE (FOLLOWUP171C): compensating rollback of newly created SQL student row when metadata save fails.
     await db.from("students").delete().eq("id", studentId).eq("madrasa_id", tenant);
     throw new Error("শিক্ষার্থীর মেটাডেটা প্রোফাইল সংরক্ষণ করা যায়নি; সংযোজন রোলব্যাক করা হয়েছে।");
   }
@@ -528,7 +536,8 @@ export async function syncMobileStudentAfterUpdate(
 }
 
 /**
- * Cleans up metadata references after mobile student delete.
+ * Cleans up active metadata references after mobile student soft-delete while archiving
+ * a snapshot in `deleted_student_profiles` for lossless restore & serial non-reuse.
  */
 export async function cleanupMobileStudentAfterDelete(
   studentId: string,
@@ -541,6 +550,13 @@ export async function cleanupMobileStudentAfterDelete(
   let dirty = false;
 
   if (meta.student_profiles && cleanId in meta.student_profiles) {
+    if (!(meta as any).deleted_student_profiles) {
+      (meta as any).deleted_student_profiles = {};
+    }
+    (meta as any).deleted_student_profiles[cleanId] = {
+      ...meta.student_profiles[cleanId],
+      deleted_at: new Date().toISOString(),
+    };
     delete meta.student_profiles[cleanId];
     dirty = true;
   }

@@ -10,6 +10,7 @@ import {
   webTeacher,
 } from "@/lib/portal/identity";
 import { studentRoles, teacherRoles } from "@/lib/portal/rules";
+import { restoreSoftDeletedRows, softDeleteRows } from "@/lib/soft-delete";
 import { revalidatePath } from "next/cache";
 import { createClient, getAuthUser } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "./students";
@@ -481,13 +482,12 @@ export async function deleteRoutine(id: string) {
     const scopeErr = await checkTeacherRoutineClassScope(existingRoutine.class_id);
     if (scopeErr) return { error: scopeErr };
 
-    const { data: deleted, error } = await supabase
-      .from("routines")
-      .delete()
-      .eq("madrasa_id", guard.madrasaId)
-      .eq("id", routineId)
-      .select("id")
-      .maybeSingle();
+    const { data: deleted, error } = await softDeleteRows(
+      supabase,
+      "routines",
+      (q) => q.eq("madrasa_id", guard.madrasaId).eq("id", routineId),
+      { select: "id", maybeSingle: true },
+    );
 
     if (error) {
       console.error("Error deleting routine:", error);
@@ -590,30 +590,37 @@ export async function copyDayRoutine(params: {
       }
     }
 
-    // 3. Snapshot target day rows before delete so we can restore if bulk insert fails
+    // 3. Snapshot target day rows before soft-delete so we can restore if bulk insert fails
     const backupRows: any[] = [];
+    const softDeletedTargetIds: string[] = [];
+    let overwriteDeleteMode: "soft" | "hard_fallback" = "soft";
     if (overwrite) {
       for (const targetDay of targetDays) {
         const { data: existingTarget } = await supabase
           .from("routines")
-          .select("madrasa_id, class_id, subject_id, teacher_id, day_of_week, start_time, end_time, room_number, routine_type")
+          .select("id, madrasa_id, class_id, subject_id, teacher_id, day_of_week, start_time, end_time, room_number, routine_type")
           .eq("madrasa_id", finalMadrasaId)
           .eq("class_id", class_id)
           .eq("routine_type", routine_type)
           .eq("day_of_week", targetDay);
         if (Array.isArray(existingTarget) && existingTarget.length > 0) {
-          backupRows.push(...existingTarget);
+          for (const row of existingTarget) {
+            const { id: rowId, ...rest } = row;
+            backupRows.push(rest);
+            if (rowId) softDeletedTargetIds.push(String(rowId));
+          }
         }
       }
 
       for (const targetDay of targetDays) {
-        const { error } = await supabase
-          .from("routines")
-          .delete()
-          .eq("madrasa_id", finalMadrasaId)
-          .eq("class_id", class_id)
-          .eq("routine_type", routine_type)
-          .eq("day_of_week", targetDay);
+        const { error, mode } = await softDeleteRows(supabase, "routines", (q) =>
+          q
+            .eq("madrasa_id", finalMadrasaId)
+            .eq("class_id", class_id)
+            .eq("routine_type", routine_type)
+            .eq("day_of_week", targetDay),
+        );
+        if (mode === "hard_fallback") overwriteDeleteMode = "hard_fallback";
         if (error) {
           return { error: error.message || "আগের রুটিন সরাতে সমস্যা হয়েছে।" };
         }
@@ -643,9 +650,15 @@ export async function copyDayRoutine(params: {
       if (insErr) {
         console.error("Error bulk inserting routines:", insErr);
         // Compensate: restore deleted target-day routines so we never leave data wiped
-        if (overwrite && backupRows.length > 0) {
+        if (overwrite) {
           try {
-            await supabase.from("routines").insert(backupRows);
+            if (overwriteDeleteMode === "soft" && softDeletedTargetIds.length > 0) {
+              await restoreSoftDeletedRows(supabase, "routines", (q) =>
+                q.eq("madrasa_id", finalMadrasaId).in("id", softDeletedTargetIds),
+              );
+            } else if (backupRows.length > 0) {
+              await supabase.from("routines").insert(backupRows);
+            }
           } catch {
             // Best-effort restore
           }
@@ -688,13 +701,13 @@ export async function clearDayRoutines(params: {
       return { error: "নির্বাচিত জামাতটি পাওয়া যায়নি।" };
     }
 
-    const { error } = await supabase
-      .from("routines")
-      .delete()
-      .eq("madrasa_id", guard.madrasaId)
-      .eq("class_id", params.class_id)
-      .eq("routine_type", params.routine_type)
-      .eq("day_of_week", params.day_of_week);
+    const { error } = await softDeleteRows(supabase, "routines", (q) =>
+      q
+        .eq("madrasa_id", guard.madrasaId)
+        .eq("class_id", params.class_id)
+        .eq("routine_type", params.routine_type)
+        .eq("day_of_week", params.day_of_week),
+    );
 
     if (error) {
       return { error: error.message || "দিনের রুটিন ক্লিয়ার করতে সমস্যা হয়েছে।" };

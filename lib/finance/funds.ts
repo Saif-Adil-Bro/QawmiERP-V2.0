@@ -285,12 +285,13 @@ export async function financeRows(
   columns = "*",
   through?: string,
   since?: string,
+  includeDeleted = false,
 ) {
   const rows: any[] = [];
   let after: string | undefined;
+  const { fromIncludingDeleted } = await import("@/lib/soft-delete");
   for (;;) {
-    let query = db
-      .from(table)
+    let query = (includeDeleted ? fromIncludingDeleted(db, table) : db.from(table))
       .select(columns)
       .eq("madrasa_id", tenant)
       .order("id")

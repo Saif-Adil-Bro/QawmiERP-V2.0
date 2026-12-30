@@ -16,7 +16,8 @@ export async function nextVoucherNumber(
     (kind === "expense" ? "-" : "");
   const db = await createAdminClient();
   const [expenses, bazar] = await Promise.all([
-    financeRows(db, tenant, "expenses", "id,voucher_no,description"),
+    // Issued voucher serials are never reused even if a row were soft-deleted (FOLLOWUP171C)
+    financeRows(db, tenant, "expenses", "id,voucher_no,description", undefined, undefined, true),
     financeRows(db, tenant, "bazar_expenses", "id,voucher_no,items_details"),
   ]);
   let max = 0;

@@ -10,6 +10,7 @@ import { getAuthMadrasaId, getStudents, getClasses } from "@/app/actions/student
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import {listStructuredStaffLeaves} from "@/lib/structured-config";
 import { getStaffRoster } from "@/app/actions/staff";
+import { softDeleteRows, upsertActiveRows } from "@/lib/soft-delete";
 import { loadServerPermissions } from "@/lib/permissions-server";
 import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
 import { logAuditEvent } from "@/lib/audit-log";
@@ -122,13 +123,36 @@ function validLeaveRange(start:string,end:string) {return validDate(start) && va
 async function syncApprovedAttendance(db:any,tenant:string,kind:'student'|'teacher',person:string,request:string,status:string,start:string,end:string) {
   const table=kind==='student'?'attendance':'teacher_attendance', key=`${kind}_id`;
   // Never remove a holiday, an independent request or a manually posted mark.
-  let clean=db.from(table).delete().eq('madrasa_id',tenant).eq(key,person).eq('leave_request_id',request).eq('status','Leave');
-  if(status==='APPROVED') clean=clean.or(`date.lt.${start},date.gt.${end}`);
-  const {error}=await clean; if(error) throw new Error(error.message);
+  if (table === "attendance") {
+    const { error } = await softDeleteRows(db, "attendance", (q) => {
+      let clean = q
+        .eq("madrasa_id", tenant)
+        .eq(key, person)
+        .eq("leave_request_id", request)
+        .eq("status", "Leave");
+      if (status === "APPROVED") clean = clean.or(`date.lt.${start},date.gt.${end}`);
+      return clean;
+    });
+    if (error) throw new Error(error.message);
+  } else {
+    let clean=db.from(table).delete().eq('madrasa_id',tenant).eq(key,person).eq('leave_request_id',request).eq('status','Leave');
+    if(status==='APPROVED') clean=clean.or(`date.lt.${start},date.gt.${end}`);
+    const {error}=await clean; if(error) throw new Error(error.message);
+  }
   const dates=calculateDatesInRange(start,end).filter(date=>date<=toDhakaDateString());
   if(status==='APPROVED' && dates.length){
     const records=dates.map(date=>({madrasa_id:tenant,[key]:person,date,status:'Leave',leave_request_id:request}));
-    const {error}=await db.from(table).upsert(records,{onConflict:`${key},date`,ignoreDuplicates:true});if(error) throw new Error(error.message);
+    if (table === "attendance") {
+      const { error } = await upsertActiveRows(db, "attendance", records, {
+        onConflict: `${key},date`,
+        conflictColumns: [key, "date"],
+        madrasaId: tenant,
+        ignoreDuplicates: true,
+      });
+      if (error) throw new Error(error.message);
+    } else {
+      const {error}=await db.from(table).upsert(records,{onConflict:`${key},date`,ignoreDuplicates:true});if(error) throw new Error(error.message);
+    }
   }
 }
 

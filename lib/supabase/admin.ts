@@ -1,5 +1,6 @@
 import { createClient as createSupabaseJsClient } from "@supabase/supabase-js";
 import { cache } from "react";
+import { wrapSupabaseWithSoftDelete } from "@/lib/soft-delete";
 
 // For Admin tasks like creating classes, subjects, users, bypassing RLS
 export const createAdminClient = cache(async () => {
@@ -21,10 +22,12 @@ export const createAdminClient = cache(async () => {
     throw new Error(`Invalid Supabase URL: ${supabaseUrl}. It must start with https://`);
   }
 
-  return createSupabaseJsClient(supabaseUrl, serviceKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  });
+  return wrapSupabaseWithSoftDelete(
+    createSupabaseJsClient(supabaseUrl, serviceKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    }),
+  );
 });

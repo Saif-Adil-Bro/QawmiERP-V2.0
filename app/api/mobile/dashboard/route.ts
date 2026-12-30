@@ -24,6 +24,7 @@ export async function GET(req: NextRequest) {
     const today = toDhakaDateString();
     const thirtyDaysAgo = toDhakaDateString(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000));
 
+    const { applyActiveFilter } = await import("@/lib/soft-delete");
     const [
       { data: rosterStudents },
       { count: teachersCount },
@@ -32,10 +33,10 @@ export async function GET(req: NextRequest) {
       finance,
       metaStore,
     ] = await Promise.all([
-      auth.adminClient.from("students").select("id, class_id").eq("madrasa_id", madrasaId),
-      auth.adminClient.from("teachers").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
-      auth.adminClient.from("classes").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId),
-      auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).eq("date", today),
+      applyActiveFilter(auth.adminClient.from("students").select("id, class_id").eq("madrasa_id", madrasaId)),
+      applyActiveFilter(auth.adminClient.from("teachers").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId)),
+      applyActiveFilter(auth.adminClient.from("classes").select("*", { count: "exact", head: true }).eq("madrasa_id", madrasaId)),
+      applyActiveFilter(auth.adminClient.from("attendance").select("student_id, status").eq("madrasa_id", madrasaId).eq("date", today)),
       canReadSchoolFinance([auth.ctx.role, ...auth.ctx.roles], auth.ctx.permissions)
         ? getDashboardFinanceSummary(madrasaId, today, {
             adminClient: auth.adminClient,

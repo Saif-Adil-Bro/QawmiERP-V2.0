@@ -348,14 +348,19 @@ export default async function DashboardPage() {
             return { data: (res.data || []) as any[] };
           }
 
-          const res = await buildQuery(
+          let branchRes = await buildQuery(
             "student_id, status, students!inner(branch_id)"
-          );
-          if (res.error && isMissingBranchSchemaError(res.error)) {
+          ).is("students.deleted_at", null);
+          if (branchRes.error && /deleted_at/i.test(String(branchRes.error.message || ""))) {
+            branchRes = await buildQuery(
+              "student_id, status, students!inner(branch_id)"
+            );
+          }
+          if (branchRes.error && isMissingBranchSchemaError(branchRes.error)) {
             const fallback = await buildQuery("student_id, status");
             return { data: (fallback.data || []) as any[] };
           }
-          return { data: (res.data || []) as any[] };
+          return { data: (branchRes.data || []) as any[] };
         };
 
         const [

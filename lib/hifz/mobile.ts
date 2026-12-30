@@ -83,13 +83,16 @@ export async function mobileHifz(req: NextRequest, id?: string) {
             req,
           );
         }
-        let q = identity.db
-          .from("hifz_logs")
-          .select("*, students(id,first_name,last_name,roll_number)", {
-            count: "exact",
-          })
-          .eq("madrasa_id", identity.tenant)
-          .in("student_id", allowedIds);
+        const { applyActiveFilter } = await import("../soft-delete");
+        let q = applyActiveFilter(
+          identity.db
+            .from("hifz_logs")
+            .select("*, students(id,first_name,last_name,roll_number)", {
+              count: "exact",
+            })
+            .eq("madrasa_id", identity.tenant)
+            .in("student_id", allowedIds),
+        );
         if (id) q = q.eq("id", id);
         if (child) q = q.eq("student_id", child);
         const date = searchParams.get("log_date") || searchParams.get("date");

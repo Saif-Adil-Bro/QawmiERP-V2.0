@@ -6,6 +6,7 @@ import {
   hasRole,
 } from "@/lib/portal/identity";
 import { verifyRoster } from "@/lib/portal/teacher-entry";
+import { upsertActiveRows } from "@/lib/soft-delete";
 import {
   studentRoles,
   teacherRoles,
@@ -227,9 +228,11 @@ export async function saveAttendance(
     };
   });
 
-  const { error } = await adminClient
-    .from("attendance")
-    .upsert(recordsToUpsert, { onConflict: "student_id, date" });
+  const { error } = await upsertActiveRows(adminClient, "attendance", recordsToUpsert, {
+    onConflict: "student_id, date",
+    conflictColumns: ["student_id", "date"],
+    madrasaId: finalMadrasaId,
+  });
 
   if (error) {
     console.error("Error saving attendance:", error);

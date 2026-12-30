@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { writeGuard } from "@/lib/action-authorization";
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
+import { fromIncludingDeleted } from "@/lib/soft-delete";
 import {
   getAuthMadrasaId,
   getNextClassRoll,
@@ -1141,18 +1142,22 @@ export async function confirmAdmissionToStudent(params: {
       meta.student_profiles = {};
     }
 
-    const { data: allMadrasaStudents } = await adminClient
-      .from("students")
+    // Issued student_id serials are never reused even after soft delete (FOLLOWUP171C)
+    const { data: allMadrasaStudents } = await fromIncludingDeleted(adminClient, "students")
       .select("id, created_at")
       .eq("madrasa_id", madrasaId);
     const prefix = await getMadrasaPrefixById(madrasaId, meta, adminClient);
     const usedIds = new Set<string>();
-    Object.values(meta.student_profiles).forEach((p: any) => {
+    const collectUsedId = (p: any) => {
       const existingCode = p?.student_id_formatted || p?.student_id;
       if (existingCode && typeof existingCode === "string" && !isUuid(existingCode)) {
         usedIds.add(existingCode.trim().toUpperCase());
       }
-    });
+    };
+    Object.values(meta.student_profiles).forEach(collectUsedId);
+    Object.values(((meta as any).deleted_student_profiles || {}) as Record<string, any>).forEach(
+      collectUsedId,
+    );
     const officialStudentId = generateNextUniqueStudentId(
       allMadrasaStudents || [{ id: newStudent.id, created_at: new Date().toISOString() }],
       { id: newStudent.id, created_at: newStudent.created_at || new Date().toISOString() },
@@ -1259,6 +1264,7 @@ export async function confirmAdmissionToStudent(params: {
     meta.admissions = list;
     const metaSaved = await saveMadrasaMetadata(madrasaId, meta);
     if (!metaSaved) {
+      // HARD DELETE (FOLLOWUP171C): compensating rollback of a brand-new student row after admission metadata save failed.
       const { error: rollbackErr } = await adminClient
         .from("students")
         .delete()

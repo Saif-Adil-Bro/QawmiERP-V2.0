@@ -8,6 +8,7 @@ import { normalizeKitabBookTitle } from "@/lib/syllabus";
 import { ASSIGNMENT_TYPE_MAP, type AssignmentType } from "@/lib/assignmentTypes";
 import { getMadrasaDailyClasses, getMadrasaSyllabuses, saveMadrasaDailyClasses, saveMadrasaSyllabuses } from "@/lib/syllabus-server";
 import { deriveCommonSessionNote, deriveCommonSessionPageRange } from "@/lib/syllabus";
+import { applyActiveFilter, isSoftDeleteCoreTable } from "@/lib/soft-delete";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -447,12 +448,15 @@ async function verifyTenantRow(
   tenant: string,
   id: string
 ): Promise<boolean> {
-  const { data, error } = await db
+  let q = db
     .from(table)
     .select("id")
     .eq("madrasa_id", tenant)
-    .eq("id", id)
-    .maybeSingle();
+    .eq("id", id);
+  if (isSoftDeleteCoreTable(table)) {
+    q = applyActiveFilter(q);
+  }
+  const { data, error } = await q.maybeSingle();
   return !error && Boolean(data?.id);
 }
 
@@ -464,11 +468,15 @@ async function countLinkedRows(
   value: string,
   optionalTable = false
 ): Promise<{ count: number; error: boolean }> {
-  const { count, error } = await db
+  let q = db
     .from(table)
     .select("id", { count: "exact", head: true })
     .eq("madrasa_id", tenant)
     .eq(column, value);
+  if (isSoftDeleteCoreTable(table)) {
+    q = applyActiveFilter(q);
+  }
+  const { count, error } = await q;
   if (error) {
     const msg = String(error.message || "").toLowerCase();
     if (

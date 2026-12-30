@@ -653,14 +653,23 @@ export async function POST(req: Request) {
         );
       }
 
-      const { error } = await adminClient.from("attendance").upsert(
+      const { upsertActiveRows } = await import("@/lib/soft-delete");
+      const { error } = await upsertActiveRows(
+        adminClient,
+        "attendance",
+        [
+          {
+            madrasa_id: madrasaId,
+            student_id: studentId,
+            date,
+            status,
+          },
+        ],
         {
-          madrasa_id: madrasaId,
-          student_id: studentId,
-          date,
-          status,
+          onConflict: "student_id, date",
+          conflictColumns: ["student_id", "date"],
+          madrasaId,
         },
-        { onConflict: "student_id, date" }
       );
 
       if (error) {
@@ -714,6 +723,7 @@ export async function POST(req: Request) {
         );
       }
 
+      const { fromIncludingDeleted } = await import("@/lib/soft-delete");
       const [{ data: madrasaRow }, { data: existingStudents }] =
         await Promise.all([
           adminClient
@@ -721,8 +731,8 @@ export async function POST(req: Request) {
             .select("prefix")
             .eq("id", madrasaId)
             .maybeSingle(),
-          adminClient
-            .from("students")
+          // Issued roll/student_id serials are never reused even after soft delete (FOLLOWUP171C)
+          fromIncludingDeleted(adminClient, "students")
             .select("id, roll_number, class_id")
             .eq("madrasa_id", madrasaId),
         ]);

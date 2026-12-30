@@ -1022,8 +1022,9 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
       endDate: "2026-03-02",
     });
     expect((cleanupOk as any).success).toBe(true);
-    expect(harness.current.attendance.some((r) => r.id === "att-holiday-auto")).toBe(false);
-    expect(harness.current.attendance.some((r) => r.id === "att-human-protected")).toBe(true);
+    expect(harness.current.attendance.some((r) => r.id === "att-holiday-auto" && !r.deleted_at)).toBe(false);
+    expect(typeof harness.current.attendance.find((r) => r.id === "att-holiday-auto")?.deleted_at).toBe("string");
+    expect(harness.current.attendance.some((r) => r.id === "att-human-protected" && !r.deleted_at)).toBe(true);
 
     // Update validates dates
     const badUpd = await updateAcademicHoliday("hol-1", {
@@ -1032,11 +1033,12 @@ describe("FOLLOWUP151 — Attendance, Leaves, Holidays, Biometric, Child Safety 
     });
     expect((badUpd as any).error).toBeTruthy();
 
-    // Delete hol-1 removes ONLY n-1 ([HOLIDAY_REF:hol-1]), NOT n-10 ([HOLIDAY_REF:hol-10])
+    // Delete hol-1 soft-deletes ONLY n-1 ([HOLIDAY_REF:hol-1]), NOT n-10 ([HOLIDAY_REF:hol-10])
     const delRes = await deleteAcademicHoliday("hol-1");
     expect((delRes as any).success).toBe(true);
-    expect(harness.current.notices.some((n) => n.id === "n-1")).toBe(false);
-    expect(harness.current.notices.some((n) => n.id === "n-10")).toBe(true);
+    expect(harness.current.notices.some((n) => n.id === "n-1" && !n.deleted_at)).toBe(false);
+    expect(typeof harness.current.notices.find((n) => n.id === "n-1")?.deleted_at).toBe("string");
+    expect(harness.current.notices.some((n) => n.id === "n-10" && !n.deleted_at)).toBe(true);
 
     // Unauthenticated getAcademicHolidays returns empty
     harness.current.authUser = null;

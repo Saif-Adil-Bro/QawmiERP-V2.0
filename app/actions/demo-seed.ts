@@ -24,6 +24,7 @@ async function safeSeedTable(
   if (!upErr) return;
 
   console.warn(`Upsert into ${table} failed (${upErr.message}). Falling back to scoped delete + insert...`);
+  // HARD DELETE (FOLLOWUP171C): demo-only tenant seed reset (guarded by ALLOW_DEMO_SEED + isMarkedDemoTenant) to re-insert fixed demo UUIDs.
   const { error: delErr } = await admin
     .from(table)
     .delete()

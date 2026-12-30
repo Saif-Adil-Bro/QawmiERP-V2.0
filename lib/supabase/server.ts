@@ -7,6 +7,7 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { cache } from "react";
 import { createAdminClient } from "./admin";
+import { wrapSupabaseWithSoftDelete } from "@/lib/soft-delete";
 
 export { createAdminClient };
 
@@ -28,33 +29,35 @@ export const createClient = cache(async () => {
     );
   }
 
-  return createServerClient(supabaseUrl, supabaseKey, {
-    cookies: {
-      getAll() {
-        return cookieStore.getAll();
-      },
-      setAll(cookiesToSet) {
-        try {
-          const rememberCookie = cookieStore.get("qawmi_remember_me")?.value;
-          // If explicitly "0", set session/short (1 day); otherwise default to 365 days
-          const persistentMaxAge =
-            rememberCookie === "0" ? 60 * 60 * 24 * 1 : 60 * 60 * 24 * 365;
+  return wrapSupabaseWithSoftDelete(
+    createServerClient(supabaseUrl, supabaseKey, {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
+        },
+        setAll(cookiesToSet) {
+          try {
+            const rememberCookie = cookieStore.get("qawmi_remember_me")?.value;
+            // If explicitly "0", set session/short (1 day); otherwise default to 365 days
+            const persistentMaxAge =
+              rememberCookie === "0" ? 60 * 60 * 24 * 1 : 60 * 60 * 24 * 365;
 
-          cookiesToSet.forEach(({ name, value, options }) => {
-            cookieStore.set(name, value, {
-              ...options,
-              path: options?.path ?? "/",
-              sameSite: options?.sameSite ?? "lax",
-              secure: process.env.NODE_ENV === "production",
-              maxAge: options?.maxAge ?? persistentMaxAge,
+            cookiesToSet.forEach(({ name, value, options }) => {
+              cookieStore.set(name, value, {
+                ...options,
+                path: options?.path ?? "/",
+                sameSite: options?.sameSite ?? "lax",
+                secure: process.env.NODE_ENV === "production",
+                maxAge: options?.maxAge ?? persistentMaxAge,
+              });
             });
-          });
-        } catch (error) {
-          // In Server Components cookie modification is ignored by Next.js
-        }
+          } catch (error) {
+            // In Server Components cookie modification is ignored by Next.js
+          }
+        },
       },
-    },
-  });
+    }),
+  );
 });
 
 // For Admin tasks like creating classes, subjects, users, bypassing RLS

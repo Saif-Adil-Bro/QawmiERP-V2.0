@@ -6,6 +6,12 @@ import { revalidatePath } from "next/cache";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { isTeachingStaff } from "@/lib/staff-management";
 import { logAuditEvent } from "@/lib/audit-log";
+import {
+  applyActiveFilter,
+  isSoftDeleteCoreTable,
+  restoreSoftDeletedRows,
+  softDeleteRows,
+} from "@/lib/soft-delete";
 
 import {
   parseClassDescription,
@@ -556,6 +562,9 @@ async function safeCountByClass(
     if (includeMadrasaFilter) {
       q = q.eq("madrasa_id", madrasaId);
     }
+    if (isSoftDeleteCoreTable(table)) {
+      q = applyActiveFilter(q);
+    }
     const { count, error } = await q;
     if (error) {
       const code = String(error.code || "");
@@ -647,12 +656,12 @@ export async function deleteClass(classId: string, stepUpToken?: string) {
       };
     }
 
-    const { data: deletedRows, error: adminError } = await adminClient
-      .from("classes")
-      .delete()
-      .eq("id", classId)
-      .eq("madrasa_id", madrasaId)
-      .select("id");
+    const { data: deletedRows, error: adminError } = await softDeleteRows(
+      adminClient,
+      "classes",
+      (q) => q.eq("id", classId).eq("madrasa_id", madrasaId),
+      { select: "id" },
+    );
 
     if (adminError) {
       return { error: adminError.message || "জামাত ডিলিট করা যায়নি।" };
@@ -680,6 +689,55 @@ export async function deleteClass(classId: string, stepUpToken?: string) {
       entityLabel: clsRow.name,
       summary: `"${clsRow.name}" জামাত ডিলিট করা হয়েছে (${classId})`,
       severity: "CRITICAL",
+    });
+
+    revalidatePath("/dashboard/classes");
+    revalidatePath("/dashboard/academic");
+    return { success: true };
+  } catch (err: any) {
+    return { error: err.message || "সার্ভার এরর হয়েছে।" };
+  }
+}
+
+export async function restoreClass(classId: string, stepUpToken?: string) {
+  const __authz = await writeGuard("classesAdmin", undefined, {
+    riskLevel: "CRITICAL",
+    actionScope: "class.restore",
+    stepUpToken,
+  });
+  if (!__authz.allowed) return __authz.fallback;
+
+  try {
+    const cleanId = String(classId || "").trim();
+    if (!cleanId) return { error: "জামাতের আইডি আবশ্যক।" };
+    const madrasaId = __authz.madrasaId;
+    if (!madrasaId) return { error: "মাদ্রাসা পাওয়া যায়নি।" };
+
+    const adminClient = await createAdminClient();
+    const { data: restored, error } = await restoreSoftDeletedRows(
+      adminClient,
+      "classes",
+      (q) => q.eq("id", cleanId).eq("madrasa_id", madrasaId),
+      { select: "id, name" },
+    );
+
+    if (error) {
+      return { error: error.message || "জামাত পুনরুদ্ধার করা যায়নি।" };
+    }
+    if (!Array.isArray(restored) || restored.length === 0) {
+      return { error: "মুছে ফেলা জামাতটি পাওয়া যায়নি।" };
+    }
+
+    await logAuditEvent({
+      madrasaId,
+      actorId: __authz.userId || __authz.user?.id || null,
+      module: "settings",
+      action: "CLASS_RESTORED",
+      entityType: "class",
+      entityId: cleanId,
+      entityLabel: restored[0]?.name || cleanId,
+      summary: `"${restored[0]?.name || cleanId}" জামাত পুনরুদ্ধার করা হয়েছে (${cleanId})`,
+      severity: "WARNING",
     });
 
     revalidatePath("/dashboard/classes");

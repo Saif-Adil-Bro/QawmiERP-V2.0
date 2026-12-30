@@ -13,6 +13,7 @@ import { childLogs, rows } from "../portal/queries";
 import { validDate } from "../portal/rules";
 import { toDhakaDateString } from "../date-utils";
 import { logAuditEvent } from "../audit-log";
+import { softDeleteRows } from "../soft-delete";
 import { canPerformHifzOperation } from "./access";
 import {
   dailyRecord,
@@ -166,14 +167,16 @@ export async function removeDaily(c: WriteScope, id: string) {
     "হিফজ রেকর্ড মুছে ফেলার অনুমতি কেবল প্রশাসনের (বা hifz.delete অনুমতির) আছে।",
   );
   const old = await findDaily(c, id);
-  const res = await c.db
-    .from("hifz_logs")
-    .delete()
-    .eq("id", id)
-    .eq("student_id", old.student_id)
-    .eq("madrasa_id", c.tenant)
-    .select("id")
-    .single();
+  const res = await softDeleteRows(
+    c.db,
+    "hifz_logs",
+    (q) =>
+      q
+        .eq("id", id)
+        .eq("student_id", old.student_id)
+        .eq("madrasa_id", c.tenant),
+    { select: "id", single: true },
+  );
   if (res.error) throw res.error;
   await auditHifz(c, "daily.delete", id, { oldValue: old });
 }
@@ -438,6 +441,7 @@ async function saveDaily(
     let insertRollbackFailed = false;
     if (newlyInsertedIds.length > 0) {
       try {
+        // HARD DELETE (FOLLOWUP171C): compensating rollback of brand-new unhydrated rows inserted milliseconds ago in this failed batch.
         const rb = await c.db
           .from("hifz_logs")
           .delete()

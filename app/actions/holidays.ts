@@ -10,6 +10,7 @@ import { revalidatePath } from "next/cache";
 import { getAuthMadrasaId } from "./students";
 import { getMadrasaMetadata, saveMadrasaMetadata, AcademicHoliday } from "@/lib/sessions";
 import { ensureAutoHolidayAttendanceForRange } from "@/lib/automation/attendance-cron-service";
+import { softDeleteRows } from "@/lib/soft-delete";
 
 /**
  * Safely resolves the current authenticated user and their madrasaId,
@@ -109,11 +110,9 @@ async function deleteHolidayNotice(holidayId: string, madrasaId: string) {
       .map((row: any) => row.id)
       .filter(Boolean);
     if (matchedIds.length > 0) {
-      await admin
-        .from("notices")
-        .delete()
-        .eq("madrasa_id", madrasaId)
-        .in("id", matchedIds);
+      await softDeleteRows(admin, "notices", (q) =>
+        q.eq("madrasa_id", madrasaId).in("id", matchedIds),
+      );
     }
   } catch (err) {
     console.warn("deleteHolidayNotice warning:", err);
@@ -259,14 +258,14 @@ export async function cleanupHolidayAttendanceRecords({
     const dates = getDatesInRange(startDate, endDate);
     if (dates.length === 0) return { success: true };
 
-    const { error: stuErr } = await admin
-      .from("attendance")
-      .delete()
-      .eq("madrasa_id", madrasaId)
-      .eq("status", "Leave")
-      .is("leave_request_id", null)
-      .ilike("notes", "স্বয়ংক্রিয় ছুটি%")
-      .in("date", dates);
+    const { error: stuErr } = await softDeleteRows(admin, "attendance", (q) =>
+      q
+        .eq("madrasa_id", madrasaId)
+        .eq("status", "Leave")
+        .is("leave_request_id", null)
+        .ilike("notes", "স্বয়ংক্রিয় ছুটি%")
+        .in("date", dates),
+    );
     if (stuErr) {
       console.error("cleanupHolidayAttendanceRecords student error:", stuErr);
       return { error: "ছুটির হাজিরা পরিষ্কার করতে সমস্যা হয়েছে।" };

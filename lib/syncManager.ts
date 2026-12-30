@@ -231,6 +231,30 @@ export const DELTA_SYNC_PILOT_ENTITIES: ReadonlySet<OfflineEntity> = new Set<Off
   "students",
   "classes",
 ]);
+
+/**
+ * Maps Dexie OfflineEntity names to SQL `table_sync_revisions.table_name` keys so
+ * pilot entities (`students`, `classes`) and all future entities share one delta path.
+ */
+export const ENTITY_MANIFEST_TABLE_MAP: Partial<Record<OfflineEntity, string>> = {
+  students: "students",
+  classes: "classes",
+  teachers: "teachers",
+  subjects: "subjects",
+  attendance: "attendance",
+  expenses: "expenses",
+  hifzLogs: "hifz_logs",
+  kitabLogs: "kitab_logs",
+  notices: "notices",
+  exams: "exams",
+  examResults: "exam_results",
+  routines: "routines",
+};
+
+export function resolveManifestTableKey(entity: OfflineEntity): string {
+  return ENTITY_MANIFEST_TABLE_MAP[entity] || entity;
+}
+
 export const DELTA_OVERLAP_MS = 2 * 60 * 1000; // 2-minute overlap for commit/clock skew safety
 const INITIAL_DELTA_EPOCH = "1970-01-01T00:00:00.000Z";
 const MAX_DELTA_PAGES = 100;
@@ -306,6 +330,8 @@ export function computeDeltaUpdatedSince(serverCursor?: string | null): string {
 export interface PullEntityOptions {
   force?: boolean;
   manifest?: SyncManifestResult | null;
+  /** Opt-in flag to run the delta + deleted_ids pipeline for any mapped non-pilot entity. */
+  useDeltaSync?: boolean;
 }
 
 export async function pullEntityFromServer(
@@ -328,15 +354,19 @@ export async function pullEntityFromServer(
     const endpoint = ENTITY_API_PATHS[entity];
     const separator = endpoint.includes("?") ? "&" : "?";
 
-    // Web delta sync pilot (students + classes ONLY): check revision manifest first.
+    // Web delta sync pilot (students + classes by default; path ready for all mapped entities):
     // - Same revision & not forced -> 0 data requests.
     // - Revision changed -> updated_since delta (server cursor minus 2-min overlap)
-    //   with has_more / next_cursor pagination loop + bulkPut.
+    //   with has_more / next_cursor pagination loop + bulkDelete(deleted_ids) + bulkPut(active).
     // - Pre-migration (table absent from manifest) -> fail-soft to legacy pull below.
-    if (DELTA_SYNC_PILOT_ENTITIES.has(entity)) {
+    const deltaEligible =
+      DELTA_SYNC_PILOT_ENTITIES.has(entity) ||
+      (Boolean(options?.useDeltaSync) && Boolean(ENTITY_MANIFEST_TABLE_MAP[entity]));
+    if (deltaEligible) {
       const manifest = options?.manifest ?? (await fetchSyncManifest(owner));
       if (owner !== ownerKey(browserSession())) return [];
-      const manifestEntry = manifest.ok ? manifest.tables?.[entity] : undefined;
+      const manifestKey = resolveManifestTableKey(entity);
+      const manifestEntry = manifest.ok ? manifest.tables?.[manifestKey] : undefined;
 
       if (manifestEntry && Number.isFinite(Number(manifestEntry.revision))) {
         const remoteRevision = Number(manifestEntry.revision);
@@ -357,10 +387,12 @@ export async function pullEntityFromServer(
           ? computeDeltaUpdatedSince(localMeta!.serverCursor)
           : INITIAL_DELTA_EPOCH;
 
-        const collected: OfflineRecord[] = [];
+        const collectedMap = new Map<string, OfflineRecord>();
+        const deletedIdSet = new Set<string>();
         let cursor: string | null = null;
         let firstPageServerTime: string | null = null;
         let deltaFallback = false;
+        let hitPageLimit = false;
 
         for (let pageIdx = 0; pageIdx < MAX_DELTA_PAGES; pageIdx++) {
           if (owner !== ownerKey(browserSession())) return [];
@@ -392,8 +424,31 @@ export async function pullEntityFromServer(
           if (packet?.meta?.delta_fallback) {
             deltaFallback = true;
           }
+
+          // Collect deleted_ids emitted by soft-delete delta stream
+          const rawDeleted: unknown[] = Array.isArray(packet?.meta?.deleted_ids)
+            ? packet.meta.deleted_ids
+            : Array.isArray(packet?.deleted_ids)
+              ? packet.deleted_ids
+              : [];
+
+          // Process active rows first, then tombstones — pages arrive in ascending updated_at order
           for (const row of packet.data) {
-            if (row && row.id) collected.push(row);
+            if (!row || !row.id) continue;
+            const rowId = String(row.id);
+            if ((row as any).deleted_at != null) {
+              collectedMap.delete(rowId);
+              deletedIdSet.add(rowId);
+            } else {
+              deletedIdSet.delete(rowId);
+              collectedMap.set(rowId, row);
+            }
+          }
+          for (const rawId of rawDeleted) {
+            const delId = String(rawId || "").trim();
+            if (!delId) continue;
+            collectedMap.delete(delId);
+            deletedIdSet.add(delId);
           }
 
           const hasMore = Boolean(packet?.meta?.has_more);
@@ -402,6 +457,10 @@ export async function pullEntityFromServer(
               ? packet.meta.next_cursor
               : null;
           if (!hasMore || !nextCursor || nextCursor === cursor) break;
+          if (pageIdx === MAX_DELTA_PAGES - 1) {
+            hitPageLimit = true;
+            break;
+          }
           cursor = nextCursor;
         }
 
@@ -410,9 +469,10 @@ export async function pullEntityFromServer(
         const existingPending = await table
           .filter((r) => Boolean(r._offlinePending))
           .toArray();
-        const pendingIds = new Set(existingPending.map((r) => r.id));
+        const pendingIds = new Set(existingPending.map((r) => String(r.id)));
 
-        const cleanRows = collected
+        const idsToDelete = Array.from(deletedIdSet).filter((id) => !pendingIds.has(id));
+        const cleanRows = Array.from(collectedMap.values())
           .filter((r) => r && r.id && !pendingIds.has(String(r.id)))
           .map((r) => ({
             ...r,
@@ -420,25 +480,43 @@ export async function pullEntityFromServer(
             _offlinePending: false,
           }));
 
-        if (cleanRows.length > 0) {
-          await table.bulkPut(cleanRows);
-        }
+        await db.transaction("rw", table, db.syncMeta, async () => {
+          if (!useIncrementalCursor && !deltaFallback && !hitPageLimit) {
+            // Full epoch / forced resync: prune stale non-pending local rows absent from server snapshot
+            const staleLocalIds = (await table.toArray())
+              .filter(
+                (r) =>
+                  !r._offlinePending &&
+                  !collectedMap.has(String(r.id)),
+              )
+              .map((r) => String(r.id));
+            if (staleLocalIds.length > 0) {
+              await table.bulkDelete(staleLocalIds);
+            }
+          } else if (idsToDelete.length > 0) {
+            await table.bulkDelete(idsToDelete);
+          }
 
-        const nextServerCursor =
-          firstPageServerTime ||
-          manifest.serverTime ||
-          manifestEntry.last_changed_at ||
-          localMeta?.serverCursor;
+          if (cleanRows.length > 0) {
+            await table.bulkPut(cleanRows);
+          }
 
-        await db.syncMeta.put({
-          entity,
-          lastSyncedAt: Date.now(),
-          ...(deltaFallback
-            ? {}
-            : {
-                revision: remoteRevision,
-                ...(nextServerCursor ? { serverCursor: nextServerCursor } : {}),
-              }),
+          const nextServerCursor =
+            firstPageServerTime ||
+            manifest.serverTime ||
+            manifestEntry.last_changed_at ||
+            localMeta?.serverCursor;
+
+          await db.syncMeta.put({
+            entity,
+            lastSyncedAt: Date.now(),
+            ...(deltaFallback || hitPageLimit
+              ? {}
+              : {
+                  revision: remoteRevision,
+                  ...(nextServerCursor ? { serverCursor: nextServerCursor } : {}),
+                }),
+          });
         });
 
         return table.filter((r) => !r._deleted).toArray();

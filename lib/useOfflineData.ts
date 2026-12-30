@@ -7,6 +7,7 @@ import {
   DELTA_SYNC_PILOT_ENTITIES,
   fetchSyncManifest,
   pullEntityFromServer,
+  resolveManifestTableKey,
 } from "./syncManager";
 
 export function useOfflineData<T extends OfflineRecord = OfflineRecord>(
@@ -36,7 +37,8 @@ export function useOfflineData<T extends OfflineRecord = OfflineRecord>(
         // Only pull when manifest revision changed or caller explicitly triggers manual refresh().
         if (DELTA_SYNC_PILOT_ENTITIES.has(entity) && !forcePull) {
           const manifest = await fetchSyncManifest();
-          const remoteEntry = manifest.ok ? manifest.tables?.[entity] : undefined;
+          const manifestKey = resolveManifestTableKey(entity);
+          const remoteEntry = manifest.ok ? manifest.tables?.[manifestKey] : undefined;
           if (remoteEntry && Number.isFinite(Number(remoteEntry.revision))) {
             const localMeta = await db.syncMeta.get(entity);
             if (localMeta && localMeta.revision === Number(remoteEntry.revision)) {

@@ -5,6 +5,11 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { logAuditEvent } from "@/lib/audit-log";
 import { getMadrasaMetadata } from "@/lib/sessions";
+import {
+  applyActiveFilter,
+  isSoftDeleteCoreTable,
+  softDeleteRows,
+} from "@/lib/soft-delete";
 
 import {
   mergeAndDedupeSubjectCatalog,
@@ -310,6 +315,9 @@ async function safeCountBySubject(
     if (includeMadrasaFilter) {
       q = q.eq("madrasa_id", madrasaId);
     }
+    if (isSoftDeleteCoreTable(table)) {
+      q = applyActiveFilter(q);
+    }
     const { count, error } = await q;
     if (error) {
       // Table or column may not exist on older DBs; fail-soft only for missing relation/column
@@ -408,12 +416,12 @@ export async function deleteSubject(subjectId: string, stepUpToken?: string) {
       };
     }
 
-    const { data: deletedRows, error: adminError } = await adminClient
-      .from("subjects")
-      .delete()
-      .eq("id", cleanId)
-      .eq("madrasa_id", madrasaId)
-      .select("id");
+    const { data: deletedRows, error: adminError } = await softDeleteRows(
+      adminClient,
+      "subjects",
+      (q) => q.eq("id", cleanId).eq("madrasa_id", madrasaId),
+      { select: "id" },
+    );
 
     if (adminError) {
       return { error: adminError.message || "বিষয় মুছে ফেলা যায়নি।" };

@@ -9,6 +9,15 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { assertActiveAccount, type ServerPermissionContext } from "@/lib/permissions-server";
 import { canReadSchoolFinance, canReadZakatOrFundraising, MODULE_POLICIES, type ModuleKey } from "@/lib/action-authorization";
 import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import {
+  applyActiveFilter,
+  fromIncludingDeleted,
+  isMissingDeletedAtError,
+  isMissingUpdatedAtError,
+  isSoftDeleteCoreTable,
+  softDeleteRows,
+  type SoftDeleteCoreTable,
+} from "@/lib/soft-delete";
 
 export interface MobileMeta {
   page?: number;
@@ -603,21 +612,27 @@ export function decodeDeltaCursor(raw: string): { ts: string; id: string } | nul
   }
 }
 
-function ensureSelectIncludesUpdatedAt(selectExpr: string | undefined): string {
-  const base = (selectExpr || "*").trim();
-  if (!base || base === "*" || /(^|[,\s])updated_at(\b|$)/.test(base)) {
-    return base || "*";
+function stripNestedParens(selectExpr: string): string {
+  let out = "";
+  let depth = 0;
+  for (const ch of selectExpr) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) out += ch;
   }
-  return `${base}, updated_at`;
+  return out;
 }
 
-function isMissingUpdatedAtError(err: any): boolean {
-  const code = String(err?.code || "");
-  const msg = String(err?.message || "");
-  return (
-    (code === "42703" || code === "PGRST204") ||
-    (/updated_at/i.test(msg) && /does not exist|could not find|unknown/i.test(msg))
-  );
+function ensureSelectIncludesColumn(
+  selectExpr: string | undefined,
+  column: string,
+): string {
+  const base = (selectExpr || "*").trim();
+  if (!base || base === "*") return base || "*";
+  const topLevel = stripNestedParens(base);
+  const re = new RegExp(`(^|[,\\s])${column}(\\b|$)`);
+  if (re.test(topLevel)) return base;
+  return `${base}, ${column}`;
 }
 
 /**
@@ -625,6 +640,7 @@ function isMissingUpdatedAtError(err: any): boolean {
  */
 export function createMobileTableHandlers(config: TableCrudConfig) {
   const tenantCol = config.tenantColumn ?? "madrasa_id";
+  const softDeleteEnabled = isSoftDeleteCoreTable(config.table);
 
   async function GET(req: NextRequest) {
     const auth = await authenticateMobileRequest(req, {
@@ -682,6 +698,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
               server_time: serverTime,
               has_more: false,
               next_cursor: null,
+              deleted_ids: [],
             }
           : { page, limit, total: 0, totalPages: 1 };
         const emptyRes = mobileSuccess([], "Success", emptyMeta, 200, req);
@@ -730,28 +747,51 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
       };
 
       if (isDeltaMode) {
-        const deltaSelect = ensureSelectIncludesUpdatedAt(config.select);
+        const isEpochInitialSync = updatedSinceIso === "1970-01-01T00:00:00.000Z";
         const cursorOrExpr = decodedCursor
           ? `updated_at.gt.${decodedCursor.ts},and(updated_at.eq.${decodedCursor.ts},id.gt.${decodedCursor.id})`
           : null;
 
-        let deltaQuery = auth.adminClient
-          .from(config.table)
-          .select(deltaSelect, { count: "exact" });
-        deltaQuery = applySharedFilters(deltaQuery, cursorOrExpr);
-        if (updatedSinceIso && typeof deltaQuery.gte === "function") {
-          deltaQuery = deltaQuery.gte("updated_at", updatedSinceIso);
-        }
-        deltaQuery = deltaQuery
-          .order("updated_at", { ascending: true })
-          .order("id", { ascending: true })
-          .range(0, limit);
+        const runDeltaQuery = async (includeDeletedCol: boolean) => {
+          let deltaSelect = ensureSelectIncludesColumn(config.select, "updated_at");
+          if (includeDeletedCol) {
+            deltaSelect = ensureSelectIncludesColumn(deltaSelect, "deleted_at");
+          }
+          const tableBuilder =
+            softDeleteEnabled && includeDeletedCol
+              ? fromIncludingDeleted(auth.adminClient, config.table)
+              : auth.adminClient.from(config.table);
 
-        const { data: deltaData, count: deltaCount, error: deltaError } = await deltaQuery;
+          let deltaQuery = tableBuilder.select(deltaSelect, { count: "exact" });
+          deltaQuery = applySharedFilters(deltaQuery, cursorOrExpr);
+          if (softDeleteEnabled && includeDeletedCol && isEpochInitialSync) {
+            // Cold initial pull from epoch only ships active rows (no historical tombstone egress)
+            deltaQuery = applyActiveFilter(deltaQuery);
+          }
+          if (updatedSinceIso && typeof deltaQuery.gte === "function") {
+            deltaQuery = deltaQuery.gte("updated_at", updatedSinceIso);
+          }
+          deltaQuery = deltaQuery
+            .order("updated_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(0, limit);
+          return await deltaQuery;
+        };
+
+        let usedDeletedAtCol = softDeleteEnabled;
+        let deltaRes = await runDeltaQuery(usedDeletedAtCol);
+        if (deltaRes.error && usedDeletedAtCol && isMissingDeletedAtError(deltaRes.error)) {
+          // Fail-soft before FOLLOWUP171C SQL migration adds `deleted_at` (delta sync stays active)
+          usedDeletedAtCol = false;
+          deltaRes = await runDeltaQuery(false);
+        }
+
+        const { data: deltaData, count: deltaCount, error: deltaError } = deltaRes;
         if (!deltaError) {
           const rawRows = Array.isArray(deltaData) ? deltaData : [];
           const hasMore = rawRows.length > limit;
           const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+          // Compute next_cursor BEFORE splitting active vs deleted_ids so 100%-tombstone pages still advance
           const lastRow = pageRows[pageRows.length - 1];
           const nextCursor =
             hasMore && lastRow?.id
@@ -760,11 +800,22 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
                   String(lastRow.id),
                 )
               : null;
-          const total = typeof deltaCount === "number" ? deltaCount : pageRows.length;
+
+          const activeRows: any[] = [];
+          const deletedIds: string[] = [];
+          for (const row of pageRows) {
+            if (usedDeletedAtCol && row && row.deleted_at != null) {
+              if (row.id) deletedIds.push(String(row.id));
+            } else {
+              activeRows.push(row);
+            }
+          }
+
+          const total = typeof deltaCount === "number" ? deltaCount : activeRows.length;
           const res = mobileSuccess(
             config.presentRow
-              ? pageRows.map((r: any) => config.presentRow!(r, auth.ctx))
-              : pageRows,
+              ? activeRows.map((r: any) => config.presentRow!(r, auth.ctx))
+              : activeRows,
             "Success",
             {
               page,
@@ -774,6 +825,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
               server_time: serverTime,
               has_more: hasMore,
               next_cursor: nextCursor,
+              deleted_ids: deletedIds,
             },
             200,
             req,
@@ -787,17 +839,29 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
         // Fail-soft fallback before FOLLOWUP171B SQL migration adds `updated_at`
       }
 
-      let query = auth.adminClient
-        .from(config.table)
-        .select(config.select || "*", { count: "exact" });
-      query = applySharedFilters(query);
+      const runStandardList = async (filterActive: boolean) => {
+        let query = auth.adminClient
+          .from(config.table)
+          .select(config.select || "*", { count: "exact" });
+        query = applySharedFilters(query);
+        if (filterActive) {
+          query = applyActiveFilter(query);
+        }
+        const orderCol =
+          (sortBy && (!config.sortColumns || config.sortColumns.includes(sortBy))
+            ? sortBy
+            : config.defaultSort) || "created_at";
+        query = query.order(orderCol, { ascending });
+        if (orderCol !== "id") query = query.order("id", { ascending });
+        query = query.range(from, to);
+        return await query;
+      };
 
-      const orderCol = (sortBy && (!config.sortColumns || config.sortColumns.includes(sortBy)) ? sortBy : config.defaultSort) || "created_at";
-      query=query.order(orderCol,{ascending});
-      if(orderCol!=="id")query=query.order("id",{ascending});
-      query=query.range(from,to);
-
-      const { data, count, error } = await query;
+      let listRes = await runStandardList(softDeleteEnabled);
+      if (listRes.error && softDeleteEnabled && isMissingDeletedAtError(listRes.error)) {
+        listRes = await runStandardList(false);
+      }
+      const { data, count, error } = listRes;
       if (error) {
         return mobileError(error.message, 400, "DB_QUERY_ERROR");
       }
@@ -813,6 +877,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
             server_time: serverTime,
             has_more: page < totalPages,
             next_cursor: null,
+            deleted_ids: [],
             delta_fallback: true,
           }
         : {
@@ -879,6 +944,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
 
       const insertPayload: Record<string, any> = { ...body };
       delete insertPayload.id;
+      if (softDeleteEnabled) delete insertPayload.deleted_at;
       if (tenantCol) {
         insertPayload[tenantCol] = auth.ctx.madrasaId;
       }
@@ -917,6 +983,7 @@ export function createMobileTableHandlers(config: TableCrudConfig) {
  */
 export function createMobileTableItemHandlers(config: TableCrudConfig) {
   const tenantCol = config.tenantColumn ?? "madrasa_id";
+  const softDeleteEnabled = isSoftDeleteCoreTable(config.table);
 
   async function GET(
     req: NextRequest,
@@ -947,19 +1014,29 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
     try {
       const { id } = await context.params;
       const alternate=await config.beforeRead?.({req,db:auth.adminClient,tenant:auth.ctx.madrasaId,config,id});if(alternate) return alternate;
-      let query = auth.adminClient
-        .from(config.table)
-        .select(config.detailSelect || config.select || "*")
-        .eq("id", id);
+      const runGet = async (filterActive: boolean) => {
+        let query = auth.adminClient
+          .from(config.table)
+          .select(config.detailSelect || config.select || "*")
+          .eq("id", id);
 
-      if (tenantCol) {
-        query = query.eq(tenantCol, auth.ctx.madrasaId);
-      }
-      if (portalStudentIds && config.portalTeacher) {
-        query = query.in(config.portalTeacher.column, portalStudentIds);
-      }
+        if (tenantCol) {
+          query = query.eq(tenantCol, auth.ctx.madrasaId);
+        }
+        if (portalStudentIds && config.portalTeacher) {
+          query = query.in(config.portalTeacher.column, portalStudentIds);
+        }
+        if (filterActive) {
+          query = applyActiveFilter(query);
+        }
+        return await query.maybeSingle();
+      };
 
-      const { data, error } = await query.maybeSingle();
+      let getRes = await runGet(softDeleteEnabled);
+      if (getRes.error && softDeleteEnabled && isMissingDeletedAtError(getRes.error)) {
+        getRes = await runGet(false);
+      }
+      const { data, error } = getRes;
       if (error) return mobileError(error.message, 400, "DB_QUERY_ERROR");
       if (!data) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
@@ -1001,6 +1078,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
 
       const updatePayload: Record<string, any> = { ...body };
       delete updatePayload.id;
+      if (softDeleteEnabled) delete updatePayload.deleted_at;
       if (tenantCol) delete updatePayload[tenantCol];
 
       const blocked = await config.beforeWrite?.({
@@ -1013,18 +1091,29 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
         payload: updatePayload,
       });
       if (blocked) return blocked;
-      let query = auth.adminClient
-        .from(config.table)
-        .update(updatePayload)
-        .eq("id", id);
 
-      if (tenantCol) {
-        query = query.eq(tenantCol, auth.ctx.madrasaId);
+      const runUpdate = async (filterActive: boolean) => {
+        let query = auth.adminClient
+          .from(config.table)
+          .update(updatePayload)
+          .eq("id", id);
+
+        if (tenantCol) {
+          query = query.eq(tenantCol, auth.ctx.madrasaId);
+        }
+        if (filterActive) {
+          query = applyActiveFilter(query);
+        }
+        return await query
+          .select(config.detailSelect || config.select || "*")
+          .maybeSingle();
+      };
+
+      let updRes = await runUpdate(softDeleteEnabled);
+      if (updRes.error && softDeleteEnabled && isMissingDeletedAtError(updRes.error)) {
+        updRes = await runUpdate(false);
       }
-
-      const { data, error } = await query
-        .select(config.detailSelect || config.select || "*")
-        .maybeSingle();
+      const { data, error } = updRes;
 
       if (error) return mobileError(error.message, 400, "DB_UPDATE_ERROR");
       if (!data) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
@@ -1072,13 +1161,28 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
         payload: { reason },
       });
       if (blocked) return blocked;
-      let query = auth.adminClient.from(config.table).delete().eq("id",id);
 
-      if (tenantCol) {
-        query = query.eq(tenantCol, auth.ctx.madrasaId);
+      let data: any = null;
+      let error: any = null;
+      if (softDeleteEnabled) {
+        const res = await softDeleteRows(
+          auth.adminClient,
+          config.table as SoftDeleteCoreTable,
+          (q) => (tenantCol ? q.eq("id", id).eq(tenantCol, auth.ctx.madrasaId) : q.eq("id", id)),
+          { select: "id", maybeSingle: true },
+        );
+        data = res.data;
+        error = res.error;
+      } else {
+        let query = auth.adminClient.from(config.table).delete().eq("id", id);
+        if (tenantCol) {
+          query = query.eq(tenantCol, auth.ctx.madrasaId);
+        }
+        const res = await query.select("id").maybeSingle();
+        data = res.data;
+        error = res.error;
       }
 
-      const { data, error } = await query.select("id").maybeSingle();
       if (error) return mobileError(error.message, 400, "DB_DELETE_ERROR");
       if (!data) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 

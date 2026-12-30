@@ -43,6 +43,7 @@ function createQueryBuilder(table: string) {
   let payload: any = null;
   const eqFilters: Array<[string, any]> = [];
   const inFilters: Array<[string, any[]]> = [];
+  const isFilters: Array<[string, any]> = [];
 
   const getRows = () => {
     if (table === "kitab_logs") return storeKitabLogs;
@@ -57,6 +58,11 @@ function createQueryBuilder(table: string) {
     }
     for (const [k, list] of inFilters) {
       if (!list.includes(row[k])) return false;
+    }
+    for (const [k, v] of isFilters) {
+      if (v === null ? row[k] !== null && row[k] !== undefined : row[k] !== v) {
+        return false;
+      }
     }
     return true;
   };
@@ -129,6 +135,10 @@ function createQueryBuilder(table: string) {
     },
     in: (k: string, list: any[]) => {
       inFilters.push([k, list]);
+      return builder;
+    },
+    is: (k: string, v: any) => {
+      isFilters.push([k, v]);
       return builder;
     },
     order: () => builder,
