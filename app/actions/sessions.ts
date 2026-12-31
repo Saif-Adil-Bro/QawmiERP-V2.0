@@ -663,7 +663,9 @@ export async function getStudentEnrollments(
       rows(() =>
         supabase
           .from("students")
-          .select("id, first_name, last_name, roll_number, father_name, photo_url, student_id, class_id, class_name, created_at, classes(id, name)")
+          // NOTE: students table-এ student_id column নেই (আইডি metadata profile-এ);
+          // select-এ রাখলে PostgREST error → পুরো enrollment তালিকা খালি (count ০)।
+          .select("id, first_name, last_name, roll_number, father_name, photo_url, class_id, class_name, created_at, classes(id, name)")
           .eq("madrasa_id", madrasaId)
           .order("created_at", { ascending: false })
       ),
@@ -677,22 +679,40 @@ export async function getStudentEnrollments(
 
     let storedEnrollments: StudentEnrollment[] = meta.enrollments || [];
 
-    // Auto-sync / migration: If no stored enrollments exist, automatically generate baseline enrollments for all existing students
-    if (storedEnrollments.length === 0 && students && students.length > 0 && currentSession) {
-      const initialEnrollments: StudentEnrollment[] = students.map((std) => ({
-        id: `enr_${std.id}_${currentSession.id}`,
-        madrasa_id: madrasaId!,
-        student_id: std.id,
-        session_id: currentSession.id,
-        class_id: std.class_id || undefined,
-        class_name: std.classes?.name || std.class_name || undefined,
-        roll_number: std.roll_number || undefined,
-        status: "ACTIVE",
-        enrollment_date: std.created_at || new Date().toISOString(),
-        created_at: std.created_at || new Date().toISOString(),
-      }));
-
-      storedEnrollments = initialEnrollments;
+    // Auto-sync / migration (in-memory, data লেখা হয় না): বর্তমান session-এ
+    // enrollment নেই এমন বিদ্যমান ছাত্রদের baseline ধরা হয়, যাতে পুরনো/নতুন
+    // ছাত্র session-এ বাঁধা না থাকলেও count ০ না দেখায়। অন্য session-এ
+    // GRADUATED/WITHDRAWN/TRANSFERRED হলে বাদ — তারা আর বর্তমান ছাত্র নয়।
+    if (students && students.length > 0 && currentSession) {
+      const inCurrent = new Set(
+        storedEnrollments
+          .filter((e) => e.session_id === currentSession.id)
+          .map((e) => e.student_id)
+      );
+      const terminal = new Set(
+        storedEnrollments
+          .filter((e) =>
+            ["GRADUATED", "WITHDRAWN", "TRANSFERRED"].includes(e.status)
+          )
+          .map((e) => e.student_id)
+      );
+      const baseline: StudentEnrollment[] = students
+        .filter((std) => !inCurrent.has(std.id) && !terminal.has(std.id))
+        .map((std) => ({
+          id: `enr_${std.id}_${currentSession.id}`,
+          madrasa_id: madrasaId!,
+          student_id: std.id,
+          session_id: currentSession.id,
+          class_id: std.class_id || undefined,
+          class_name: std.classes?.name || std.class_name || undefined,
+          roll_number: std.roll_number || undefined,
+          status: "ACTIVE" as const,
+          enrollment_date: std.created_at || new Date().toISOString(),
+          created_at: std.created_at || new Date().toISOString(),
+        }));
+      if (baseline.length > 0) {
+        storedEnrollments = [...storedEnrollments, ...baseline];
+      }
     }
 
     // Filter by session
@@ -728,7 +748,7 @@ export async function getStudentEnrollments(
             roll_number: enr.roll_number || student.roll_number,
             father_name: student.father_name,
             photo_url: student.photo_url,
-            student_id: student.student_id || student.id,
+            student_id: student.id,
           },
           classes: cls ? { id: cls.id, name: cls.name } : undefined,
           class_name: cls?.name || enr.class_name || "অনির্ধারিত",
