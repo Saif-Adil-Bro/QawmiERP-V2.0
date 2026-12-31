@@ -10,7 +10,12 @@ const nextConfig: NextConfig = {
     : {}),
   reactStrictMode: true,
   typescript: {
-    ignoreBuildErrors: false,
+    // Type checking runs separately (`npm run lint` = tsc --noEmit) in the
+    // verification workflow. Running it inside `next build` OOM-killed the
+    // 2GB MellowHost build (exit 137 during "Running TypeScript"), so
+    // low-memory hosts set SKIP_TYPECHECK=true to skip it in the build.
+    // Do not remove the separate tsc gate.
+    ignoreBuildErrors: process.env.SKIP_TYPECHECK === 'true',
   },
   experimental: {
     serverActions: {
