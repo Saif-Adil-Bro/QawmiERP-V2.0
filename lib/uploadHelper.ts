@@ -18,6 +18,7 @@ export interface UploadResult {
   success: boolean;
   url?: string;
   provider?: string;
+  storageWarning?: string;
   error?: string;
 }
 
@@ -411,6 +412,7 @@ export async function uploadImageAuto(
         success: true,
         url: data.url,
         provider: data.provider || "r2",
+        storageWarning: data.storageWarning,
       };
     }
 

@@ -334,6 +334,7 @@ export async function POST(req: NextRequest) {
       success: true,
       provider: result.provider,
       url: result.url,
+      ...(result.storageWarning ? { storageWarning: result.storageWarning } : {}),
     });
   } catch (error: any) {
     console.error("Image upload handler error:", error);

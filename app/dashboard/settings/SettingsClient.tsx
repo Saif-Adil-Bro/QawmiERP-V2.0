@@ -1206,7 +1206,7 @@ export default function SettingsClient({
                             <div className="flex flex-col items-center justify-center py-2">
                               <Loader2 className="w-8 h-8 text-indigo-600 animate-spin mb-2" />
                               <p className="text-xs font-bold text-indigo-700 animate-pulse">
-                                স্বয়ংক্রিয়ভাবে iili.io / Catbox ক্লাউডে আপলোড হচ্ছে...
+                                স্বয়ংক্রিয়ভাবে ক্লাউড স্টোরেজে আপলোড হচ্ছে...
                               </p>
                               <p className="text-[11px] text-slate-400 mt-0.5">
                                 আপলোড সম্পন্ন হলে সরাসরি ইমেজ লিংক যুক্ত ও সংরক্ষিত হবে
@@ -1221,7 +1221,7 @@ export default function SettingsClient({
                                 স্বাক্ষরের PNG ফাইল আপলোড করতে এখানে ক্লিক করুন অথবা ড্র্যাগ করুন
                               </p>
                               <p className="text-[11px] text-slate-400 mt-0.5">
-                                ফাইল নির্বাচন করলে স্বয়ংক্রিয়ভাবে ক্লাউড সার্ভারে (iili.io / Catbox) আপলোড হবে
+                                ফাইল নির্বাচন করলে স্বয়ংক্রিয়ভাবে ক্লাউড স্টোরেজে আপলোড হবে
                               </p>
                             </>
                           )}
@@ -1428,7 +1428,7 @@ export default function SettingsClient({
                             <div className="flex flex-col items-center justify-center py-2">
                               <Loader2 className="w-8 h-8 text-emerald-600 animate-spin mb-2" />
                               <p className="text-xs font-bold text-emerald-700 animate-pulse">
-                                স্বয়ংক্রিয়ভাবে iili.io / Catbox ক্লাউডে আপলোড হচ্ছে...
+                                স্বয়ংক্রিয়ভাবে ক্লাউড স্টোরেজে আপলোড হচ্ছে...
                               </p>
                               <p className="text-[11px] text-slate-400 mt-0.5">
                                 আপলোড সম্পন্ন হলে সরাসরি ইমেজ লিংক যুক্ত ও সংরক্ষিত হবে
@@ -1443,7 +1443,7 @@ export default function SettingsClient({
                                 লোগো আপলোড করতে এখানে ক্লিক করুন অথবা ড্র্যাগ করুন
                               </p>
                               <p className="text-[11px] text-slate-400 mt-0.5">
-                                ফাইল নির্বাচন করলে স্বয়ংক্রিয়ভাবে ক্লাউড সার্ভারে (iili.io / Catbox) আপলোড হবে
+                                ফাইল নির্বাচন করলে স্বয়ংক্রিয়ভাবে ক্লাউড স্টোরেজে আপলোড হবে
                               </p>
                             </>
                           )}

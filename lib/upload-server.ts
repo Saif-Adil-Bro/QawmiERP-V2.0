@@ -1237,11 +1237,14 @@ export interface R2Config {
 export function getR2Config(
   env: Record<string, string | undefined> = process.env
 ): R2Config | null {
-  const accountId = (env.R2_ACCOUNT_ID || "").trim();
+  let accountId = (env.R2_ACCOUNT_ID || "").trim();
+  const accountMatch = accountId.match(/([a-f0-9]{32})\.r2\.cloudflarestorage\.com/i);
+  if (accountMatch) accountId = accountMatch[1];
   const accessKeyId = (env.R2_ACCESS_KEY_ID || "").trim();
   const secretAccessKey = (env.R2_SECRET_ACCESS_KEY || "").trim();
   const bucket = (env.R2_BUCKET || "").trim();
-  const publicBaseUrl = (env.R2_PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+  let publicBaseUrl = (env.R2_PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (publicBaseUrl && !/^https?:\/\//i.test(publicBaseUrl)) publicBaseUrl = `https://${publicBaseUrl}`;
 
   if (!accountId || !accessKeyId || !secretAccessKey || !bucket || !publicBaseUrl) {
     return null;
@@ -1387,6 +1390,36 @@ export function createAwsSigV4Signature(input: AwsSigV4SignInput): AwsSigV4SignO
 }
 
 export const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
+export async function uploadToCloudflareR2Detailed(
+  params: { buffer: Buffer; objectPath: string; mimeType: string; config?: R2Config | null; now?: Date },
+  deps?: { fetchFn?: typeof fetch; env?: Record<string, string | undefined> }
+): Promise<{ result: { url: string; provider: "r2"; path: string } | null; errorCode?: string }> {
+  const cfg = params.config !== undefined ? params.config : getR2Config(deps?.env);
+  if (!cfg) return { result: null, errorCode: "R2_NOT_CONFIGURED" };
+  const host = `${cfg.accountId}.r2.cloudflarestorage.com`;
+  const cleanKey = params.objectPath.replace(/^\/+/, "");
+  const requestPath = `/${cfg.bucket}/${cleanKey}`;
+  const url = `https://${host}${encodeCanonicalUriPath(requestPath)}`;
+  const signed = createAwsSigV4Signature({
+    method: "PUT", host, path: requestPath,
+    headers: { "Content-Type": params.mimeType, "Cache-Control": IMMUTABLE_CACHE_CONTROL, "Content-Disposition": "inline" },
+    payload: params.buffer, accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey,
+    region: "auto", service: "s3", now: params.now,
+  });
+  try {
+    const fetchImpl = deps?.fetchFn || fetch;
+    const res = await fetchImpl(url, { method: "PUT", headers: signed.headers, body: new Uint8Array(params.buffer), signal: AbortSignal.timeout(15000) });
+    if (res.ok) return { result: { url: `${cfg.publicBaseUrl}/${cleanKey}`, provider: "r2", path: cleanKey } };
+    const errText = await res.text().catch(() => "");
+    const codeMatch = errText.match(/<Code>([^<]+)<\/Code>/);
+    console.warn(`[upload-server] Cloudflare R2 PutObject failed (HTTP ${res.status}):`, errText.slice(0, 200));
+    return { result: null, errorCode: `R2_HTTP_${res.status}${codeMatch ? `_${codeMatch[1]}` : ""}` };
+  } catch (err: any) {
+    console.warn("[upload-server] Cloudflare R2 PutObject exception:", err?.message);
+    return { result: null, errorCode: "R2_EXCEPTION" };
+  }
+}
 
 export async function uploadToCloudflareR2(
   params: {
@@ -1647,6 +1680,7 @@ export interface ServerImageUploadSuccess {
   bytes: number;
   width: number;
   height: number;
+  storageWarning?: string;
 }
 
 export interface ServerImageUploadDeps {
@@ -1731,6 +1765,7 @@ export async function handleServerImageUpload(
   const primaryProvider = providerChain[0] || "r2";
   const hasInjectedDbStorage = Boolean(deps?.dbClient?.storage);
 
+  let storageWarning: string | undefined;
   let finalUrl: string | null = null;
   let finalProvider = "";
   let finalPath = objectPath;
@@ -1738,6 +1773,7 @@ export async function handleServerImageUpload(
   for (const provider of providerChain) {
     const configured = isUploadProviderConfigured(provider, env, hasInjectedDbStorage);
     if (!configured) {
+      if (provider === primaryProvider) storageWarning = `${provider.toUpperCase()}_NOT_CONFIGURED`;
       if (provider === primaryProvider && !storageSettings.fallbackEnabled) {
         const label = UPLOAD_STORAGE_PROVIDER_META[primaryProvider].shortLabel;
         return {
@@ -1751,15 +1787,11 @@ export async function handleServerImageUpload(
     }
 
     if (provider === "r2") {
-      const r2Result = await uploadToCloudflareR2(
-        {
-          buffer: sanitized.buffer,
-          objectPath,
-          mimeType: sanitized.mimeType,
-          now,
-        },
+      const { result: r2Result, errorCode } = await uploadToCloudflareR2Detailed(
+        { buffer: sanitized.buffer, objectPath, mimeType: sanitized.mimeType, now },
         { fetchFn: deps?.fetchFn, env }
       );
+      if (!r2Result && errorCode) storageWarning = errorCode;
       if (r2Result) {
         finalUrl = r2Result.url;
         finalProvider = "r2";
@@ -1853,5 +1885,6 @@ export async function handleServerImageUpload(
     bytes: sanitized.bytes,
     width: sanitized.width,
     height: sanitized.height,
+    ...(storageWarning ? { storageWarning } : {}),
   };
 }
