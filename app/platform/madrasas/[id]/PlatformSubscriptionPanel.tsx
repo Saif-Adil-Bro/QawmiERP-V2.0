@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Ban,
+  BellRing,
   Calendar,
   CalendarPlus,
   CheckCircle2,
@@ -48,6 +49,7 @@ import {
   changeMadrasaSubscriptionStatusAction,
   extendMadrasaTrialAction,
   recordSubscriptionPaymentAction,
+  sendSubscriptionReminderNowAction,
   updateMadrasaSubscriptionAdminNoteAction,
   updateMadrasaSubscriptionDatesAction,
   updateMadrasaSubscriptionOverridesAction,
@@ -155,6 +157,10 @@ export default function PlatformSubscriptionPanel({
 
   // 7. Admin note state
   const [adminNote, setAdminNote] = useState(sub?.admin_note || "");
+
+  // 8. Manual reminder state (Spec §3.2 / Batch 29C)
+  const [showReminderConfirm, setShowReminderConfirm] = useState(false);
+  const [reminderNote, setReminderNote] = useState("");
 
   const runAction = (fn: () => Promise<{ success?: boolean; error?: string }>, okText: string) => {
     setFeedback(null);
@@ -332,6 +338,35 @@ export default function PlatformSubscriptionPanel({
     );
   };
 
+  const handleSendReminderNow = () => {
+    setFeedback(null);
+    startTransition(async () => {
+      try {
+        const res = await sendSubscriptionReminderNowAction({
+          madrasaId,
+          note: reminderNote.trim() || undefined,
+        });
+        if (!res?.success) {
+          setFeedback({ type: "error", text: res?.error || "রিমাইন্ডার পাঠানো যায়নি।" });
+          return;
+        }
+        const channelsText =
+          Array.isArray(res.deliveredChannels) && res.deliveredChannels.length > 0
+            ? ` (${res.deliveredChannels.join(", ")})`
+            : "";
+        setShowReminderConfirm(false);
+        setReminderNote("");
+        setFeedback({
+          type: "success",
+          text: `রিমাইন্ডার পাঠানো হয়েছে — ${toBnNumber(res.deliveredCount ?? 0)}/${toBnNumber(res.totalAdmins ?? 0)} জন অ্যাডমিন${channelsText}।`,
+        });
+        router.refresh();
+      } catch (err: any) {
+        setFeedback({ type: "error", text: err?.message || "রিমাইন্ডার পাঠাতে ত্রুটি হয়েছে।" });
+      }
+    });
+  };
+
   const tabs: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
     { id: "control", label: "অবস্থা, ট্রায়াল ও প্যাকেজ", icon: <CreditCard className="h-3.5 w-3.5" /> },
     {
@@ -387,7 +422,55 @@ export default function PlatformSubscriptionPanel({
                 : ""}
             </p>
           </div>
+
+          <button
+            type="button"
+            disabled={!detail.schemaReady || isPending}
+            onClick={() => setShowReminderConfirm((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+          >
+            <BellRing className="h-3.5 w-3.5 text-amber-700" />
+            রিমাইন্ডার এখনই পাঠান
+          </button>
         </div>
+
+        {showReminderConfirm && (
+          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 space-y-2.5">
+            <p className="text-xs font-semibold text-amber-950">
+              এই মাদরাসার সব অ্যাডমিনকে (মুহতামিম/অ্যাডমিন) এখনই সাবস্ক্রিপশন রিমাইন্ডার পাঠাতে চান?
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={reminderNote}
+                onChange={(e) => setReminderNote(e.target.value)}
+                placeholder="ঐচ্ছিক নোট (টাইমলাইনে সংরক্ষিত হবে)..."
+                disabled={isPending}
+                className="flex-1 min-w-[200px] rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={handleSendReminderNow}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+              >
+                {isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BellRing className="h-3.5 w-3.5" />}
+                নিশ্চিত করে পাঠান
+              </button>
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => {
+                  setShowReminderConfirm(false);
+                  setReminderNote("");
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                বাতিল
+              </button>
+            </div>
+          </div>
+        )}
 
         {!detail.schemaReady && (
           <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">

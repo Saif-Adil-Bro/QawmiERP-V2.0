@@ -3,11 +3,14 @@
 import { revalidatePath } from "next/cache";
 import { requirePlatformAdmin } from "@/lib/platform-admin-server";
 import {
+  bulkExtendMadrasaTrials,
+  bulkSendSubscriptionReminders,
   changeMadrasaSubscriptionPlan,
   changeMadrasaSubscriptionStatus,
   createSubscriptionPlan,
   extendMadrasaTrial,
   recordSubscriptionPaymentAndActivate,
+  sendSubscriptionReminderNow,
   toggleSubscriptionPlanActive,
   updateMadrasaSubscriptionAdminNote,
   updateMadrasaSubscriptionDates,
@@ -383,3 +386,118 @@ export async function updateSubscriptionPlatformSettingsAction(
   revalidatePlatformSubscriptionPaths();
   return { success: true, settings: res.settings };
 }
+
+export async function sendSubscriptionReminderNowAction(input: {
+  madrasaId: string;
+  note?: string | null;
+}) {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return { success: false, status: 404, error: "Not found" };
+  }
+
+  const res = await sendSubscriptionReminderNow({
+    actor: auth.actor,
+    madrasaId: input.madrasaId,
+    note: input.note,
+  });
+
+  if (!res.ok) {
+    return {
+      success: false,
+      status: res.schemaMissing ? 503 : 400,
+      error: res.error || "রিমাইন্ডার পাঠানো যায়নি।",
+    };
+  }
+
+  revalidatePlatformSubscriptionPaths(input.madrasaId);
+  return {
+    success: true,
+    deliveredCount: res.deliveredCount ?? 0,
+    totalAdmins: res.totalAdmins ?? 0,
+    deliveredChannels: res.deliveredChannels ?? [],
+  };
+}
+
+export async function bulkExtendMadrasaTrialsAction(input: {
+  madrasaIds: string[];
+  addDays: number;
+  note?: string | null;
+}) {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return {
+      success: false,
+      status: 404,
+      error: "Not found",
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      results: [] as Array<{ madrasaId: string; ok: boolean; error?: string }>,
+    };
+  }
+
+  const res = await bulkExtendMadrasaTrials({
+    actor: auth.actor,
+    madrasaIds: input.madrasaIds,
+    addDays: input.addDays,
+    note: input.note,
+  });
+
+  for (const r of res.results) {
+    if (r.ok) {
+      revalidatePath(`/platform/madrasas/${r.madrasaId}`);
+    }
+  }
+  revalidatePlatformSubscriptionPaths();
+
+  return {
+    success: res.ok,
+    total: res.total,
+    succeeded: res.succeeded,
+    failed: res.failed,
+    results: res.results,
+    ...(res.error ? { error: res.error } : {}),
+  };
+}
+
+export async function bulkSendSubscriptionRemindersAction(input: {
+  madrasaIds: string[];
+  note?: string | null;
+}) {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return {
+      success: false,
+      status: 404,
+      error: "Not found",
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      results: [] as Array<{ madrasaId: string; ok: boolean; error?: string }>,
+    };
+  }
+
+  const res = await bulkSendSubscriptionReminders({
+    actor: auth.actor,
+    madrasaIds: input.madrasaIds,
+    note: input.note,
+  });
+
+  for (const r of res.results) {
+    if (r.ok) {
+      revalidatePath(`/platform/madrasas/${r.madrasaId}`);
+    }
+  }
+  revalidatePlatformSubscriptionPaths();
+
+  return {
+    success: res.ok,
+    total: res.total,
+    succeeded: res.succeeded,
+    failed: res.failed,
+    results: res.results,
+    ...(res.error ? { error: res.error } : {}),
+  };
+}
+

@@ -52,6 +52,12 @@ export default function PlatformGlobalSettingsPanel({
   );
   const [whatsappNumber, setWhatsappNumber] = useState(initialSettings.whatsappNumber);
   const [contactHoursBn, setContactHoursBn] = useState(initialSettings.contactHoursBn);
+  const [reminderEnableWhatsapp, setReminderEnableWhatsapp] = useState(
+    initialSettings.reminderEnableWhatsapp === true
+  );
+  const [reminderEnableSms, setReminderEnableSms] = useState(
+    initialSettings.reminderEnableSms === true
+  );
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
     null
   );
@@ -79,6 +85,8 @@ export default function PlatformGlobalSettingsPanel({
         bannerShowDaysBefore: Math.max(0, Math.trunc(Number(bannerShowDaysBefore) || 0)),
         whatsappNumber: whatsappNumber.trim(),
         contactHoursBn: contactHoursBn.trim(),
+        reminderEnableWhatsapp,
+        reminderEnableSms,
       });
 
       if (!res?.success) {
@@ -306,6 +314,44 @@ export default function PlatformGlobalSettingsPanel({
                 disabled={!schemaReady || isPending}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
               />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+              <div>
+                <p className="text-xs font-bold text-slate-800">
+                  রিমাইন্ডার পেইড চ্যানেল (WhatsApp / SMS — ডিফল্ট: বন্ধ)
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-600">
+                  ডিফল্টে রিমাইন্ডার শুধু ইন-অ্যাপ + ফ্রি চ্যানেল চেইনে (Push / Telegram / Email) যায়। খরচ বাঁচাতে WhatsApp ও SMS বন্ধ রাখা আছে; চাইলে এখান থেকে চালু করতে পারেন।
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-5 pt-1">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={reminderEnableWhatsapp}
+                    onChange={(e) => setReminderEnableWhatsapp(e.target.checked)}
+                    disabled={!schemaReady || isPending}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                  />
+                  <span className="text-xs font-semibold text-slate-800">
+                    রিমাইন্ডারে WhatsApp চালু করুন
+                  </span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={reminderEnableSms}
+                    onChange={(e) => setReminderEnableSms(e.target.checked)}
+                    disabled={!schemaReady || isPending}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                  />
+                  <span className="text-xs font-semibold text-slate-800">
+                    রিমাইন্ডারে SMS চালু করুন
+                  </span>
+                </label>
+              </div>
             </div>
           </div>
 

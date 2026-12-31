@@ -541,6 +541,28 @@ export async function runMasterCronDispatch(opts: {
 } = {}) {
   const now = opts.now || new Date();
   const triggerSource = opts.triggerSource || "cron";
+
+  // Batch 29C (Spec §5): Platform-level `subscription_lifecycle` job runs ONCE at the start
+  // of platform-wide cron ticks (not a per-tenant rule; tenants cannot disable it).
+  // Skipped when `DISABLE_IN_APP_SCHEDULER=true` or when invoked for a single madrasa.
+  // Strictly fail-soft: any failure here never interrupts or alters per-tenant automation jobs.
+  let subscriptionLifecycle: Awaited<
+    ReturnType<typeof import("@/lib/subscription-server").runSubscriptionLifecycleJob>
+  > | null = null;
+  if (!opts.madrasaId) {
+    if (process.env.DISABLE_IN_APP_SCHEDULER !== "true") {
+      try {
+        const { runSubscriptionLifecycleJob } = await import("@/lib/subscription-server");
+        subscriptionLifecycle = await runSubscriptionLifecycleJob({
+          now,
+          triggerSource,
+        });
+      } catch (err: any) {
+        console.warn("[cron] subscription_lifecycle failed (fail-soft):", err?.message);
+      }
+    }
+  }
+
   const admin = await createAdminClient();
 
   let madrasaIds: string[] = [];
@@ -578,6 +600,7 @@ export async function runMasterCronDispatch(opts: {
       tenantsChecked: madrasaIds.length,
       totalExecuted: perTenantResults.reduce((sum, t) => sum + t.executed.length, 0),
       results: perTenantResults,
+      ...(subscriptionLifecycle ? { subscriptionLifecycle } : {}),
     };
   }
 
@@ -613,5 +636,6 @@ export async function runMasterCronDispatch(opts: {
     tenantsChecked: madrasaIds.length,
     totalExecuted: perTenantResults.reduce((sum, t) => sum + t.executed.length, 0),
     results: perTenantResults,
+    ...(subscriptionLifecycle ? { subscriptionLifecycle } : {}),
   };
 }

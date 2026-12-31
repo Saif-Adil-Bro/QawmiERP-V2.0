@@ -1,5 +1,6 @@
 import { toDhakaDateString, toDhakaDateStringFrom } from "@/lib/date-utils";
 import { sanitizeModuleIdList } from "@/lib/module-access";
+import type { NotificationChannel } from "@/lib/notifications/channels";
 
 /**
  * ============================================================================
@@ -155,6 +156,9 @@ export interface SubscriptionPlatformSettings {
   whatsappNumber: string;
   contactHoursBn: string;
   bannerShowDaysBefore: number;
+  /** Paid channels are OFF by default for subscription reminders (Spec §5). */
+  reminderEnableWhatsapp: boolean;
+  reminderEnableSms: boolean;
 }
 
 export interface SubscriptionBanner {
@@ -189,7 +193,14 @@ export const PLATFORM_SETTING_KEYS = {
   WHATSAPP_NUMBER: "subscription.whatsapp_number",
   CONTACT_HOURS_BN: "subscription.contact_hours_bn",
   BANNER_SHOW_DAYS_BEFORE: "subscription.banner_show_days_before",
+  REMINDER_ENABLE_WHATSAPP: "subscription.reminder_enable_whatsapp",
+  REMINDER_ENABLE_SMS: "subscription.reminder_enable_sms",
 } as const;
+
+/** Internal cursor key in `platform_settings` tracking the last clean daily lifecycle run. */
+export const SUBSCRIPTION_LIFECYCLE_LAST_RUN_KEY = "subscription.lifecycle_last_run_at";
+export const SUBSCRIPTION_LIFECYCLE_DAILY_HOUR_DHAKA = 9;
+export const SUBSCRIPTION_REMINDER_EVENT_NAME = "subscription_expiry_reminder";
 
 export const DEFAULT_SUBSCRIPTION_SETTINGS: Readonly<SubscriptionPlatformSettings> = {
   trialDaysDefault: 30,
@@ -200,6 +211,8 @@ export const DEFAULT_SUBSCRIPTION_SETTINGS: Readonly<SubscriptionPlatformSetting
   whatsappNumber: "01600989555",
   contactHoursBn: "সকাল ৯টা – রাত ৯টা",
   bannerShowDaysBefore: 14,
+  reminderEnableWhatsapp: false,
+  reminderEnableSms: false,
 };
 
 export const SUBSCRIPTION_READ_ONLY_CODE = "SUBSCRIPTION_READ_ONLY";
@@ -729,6 +742,14 @@ export function mergeSubscriptionSettings(
     s.bannerShowDaysBefore >= 0
       ? Math.trunc(s.bannerShowDaysBefore)
       : DEFAULT_SUBSCRIPTION_SETTINGS.bannerShowDaysBefore;
+  const reminderEnableWhatsapp =
+    typeof s.reminderEnableWhatsapp === "boolean"
+      ? s.reminderEnableWhatsapp
+      : DEFAULT_SUBSCRIPTION_SETTINGS.reminderEnableWhatsapp;
+  const reminderEnableSms =
+    typeof s.reminderEnableSms === "boolean"
+      ? s.reminderEnableSms
+      : DEFAULT_SUBSCRIPTION_SETTINGS.reminderEnableSms;
 
   return {
     trialDaysDefault,
@@ -739,6 +760,8 @@ export function mergeSubscriptionSettings(
     whatsappNumber,
     contactHoursBn,
     bannerShowDaysBefore,
+    reminderEnableWhatsapp,
+    reminderEnableSms,
   };
 }
 
@@ -791,6 +814,20 @@ export function parsePlatformSettingsRows(
       case PLATFORM_SETTING_KEYS.BANNER_SHOW_DAYS_BEFORE:
         if (val !== null && val !== undefined && Number.isFinite(Number(val))) {
           partial.bannerShowDaysBefore = Math.trunc(Number(val));
+        }
+        break;
+      case PLATFORM_SETTING_KEYS.REMINDER_ENABLE_WHATSAPP:
+        if (typeof val === "boolean") {
+          partial.reminderEnableWhatsapp = val;
+        } else if (val === "true" || val === "false") {
+          partial.reminderEnableWhatsapp = val === "true";
+        }
+        break;
+      case PLATFORM_SETTING_KEYS.REMINDER_ENABLE_SMS:
+        if (typeof val === "boolean") {
+          partial.reminderEnableSms = val;
+        } else if (val === "true" || val === "false") {
+          partial.reminderEnableSms = val === "true";
         }
         break;
       default:
@@ -1317,4 +1354,338 @@ export interface PlatformSubscriptionDetailData {
   studentCount: number;
   websiteSlug: string | null;
 }
+
+// -----------------------------------------------------------------------------
+// Batch 29C: Reminder Due Evaluation, Dedup, Bengali Templates, Channels & CSV
+// (Strictly pure & client-safe)
+// -----------------------------------------------------------------------------
+
+export interface DhakaClockParts {
+  dateStr: string;
+  hour: number;
+  minute: number;
+}
+
+/** Extracts Asia/Dhaka (UTC+06:00, DST-free) calendar date, hour, and minute. */
+export function getDhakaClockParts(date: Date = new Date()): DhakaClockParts {
+  const shifted = new Date(date.getTime() + 6 * 60 * 60 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return {
+    dateStr: `${y}-${m}-${d}`,
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+  };
+}
+
+/**
+ * Daily 09:00 AM Asia/Dhaka due check for platform-level `subscription_lifecycle` job (Spec §5).
+ * - Before 09:00 AM Asia/Dhaka -> NOT due (`false`).
+ * - At or after 09:00 AM Asia/Dhaka -> due (`true`) unless a clean run already completed
+ *   today at or after 09:00 AM Dhaka (`lastRunAt`).
+ */
+export function isSubscriptionLifecycleDailyDue(
+  now: Date = new Date(),
+  lastRunAt?: string | null,
+  dailyHourDhaka: number = SUBSCRIPTION_LIFECYCLE_DAILY_HOUR_DHAKA
+): boolean {
+  const current = getDhakaClockParts(now);
+  if (current.hour < dailyHourDhaka) {
+    return false;
+  }
+  if (!lastRunAt) {
+    return true;
+  }
+  const parsedLast = new Date(lastRunAt);
+  if (Number.isNaN(parsedLast.getTime())) {
+    return true;
+  }
+  const last = getDhakaClockParts(parsedLast);
+  if (last.dateStr === current.dateStr && last.hour >= dailyHourDhaka) {
+    return false;
+  }
+  return true;
+}
+
+export interface SubscriptionReminderDueMatch {
+  due: boolean;
+  phase: "trial" | "paid" | null;
+  daysLeft: number | null;
+  endsAt: string | null;
+  endsAtDate: string | null;
+}
+
+/**
+ * Evaluates whether a madrasa subscription is due for a scheduled expiry reminder today
+ * in Asia/Dhaka calendar days (Spec §5: matches `settings.reminderDays`, default [7, 3, 1, 0]).
+ * Skips bypassed (kill switch off / override off), free, lifetime, suspended, and already-expired rows.
+ */
+export function resolveSubscriptionReminderDue(
+  subscription: MadrasaSubscriptionRecord | null | undefined,
+  plan: SubscriptionPlanRecord | null | undefined,
+  settingsInput?: Partial<SubscriptionPlatformSettings> | null,
+  now: Date = new Date()
+): SubscriptionReminderDueMatch {
+  if (!subscription) {
+    return { due: false, phase: null, daysLeft: null, endsAt: null, endsAtDate: null };
+  }
+  const settings = mergeSubscriptionSettings(settingsInput);
+  const effective = computeEffectiveSubscription(subscription, plan, settings, now);
+  if (effective.enforcementBypassed) {
+    return { due: false, phase: null, daysLeft: null, endsAt: null, endsAtDate: null };
+  }
+  if (subscription.status !== "trial" && subscription.status !== "paid") {
+    return { due: false, phase: null, daysLeft: null, endsAt: null, endsAtDate: null };
+  }
+
+  const endsAt =
+    subscription.status === "trial"
+      ? subscription.trial_ends_at
+      : subscription.current_period_end;
+  if (!endsAt) {
+    return { due: false, phase: subscription.status, daysLeft: null, endsAt: null, endsAtDate: null };
+  }
+
+  const daysLeft = diffDhakaDays(endsAt, now);
+  const endsAtDate = toDhakaDateStringFrom(endsAt) || null;
+  if (daysLeft === null || daysLeft < 0 || !endsAtDate) {
+    return { due: false, phase: subscription.status, daysLeft, endsAt, endsAtDate };
+  }
+
+  const due = settings.reminderDays.includes(daysLeft);
+  return {
+    due,
+    phase: subscription.status,
+    daysLeft,
+    endsAt,
+    endsAtDate,
+  };
+}
+
+export function buildSubscriptionReminderDedupKey(
+  endsAtDate: string,
+  reminderDay: number
+): string {
+  return `${String(endsAtDate || "").trim()}:${Math.trunc(reminderDay)}`;
+}
+
+/**
+ * Checks whether an automatic `reminder_sent` event has already been recorded for
+ * `(madrasaId, endsAtDate, reminderDay)` so reminders are strictly sent once per milestone.
+ */
+export function hasReminderAlreadySent(
+  events: Array<{
+    madrasa_id?: string | null;
+    event_type?: string | null;
+    metadata?: Record<string, any> | null;
+  }>,
+  madrasaId: string,
+  endsAtDate: string,
+  reminderDay: number
+): boolean {
+  const targetKey = buildSubscriptionReminderDedupKey(endsAtDate, reminderDay);
+  for (const ev of events) {
+    if (String(ev?.madrasa_id || "") !== madrasaId) continue;
+    if (String(ev?.event_type || "") !== "reminder_sent") continue;
+    const meta = ev?.metadata && typeof ev.metadata === "object" ? ev.metadata : null;
+    if (!meta || meta.manual === true) continue;
+    if (String(meta.dedup_key || "") === targetKey) return true;
+    if (
+      String(meta.ends_at_date || "") === endsAtDate &&
+      meta.reminder_day !== undefined &&
+      meta.reminder_day !== null &&
+      Number(meta.reminder_day) === reminderDay
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a lifecycle housekeeping event (`expired`, `grace_started`, `read_only_started`)
+ * has already been written for `(madrasaId, eventType, milestoneDate)`.
+ */
+export function hasLifecycleEventForDate(
+  events: Array<{
+    madrasa_id?: string | null;
+    event_type?: string | null;
+    metadata?: Record<string, any> | null;
+  }>,
+  madrasaId: string,
+  eventType: "expired" | "grace_started" | "read_only_started",
+  milestoneDate: string
+): boolean {
+  for (const ev of events) {
+    if (String(ev?.madrasa_id || "") !== madrasaId) continue;
+    if (String(ev?.event_type || "") !== eventType) continue;
+    const meta = ev?.metadata && typeof ev.metadata === "object" ? ev.metadata : null;
+    if (!meta) continue;
+    if (
+      String(meta.milestone_date || "") === milestoneDate ||
+      String(meta.period_end_date || "") === milestoneDate ||
+      String(meta.grace_end_date || "") === milestoneDate
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Builds the Bengali subscription expiry reminder subject & body (Spec §5).
+ * Strictly omits monetary amounts / Taka figures so Telegram and all channels receive
+ * only a general renewal notice pointing admins to the dashboard panel & WhatsApp contact.
+ */
+export function buildSubscriptionReminderMessageBn(params: {
+  madrasaName: string;
+  status: SubscriptionStatus;
+  endsAt?: string | null;
+  daysLeft?: number | null;
+  whatsappNumber?: string | null;
+  contactHoursBn?: string | null;
+}): { subject: string; body: string } {
+  const name = String(params.madrasaName || "আপনার মাদরাসা").trim();
+  const wa = (params.whatsappNumber || DEFAULT_SUBSCRIPTION_SETTINGS.whatsappNumber).trim();
+  const hours = params.contactHoursBn?.trim() ? `, ${params.contactHoursBn.trim()}` : "";
+  const isTrial = params.status === "trial";
+  const label = isTrial ? "ফ্রি ট্রায়াল" : "সাবস্ক্রিপশন";
+  const dateBn = params.endsAt ? formatSubscriptionDateBn(params.endsAt) : "";
+
+  const subject = isTrial
+    ? `সাবস্ক্রিপশন রিমাইন্ডার — ফ্রি ট্রায়ালের মেয়াদ (${name})`
+    : `সাবস্ক্রিপশন রিমাইন্ডার — মেয়াদ নবায়ন (${name})`;
+
+  if (params.endsAt && typeof params.daysLeft === "number" && Number.isFinite(params.daysLeft)) {
+    const d = Math.trunc(params.daysLeft);
+    if (d > 0) {
+      return {
+        subject,
+        body: `আসসালামু আলাইকুম, "${name}"-এর ${label}-এর আর ${toBnNumber(d)} দিন বাকি (${dateBn} পর্যন্ত)। নিরবচ্ছিন্ন সেবার জন্য ড্যাশবোর্ড প্যানেল দেখুন এবং নবায়ন করতে কর্তৃপক্ষের সাথে যোগাযোগ করুন (WhatsApp: ${wa}${hours})।`,
+      };
+    }
+    if (d === 0) {
+      return {
+        subject,
+        body: `আসসালামু আলাইকুম, "${name}"-এর ${label}-এর আজ শেষ দিন (${dateBn} পর্যন্ত)। নিরবচ্ছিন্ন সেবার জন্য ড্যাশবোর্ড প্যানেল দেখুন এবং নবায়ন করতে কর্তৃপক্ষের সাথে যোগাযোগ করুন (WhatsApp: ${wa}${hours})।`,
+      };
+    }
+    return {
+      subject,
+      body: `আসসালামু আলাইকুম, "${name}"-এর ${label}-এর মেয়াদ ${dateBn} তারিখে শেষ হয়েছে (${toBnNumber(Math.abs(d))} দিন অতিক্রান্ত)। সেবা পুনরায় পূর্ণভাবে চালু রাখতে ড্যাশবোর্ড প্যানেল দেখুন এবং যোগাযোগ করুন (WhatsApp: ${wa}${hours})।`,
+    };
+  }
+
+  return {
+    subject,
+    body: `আসসালামু আলাইকুম, "${name}"-এর সাবস্ক্রিপশন হালনাগাদ তথ্যের জন্য অনুগ্রহ করে ড্যাশবোর্ড প্যানেল দেখুন এবং প্রয়োজনে কর্তৃপক্ষের সাথে যোগাযোগ করুন (WhatsApp: ${wa}${hours})।`,
+  };
+}
+
+/**
+ * Resolves reminder delivery channels for a madrasa (Spec §5):
+ * - Always delivers `in_app` to admin users.
+ * - Filters the madrasa's configured external channel chain to exclude paid channels
+ *   (`whatsapp`, `sms`) by default unless explicitly opted-in via platform settings.
+ */
+export function resolveSubscriptionReminderChannels(
+  configuredChain: readonly NotificationChannel[],
+  platformSettings: Pick<
+    SubscriptionPlatformSettings,
+    "reminderEnableWhatsapp" | "reminderEnableSms"
+  >
+): { inApp: boolean; externalChannels: NotificationChannel[] } {
+  const seen = new Set<NotificationChannel>();
+  const externalChannels: NotificationChannel[] = [];
+  for (const ch of configuredChain) {
+    if (ch === "in_app") continue;
+    if (ch === "whatsapp" && !platformSettings.reminderEnableWhatsapp) continue;
+    if (ch === "sms" && !platformSettings.reminderEnableSms) continue;
+    if (!seen.has(ch)) {
+      seen.add(ch);
+      externalChannels.push(ch);
+    }
+  }
+  return {
+    inApp: true,
+    externalChannels,
+  };
+}
+
+function escapeCsvCell(value: unknown): string {
+  let text = value === null || value === undefined ? "" : String(value);
+  // Neutralize spreadsheet formula injection on untrusted text values
+  if (/^[=+@\t\r]/.test(text) || /^-[^\d]/.test(text)) {
+    text = `'${text}`;
+  }
+  if (/[",\n\r]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+/**
+ * Exports filtered/selected platform subscription rows as UTF-8 BOM CSV (Spec §3.1).
+ */
+export function buildPlatformSubscriptionsCsv(rows: readonly PlatformSubscriptionListRow[]): string {
+  const header = [
+    "মাদরাসা আইডি",
+    "মাদরাসার নাম",
+    "স্লাগ",
+    "যোগাযোগ ইমেইল",
+    "অবস্থা",
+    "কার্যকর অ্যাক্সেস",
+    "প্যাকেজ",
+    "ছাত্র সংখ্যা",
+    "ছাত্র সীমা",
+    "মেয়াদ শেষ",
+    "গ্রেস শেষ",
+    "বাকি দিন",
+    "শেষ পেমেন্ট (টাকা)",
+    "শেষ পেমেন্ট মাধ্যম",
+    "শেষ পেমেন্ট তারিখ",
+    "এনফোর্সমেন্ট বাইপাস",
+  ];
+
+  const lines: string[] = [header.map(escapeCsvCell).join(",")];
+  for (const row of rows) {
+    const endsAtDate = row.effective.endsAt ? toDhakaDateStringFrom(row.effective.endsAt) : "";
+    const graceEndDate = row.effective.graceEndsAt
+      ? toDhakaDateStringFrom(row.effective.graceEndsAt)
+      : "";
+    const lastPayDate = row.last_payment?.paid_at
+      ? toDhakaDateStringFrom(row.last_payment.paid_at)
+      : "";
+    const daysLeftVal =
+      row.effective.phase === "free" || row.effective.phase === "lifetime"
+        ? "সীমাহীন"
+        : row.effective.daysLeft !== null
+          ? String(row.effective.daysLeft)
+          : "";
+
+    const cols = [
+      row.madrasa_id,
+      row.madrasa_name,
+      row.slug || "",
+      row.contact_email || "",
+      SUBSCRIPTION_PHASE_LABEL_BN[row.effective.phase],
+      SUBSCRIPTION_ACCESS_LABEL_BN[row.effective.access],
+      row.plan?.name_bn || (row.effective.grandfathered ? "Grandfathered" : "কাস্টম"),
+      String(row.student_count),
+      row.effective.studentLimit !== null ? String(row.effective.studentLimit) : "সীমাহীন",
+      endsAtDate,
+      graceEndDate,
+      daysLeftVal,
+      row.last_payment ? String(row.last_payment.amount) : "",
+      row.last_payment ? PAYMENT_METHOD_LABEL_BN[row.last_payment.method] : "",
+      lastPayDate,
+      row.effective.enforcementBypassed ? "হ্যাঁ" : "না",
+    ];
+    lines.push(cols.map(escapeCsvCell).join(","));
+  }
+
+  return `\uFEFF${lines.join("\r\n")}`;
+}
+
 

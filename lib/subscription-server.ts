@@ -6,13 +6,29 @@ import { parseWebsiteSummary, type PlatformAdminActor } from "@/lib/platform-adm
 import { toDhakaDateString, toDhakaDateStringFrom, toDhakaMonthString } from "@/lib/date-utils";
 import { applyActiveFilter } from "@/lib/soft-delete";
 import {
+  normalizeNotificationSettings,
+  NOTIFICATION_CHANNEL_SETTINGS_KEY,
+  NOTIFICATION_SETTINGS_NAMESPACE,
+  resolveEffectiveChannelChain,
+} from "@/lib/notifications/policy";
+import type { NotificationChannel } from "@/lib/notifications/channels";
+import type {
+  NotificationDispatchPayload,
+  NotificationDispatchResult,
+} from "@/lib/notifications/orchestrator";
+import {
   addDhakaDays,
+  buildSubscriptionReminderDedupKey,
+  buildSubscriptionReminderMessageBn,
   computeEffectiveSubscription,
   computePaymentPeriod,
   DEFAULT_SUBSCRIPTION_SETTINGS,
   diffDhakaDays,
   endOfDhakaDayIso,
   formatPaymentReceiptNo,
+  hasLifecycleEventForDate,
+  hasReminderAlreadySent,
+  isSubscriptionLifecycleDailyDue,
   isSubscriptionSchemaMissingError,
   mergeSubscriptionSettings,
   normalizeBillingCycle,
@@ -26,7 +42,12 @@ import {
   parsePlatformSettingsRows,
   parseReminderDaysInput,
   PLATFORM_SETTING_KEYS,
+  resolveSubscriptionReminderChannels,
+  resolveSubscriptionReminderDue,
   startOfDhakaDayIso,
+  SUBSCRIPTION_BANNER_ADMIN_ROLES,
+  SUBSCRIPTION_LIFECYCLE_LAST_RUN_KEY,
+  SUBSCRIPTION_REMINDER_EVENT_NAME,
   SUBSCRIPTION_STATUS_LABEL_BN,
   type BillingCycle,
   type EffectiveSubscription,
@@ -2504,6 +2525,8 @@ export async function updateSubscriptionPlatformSettings(
     { key: PLATFORM_SETTING_KEYS.WHATSAPP_NUMBER, value: merged.whatsappNumber },
     { key: PLATFORM_SETTING_KEYS.CONTACT_HOURS_BN, value: merged.contactHoursBn },
     { key: PLATFORM_SETTING_KEYS.BANNER_SHOW_DAYS_BEFORE, value: merged.bannerShowDaysBefore },
+    { key: PLATFORM_SETTING_KEYS.REMINDER_ENABLE_WHATSAPP, value: merged.reminderEnableWhatsapp },
+    { key: PLATFORM_SETTING_KEYS.REMINDER_ENABLE_SMS, value: merged.reminderEnableSms },
   ].map((item) => ({
     ...item,
     updated_at: nowIso,
@@ -2536,3 +2559,1099 @@ export async function updateSubscriptionPlatformSettings(
   invalidateRequestCaches();
   return { ok: true, settings: merged };
 }
+
+// =============================================================================
+// Batch 29C: Subscription Reminder + Lifecycle Scheduler Job + Bulk Actions
+// =============================================================================
+
+export type NotificationDispatchFn = (
+  event: string,
+  payload: NotificationDispatchPayload
+) => Promise<NotificationDispatchResult>;
+
+export interface SubscriptionLifecycleDeps {
+  dbClient?: any;
+  dispatchNotificationFn?: NotificationDispatchFn;
+  env?: Record<string, string | undefined>;
+}
+
+export interface SubscriptionLifecycleRunResult {
+  ok: boolean;
+  jobKey: "subscription_lifecycle";
+  skipped: boolean;
+  reason?:
+    | "DISABLE_IN_APP_SCHEDULER"
+    | "SCHEMA_NOT_READY"
+    | "SETTINGS_LOAD_FAILED"
+    | "ENFORCEMENT_DISABLED"
+    | "NOT_DUE"
+    | "ERROR";
+  checkedSubscriptions: number;
+  remindersDue: number;
+  remindersSent: number;
+  remindersDeduped: number;
+  remindersFailed: number;
+  statusMarkedUnpaid: number;
+  graceStartedEvents: number;
+  graceEndedEvents: number;
+  housekeepingFailed: number;
+  ranAt: string;
+  error?: string;
+}
+
+interface AdminContactRow {
+  id: string;
+  madrasa_id: string;
+  full_name: string | null;
+  email: string | null;
+  phone: string | null;
+  role: string;
+}
+
+const ADMIN_ROLE_LIST = Array.from(SUBSCRIPTION_BANNER_ADMIN_ROLES);
+
+async function resolveDispatchNotificationFn(
+  override?: NotificationDispatchFn
+): Promise<NotificationDispatchFn> {
+  if (override) return override;
+  const mod = await import("@/lib/notifications/orchestrator");
+  return mod.dispatchNotification;
+}
+
+async function dispatchReminderToMadrasaAdmins(params: {
+  madrasaId: string;
+  madrasaName: string;
+  madrasaPhone?: string | null;
+  admins: AdminContactRow[];
+  configuredChain: NotificationChannel[];
+  status: SubscriptionStatus;
+  endsAt?: string | null;
+  daysLeft?: number | null;
+  settings: SubscriptionPlatformSettings;
+  dispatchFn: NotificationDispatchFn;
+  actorId?: string | null;
+  manual: boolean;
+}): Promise<{
+  ok: boolean;
+  deliveredCount: number;
+  totalAdmins: number;
+  deliveredChannels: NotificationChannel[];
+  errors: string[];
+}> {
+  if (params.admins.length === 0) {
+    return {
+      ok: false,
+      deliveredCount: 0,
+      totalAdmins: 0,
+      deliveredChannels: [],
+      errors: ["কোনো সক্রিয় অ্যাডমিন ব্যবহারকারী পাওয়া যায়নি।"],
+    };
+  }
+
+  const { subject, body } = buildSubscriptionReminderMessageBn({
+    madrasaName: params.madrasaName,
+    status: params.status,
+    endsAt: params.endsAt,
+    daysLeft: params.daysLeft,
+    whatsappNumber: params.settings.whatsappNumber,
+    contactHoursBn: params.settings.contactHoursBn,
+  });
+
+  const { inApp, externalChannels } = resolveSubscriptionReminderChannels(
+    params.configuredChain,
+    params.settings
+  );
+
+  const endsAtDate = params.endsAt ? toDhakaDateStringFrom(params.endsAt) || null : null;
+  const baseMetadata: Record<string, unknown> = {
+    category: "SYSTEM",
+    link: "/dashboard",
+    subscription_reminder: true,
+    manual: params.manual,
+    ends_at_date: endsAtDate,
+    reminder_day: params.daysLeft ?? null,
+  };
+
+  let deliveredCount = 0;
+  const deliveredChannelsSet = new Set<NotificationChannel>();
+  const errors: string[] = [];
+
+  for (const admin of params.admins) {
+    let adminDelivered = false;
+    const recipientPhone = admin.phone || params.madrasaPhone || null;
+
+    if (inApp) {
+      try {
+        const res = await params.dispatchFn(SUBSCRIPTION_REMINDER_EVENT_NAME, {
+          madrasaId: params.madrasaId,
+          recipientUserId: admin.id,
+          recipientEmail: admin.email || null,
+          recipientPhone,
+          subject,
+          body,
+          channels: ["in_app"],
+          actorId: params.actorId || null,
+          maxAttempts: 1,
+          metadata: baseMetadata,
+        });
+        if (res?.ok) {
+          adminDelivered = true;
+          deliveredChannelsSet.add(res.deliveredChannel || "in_app");
+        } else if (res?.error) {
+          errors.push(`in_app(${admin.id}): ${res.error}`);
+        }
+      } catch (err: any) {
+        errors.push(`in_app(${admin.id}): ${err?.message || "dispatch failed"}`);
+      }
+    }
+
+    if (externalChannels.length > 0) {
+      try {
+        const res = await params.dispatchFn(SUBSCRIPTION_REMINDER_EVENT_NAME, {
+          madrasaId: params.madrasaId,
+          recipientUserId: admin.id,
+          recipientEmail: admin.email || null,
+          recipientPhone,
+          subject,
+          body,
+          channels: externalChannels,
+          actorId: params.actorId || null,
+          maxAttempts: 1,
+          metadata: baseMetadata,
+        });
+        if (res?.ok) {
+          adminDelivered = true;
+          if (res.deliveredChannel) {
+            deliveredChannelsSet.add(res.deliveredChannel);
+          }
+        } else if (res?.error) {
+          errors.push(`external(${admin.id}): ${res.error}`);
+        }
+      } catch (err: any) {
+        errors.push(`external(${admin.id}): ${err?.message || "dispatch failed"}`);
+      }
+    }
+
+    if (adminDelivered) {
+      deliveredCount += 1;
+    }
+  }
+
+  return {
+    ok: deliveredCount > 0,
+    deliveredCount,
+    totalAdmins: params.admins.length,
+    deliveredChannels: Array.from(deliveredChannelsSet),
+    errors,
+  };
+}
+
+/**
+ * Platform-level scheduled job `subscription_lifecycle` (Spec §5 / Batch 29C).
+ * - Invoked once at the start of `runMasterCronDispatch` (cannot be disabled by tenants).
+ * - Respects `DISABLE_IN_APP_SCHEDULER=true` (skips with 0 DB queries).
+ * - Respects global kill switch (`enforcementEnabled=false`): sends NOTHING, mutates NOTHING.
+ * - Daily 09:00 AM Asia/Dhaka due check using `subscription.lifecycle_last_run_at`.
+ * - Zero N+1 per-tenant queries: loads all subscriptions, plans, madrasas, admin users,
+ *   dedup events, and notification settings in ONE batched parallel wave.
+ * - Dedup: writes `reminder_sent` ONLY when delivery succeeds (never on failure).
+ * - Housekeeping: marks expired trial/paid rows `unpaid` + logs `expired`/`grace_started`/`read_only_started`.
+ * - Strictly fail-soft: never throws, never blocks other cron jobs, retries next tick on failure.
+ */
+export async function runSubscriptionLifecycleJob(
+  opts: {
+    now?: Date;
+    force?: boolean;
+    triggerSource?: "cron" | "manual";
+  } = {},
+  deps?: SubscriptionLifecycleDeps
+): Promise<SubscriptionLifecycleRunResult> {
+  const now = opts.now || new Date();
+  const nowIso = now.toISOString();
+  const baseResult = (
+    partial: Partial<SubscriptionLifecycleRunResult>
+  ): SubscriptionLifecycleRunResult => ({
+    ok: true,
+    jobKey: "subscription_lifecycle",
+    skipped: false,
+    checkedSubscriptions: 0,
+    remindersDue: 0,
+    remindersSent: 0,
+    remindersDeduped: 0,
+    remindersFailed: 0,
+    statusMarkedUnpaid: 0,
+    graceStartedEvents: 0,
+    graceEndedEvents: 0,
+    housekeepingFailed: 0,
+    ranAt: nowIso,
+    ...partial,
+  });
+
+  const envDisable =
+    deps?.env && "DISABLE_IN_APP_SCHEDULER" in deps.env
+      ? deps.env.DISABLE_IN_APP_SCHEDULER
+      : process.env.DISABLE_IN_APP_SCHEDULER;
+  if (envDisable === "true") {
+    return baseResult({ skipped: true, reason: "DISABLE_IN_APP_SCHEDULER" });
+  }
+
+  try {
+    const db = deps?.dbClient || (await createAdminClient());
+
+    // Gate query: 1 tiny platform_settings read (checks kill switch + daily 09:00 Dhaka cursor)
+    const settingKeys = [
+      ...Object.values(PLATFORM_SETTING_KEYS),
+      SUBSCRIPTION_LIFECYCLE_LAST_RUN_KEY,
+    ];
+    const { data: settingsRows, error: settingsErr } = await db
+      .from("platform_settings")
+      .select("key, value")
+      .in("key", settingKeys);
+
+    if (settingsErr) {
+      if (isSubscriptionSchemaMissingError(settingsErr)) {
+        return baseResult({ skipped: true, reason: "SCHEMA_NOT_READY" });
+      }
+      console.warn(
+        "[subscription-lifecycle] platform_settings load failed (fail-soft):",
+        settingsErr.message
+      );
+      return baseResult({ ok: false, skipped: true, reason: "SETTINGS_LOAD_FAILED", error: settingsErr.message });
+    }
+
+    const rowList = Array.isArray(settingsRows) ? settingsRows : [];
+    const settings = parsePlatformSettingsRows(rowList);
+    const lastRunRow = rowList.find((r: any) => r?.key === SUBSCRIPTION_LIFECYCLE_LAST_RUN_KEY);
+    const lastRunAt =
+      typeof lastRunRow?.value === "string" && lastRunRow.value.trim()
+        ? lastRunRow.value.trim()
+        : null;
+
+    // Global kill switch: when OFF, send nothing and perform zero housekeeping mutations
+    if (!settings.enforcementEnabled) {
+      return baseResult({ skipped: true, reason: "ENFORCEMENT_DISABLED" });
+    }
+
+    // Daily 09:00 AM Asia/Dhaka schedule window
+    if (!opts.force && !isSubscriptionLifecycleDailyDue(now, lastRunAt)) {
+      return baseResult({ skipped: true, reason: "NOT_DUE" });
+    }
+
+    // Single parallel batched wave — ZERO per-tenant queries inside loops
+    const lookbackIso = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000).toISOString();
+
+    const loadMadrasas = async () => {
+      const primary = await db
+        .from("madrasas")
+        .select("id, name, phone, email, platform_status");
+      if (!primary.error) return primary;
+      return db.from("madrasas").select("id, name, phone, email");
+    };
+
+    const loadAdmins = async () => {
+      const primary = await db
+        .from("users")
+        .select("id, madrasa_id, full_name, email, phone, role")
+        .in("role", ADMIN_ROLE_LIST);
+      if (!primary.error) return primary;
+      return db
+        .from("users")
+        .select("id, madrasa_id, full_name, email, role")
+        .in("role", ADMIN_ROLE_LIST);
+    };
+
+    const [subsRes, plansRes, madrasasRes, adminsRes, eventsRes, notifSettingsRes] =
+      await Promise.all([
+        db
+          .from("madrasa_subscriptions")
+          .select("*")
+          .in("status", ["trial", "paid", "unpaid"]),
+        db.from("subscription_plans").select("*"),
+        loadMadrasas(),
+        loadAdmins(),
+        db
+          .from("subscription_events")
+          .select("id, madrasa_id, event_type, metadata, created_at")
+          .in("event_type", [
+            "reminder_sent",
+            "expired",
+            "grace_started",
+            "read_only_started",
+          ])
+          .gte("created_at", lookbackIso),
+        db
+          .from("madrasa_settings")
+          .select("madrasa_id, setting_value")
+          .eq("namespace", NOTIFICATION_SETTINGS_NAMESPACE)
+          .eq("setting_key", NOTIFICATION_CHANNEL_SETTINGS_KEY),
+      ]);
+
+    if (subsRes.error) {
+      if (isSubscriptionSchemaMissingError(subsRes.error)) {
+        return baseResult({ skipped: true, reason: "SCHEMA_NOT_READY" });
+      }
+      console.warn(
+        "[subscription-lifecycle] madrasa_subscriptions load failed (fail-soft):",
+        subsRes.error.message
+      );
+      return baseResult({ ok: false, skipped: true, reason: "ERROR", error: subsRes.error.message });
+    }
+
+    const subscriptions: MadrasaSubscriptionRecord[] = (
+      Array.isArray(subsRes.data) ? subsRes.data : []
+    ).map((r: any) => normalizeSubscriptionRow(r));
+    const planMap = new Map<string, SubscriptionPlanRecord>();
+    for (const rawPlan of Array.isArray(plansRes.data) ? plansRes.data : []) {
+      const p = normalizePlanRow(rawPlan);
+      planMap.set(p.id, p);
+    }
+
+    const madrasaMap = new Map<
+      string,
+      { id: string; name: string; phone: string | null; email: string | null; platform_status: string }
+    >();
+    for (const m of Array.isArray(madrasasRes.data) ? madrasasRes.data : []) {
+      madrasaMap.set(String(m.id), {
+        id: String(m.id),
+        name: String(m.name || "মাদরাসা"),
+        phone: m.phone ? String(m.phone) : null,
+        email: m.email ? String(m.email) : null,
+        platform_status: String((m as any).platform_status || "active").toLowerCase(),
+      });
+    }
+
+    const adminsByMadrasa = new Map<string, AdminContactRow[]>();
+    for (const u of Array.isArray(adminsRes.data) ? adminsRes.data : []) {
+      const mId = String(u.madrasa_id || "");
+      const role = String(u.role || "").trim().toLowerCase();
+      if (!mId || !SUBSCRIPTION_BANNER_ADMIN_ROLES.has(role)) continue;
+      const list = adminsByMadrasa.get(mId) || [];
+      list.push({
+        id: String(u.id),
+        madrasa_id: mId,
+        full_name: u.full_name ? String(u.full_name) : null,
+        email: u.email ? String(u.email) : null,
+        phone: (u as any).phone ? String((u as any).phone) : null,
+        role,
+      });
+      adminsByMadrasa.set(mId, list);
+    }
+
+    const notifSettingByMadrasa = new Map<string, unknown>();
+    for (const row of Array.isArray(notifSettingsRes.data) ? notifSettingsRes.data : []) {
+      if (row?.madrasa_id) {
+        notifSettingByMadrasa.set(String(row.madrasa_id), row.setting_value);
+      }
+    }
+
+    const trackedEvents: Array<{
+      madrasa_id: string;
+      event_type: string;
+      metadata: Record<string, any> | null;
+    }> = (Array.isArray(eventsRes.data) ? eventsRes.data : []).map((ev: any) => ({
+      madrasa_id: String(ev.madrasa_id || ""),
+      event_type: String(ev.event_type || ""),
+      metadata: ev.metadata && typeof ev.metadata === "object" ? ev.metadata : null,
+    }));
+
+    let dispatchFn: NotificationDispatchFn | null = null;
+    let remindersDue = 0;
+    let remindersSent = 0;
+    let remindersDeduped = 0;
+    let remindersFailed = 0;
+    let statusMarkedUnpaid = 0;
+    let graceStartedEvents = 0;
+    let graceEndedEvents = 0;
+    let housekeepingFailed = 0;
+
+    const recordSystemEvent = async (
+      madrasaId: string,
+      eventType: SubscriptionEventType,
+      payload: {
+        oldValue?: Record<string, any> | null;
+        newValue?: Record<string, any> | null;
+        note: string;
+        metadata: Record<string, any>;
+      }
+    ): Promise<boolean> => {
+      try {
+        const { error } = await db.from("subscription_events").insert({
+          madrasa_id: madrasaId,
+          event_type: eventType,
+          old_value: payload.oldValue ?? null,
+          new_value: payload.newValue ?? null,
+          actor_id: null,
+          actor_email: "system:subscription_lifecycle",
+          note: payload.note,
+          metadata: payload.metadata,
+        });
+        if (error) {
+          console.warn(
+            `[subscription-lifecycle] event insert failed (${eventType}, ${madrasaId}):`,
+            error.message
+          );
+          return false;
+        }
+        trackedEvents.push({
+          madrasa_id: madrasaId,
+          event_type: eventType,
+          metadata: payload.metadata,
+        });
+        return true;
+      } catch (err: any) {
+        console.warn(
+          `[subscription-lifecycle] event insert threw (${eventType}, ${madrasaId}):`,
+          err?.message
+        );
+        return false;
+      }
+    };
+
+    for (const sub of subscriptions) {
+      if (sub.enforcement_override === "off") continue;
+      const madrasa = madrasaMap.get(sub.madrasa_id);
+      if (madrasa && (madrasa.platform_status === "suspended" || madrasa.platform_status === "archived")) {
+        continue;
+      }
+      const plan = sub.plan_id ? planMap.get(sub.plan_id) || null : null;
+      const effective = computeEffectiveSubscription(sub, plan, settings, now);
+      if (effective.enforcementBypassed) continue;
+
+      // -----------------------------------------------------------------------
+      // A. Scheduled Expiry Reminder (Asia/Dhaka reminder_days milestone)
+      // -----------------------------------------------------------------------
+      const reminderDue = resolveSubscriptionReminderDue(sub, plan, settings, now);
+      if (reminderDue.due && reminderDue.endsAtDate && reminderDue.daysLeft !== null) {
+        remindersDue += 1;
+        if (
+          hasReminderAlreadySent(
+            trackedEvents,
+            sub.madrasa_id,
+            reminderDue.endsAtDate,
+            reminderDue.daysLeft
+          )
+        ) {
+          remindersDeduped += 1;
+        } else {
+          const admins = adminsByMadrasa.get(sub.madrasa_id) || [];
+          if (admins.length > 0) {
+            if (!dispatchFn) {
+              dispatchFn = await resolveDispatchNotificationFn(deps?.dispatchNotificationFn);
+            }
+            const madrasaNotifSettings = normalizeNotificationSettings(
+              notifSettingByMadrasa.get(sub.madrasa_id)
+            );
+            const configuredChain = resolveEffectiveChannelChain(madrasaNotifSettings);
+
+            const sendRes = await dispatchReminderToMadrasaAdmins({
+              madrasaId: sub.madrasa_id,
+              madrasaName: madrasa?.name || "আপনার মাদরাসা",
+              madrasaPhone: madrasa?.phone || null,
+              admins,
+              configuredChain,
+              status: sub.status,
+              endsAt: reminderDue.endsAt,
+              daysLeft: reminderDue.daysLeft,
+              settings,
+              dispatchFn,
+              actorId: null,
+              manual: false,
+            });
+
+            if (sendRes.ok) {
+              // Dedup event written ONLY on successful delivery (Spec §5)
+              const dedupKey = buildSubscriptionReminderDedupKey(
+                reminderDue.endsAtDate,
+                reminderDue.daysLeft
+              );
+              const recorded = await recordSystemEvent(sub.madrasa_id, "reminder_sent", {
+                note: `স্বয়ংক্রিয় রিমাইন্ডার পাঠানো হয়েছে (${reminderDue.daysLeft} দিন বাকি, মেয়াদ ${reminderDue.endsAtDate})`,
+                metadata: {
+                  dedup_key: dedupKey,
+                  ends_at_date: reminderDue.endsAtDate,
+                  reminder_day: reminderDue.daysLeft,
+                  phase: reminderDue.phase,
+                  manual: false,
+                  recipients_count: sendRes.totalAdmins,
+                  delivered_count: sendRes.deliveredCount,
+                  delivered_channels: sendRes.deliveredChannels,
+                  source: "subscription_lifecycle",
+                },
+              });
+              if (recorded) {
+                remindersSent += 1;
+              } else {
+                remindersFailed += 1;
+              }
+            } else {
+              // Delivery failed -> NEVER write dedup event so next tick can retry
+              remindersFailed += 1;
+            }
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // B. Housekeeping:
+      //    1. Expired trial/paid still inside grace -> preserve grace period (do NOT
+      //       flip stored status to 'unpaid' prematurely since 'unpaid' represents
+      //       post-grace expired in computeEffectiveSubscription), fill missing
+      //       grace_ends_at, and write deduped 'grace_started' event.
+      //    2. Expired trial/paid past grace -> update stored status to 'unpaid' +
+      //       write deduped 'expired' & 'read_only_started' events.
+      //    3. Already 'unpaid' & past grace -> write deduped 'read_only_started' event once.
+      // -----------------------------------------------------------------------
+      if (sub.status === "trial" || sub.status === "paid") {
+        const periodEnd = sub.status === "trial" ? sub.trial_ends_at : sub.current_period_end;
+        const daysToEnd = periodEnd ? diffDhakaDays(periodEnd, now) : null;
+        if (periodEnd && daysToEnd !== null && daysToEnd < 0) {
+          const periodEndDate = toDhakaDateStringFrom(periodEnd) || toDhakaDateString(now);
+          const resolvedGraceEndsAt = sub.grace_ends_at || effective.graceEndsAt;
+          const graceEndDate =
+            (resolvedGraceEndsAt ? toDhakaDateStringFrom(resolvedGraceEndsAt) : null) ||
+            periodEndDate;
+
+          try {
+            if (effective.phase === "grace") {
+              if (!sub.grace_ends_at && resolvedGraceEndsAt) {
+                const { error: graceUpdErr } = await db
+                  .from("madrasa_subscriptions")
+                  .update({
+                    grace_ends_at: resolvedGraceEndsAt,
+                    updated_at: nowIso,
+                  })
+                  .eq("id", sub.id);
+                if (graceUpdErr) {
+                  console.warn(
+                    `[subscription-lifecycle] fill grace_ends_at failed (${sub.madrasa_id}):`,
+                    graceUpdErr.message
+                  );
+                  housekeepingFailed += 1;
+                  continue;
+                }
+              }
+
+              if (
+                !hasLifecycleEventForDate(
+                  trackedEvents,
+                  sub.madrasa_id,
+                  "grace_started",
+                  periodEndDate
+                )
+              ) {
+                const okGrace = await recordSystemEvent(sub.madrasa_id, "grace_started", {
+                  oldValue: { status: sub.status, ends_at: periodEnd },
+                  newValue: { phase: "grace", grace_ends_at: resolvedGraceEndsAt },
+                  note: `${SUBSCRIPTION_STATUS_LABEL_BN[sub.status]}-এর মেয়াদ শেষ হয়ে গ্রেস পিরিয়ড শুরু হয়েছে (${graceEndDate} পর্যন্ত)।`,
+                  metadata: {
+                    milestone_date: periodEndDate,
+                    period_end_date: periodEndDate,
+                    grace_end_date: graceEndDate,
+                    previous_status: sub.status,
+                    source: "subscription_lifecycle",
+                  },
+                });
+                if (okGrace) graceStartedEvents += 1;
+                else housekeepingFailed += 1;
+              }
+            } else if (effective.phase === "expired") {
+              const { error: updErr } = await db
+                .from("madrasa_subscriptions")
+                .update({
+                  status: "unpaid",
+                  grace_ends_at: resolvedGraceEndsAt,
+                  status_changed_at: nowIso,
+                  updated_at: nowIso,
+                })
+                .eq("id", sub.id)
+                .eq("status", sub.status);
+
+              if (updErr) {
+                console.warn(
+                  `[subscription-lifecycle] mark unpaid failed (${sub.madrasa_id}):`,
+                  updErr.message
+                );
+                housekeepingFailed += 1;
+                continue;
+              }
+
+              statusMarkedUnpaid += 1;
+              await syncMadrasaSubscriptionPlanColumn(db, sub.madrasa_id, plan?.slug, "unpaid");
+
+              if (!hasLifecycleEventForDate(trackedEvents, sub.madrasa_id, "expired", periodEndDate)) {
+                await recordSystemEvent(sub.madrasa_id, "expired", {
+                  oldValue: { status: sub.status, ends_at: periodEnd },
+                  newValue: { status: "unpaid", grace_ends_at: resolvedGraceEndsAt },
+                  note: `${SUBSCRIPTION_STATUS_LABEL_BN[sub.status]}-এর মেয়াদ ও গ্রেস শেষ হওয়ায় অবস্থা স্বয়ংক্রিয়ভাবে বকেয়া (Unpaid) চিহ্নিত করা হয়েছে।`,
+                  metadata: {
+                    milestone_date: periodEndDate,
+                    period_end_date: periodEndDate,
+                    previous_status: sub.status,
+                    source: "subscription_lifecycle",
+                  },
+                });
+              }
+
+              const eventType: SubscriptionEventType =
+                effective.access === "read_only" ? "read_only_started" : "expired";
+              const alreadyLogged =
+                eventType === "read_only_started"
+                  ? hasLifecycleEventForDate(
+                      trackedEvents,
+                      sub.madrasa_id,
+                      "read_only_started",
+                      graceEndDate
+                    )
+                  : trackedEvents.some(
+                      (ev) =>
+                        ev.madrasa_id === sub.madrasa_id &&
+                        ev.event_type === "expired" &&
+                        ev.metadata?.grace_ended === true &&
+                        String(ev.metadata?.grace_end_date || "") === graceEndDate
+                    );
+              if (!alreadyLogged) {
+                const okEnded = await recordSystemEvent(sub.madrasa_id, eventType, {
+                  newValue: { phase: "expired", access: effective.access },
+                  note:
+                    effective.access === "read_only"
+                      ? "মেয়াদ ও গ্রেস পিরিয়ড শেষ হওয়ায় Read-only মোড কার্যকর হয়েছে।"
+                      : "মেয়াদ ও গ্রেস পিরিয়ড শেষ হয়েছে।",
+                  metadata: {
+                    milestone_date: graceEndDate,
+                    grace_end_date: graceEndDate,
+                    grace_ended: true,
+                    access: effective.access,
+                    source: "subscription_lifecycle",
+                  },
+                });
+                if (okEnded) graceEndedEvents += 1;
+              }
+            }
+          } catch (err: any) {
+            console.warn(
+              `[subscription-lifecycle] housekeeping threw (${sub.madrasa_id}):`,
+              err?.message
+            );
+            housekeepingFailed += 1;
+          }
+        }
+      } else if (sub.status === "unpaid" && effective.phase === "expired") {
+        // Grace period has ended for an already-unpaid subscription -> log once
+        const graceEndDate =
+          toDhakaDateStringFrom(
+            sub.grace_ends_at ||
+              effective.graceEndsAt ||
+              effective.endsAt ||
+              sub.current_period_end ||
+              sub.trial_ends_at
+          ) || toDhakaDateString(now);
+        const eventType: SubscriptionEventType =
+          effective.access === "read_only" ? "read_only_started" : "expired";
+        const alreadyLogged =
+          eventType === "read_only_started"
+            ? hasLifecycleEventForDate(
+                trackedEvents,
+                sub.madrasa_id,
+                "read_only_started",
+                graceEndDate
+              )
+            : trackedEvents.some(
+                (ev) =>
+                  ev.madrasa_id === sub.madrasa_id &&
+                  ev.event_type === "expired" &&
+                  ev.metadata?.grace_ended === true &&
+                  String(ev.metadata?.grace_end_date || "") === graceEndDate
+              );
+
+        if (!alreadyLogged) {
+          const okEnded = await recordSystemEvent(sub.madrasa_id, eventType, {
+            newValue: { phase: "expired", access: effective.access },
+            note:
+              effective.access === "read_only"
+                ? "গ্রেস পিরিয়ড শেষ হওয়ায় Read-only মোড কার্যকর হয়েছে।"
+                : "গ্রেস পিরিয়ড শেষ হয়েছে।",
+            metadata: {
+              milestone_date: graceEndDate,
+              grace_end_date: graceEndDate,
+              grace_ended: true,
+              access: effective.access,
+              source: "subscription_lifecycle",
+            },
+          });
+          if (okEnded) graceEndedEvents += 1;
+          else housekeepingFailed += 1;
+        }
+      }
+    }
+
+    const hadFailures = remindersFailed > 0 || housekeepingFailed > 0;
+    if (!hadFailures) {
+      // Advance daily cursor ONLY when the run completes cleanly so failed items retry on next tick
+      try {
+        await db.from("platform_settings").upsert(
+          {
+            key: SUBSCRIPTION_LIFECYCLE_LAST_RUN_KEY,
+            value: nowIso,
+            updated_at: nowIso,
+          },
+          { onConflict: "key" }
+        );
+      } catch (cursorErr: any) {
+        console.warn("[subscription-lifecycle] cursor update warning:", cursorErr?.message);
+      }
+    }
+
+    return baseResult({
+      ok: !hadFailures,
+      skipped: false,
+      checkedSubscriptions: subscriptions.length,
+      remindersDue,
+      remindersSent,
+      remindersDeduped,
+      remindersFailed,
+      statusMarkedUnpaid,
+      graceStartedEvents,
+      graceEndedEvents,
+      housekeepingFailed,
+    });
+  } catch (err: any) {
+    console.warn("[subscription-lifecycle] unexpected failure (fail-soft):", err?.message);
+    return baseResult({
+      ok: false,
+      skipped: false,
+      reason: "ERROR",
+      error: err?.message || "subscription_lifecycle failed",
+    });
+  }
+}
+
+/**
+ * Manual immediate reminder trigger from Platform Admin detail panel (Spec §3.2)
+ * or bulk reminder action (Spec §3.1). Records a separate `subscription_events` row
+ * and `logAuditEvent` (`module: "platform"`) ONLY when at least one delivery succeeds.
+ */
+export async function sendSubscriptionReminderNow(
+  params: {
+    actor: PlatformAdminActor;
+    madrasaId: string;
+    note?: string | null;
+  },
+  deps?: SubscriptionWriteDeps & { dispatchNotificationFn?: NotificationDispatchFn }
+): Promise<{
+  ok: boolean;
+  deliveredCount?: number;
+  totalAdmins?: number;
+  deliveredChannels?: NotificationChannel[];
+  error?: string;
+  schemaMissing?: boolean;
+}> {
+  const madrasaId = String(params.madrasaId || "").trim();
+  if (!madrasaId) {
+    return { ok: false, error: "মাদরাসা আইডি আবশ্যক।" };
+  }
+
+  const db = deps?.dbClient || (await createAdminClient());
+  const now = deps?.now || new Date();
+
+  const bundle = await getMadrasaSubscriptionBundle(madrasaId, db, now);
+  if (!bundle.schemaReady) {
+    return {
+      ok: false,
+      schemaMissing: true,
+      error: "সাবস্ক্রিপশন টেবিল এখনো মাইগ্রেট হয়নি।",
+    };
+  }
+
+  const loadAdmins = async () => {
+    const primary = await db
+      .from("users")
+      .select("id, madrasa_id, full_name, email, phone, role")
+      .eq("madrasa_id", madrasaId)
+      .in("role", ADMIN_ROLE_LIST);
+    if (!primary.error) return primary;
+    return db
+      .from("users")
+      .select("id, madrasa_id, full_name, email, role")
+      .eq("madrasa_id", madrasaId)
+      .in("role", ADMIN_ROLE_LIST);
+  };
+
+  const [madrasaRes, adminsRes, notifRes] = await Promise.all([
+    db.from("madrasas").select("id, name, phone, email").eq("id", madrasaId).maybeSingle(),
+    loadAdmins(),
+    db
+      .from("madrasa_settings")
+      .select("setting_value")
+      .eq("madrasa_id", madrasaId)
+      .eq("namespace", NOTIFICATION_SETTINGS_NAMESPACE)
+      .eq("setting_key", NOTIFICATION_CHANNEL_SETTINGS_KEY)
+      .maybeSingle(),
+  ]);
+
+  if (!madrasaRes.data) {
+    return { ok: false, error: "মাদরাসা খুঁজে পাওয়া যায়নি।" };
+  }
+
+  const admins: AdminContactRow[] = (Array.isArray(adminsRes.data) ? adminsRes.data : [])
+    .filter((u: any) => SUBSCRIPTION_BANNER_ADMIN_ROLES.has(String(u.role || "").toLowerCase()))
+    .map((u: any) => ({
+      id: String(u.id),
+      madrasa_id: madrasaId,
+      full_name: u.full_name ? String(u.full_name) : null,
+      email: u.email ? String(u.email) : null,
+      phone: u.phone ? String(u.phone) : null,
+      role: String(u.role || "").toLowerCase(),
+    }));
+
+  if (admins.length === 0) {
+    return {
+      ok: false,
+      error: "এই মাদরাসার কোনো সক্রিয় অ্যাডমিন ব্যবহারকারী (মুহতামিম/অ্যাডমিন) পাওয়া যায়নি।",
+    };
+  }
+
+  const madrasaNotifSettings = normalizeNotificationSettings(notifRes.data?.setting_value);
+  const configuredChain = resolveEffectiveChannelChain(madrasaNotifSettings);
+  const dispatchFn = await resolveDispatchNotificationFn(deps?.dispatchNotificationFn);
+
+  const subStatus: SubscriptionStatus = bundle.subscription?.status || bundle.effective.status;
+  const endsAt = bundle.effective.endsAt;
+  const daysLeft = endsAt ? diffDhakaDays(endsAt, now) : null;
+  const endsAtDate = endsAt ? toDhakaDateStringFrom(endsAt) || null : null;
+
+  const sendRes = await dispatchReminderToMadrasaAdmins({
+    madrasaId,
+    madrasaName: String(madrasaRes.data.name || "মাদরাসা"),
+    madrasaPhone: madrasaRes.data.phone ? String(madrasaRes.data.phone) : null,
+    admins,
+    configuredChain,
+    status: subStatus,
+    endsAt,
+    daysLeft,
+    settings: bundle.settings,
+    dispatchFn,
+    actorId: params.actor.userId,
+    manual: true,
+  });
+
+  if (!sendRes.ok) {
+    return {
+      ok: false,
+      deliveredCount: 0,
+      totalAdmins: sendRes.totalAdmins,
+      error: "রিমাইন্ডার পাঠানো যায়নি (কোনো নোটিফিকেশন চ্যানেল সফল হয়নি)।",
+    };
+  }
+
+  const cleanNote =
+    params.note?.trim().slice(0, 500) ||
+    `প্ল্যাটফর্ম প্যানেল থেকে তাৎক্ষণিক রিমাইন্ডার পাঠানো হয়েছে (${sendRes.deliveredCount}/${sendRes.totalAdmins} জন অ্যাডমিন)।`;
+
+  await recordSubscriptionEvent(db, {
+    madrasaId,
+    eventType: "reminder_sent",
+    actor: params.actor,
+    note: cleanNote,
+    metadata: {
+      manual: true,
+      ends_at_date: endsAtDate,
+      reminder_day: daysLeft,
+      phase: bundle.effective.phase,
+      recipients_count: sendRes.totalAdmins,
+      delivered_count: sendRes.deliveredCount,
+      delivered_channels: sendRes.deliveredChannels,
+      source: "platform_panel",
+    },
+  });
+
+  await writePlatformSubscriptionAudit(db, deps, {
+    madrasaId,
+    actor: params.actor,
+    action: "PLATFORM_SUBSCRIPTION_REMINDER_SENT",
+    entityType: "madrasa_subscription",
+    entityId: bundle.subscription?.id || madrasaId,
+    entityLabel: String(madrasaRes.data.name || madrasaId),
+    summary: cleanNote,
+    metadata: {
+      manual: true,
+      delivered_count: sendRes.deliveredCount,
+      total_admins: sendRes.totalAdmins,
+      delivered_channels: sendRes.deliveredChannels,
+    },
+    severity: "INFO",
+  });
+
+  return {
+    ok: true,
+    deliveredCount: sendRes.deliveredCount,
+    totalAdmins: sendRes.totalAdmins,
+    deliveredChannels: sendRes.deliveredChannels,
+  };
+}
+
+export interface BulkSubscriptionActionResult {
+  ok: boolean;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: Array<{
+    madrasaId: string;
+    ok: boolean;
+    error?: string;
+  }>;
+  error?: string;
+}
+
+const MAX_BULK_SUBSCRIPTION_IDS = 200;
+
+/**
+ * Bulk trial extension (+7/+30 days) from `/platform/subscriptions` (Spec §3.1).
+ * Executes `extendMadrasaTrial` per madrasa so each madrasa receives its own
+ * individual `subscription_events` row and `logAuditEvent` entry.
+ */
+export async function bulkExtendMadrasaTrials(
+  params: {
+    actor: PlatformAdminActor;
+    madrasaIds: string[];
+    addDays: number;
+    note?: string | null;
+  },
+  deps?: SubscriptionWriteDeps
+): Promise<BulkSubscriptionActionResult> {
+  const uniqueIds = Array.from(
+    new Set((params.madrasaIds || []).map((id) => String(id || "").trim()).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) {
+    return {
+      ok: false,
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      results: [],
+      error: "কমপক্ষে একটি মাদরাসা নির্বাচন করুন।",
+    };
+  }
+  if (uniqueIds.length > MAX_BULK_SUBSCRIPTION_IDS) {
+    return {
+      ok: false,
+      total: uniqueIds.length,
+      succeeded: 0,
+      failed: uniqueIds.length,
+      results: [],
+      error: `একবারে সর্বোচ্চ ${MAX_BULK_SUBSCRIPTION_IDS}টি মাদরাসা নির্বাচন করা যাবে।`,
+    };
+  }
+  const days = Math.trunc(Number(params.addDays) || 0);
+  if (days <= 0 || days > 3650) {
+    return {
+      ok: false,
+      total: uniqueIds.length,
+      succeeded: 0,
+      failed: uniqueIds.length,
+      results: [],
+      error: "সঠিক দিন সংখ্যা দিন (যেমন: ৭ বা ৩০ দিন)।",
+    };
+  }
+
+  const results: BulkSubscriptionActionResult["results"] = [];
+  let succeeded = 0;
+  let failed = 0;
+
+  for (const madrasaId of uniqueIds) {
+    const res = await extendMadrasaTrial(
+      {
+        actor: params.actor,
+        madrasaId,
+        addDays: days,
+        note: params.note?.trim() || `বাল্ক অ্যাকশন: ট্রায়াল +${days} দিন বাড়ানো হয়েছে`,
+      },
+      deps
+    );
+    if (res.ok) {
+      succeeded += 1;
+      results.push({ madrasaId, ok: true });
+    } else {
+      failed += 1;
+      results.push({ madrasaId, ok: false, error: res.error || "ট্রায়াল বাড়ানো যায়নি।" });
+    }
+  }
+
+  return {
+    ok: succeeded > 0,
+    total: uniqueIds.length,
+    succeeded,
+    failed,
+    results,
+    ...(succeeded === 0 ? { error: results[0]?.error || "কোনো মাদরাসার ট্রায়াল বাড়ানো যায়নি।" } : {}),
+  };
+}
+
+/**
+ * Bulk reminder sending from `/platform/subscriptions` (Spec §3.1).
+ * Executes `sendSubscriptionReminderNow` per madrasa so each madrasa receives its own
+ * individual `subscription_events` row and `logAuditEvent` entry.
+ */
+export async function bulkSendSubscriptionReminders(
+  params: {
+    actor: PlatformAdminActor;
+    madrasaIds: string[];
+    note?: string | null;
+  },
+  deps?: SubscriptionWriteDeps & { dispatchNotificationFn?: NotificationDispatchFn }
+): Promise<BulkSubscriptionActionResult> {
+  const uniqueIds = Array.from(
+    new Set((params.madrasaIds || []).map((id) => String(id || "").trim()).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) {
+    return {
+      ok: false,
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      results: [],
+      error: "কমপক্ষে একটি মাদরাসা নির্বাচন করুন।",
+    };
+  }
+  if (uniqueIds.length > MAX_BULK_SUBSCRIPTION_IDS) {
+    return {
+      ok: false,
+      total: uniqueIds.length,
+      succeeded: 0,
+      failed: uniqueIds.length,
+      results: [],
+      error: `একবারে সর্বোচ্চ ${MAX_BULK_SUBSCRIPTION_IDS}টি মাদরাসা নির্বাচন করা যাবে।`,
+    };
+  }
+
+  const results: BulkSubscriptionActionResult["results"] = [];
+  let succeeded = 0;
+  let failed = 0;
+
+  for (const madrasaId of uniqueIds) {
+    const res = await sendSubscriptionReminderNow(
+      {
+        actor: params.actor,
+        madrasaId,
+        note: params.note?.trim() || "বাল্ক অ্যাকশন: প্ল্যাটফর্ম প্যানেল থেকে রিমাইন্ডার পাঠানো হয়েছে",
+      },
+      deps
+    );
+    if (res.ok) {
+      succeeded += 1;
+      results.push({ madrasaId, ok: true });
+    } else {
+      failed += 1;
+      results.push({ madrasaId, ok: false, error: res.error || "রিমাইন্ডার পাঠানো যায়নি।" });
+    }
+  }
+
+  return {
+    ok: succeeded > 0,
+    total: uniqueIds.length,
+    succeeded,
+    failed,
+    results,
+    ...(succeeded === 0 ? { error: results[0]?.error || "কোনো মাদরাসায় রিমাইন্ডার পাঠানো যায়নি।" } : {}),
+  };
+}
+
