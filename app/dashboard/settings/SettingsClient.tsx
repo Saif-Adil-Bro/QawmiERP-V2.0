@@ -213,7 +213,13 @@ export default function SettingsClient({
   };
 
   const processLogoFile = async (file: File) => {
-    if (file && file.type.startsWith("image/")) {
+    if (!file) return;
+    if (file.type.includes("svg") || file.name.toLowerCase().endsWith(".svg")) {
+      setError("SVG দেওয়া যাবে না, PNG/WebP দিন।");
+      return;
+    }
+    if (file.type.startsWith("image/")) {
+      const prevPreview = logoPreview;
       setSelectedLogoFile(file);
       const reader = new FileReader();
       reader.onload = () => {
@@ -221,7 +227,6 @@ export default function SettingsClient({
       };
       reader.readAsDataURL(file);
 
-      // Automatic cloud upload to iili.io / Catbox / Storage
       setUploadingLogo(true);
       setError("");
       try {
@@ -229,22 +234,35 @@ export default function SettingsClient({
         if (res.success && res.url) {
           setLogoUrl(res.url);
           setLogoPreview(res.url);
-          setLogoProvider(res.provider || "iili.io");
-          setMessage(`লোগোটি সফলভাবে ক্লাউডে (${res.provider === "catbox.moe" ? "Catbox" : res.provider === "iili.io" ? "iili.io" : "ক্লাউড সিডিএন"}) আপলোড হয়েছে এবং লিংক যোগ হয়েছে!`);
+          setLogoProvider(res.provider || "r2");
+          const providerLabel =
+            res.provider === "r2"
+              ? "Cloudflare R2"
+              : res.provider === "Catbox" || res.provider === "catbox.moe"
+                ? "Catbox"
+                : res.provider === "iili.io"
+                  ? "iili.io"
+                  : "ক্লাউড সিডিএন";
+          setMessage(`লোগোটি সফলভাবে ক্লাউডে (${providerLabel}) আপলোড হয়েছে এবং লিংক যোগ হয়েছে!`);
           if (typeof window !== "undefined") {
             window.dispatchEvent(new CustomEvent("madrasa-logo-updated", { detail: { logoUrl: res.url } }));
           }
         } else {
-          // If auto upload had an issue, fallback to normal form upload
           setLogoProvider("");
+          setLogoPreview(prevPreview);
+          setSelectedLogoFile(null);
+          setError(res.error || "লোগো আপলোড করা যায়নি। অনুগ্রহ করে বৈধ PNG/WebP ছবি দিন।");
         }
       } catch (err: any) {
         console.warn("Auto logo upload err:", err);
+        setLogoPreview(prevPreview);
+        setSelectedLogoFile(null);
+        setError(err?.message || "লোগো আপলোড করতে সমস্যা হয়েছে।");
       } finally {
         setUploadingLogo(false);
       }
     } else {
-      setError("অনুগ্রহ করে একটি ছবি ফাইল (.png, .jpg, .jpeg, .svg) নির্বাচন করুন।");
+      setError("অনুগ্রহ করে একটি বৈধ ছবি ফাইল (.png, .jpg, .jpeg, .webp) নির্বাচন করুন।");
     }
   };
 
@@ -278,7 +296,13 @@ export default function SettingsClient({
   };
 
   const processSigFile = async (file: File) => {
-    if (file && file.type.startsWith("image/")) {
+    if (!file) return;
+    if (file.type.includes("svg") || file.name.toLowerCase().endsWith(".svg")) {
+      setError("SVG দেওয়া যাবে না, PNG/WebP দিন।");
+      return;
+    }
+    if (file.type.startsWith("image/")) {
+      const prevPreview = signaturePreview;
       setSelectedSigFile(file);
       const reader = new FileReader();
       reader.onload = () => {
@@ -286,7 +310,6 @@ export default function SettingsClient({
       };
       reader.readAsDataURL(file);
 
-      // Automatic cloud upload to iili.io / Catbox / Storage
       setUploadingSig(true);
       setError("");
       try {
@@ -294,18 +317,32 @@ export default function SettingsClient({
         if (res.success && res.url) {
           setSignatureUrl(res.url);
           setSignaturePreview(res.url);
-          setSigProvider(res.provider || "iili.io");
-          setMessage(`স্বাক্ষরটি সফলভাবে ক্লাউডে (${res.provider === "catbox.moe" ? "Catbox" : res.provider === "iili.io" ? "iili.io" : "ক্লাউড সিডিএন"}) আপলোড হয়েছে এবং লিংক যোগ হয়েছে!`);
+          setSigProvider(res.provider || "r2");
+          const providerLabel =
+            res.provider === "r2"
+              ? "Cloudflare R2"
+              : res.provider === "Catbox" || res.provider === "catbox.moe"
+                ? "Catbox"
+                : res.provider === "iili.io"
+                  ? "iili.io"
+                  : "ক্লাউড সিডিএন";
+          setMessage(`স্বাক্ষরটি সফলভাবে ক্লাউডে (${providerLabel}) আপলোড হয়েছে এবং লিংক যোগ হয়েছে!`);
         } else {
           setSigProvider("");
+          setSignaturePreview(prevPreview);
+          setSelectedSigFile(null);
+          setError(res.error || "স্বাক্ষর আপলোড করা যায়নি। অনুগ্রহ করে বৈধ PNG/WebP ছবি দিন।");
         }
       } catch (err: any) {
         console.warn("Auto sig upload err:", err);
+        setSignaturePreview(prevPreview);
+        setSelectedSigFile(null);
+        setError(err?.message || "স্বাক্ষর আপলোড করতে সমস্যা হয়েছে।");
       } finally {
         setUploadingSig(false);
       }
     } else {
-      setError("স্বাক্ষরের জন্য অনুগ্রহ করে একটি PNG অথবা ইমেজ ফাইল নির্বাচন করুন।");
+      setError("স্বাক্ষরের জন্য অনুগ্রহ করে একটি বৈধ PNG, JPG বা WebP ছবি নির্বাচন করুন।");
     }
   };
 

@@ -2,6 +2,13 @@
 
 import { useState, useRef, DragEvent, useEffect } from "react";
 import { uploadImageAuto } from "@/lib/uploadHelper";
+import {
+  CLIENT_MAX_RAW_INPUT_BYTES,
+  CLIENT_RAW_TOO_LARGE_MESSAGE_BN,
+  isSvgFilenameOrMime,
+  SVG_REJECT_MESSAGE_BN,
+  type UploadType,
+} from "@/lib/upload-limits";
 import { 
   Upload, Loader2, CheckCircle, Copy, Check, X, 
   Globe, AlertCircle, RefreshCw, Sparkles, Cloud
@@ -14,7 +21,7 @@ interface ImageUploaderProps {
   defaultValue?: string;
   value?: string;
   onChange?: (url: string) => void;
-  type?: "logo" | "signature" | "general";
+  type?: UploadType;
   accept?: string;
   required?: boolean;
   aspectRatio?: "square" | "portrait" | "landscape" | "auto";
@@ -28,11 +35,11 @@ export default function ImageUploader({
   defaultValue = "",
   value,
   onChange,
-  type = "general",
+  type = "profile",
   accept = "image/png, image/jpeg, image/jpg, image/webp",
   required = false,
   aspectRatio = "portrait",
-  placeholder = "https://iili.io/... অথবা https://i.ibb.co/..."
+  placeholder = "https://images.qawmierp.shop/... অথবা সরাসরি ইমেজ লিংক"
 }: ImageUploaderProps) {
   const initialVal = value !== undefined ? value : defaultValue;
   const [method, setMethod] = useState<"file" | "url">("file");
@@ -44,6 +51,7 @@ export default function ImageUploader({
   // Detect provider from existing URL if present
   const detectInitialProvider = (val: string) => {
     if (!val) return "";
+    if (val.includes("r2.dev") || val.includes("images.qawmierp")) return "R2";
     if (val.includes("iili.io") || val.includes("freeimage")) return "iili.io";
     if (val.includes("ibb.co") || val.includes("imgbb")) return "ImgBB";
     if (val.includes("catbox")) return "Catbox";
@@ -94,37 +102,45 @@ export default function ImageUploader({
   const processFile = async (file: File) => {
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
+    if (isSvgFilenameOrMime(file.name, file.type)) {
+      setError(SVG_REJECT_MESSAGE_BN);
+      return;
+    }
+
+    if (file.type && !file.type.startsWith("image/")) {
       setError("অনুগ্রহ করে শুধুমাত্র একটি ছবি (Image) ফাইল নির্বাচন করুন।");
       return;
     }
 
-    if (file.size > 8 * 1024 * 1024) {
-      setError("ফাইলের সাইজ ৮ মেগাবাইটের কম হতে হবে।");
+    if (file.size > CLIENT_MAX_RAW_INPUT_BYTES) {
+      setError(CLIENT_RAW_TOO_LARGE_MESSAGE_BN);
       return;
     }
 
     setError("");
-    
-    // Instant local preview
+    const previousUrl = url;
+
+    // Instant local preview while compressing + uploading
     const reader = new FileReader();
     reader.onload = () => {
       setPreview(reader.result as string);
     };
     reader.readAsDataURL(file);
 
-    // Automatic cloud upload to iili.io / ImgBB
+    // Client-side WhatsApp-style compression + upload via /api/upload-image (R2 / fallback)
     setUploading(true);
     try {
       const res = await uploadImageAuto(file, type, preferredProvider);
       if (res.success && res.url) {
         updateUrl(res.url);
         setPreview(res.url);
-        setProvider(res.provider || "iili.io");
+        setProvider(res.provider === "r2" ? "R2" : res.provider || "ক্লাউড");
       } else {
+        setPreview(previousUrl || null);
         setError(res.error || "ক্লাউডে আপলোড করতে সমস্যা হয়েছে।");
       }
     } catch (err: any) {
+      setPreview(previousUrl || null);
       setError(err?.message || "আপলোড এরর হয়েছে।");
     } finally {
       setUploading(false);

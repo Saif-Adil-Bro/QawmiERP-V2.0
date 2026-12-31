@@ -37,7 +37,7 @@ import {
 } from "@/app/actions/admissions";
 import { getClasses } from "@/app/actions/students";
 import { calculateBanglaAge, ADMISSION_STATUS_MAP, curateClassList } from "@/lib/admissions";
-import { apiUrl } from "@/lib/api-url";
+import { uploadImageAuto } from "@/lib/uploadHelper";
 
 function PublicAdmissionContent() {
   const searchParams = useSearchParams();
@@ -210,42 +210,50 @@ function PublicAdmissionContent() {
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 2 * 1024 * 1024) {
-        alert("ছবির সাইজ সর্বোচ্চ ২ মেগাবাইট হতে পারবে।");
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        const base64 = reader.result as string;
-        setPhotoPreview(base64);
-        setIsUploadingPhoto(true);
-        setUploadProvider("");
+    if (!file) return;
 
-        try {
-          const res = await fetch(apiUrl("/api/upload-image"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              imageBase64: base64,
-              filename: file.name,
-            }),
-          });
-          const data = await res.json();
-          if (data.url) {
-            setFormData((prev) => ({ ...prev, photo_url: data.url }));
-            setUploadProvider(data.provider || "iili.io");
-          } else {
-            setFormData((prev) => ({ ...prev, photo_url: base64 }));
-          }
-        } catch (err) {
-          console.warn("Failed to upload to external host, saving local data URL:", err);
-          setFormData((prev) => ({ ...prev, photo_url: base64 }));
-        } finally {
-          setIsUploadingPhoto(false);
-        }
-      };
-      reader.readAsDataURL(file);
+    const tenantIdentifier =
+      currentMadrasa?.slug ||
+      currentMadrasa?.prefix ||
+      currentMadrasa?.short_code ||
+      currentMadrasa?.id ||
+      madrasaParam ||
+      "";
+    if (!tenantIdentifier) {
+      setErrorMessage("ছবি আপলোডের আগে অনুগ্রহ করে মাদরাসা নির্বাচন করুন।");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    const previousUrl = formData.photo_url || "";
+    const objectPreviewUrl = URL.createObjectURL(file);
+    setPhotoPreview(objectPreviewUrl);
+    setIsUploadingPhoto(true);
+    setUploadProvider("");
+    setErrorMessage(null);
+
+    try {
+      const res = await uploadImageAuto(file, "profile", {
+        publicAdmissionTenant: String(tenantIdentifier),
+      });
+      if (res.success && res.url) {
+        setFormData((prev) => ({ ...prev, photo_url: res.url! }));
+        setPhotoPreview(res.url);
+        setUploadProvider(res.provider === "r2" ? "R2" : res.provider || "ক্লাউড");
+      } else {
+        setPhotoPreview(previousUrl);
+        setErrorMessage(
+          res.error || "ছবি আপলোড করা যায়নি। অনুগ্রহ করে বৈধ JPG/PNG/WebP ছবি দিন।"
+        );
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      }
+    } catch (err: any) {
+      setPhotoPreview(previousUrl);
+      setErrorMessage(err?.message || "ছবি আপলোড ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    } finally {
+      URL.revokeObjectURL(objectPreviewUrl);
+      setIsUploadingPhoto(false);
     }
   };
 
@@ -749,7 +757,7 @@ function PublicAdmissionContent() {
                           <input
                             ref={fileInputRef}
                             type="file"
-                            accept="image/*"
+                            accept="image/png, image/jpeg, image/jpg, image/webp"
                             onChange={handlePhotoUpload}
                             className="hidden"
                             id="applicant-photo-upload"
@@ -765,7 +773,7 @@ function PublicAdmissionContent() {
                           {isUploadingPhoto && (
                             <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md font-medium animate-pulse">
                               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                              ইমেজ সার্ভারে আপলোড হচ্ছে...
+                              কমপ্রেস ও আপলোড হচ্ছে...
                             </span>
                           )}
 
@@ -776,7 +784,7 @@ function PublicAdmissionContent() {
                           )}
                         </div>
                         <p className="text-[11px] text-slate-500">
-                          পাসপোর্ট সাইজের রঙিন ছবি (সর্বোচ্চ ২ মেগাবাইট)। ছবিটি স্বয়ংক্রিয়ভাবে ক্লাউড ইমেজ হোস্টিং সার্ভারে (iili.io / FreeImage / ImgBB) আপলোড হয়ে লিংক যুক্ত হবে।
+                          পাসপোর্ট সাইজের রঙিন ছবি (JPG, PNG বা WebP)। ছবিটি স্বয়ংক্রিয়ভাবে কমপ্রেস হয়ে নিরাপদ ক্লাউড সার্ভারে আপলোড হবে।
                         </p>
                       </div>
                     </div>

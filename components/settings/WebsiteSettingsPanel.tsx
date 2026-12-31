@@ -61,6 +61,11 @@ import {
   saveWebsiteSettingsAction,
 } from "@/app/actions/public-website";
 import { uploadImageAuto } from "@/lib/uploadHelper";
+import {
+  CLIENT_MAX_RAW_INPUT_BYTES,
+  isSvgFilenameOrMime,
+  SVG_REJECT_MESSAGE_BN,
+} from "@/lib/upload-limits";
 import WebsitePageEditor from "./WebsitePageEditor";
 
 interface WebsiteSettingsPanelProps {
@@ -337,12 +342,16 @@ export default function WebsiteSettingsPanel({
 
   const handleUploadSlideImage = async (idx: number, file: File) => {
     setHeroSlideError(null);
+    if (isSvgFilenameOrMime(file.name, file.type)) {
+      setHeroSlideError(SVG_REJECT_MESSAGE_BN);
+      return;
+    }
     if (!file.type.startsWith("image/")) {
       setHeroSlideError("অনুগ্রহ করে একটি বৈধ ইমেজ ফাইল (JPG/PNG/WebP) নির্বাচন করুন।");
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setHeroSlideError("ছবির সাইজ ৮ MB-এর কম হতে হবে।");
+    if (file.size > CLIENT_MAX_RAW_INPUT_BYTES) {
+      setHeroSlideError("মূল ছবির সাইজ ২৫ MB-এর কম হতে হবে।");
       return;
     }
     setUploadingSlideIdx(idx);
@@ -406,14 +415,18 @@ export default function WebsiteSettingsPanel({
 
   const handleUploadLeaderPhoto = async (idx: number, file: File) => {
     setLeaderMessageError(null);
+    if (isSvgFilenameOrMime(file.name, file.type)) {
+      setLeaderMessageError(SVG_REJECT_MESSAGE_BN);
+      return;
+    }
     if (!file.type.startsWith("image/")) {
       setLeaderMessageError(
         "অনুগ্রহ করে একটি বৈধ ইমেজ ফাইল (JPG/PNG/WebP) নির্বাচন করুন।"
       );
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setLeaderMessageError("ছবির সাইজ ৮ MB-এর কম হতে হবে।");
+    if (file.size > CLIENT_MAX_RAW_INPUT_BYTES) {
+      setLeaderMessageError("মূল ছবির সাইজ ২৫ MB-এর কম হতে হবে।");
       return;
     }
     setUploadingLeaderIdx(idx);
