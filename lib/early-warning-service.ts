@@ -23,6 +23,10 @@ import type {
 } from "@/lib/early-warning";
 import { toBanglaNumber } from "@/lib/numberToBangla";
 import { parseHifzLogNotes } from "@/lib/hifz-utils";
+import {
+  getModuleClassScope,
+  isStudentInModuleScope,
+} from "@/lib/module-scope";
 
 const FALLBACK_NAMESPACE = "analytics";
 const FALLBACK_KEY = "student_risk_scores";
@@ -334,6 +338,7 @@ export async function recalculateStudentRiskScores(
     kitabRes,
     madrasaMetaRes,
     existingScoresRes,
+    nooraniScopeClassIds,
   ] = await Promise.all([
     admin
       .from("attendance")
@@ -389,6 +394,10 @@ export async function recalculateStudentRiskScores(
       .from("student_risk_scores")
       .select("student_id, intervention_status, intervention_notes, intervened_by, intervened_at")
       .eq("madrasa_id", madrasaId),
+    // Noorani tracker class scope: students outside it must not get
+    // noorani-based warnings (stale progress from before scope change).
+    // Fail-soft: read failure => null (all classes, previous behaviour).
+    getModuleClassScope(madrasaId, "noorani").catch(() => null),
   ]);
 
   // Preserve existing intervention tracking
@@ -672,7 +681,11 @@ export async function recalculateStudentRiskScores(
     // Hifz / Kitab / Noorani metrics
     const hifz = hifzByStudent.get(sid);
     const kitab = kitabByStudent.get(sid);
-    const noorani = nooraniMap[sid];
+    const nooraniInScope = isStudentInModuleScope(
+      student as any,
+      nooraniScopeClassIds
+    );
+    const noorani = nooraniInScope ? nooraniMap[sid] : undefined;
     const nooraniStalledDays = noorani?.updatedAt
       ? diffDays(todayStr, toDhakaDateStringFrom(noorani.updatedAt))
       : 0;
