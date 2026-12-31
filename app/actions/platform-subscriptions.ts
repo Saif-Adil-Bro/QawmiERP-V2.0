@@ -20,6 +20,10 @@ import {
   voidSubscriptionPayment,
   type SubscriptionPlanWriteInput,
 } from "@/lib/subscription-server";
+import {
+  updateUploadStoragePlatformSettings,
+} from "@/lib/upload-server";
+import type { UploadStorageProvider } from "@/lib/upload-limits";
 import type {
   BillingCycle,
   ExpiryBehavior,
@@ -500,4 +504,40 @@ export async function bulkSendSubscriptionRemindersAction(input: {
     ...(res.error ? { error: res.error } : {}),
   };
 }
+
+/**
+ * Batch 30B: Platform-admin-only action to update global image upload storage provider,
+ * fallback toggle, and fallback order in `platform_settings` (with platform audit log).
+ */
+export async function updateUploadStoragePlatformSettingsAction(input: {
+  provider: UploadStorageProvider;
+  fallbackEnabled: boolean;
+  fallbackOrder: UploadStorageProvider[];
+}) {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return { success: false, status: 404, error: "Not found" };
+  }
+
+  const res = await updateUploadStoragePlatformSettings({
+    actor: auth.actor,
+    settings: {
+      provider: input.provider,
+      fallbackEnabled: input.fallbackEnabled,
+      fallbackOrder: input.fallbackOrder,
+    },
+  });
+
+  if (!res.ok) {
+    return {
+      success: false,
+      status: res.schemaMissing ? 503 : 400,
+      error: res.error || "স্টোরেজ সেটিংস সংরক্ষণ করা যায়নি।",
+    };
+  }
+
+  revalidatePlatformSubscriptionPaths();
+  return { success: true, settings: res.settings };
+}
+
 

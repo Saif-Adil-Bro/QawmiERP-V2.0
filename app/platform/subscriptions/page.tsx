@@ -12,7 +12,12 @@ import {
 } from "lucide-react";
 import { getPlatformSubscriptionsList } from "@/lib/subscription-server";
 import { toBnNumber } from "@/lib/subscription";
+import {
+  getUploadProviderConfigStatus,
+  getUploadStoragePlatformSettings,
+} from "@/lib/upload-server";
 import PlatformGlobalSettingsPanel from "./PlatformGlobalSettingsPanel";
+import PlatformUploadStoragePanel from "./PlatformUploadStoragePanel";
 import PlatformSubscriptionsTableClient from "./PlatformSubscriptionsTableClient";
 
 export default async function PlatformSubscriptionsPage({
@@ -27,11 +32,15 @@ export default async function PlatformSubscriptionsPage({
   const expiringDays =
     expiringRaw === 7 || expiringRaw === 14 || expiringRaw === 30 ? expiringRaw : null;
 
-  const { schemaReady, rows, summary, settings } = await getPlatformSubscriptionsList({
-    q: q || undefined,
-    status: statusFilter || "all",
-    expiringDays,
-  });
+  const [{ schemaReady, rows, summary, settings }, uploadStorageRes] = await Promise.all([
+    getPlatformSubscriptionsList({
+      q: q || undefined,
+      status: statusFilter || "all",
+      expiringDays,
+    }),
+    getUploadStoragePlatformSettings(),
+  ]);
+  const uploadProviderStatuses = getUploadProviderConfigStatus();
 
   const buildHref = (next: { status?: string; expiring?: number | null; q?: string }) => {
     const params = new URLSearchParams();
@@ -160,6 +169,13 @@ export default async function PlatformSubscriptionsPage({
 
       {/* Global Settings & Kill Switch (Spec §3.4) */}
       <PlatformGlobalSettingsPanel initialSettings={settings} schemaReady={schemaReady} />
+
+      {/* Batch 30B: Upload Storage Provider Settings (Default Cloudflare R2) */}
+      <PlatformUploadStoragePanel
+        initialSettings={uploadStorageRes.settings}
+        providerStatuses={uploadProviderStatuses}
+        schemaReady={uploadStorageRes.schemaReady}
+      />
 
       {/* Filters & Search */}
       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">

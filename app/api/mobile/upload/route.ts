@@ -20,7 +20,7 @@ export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
   const auth = await authenticateMobileRequest(req, {
-    requireWrite: false,
+    requireWrite: true,
     allowPortalRoles: true,
   });
   if (!auth.ok) return auth.response;
@@ -28,14 +28,12 @@ export async function POST(req: NextRequest) {
   try {
     let rawBuffer: Buffer | null = null;
     let rawType: unknown = "general";
-    let rawProvider: unknown = "auto";
     const contentType = req.headers.get("content-type") || "";
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await req.formData();
       const file = formData.get("file");
       rawType = formData.get("type") ?? rawType;
-      rawProvider = formData.get("provider") ?? rawProvider;
 
       if (!file || typeof file === "string") {
         return mobileError("file ফিল্ড আবশ্যক।", 400, "VALIDATION_ERROR");
@@ -53,7 +51,6 @@ export async function POST(req: NextRequest) {
         return mobileError("অবৈধ JSON অনুরোধ।", 400, "INVALID_BODY");
       }
       rawType = (body as any).type ?? rawType;
-      rawProvider = (body as any).provider ?? rawProvider;
       const raw = String((body as any).imageBase64 || (body as any).image || "");
       if (!raw) {
         return mobileError("imageBase64 বা multipart file আবশ্যক।", 400, "VALIDATION_ERROR");
@@ -66,12 +63,6 @@ export async function POST(req: NextRequest) {
     }
 
     const isPlatformAdmin = (auth.ctx.userRow as any)?.is_platform_admin === true;
-    const preferredProvider =
-      String(rawProvider || "").trim().toLowerCase() === "imgbb"
-        ? "imgbb"
-        : String(rawProvider || "").trim().toLowerCase() === "iili.io"
-          ? "iili.io"
-          : "auto";
 
     const result = await handleServerImageUpload(
       {
@@ -81,7 +72,6 @@ export async function POST(req: NextRequest) {
         userId: auth.ctx.userId,
         clientIp: extractClientIpFromHeaders(req.headers),
         isPlatformAdmin,
-        preferredProvider,
         supabaseBucketOverride: "madrasa-uploads",
       },
       { dbClient: auth.adminClient }

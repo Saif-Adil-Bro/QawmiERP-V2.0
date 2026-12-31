@@ -8,6 +8,7 @@ import {
   type UploadType,
 } from "@/lib/upload-limits";
 import {
+  checkUploadSubscriptionAccess,
   decodeBase64ImagePayload,
   extractClientIpFromHeaders,
   handleServerImageUpload,
@@ -16,17 +17,9 @@ import {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-function normalizePreferredProvider(raw: unknown): "auto" | "iili.io" | "imgbb" {
-  const clean = String(raw || "").trim().toLowerCase();
-  if (clean === "imgbb") return "imgbb";
-  if (clean === "iili.io" || clean === "iili") return "iili.io";
-  return "auto";
-}
-
 interface ParsedUploadPayload {
   rawBuffer: Buffer;
   uploadType: UploadType;
-  preferredProvider: "auto" | "iili.io" | "imgbb";
   isPublicAdmission: boolean;
   madrasaIdentifier: string | null;
 }
@@ -39,7 +32,6 @@ async function parseUploadRequest(
 > {
   const contentType = req.headers.get("content-type") || "";
   let uploadTypeRaw: unknown = "general";
-  let providerRaw: unknown = "auto";
   let publicAdmissionRaw: unknown = false;
   let madrasaIdentifierRaw: unknown = null;
   let rawBuffer: Buffer | null = null;
@@ -48,7 +40,6 @@ async function parseUploadRequest(
     const file = formData.get("file");
     const base64Field = formData.get("imageBase64") || formData.get("image");
     uploadTypeRaw = formData.get("type") ?? uploadTypeRaw;
-    providerRaw = formData.get("provider") ?? providerRaw;
     publicAdmissionRaw = formData.get("publicAdmission") ?? publicAdmissionRaw;
     madrasaIdentifierRaw =
       formData.get("madrasaIdentifier") ||
@@ -108,7 +99,6 @@ async function parseUploadRequest(
     try {
       const body = await req.json();
       uploadTypeRaw = body?.type ?? uploadTypeRaw;
-      providerRaw = body?.provider ?? providerRaw;
       publicAdmissionRaw = body?.publicAdmission ?? publicAdmissionRaw;
       madrasaIdentifierRaw =
         body?.madrasaIdentifier || body?.madrasa || madrasaIdentifierRaw;
@@ -152,7 +142,6 @@ async function parseUploadRequest(
     data: {
       rawBuffer,
       uploadType: normalizeUploadType(uploadTypeRaw, "general"),
-      preferredProvider: normalizePreferredProvider(providerRaw),
       isPublicAdmission,
       madrasaIdentifier:
         typeof madrasaIdentifierRaw === "string" && madrasaIdentifierRaw.trim()
@@ -172,13 +161,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const {
-      rawBuffer,
-      uploadType,
-      preferredProvider,
-      isPublicAdmission,
-      madrasaIdentifier,
-    } = parsed.data;
+    const { rawBuffer, uploadType, isPublicAdmission, madrasaIdentifier } = parsed.data;
 
     const clientIp = extractClientIpFromHeaders(req.headers);
     const adminClient = await createAdminClient();
@@ -196,7 +179,7 @@ export async function POST(req: NextRequest) {
       userId = user.id;
       const { data: userRow } = await adminClient
         .from("users")
-        .select("id, madrasa_id, is_platform_admin")
+        .select("id, madrasa_id, role, is_platform_admin")
         .eq("id", user.id)
         .maybeSingle();
 
@@ -215,7 +198,18 @@ export async function POST(req: NextRequest) {
       }
 
       if (!isPlatformAdmin && madrasaId) {
-        const access = await checkMadrasaPlatformAccess(madrasaId, adminClient);
+        const [access, subAccess] = await Promise.all([
+          checkMadrasaPlatformAccess(madrasaId, adminClient),
+          checkUploadSubscriptionAccess(
+            {
+              madrasaId,
+              isPlatformAdmin: false,
+              isPublicAdmission: false,
+              userRole: (userRow as any)?.role ?? null,
+            },
+            { dbClient: adminClient }
+          ),
+        ]);
         if (!access.allowed) {
           return NextResponse.json(
             {
@@ -224,6 +218,16 @@ export async function POST(req: NextRequest) {
               code: access.code || "MADRASA_SUSPENDED",
             },
             { status: 403 }
+          );
+        }
+        if (!subAccess.allowed) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: subAccess.error,
+              code: subAccess.code,
+            },
+            { status: subAccess.status }
           );
         }
       }
@@ -264,10 +268,17 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const access = await checkMadrasaPlatformAccess(
-        resolved.selectedMadrasa.id,
-        adminClient
-      );
+      const [access, subAccess] = await Promise.all([
+        checkMadrasaPlatformAccess(resolved.selectedMadrasa.id, adminClient),
+        checkUploadSubscriptionAccess(
+          {
+            madrasaId: resolved.selectedMadrasa.id,
+            isPlatformAdmin: false,
+            isPublicAdmission: true,
+          },
+          { dbClient: adminClient }
+        ),
+      ]);
       if (!access.allowed) {
         return NextResponse.json(
           {
@@ -276,6 +287,16 @@ export async function POST(req: NextRequest) {
             code: access.code || "MADRASA_SUSPENDED",
           },
           { status: 403 }
+        );
+      }
+      if (!subAccess.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: subAccess.error,
+            code: subAccess.code,
+          },
+          { status: subAccess.status }
         );
       }
 
@@ -288,7 +309,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Delegate to shared server upload security & storage core (R2 first -> fallback chain)
+    // 2. Delegate to shared server upload security & platform-configured storage core
     const result = await handleServerImageUpload(
       {
         rawBuffer,
@@ -298,7 +319,6 @@ export async function POST(req: NextRequest) {
         clientIp,
         isPublicAdmission: effectivePublicAdmission,
         isPlatformAdmin,
-        preferredProvider,
       },
       { dbClient: adminClient }
     );

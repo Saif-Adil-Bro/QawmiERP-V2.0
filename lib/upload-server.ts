@@ -1,14 +1,35 @@
 import crypto from "node:crypto";
+import { cache } from "react";
 import sharp, { type Metadata, type OutputInfo } from "sharp";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isMissingTableError } from "@/lib/audit-log";
+import { isMissingTableError, logAuditEvent, type AuditEventInput } from "@/lib/audit-log";
+import type { PlatformAdminActor } from "@/lib/platform-admin";
 import {
+  formatBlockedErrorMessageBn,
+  formatPortalReadOnlyErrorMessageBn,
+  formatPublicAdmissionClosedMessageBn,
+  formatReadOnlyErrorMessageBn,
+  formatSuspendedErrorMessageBn,
+  isSubscriptionSchemaMissingError,
+  SUBSCRIPTION_BLOCKED_CODE,
+  SUBSCRIPTION_READ_ONLY_CODE,
+  SUBSCRIPTION_SUSPENDED_CODE,
+  type MadrasaSubscriptionBundle,
+} from "@/lib/subscription";
+import {
+  DEFAULT_UPLOAD_FALLBACK_ORDER,
   DEFAULT_UPLOAD_QUOTA_BYTES_PER_MADRASA,
+  DEFAULT_UPLOAD_STORAGE_SETTINGS,
   formatUploadLimitErrorBn,
   getUploadTypeConfig,
+  mergeUploadStorageSettings,
+  normalizeUploadFallbackOrder,
   normalizeUploadType,
+  parseSingleUploadStorageProviderStrict,
+  parseUploadStorageSettingsRows,
   planServerReencodeSteps,
   QUOTA_TRACKED_PROVIDERS,
+  resolveUploadProviderChain,
   SERVER_MAX_INCOMING_BYTES,
   SERVER_MAX_INPUT_PIXELS,
   SERVER_MAX_REENCODE_STEPS,
@@ -17,6 +38,12 @@ import {
   SVG_REJECT_MESSAGE_BN,
   UNSUPPORTED_IMAGE_MESSAGE_BN,
   UPLOAD_RATE_LIMITS,
+  UPLOAD_STORAGE_PROVIDER_META,
+  UPLOAD_STORAGE_PROVIDERS,
+  UPLOAD_STORAGE_SETTING_KEYS,
+  type UploadProviderConfigStatus,
+  type UploadStorageProvider,
+  type UploadStorageSettings,
   type UploadType,
 } from "@/lib/upload-limits";
 
@@ -634,11 +661,58 @@ export interface UploadQuotaCheckResult {
   error?: string;
 }
 
+function isMissingRpcError(err: any): boolean {
+  const code = String(err?.code || "").toUpperCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return (
+    code === "42883" ||
+    code === "PGRST202" ||
+    msg.includes("could not find the function") ||
+    (msg.includes("function") && msg.includes("does not exist"))
+  );
+}
+
+function parseAggregateBytes(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return 0;
+    const first = raw[0];
+    if (typeof first === "number" || typeof first === "string") {
+      return parseAggregateBytes(first);
+    }
+    if (first && typeof first === "object") {
+      const candidate =
+        (first as any).total_bytes ??
+        (first as any).sum ??
+        (first as any).get_madrasa_upload_usage_bytes;
+      if (candidate === null) return 0;
+      return parseAggregateBytes(candidate);
+    }
+  }
+  if (raw && typeof raw === "object") {
+    const candidate =
+      (raw as any).total_bytes ??
+      (raw as any).sum ??
+      (raw as any).get_madrasa_upload_usage_bytes;
+    if (candidate === null) return 0;
+    return parseAggregateBytes(candidate);
+  }
+  return null;
+}
+
 /**
  * Checks per-madrasa total stored bytes in `upload_usage` (providers `r2` and `supabase`
- * only — external hosts do not consume our storage quota).
- * Strictly fail-soft: if `upload_usage` is not yet migrated or DB errors, allows upload
- * and logs a warning so storage accounting never blocks madrasa operations.
+ * only — external hosts do not consume our storage quota) via DB-side aggregation:
+ *   1. Preferred: `get_madrasa_upload_usage_bytes(p_madrasa_id)` SQL RPC (single scalar).
+ *   2. Fallback (before RPC migration runs): PostgREST DB aggregate `select("total_bytes:bytes.sum()")`.
+ *   3. Strictly fail-soft: if `upload_usage` is not yet migrated, aggregates are disabled,
+ *      or DB errors occur, allows upload and logs a warning — NEVER fetches all rows into JS.
  */
 export async function checkMadrasaUploadQuota(
   madrasaId: string | null | undefined,
@@ -656,23 +730,51 @@ export async function checkMadrasaUploadQuota(
 
   try {
     const db = deps?.dbClient || (await createAdminClient());
-    const { data, error } = await db
-      .from("upload_usage")
-      .select("bytes")
-      .eq("madrasa_id", madrasaId)
-      .in("provider", [...QUOTA_TRACKED_PROVIDERS]);
+    let usedBytes: number | null = null;
+    let shouldTryAggregateSelect = typeof db?.rpc !== "function";
 
-    if (error) {
-      if (!isMissingTableError(error)) {
-        console.warn("[upload-server] upload_usage quota query failed (fail-soft):", error.message);
+    if (typeof db?.rpc === "function") {
+      const { data: rpcData, error: rpcError } = await db.rpc(
+        "get_madrasa_upload_usage_bytes",
+        { p_madrasa_id: madrasaId }
+      );
+      if (!rpcError) {
+        usedBytes = parseAggregateBytes(rpcData ?? 0);
+      } else if (isMissingRpcError(rpcError)) {
+        shouldTryAggregateSelect = true;
+      } else {
+        if (!isMissingTableError(rpcError)) {
+          console.warn(
+            "[upload-server] upload_usage quota RPC failed (fail-soft):",
+            rpcError.message
+          );
+        }
+        return { allowed: true, usedBytes: 0, quotaBytes, failSoft: true };
       }
-      return { allowed: true, usedBytes: 0, quotaBytes, failSoft: true };
     }
 
-    let usedBytes = 0;
-    for (const row of Array.isArray(data) ? data : []) {
-      const b = Number((row as any)?.bytes || 0);
-      if (Number.isFinite(b) && b > 0) usedBytes += b;
+    if (shouldTryAggregateSelect && usedBytes === null) {
+      const { data, error } = await db
+        .from("upload_usage")
+        .select("total_bytes:bytes.sum()")
+        .eq("madrasa_id", madrasaId)
+        .in("provider", [...QUOTA_TRACKED_PROVIDERS]);
+
+      if (error) {
+        if (!isMissingTableError(error)) {
+          console.warn(
+            "[upload-server] upload_usage aggregate quota query failed (fail-soft):",
+            error.message
+          );
+        }
+        return { allowed: true, usedBytes: 0, quotaBytes, failSoft: true };
+      }
+
+      usedBytes = parseAggregateBytes(data);
+    }
+
+    if (usedBytes === null) {
+      return { allowed: true, usedBytes: 0, quotaBytes, failSoft: true };
     }
 
     if (usedBytes + Math.max(0, incomingBytes) > quotaBytes) {
@@ -719,6 +821,400 @@ export async function recordUploadUsage(
     }
   } catch (err: any) {
     console.warn("[upload-server] recordUploadUsage exception (non-fatal):", err?.message);
+  }
+}
+
+// =============================================================================
+// Batch 30B — Platform Admin Upload Storage Settings (platform_settings, Fail-Soft)
+// =============================================================================
+
+const getRequestUploadStorageSettingsCache = cache(
+  () => new Map<string, Promise<{ schemaReady: boolean; settings: UploadStorageSettings }>>()
+);
+
+export function invalidateUploadStorageSettingsCache(): void {
+  try {
+    getRequestUploadStorageSettingsCache().clear();
+  } catch {
+    // outside React request cache scope (e.g., unit test)
+  }
+}
+
+async function loadUploadStoragePlatformSettingsUncached(
+  dbClient?: any
+): Promise<{ schemaReady: boolean; settings: UploadStorageSettings }> {
+  try {
+    const db = dbClient || (await createAdminClient());
+    const { data, error } = await db
+      .from("platform_settings")
+      .select("key, value")
+      .in("key", Object.values(UPLOAD_STORAGE_SETTING_KEYS));
+
+    if (error) {
+      if (isSubscriptionSchemaMissingError(error) || isMissingTableError(error)) {
+        return {
+          schemaReady: false,
+          settings: mergeUploadStorageSettings(DEFAULT_UPLOAD_STORAGE_SETTINGS),
+        };
+      }
+      console.warn(
+        "[upload-server] loadUploadStoragePlatformSettings fail-soft fallback:",
+        error.message
+      );
+      return {
+        schemaReady: true,
+        settings: mergeUploadStorageSettings(DEFAULT_UPLOAD_STORAGE_SETTINGS),
+      };
+    }
+
+    return {
+      schemaReady: true,
+      settings: parseUploadStorageSettingsRows(Array.isArray(data) ? data : []),
+    };
+  } catch (err: any) {
+    if (isSubscriptionSchemaMissingError(err) || isMissingTableError(err)) {
+      return {
+        schemaReady: false,
+        settings: mergeUploadStorageSettings(DEFAULT_UPLOAD_STORAGE_SETTINGS),
+      };
+    }
+    console.warn(
+      "[upload-server] loadUploadStoragePlatformSettings exception (fail-soft):",
+      err?.message
+    );
+    return {
+      schemaReady: false,
+      settings: mergeUploadStorageSettings(DEFAULT_UPLOAD_STORAGE_SETTINGS),
+    };
+  }
+}
+
+/**
+ * Loads platform-wide upload storage settings (`upload_storage_provider`,
+ * `upload_fallback_enabled`, `upload_fallback_order`) from `platform_settings`.
+ * Fail-soft: missing table/keys/errors always resolve to defaults (`r2`, fallback ON,
+ * `iili,imgbb,catbox,supabase`).
+ */
+export async function getUploadStoragePlatformSettings(
+  dbClient?: any
+): Promise<{ schemaReady: boolean; settings: UploadStorageSettings }> {
+  if (dbClient) {
+    return loadUploadStoragePlatformSettingsUncached(dbClient);
+  }
+  const cacheMap = getRequestUploadStorageSettingsCache();
+  const key = "global";
+  let pending = cacheMap.get(key);
+  if (!pending) {
+    pending = loadUploadStoragePlatformSettingsUncached().catch(() => {
+      cacheMap.delete(key);
+      return {
+        schemaReady: false,
+        settings: mergeUploadStorageSettings(DEFAULT_UPLOAD_STORAGE_SETTINGS),
+      };
+    });
+    cacheMap.set(key, pending);
+  }
+  return pending;
+}
+
+/**
+ * Returns boolean configured status for each storage provider (ONLY env var names and
+ * configured yes/no — NEVER returns API key values or secret prefixes!).
+ */
+export function getUploadProviderConfigStatus(
+  env: Record<string, string | undefined> = process.env
+): UploadProviderConfigStatus[] {
+  return UPLOAD_STORAGE_PROVIDERS.map((provider) => {
+    const meta = UPLOAD_STORAGE_PROVIDER_META[provider];
+    let configured = false;
+    let noteBn = "";
+
+    if (provider === "r2") {
+      configured = Boolean(getR2Config(env));
+      noteBn = configured
+        ? "৫টি R2 env ভ্যারিয়েবল সেট করা আছে।"
+        : "সব ৫টি R2 env ভ্যারিয়েবল সেট করা নেই।";
+    } else if (provider === "iili") {
+      configured = Boolean((env.FREEIMAGE_API_KEY || "").trim());
+      noteBn = configured
+        ? "FREEIMAGE_API_KEY সেট করা আছে।"
+        : "FREEIMAGE_API_KEY সেট করা নেই।";
+    } else if (provider === "imgbb") {
+      configured = Boolean((env.IMGBB_API_KEY || "").trim());
+      noteBn = configured
+        ? "IMGBB_API_KEY সেট করা আছে।"
+        : "IMGBB_API_KEY সেট করা নেই।";
+    } else if (provider === "catbox") {
+      configured = true;
+      noteBn = "কোনো API key লাগে না (পাবলিক ফলব্যাক)।";
+    } else if (provider === "supabase") {
+      configured = Boolean(
+        (env.NEXT_PUBLIC_SUPABASE_URL || "").trim() &&
+          (env.SUPABASE_SERVICE_ROLE_KEY || "").trim()
+      );
+      noteBn = configured
+        ? "Supabase Storage সার্ভিস রোল চালু আছে।"
+        : "Supabase env ভ্যারিয়েবল কনফিগার নেই।";
+    }
+
+    return {
+      provider,
+      configured,
+      envVars: [...meta.envVars],
+      noteBn,
+    };
+  });
+}
+
+export function isUploadProviderConfigured(
+  provider: UploadStorageProvider,
+  env: Record<string, string | undefined> = process.env,
+  hasInjectedDbStorage = false
+): boolean {
+  if (provider === "r2") return Boolean(getR2Config(env));
+  if (provider === "iili") return Boolean((env.FREEIMAGE_API_KEY || "").trim());
+  if (provider === "imgbb") return Boolean((env.IMGBB_API_KEY || "").trim());
+  if (provider === "catbox") return true;
+  if (provider === "supabase") {
+    return (
+      hasInjectedDbStorage ||
+      Boolean(
+        (env.NEXT_PUBLIC_SUPABASE_URL || "").trim() &&
+          (env.SUPABASE_SERVICE_ROLE_KEY || "").trim()
+      )
+    );
+  }
+  return false;
+}
+
+export async function updateUploadStoragePlatformSettings(
+  params: {
+    actor: PlatformAdminActor;
+    settings: {
+      provider: string;
+      fallbackEnabled: boolean;
+      fallbackOrder: string[] | string;
+    };
+  },
+  deps?: {
+    dbClient?: any;
+    auditWriter?: (input: AuditEventInput) => Promise<unknown>;
+    now?: Date;
+  }
+): Promise<{
+  ok: boolean;
+  settings?: UploadStorageSettings;
+  error?: string;
+  schemaMissing?: boolean;
+}> {
+  const parsedProvider = parseSingleUploadStorageProviderStrict(params.settings?.provider);
+  if (!parsedProvider) {
+    return {
+      ok: false,
+      error: "অবৈধ স্টোরেজ প্রোভাইডার নির্বাচন করা হয়েছে।",
+    };
+  }
+
+  const db = deps?.dbClient || (await createAdminClient());
+  const nowIso = (deps?.now || new Date()).toISOString();
+
+  const currentRes = await getUploadStoragePlatformSettings(db);
+  if (!currentRes.schemaReady) {
+    return {
+      ok: false,
+      schemaMissing: true,
+      error:
+        "platform_settings টেবিল এখনো তৈরি হয়নি — supabase_followup172_subscription_migration.sql রান করুন।",
+    };
+  }
+
+  const nextSettings: UploadStorageSettings = {
+    provider: parsedProvider,
+    fallbackEnabled: Boolean(params.settings.fallbackEnabled),
+    fallbackOrder: normalizeUploadFallbackOrder(
+      params.settings.fallbackOrder,
+      DEFAULT_UPLOAD_FALLBACK_ORDER
+    ),
+  };
+
+  const rows = [
+    {
+      key: UPLOAD_STORAGE_SETTING_KEYS.PROVIDER,
+      value: nextSettings.provider,
+    },
+    {
+      key: UPLOAD_STORAGE_SETTING_KEYS.FALLBACK_ENABLED,
+      value: nextSettings.fallbackEnabled,
+    },
+    {
+      key: UPLOAD_STORAGE_SETTING_KEYS.FALLBACK_ORDER,
+      value: nextSettings.fallbackOrder,
+    },
+  ].map((item) => ({
+    ...item,
+    updated_at: nowIso,
+    updated_by: params.actor.userId,
+  }));
+
+  const { error } = await db
+    .from("platform_settings")
+    .upsert(rows, { onConflict: "key" });
+
+  if (error) {
+    return {
+      ok: false,
+      error: error.message || "স্টোরেজ সেটিংস সংরক্ষণ করা যায়নি।",
+    };
+  }
+
+  let auditMadrasaId = params.actor.madrasaId ? String(params.actor.madrasaId) : "";
+  if (!auditMadrasaId) {
+    try {
+      const { data: firstMadrasa } = await db
+        .from("madrasas")
+        .select("id")
+        .limit(1)
+        .maybeSingle();
+      if (firstMadrasa?.id) auditMadrasaId = String(firstMadrasa.id);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const auditPayload: AuditEventInput = {
+    madrasaId: auditMadrasaId || "platform",
+    actorId: params.actor.userId,
+    actorName: params.actor.fullName,
+    actorEmail: params.actor.email,
+    actorRole: "platform_admin",
+    module: "platform",
+    action: "PLATFORM_UPLOAD_STORAGE_SETTINGS_UPDATED",
+    entityType: "platform_settings",
+    entityId: "upload_storage",
+    entityLabel: "আপলোড স্টোরেজ সেটিংস",
+    summary: `প্ল্যাটফর্ম আপলোড স্টোরেজ সেটিংস হালনাগাদ (প্রাথমিক: ${UPLOAD_STORAGE_PROVIDER_META[nextSettings.provider].shortLabel}, ফলব্যাক: ${nextSettings.fallbackEnabled ? "চালু" : "বন্ধ"}, ক্রম: ${nextSettings.fallbackOrder.join(" → ")})।`,
+    oldValue: currentRes.settings,
+    newValue: nextSettings,
+    severity: "WARNING",
+  };
+
+  try {
+    if (deps?.auditWriter) {
+      await deps.auditWriter(auditPayload);
+    } else if (auditMadrasaId) {
+      await logAuditEvent(auditPayload);
+    }
+  } catch (auditErr: any) {
+    console.warn("[upload-server] upload storage settings audit warning:", auditErr?.message);
+  }
+
+  invalidateUploadStorageSettingsCache();
+  return { ok: true, settings: nextSettings };
+}
+
+// =============================================================================
+// Batch 30B — Upload Route Subscription Read-Only / Blocked Guard (Fail-Open)
+// =============================================================================
+
+const UPLOAD_PORTAL_ROLES = new Set([
+  "student",
+  "parent",
+  "guardian",
+  "guardian_student",
+  "teacher",
+  "ustad",
+]);
+
+export type UploadSubscriptionCheckResult =
+  | { allowed: true; failSoft?: boolean }
+  | { allowed: false; status: 403; code: string; error: string };
+
+/**
+ * Enforces subscription `read_only` / `blocked` status on image uploads:
+ * - Platform admin: ALWAYS allowed (bypass).
+ * - Public admission photo: blocked when subscription is `read_only` or `blocked`
+ *   (matches online admission closed rule in `app/actions/admissions.ts`).
+ * - Authenticated tenant user: blocked on `blocked` (403 SUBSCRIPTION_BLOCKED/SUSPENDED)
+ *   and `read_only` (403 SUBSCRIPTION_READ_ONLY; soft message for portal users).
+ * - INTENTIONAL FAIL-OPEN: transient subscription lookup errors never block active madrasas.
+ */
+export async function checkUploadSubscriptionAccess(
+  params: {
+    madrasaId: string | null | undefined;
+    isPlatformAdmin?: boolean;
+    isPublicAdmission?: boolean;
+    userRole?: string | null;
+  },
+  deps?: {
+    dbClient?: any;
+    subscriptionBundleLoader?: (
+      madrasaId: string,
+      dbClient?: any
+    ) => Promise<MadrasaSubscriptionBundle>;
+  }
+): Promise<UploadSubscriptionCheckResult> {
+  if (params.isPlatformAdmin || !params.madrasaId) {
+    return { allowed: true };
+  }
+
+  try {
+    const loader =
+      deps?.subscriptionBundleLoader ||
+      (await import("@/lib/subscription-server")).getMadrasaSubscriptionBundle;
+    const bundle = await loader(params.madrasaId, deps?.dbClient);
+    if (!bundle) {
+      return { allowed: true, failSoft: true };
+    }
+
+    const { effective, settings } = bundle;
+
+    if (params.isPublicAdmission) {
+      if (effective.access === "read_only" || effective.access === "blocked") {
+        const isSuspended = effective.phase === "suspended";
+        return {
+          allowed: false,
+          status: 403,
+          code:
+            effective.access === "blocked"
+              ? isSuspended
+                ? SUBSCRIPTION_SUSPENDED_CODE
+                : SUBSCRIPTION_BLOCKED_CODE
+              : SUBSCRIPTION_READ_ONLY_CODE,
+          error: formatPublicAdmissionClosedMessageBn(),
+        };
+      }
+      return { allowed: true };
+    }
+
+    if (effective.access === "blocked") {
+      const isSuspended = effective.phase === "suspended";
+      return {
+        allowed: false,
+        status: 403,
+        code: isSuspended ? SUBSCRIPTION_SUSPENDED_CODE : SUBSCRIPTION_BLOCKED_CODE,
+        error: isSuspended
+          ? formatSuspendedErrorMessageBn(settings.whatsappNumber)
+          : formatBlockedErrorMessageBn(settings.whatsappNumber),
+      };
+    }
+
+    if (effective.access === "read_only") {
+      const role = String(params.userRole || "").trim().toLowerCase();
+      const isPortalRole = UPLOAD_PORTAL_ROLES.has(role);
+      return {
+        allowed: false,
+        status: 403,
+        code: SUBSCRIPTION_READ_ONLY_CODE,
+        error: isPortalRole
+          ? formatPortalReadOnlyErrorMessageBn()
+          : formatReadOnlyErrorMessageBn(settings.whatsappNumber),
+      };
+    }
+
+    return { allowed: true };
+  } catch (err: any) {
+    console.warn("[upload-server] Subscription check failed (fail-open):", err?.message);
+    return { allowed: true, failSoft: true };
   }
 }
 
@@ -1132,6 +1628,11 @@ export interface ServerImageUploadRequest {
   clientIp?: string | null;
   isPublicAdmission?: boolean;
   isPlatformAdmin?: boolean;
+  /**
+   * @deprecated Batch 30B: Storage provider is controlled exclusively by Platform Admin
+   * `platform_settings` (`upload_storage_provider` / `upload_fallback_enabled` /
+   * `upload_fallback_order`); client-supplied provider overrides are ignored.
+   */
   preferredProvider?: "auto" | "iili.io" | "imgbb";
   /** Optional Supabase fallback bucket override (e.g. `"madrasa-uploads"` for mobile parity). */
   supabaseBucketOverride?: string;
@@ -1154,15 +1655,17 @@ export interface ServerImageUploadDeps {
   env?: Record<string, string | undefined>;
   now?: Date;
   uuid?: string;
+  /** Optional override for unit tests; otherwise loaded fail-soft from `platform_settings`. */
+  storageSettings?: UploadStorageSettings;
 }
 
 /**
  * Full server-side upload pipeline shared by web, public admission, and mobile routes:
  * 1. Rate limit check (60/hr madrasa, 30/hr user, 10/hr public admission IP; platform admin bypass)
  * 2. Magic-byte detection + sharp re-encode (strips EXIF/GPS, enforces exact type size cap)
- * 3. Per-madrasa quota check (`upload_usage`, strictly fail-soft)
+ * 3. Per-madrasa quota check (`upload_usage` via DB aggregate RPC/SQL sum, strictly fail-soft)
  * 4. Canonical path `{madrasaId}/{type}/{yyyy}/{mm}/{uuid}.{ext}`
- * 5. Cloudflare R2 first (env-gated) -> fallback chain (iili.io -> ImgBB -> Catbox -> Supabase)
+ * 5. Platform-configured storage provider chain (default R2 -> iili -> imgbb -> catbox -> supabase)
  * 6. Non-fatal `upload_usage` recording (NO `data:` URL fallback ever!)
  */
 export async function handleServerImageUpload(
@@ -1170,6 +1673,7 @@ export async function handleServerImageUpload(
   deps?: ServerImageUploadDeps
 ): Promise<ServerImageUploadSuccess | UploadFailureResult> {
   const now = deps?.now || new Date();
+  const env = deps?.env || process.env;
   const type = normalizeUploadType(req.uploadType, "general");
 
   // 1. Rate limit
@@ -1198,10 +1702,10 @@ export async function handleServerImageUpload(
     return sanitized;
   }
 
-  // 3. Per-madrasa storage quota check (fail-soft when migration not yet applied)
+  // 3. Per-madrasa storage quota check (DB aggregate RPC/SQL sum; fail-soft pre-migration)
   const quota = await checkMadrasaUploadQuota(req.madrasaId, sanitized.bytes, {
     dbClient: deps?.dbClient,
-    env: deps?.env,
+    env,
     isPlatformAdmin: req.isPlatformAdmin,
   });
   if (!quota.allowed) {
@@ -1219,106 +1723,111 @@ export async function handleServerImageUpload(
   const scopeId = req.madrasaId || "platform";
   const objectPath = buildUploadObjectPath(scopeId, type, sanitized.ext, now, deps?.uuid);
 
-  // 5. Storage provider chain: R2 first (when configured) -> iili.io / ImgBB -> Catbox -> Supabase
+  // 5. Platform-configured storage provider chain (Batch 30B — default R2, fail-soft)
+  const storageSettings = deps?.storageSettings
+    ? mergeUploadStorageSettings(deps.storageSettings)
+    : (await getUploadStoragePlatformSettings(deps?.dbClient)).settings;
+  const providerChain = resolveUploadProviderChain(storageSettings);
+  const primaryProvider = providerChain[0] || "r2";
+  const hasInjectedDbStorage = Boolean(deps?.dbClient?.storage);
+
   let finalUrl: string | null = null;
   let finalProvider = "";
   let finalPath = objectPath;
 
-  const r2Result = await uploadToCloudflareR2(
-    {
-      buffer: sanitized.buffer,
-      objectPath,
-      mimeType: sanitized.mimeType,
-      now,
-    },
-    { fetchFn: deps?.fetchFn, env: deps?.env }
-  );
-
-  if (r2Result) {
-    finalUrl = r2Result.url;
-    finalProvider = "r2";
-    finalPath = r2Result.path;
-  }
-
-  if (!finalUrl) {
-    if (req.preferredProvider === "imgbb") {
-      const imgbbUrl = await tryUploadImgbb(sanitized.buffer, {
-        fetchFn: deps?.fetchFn,
-        env: deps?.env,
-      });
-      if (imgbbUrl) {
-        finalUrl = imgbbUrl;
-        finalProvider = "ImgBB";
-      } else {
-        const iiliUrl = await tryUploadIili(sanitized.buffer, {
-          fetchFn: deps?.fetchFn,
-          env: deps?.env,
-        });
-        if (iiliUrl) {
-          finalUrl = iiliUrl;
-          finalProvider = "iili.io";
-        }
+  for (const provider of providerChain) {
+    const configured = isUploadProviderConfigured(provider, env, hasInjectedDbStorage);
+    if (!configured) {
+      if (provider === primaryProvider && !storageSettings.fallbackEnabled) {
+        const label = UPLOAD_STORAGE_PROVIDER_META[primaryProvider].shortLabel;
+        return {
+          ok: false,
+          status: 503,
+          code: "UPLOAD_PROVIDER_NOT_CONFIGURED",
+          error: `নির্বাচিত স্টোরেজ সার্ভিস (${label}) কনফিগার করা নেই এবং ফলব্যাক বন্ধ আছে। অনুগ্রহ করে প্ল্যাটফর্ম অ্যাডমিনের সাথে যোগাযোগ করুন।`,
+        };
       }
-    } else {
+      continue;
+    }
+
+    if (provider === "r2") {
+      const r2Result = await uploadToCloudflareR2(
+        {
+          buffer: sanitized.buffer,
+          objectPath,
+          mimeType: sanitized.mimeType,
+          now,
+        },
+        { fetchFn: deps?.fetchFn, env }
+      );
+      if (r2Result) {
+        finalUrl = r2Result.url;
+        finalProvider = "r2";
+        finalPath = r2Result.path;
+        break;
+      }
+    } else if (provider === "iili") {
       const iiliUrl = await tryUploadIili(sanitized.buffer, {
         fetchFn: deps?.fetchFn,
-        env: deps?.env,
+        env,
       });
       if (iiliUrl) {
         finalUrl = iiliUrl;
         finalProvider = "iili.io";
-      } else {
-        const imgbbUrl = await tryUploadImgbb(sanitized.buffer, {
-          fetchFn: deps?.fetchFn,
-          env: deps?.env,
-        });
-        if (imgbbUrl) {
-          finalUrl = imgbbUrl;
-          finalProvider = "ImgBB";
-        }
+        break;
       }
-    }
-  }
-
-  if (!finalUrl) {
-    const catboxUrl = await tryUploadCatbox(
-      sanitized.buffer,
-      sanitized.mimeType,
-      sanitized.ext,
-      { fetchFn: deps?.fetchFn }
-    );
-    if (catboxUrl) {
-      finalUrl = catboxUrl;
-      finalProvider = "Catbox";
-    }
-  }
-
-  if (!finalUrl) {
-    const supaRes = await tryUploadSupabaseStorage(
-      {
-        buffer: sanitized.buffer,
-        objectPath,
-        mimeType: sanitized.mimeType,
-        type,
-        bucketOverride: req.supabaseBucketOverride,
-      },
-      { dbClient: deps?.dbClient }
-    );
-    if (supaRes) {
-      finalUrl = supaRes.url;
-      finalProvider = "supabase";
-      finalPath = supaRes.path;
+    } else if (provider === "imgbb") {
+      const imgbbUrl = await tryUploadImgbb(sanitized.buffer, {
+        fetchFn: deps?.fetchFn,
+        env,
+      });
+      if (imgbbUrl) {
+        finalUrl = imgbbUrl;
+        finalProvider = "ImgBB";
+        break;
+      }
+    } else if (provider === "catbox") {
+      const catboxUrl = await tryUploadCatbox(
+        sanitized.buffer,
+        sanitized.mimeType,
+        sanitized.ext,
+        { fetchFn: deps?.fetchFn }
+      );
+      if (catboxUrl) {
+        finalUrl = catboxUrl;
+        finalProvider = "Catbox";
+        break;
+      }
+    } else if (provider === "supabase") {
+      const supaRes = await tryUploadSupabaseStorage(
+        {
+          buffer: sanitized.buffer,
+          objectPath,
+          mimeType: sanitized.mimeType,
+          type,
+          bucketOverride: req.supabaseBucketOverride,
+        },
+        { dbClient: deps?.dbClient }
+      );
+      if (supaRes) {
+        finalUrl = supaRes.url;
+        finalProvider = "supabase";
+        finalPath = supaRes.path;
+        break;
+      }
     }
   }
 
   // Never fall back to storing base64 `data:` URLs in the database!
   if (!finalUrl) {
+    const primaryLabel = UPLOAD_STORAGE_PROVIDER_META[primaryProvider].shortLabel;
     return {
       ok: false,
       status: 503,
       code: "UPLOAD_PROVIDER_UNAVAILABLE",
-      error:
-        "ছবি সংরক্ষণ সার্ভিস এই মুহূর্তে পাওয়া যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+      error: !storageSettings.fallbackEnabled
+        ? `নির্বাচিত স্টোরেজ সার্ভিসে (${primaryLabel}) ছবি সংরক্ষণ করা যায়নি এবং ফলব্যাক বন্ধ আছে। কিছুক্ষণ পর আবার চেষ্টা করুন।`
+        : "ছবি সংরক্ষণ সার্ভিস এই মুহূর্তে পাওয়া যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
     };
   }
 

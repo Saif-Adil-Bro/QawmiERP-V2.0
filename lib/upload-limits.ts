@@ -274,3 +274,248 @@ export function planServerReencodeSteps(
   }
   return steps;
 }
+
+// =============================================================================
+// Batch 30B — Platform Admin Upload Storage Settings (Pure / Client-Safe)
+// =============================================================================
+
+export type UploadStorageProvider = "r2" | "iili" | "imgbb" | "catbox" | "supabase";
+
+export const UPLOAD_STORAGE_PROVIDERS: readonly UploadStorageProvider[] = [
+  "r2",
+  "iili",
+  "imgbb",
+  "catbox",
+  "supabase",
+] as const;
+
+export const UPLOAD_STORAGE_SETTING_KEYS = {
+  PROVIDER: "upload_storage_provider",
+  FALLBACK_ENABLED: "upload_fallback_enabled",
+  FALLBACK_ORDER: "upload_fallback_order",
+} as const;
+
+export const DEFAULT_UPLOAD_FALLBACK_ORDER: readonly UploadStorageProvider[] = [
+  "iili",
+  "imgbb",
+  "catbox",
+  "supabase",
+] as const;
+
+export interface UploadStorageSettings {
+  provider: UploadStorageProvider;
+  fallbackEnabled: boolean;
+  fallbackOrder: UploadStorageProvider[];
+}
+
+export const DEFAULT_UPLOAD_STORAGE_SETTINGS: Readonly<UploadStorageSettings> = {
+  provider: "r2",
+  fallbackEnabled: true,
+  fallbackOrder: [...DEFAULT_UPLOAD_FALLBACK_ORDER],
+};
+
+export interface UploadStorageProviderMeta {
+  provider: UploadStorageProvider;
+  labelBn: string;
+  shortLabel: string;
+  /** Canonical provider string stored in `upload_usage.provider` & returned in JSON. */
+  responseName: string;
+  /** Server-only environment variable NAMES (never values!). */
+  envVars: readonly string[];
+  descriptionBn: string;
+}
+
+export const UPLOAD_STORAGE_PROVIDER_META: Readonly<
+  Record<UploadStorageProvider, UploadStorageProviderMeta>
+> = {
+  r2: {
+    provider: "r2",
+    labelBn: "Cloudflare R2 (ডিফল্ট)",
+    shortLabel: "Cloudflare R2",
+    responseName: "r2",
+    envVars: [
+      "R2_ACCOUNT_ID",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY",
+      "R2_BUCKET",
+      "R2_PUBLIC_BASE_URL",
+    ],
+    descriptionBn: "নিজস্ব Cloudflare R2 বাকেট (ইমিউটেবল ক্যাশ, ব্যান্ডউইথ ফ্রি)।",
+  },
+  iili: {
+    provider: "iili",
+    labelBn: "Freeimage (iili.io)",
+    shortLabel: "iili.io",
+    responseName: "iili.io",
+    envVars: ["FREEIMAGE_API_KEY"],
+    descriptionBn: "বাহ্যিক ইমেজ হোস্ট (সার্ভার-সাইড FREEIMAGE_API_KEY প্রয়োজন)।",
+  },
+  imgbb: {
+    provider: "imgbb",
+    labelBn: "ImgBB",
+    shortLabel: "ImgBB",
+    responseName: "ImgBB",
+    envVars: ["IMGBB_API_KEY"],
+    descriptionBn: "বাহ্যিক ইমেজ হোস্ট (সার্ভার-সাইড IMGBB_API_KEY প্রয়োজন)।",
+  },
+  catbox: {
+    provider: "catbox",
+    labelBn: "Catbox (পাবলিক ফলব্যাক)",
+    shortLabel: "Catbox",
+    responseName: "Catbox",
+    envVars: [],
+    descriptionBn: "কোনো API key লাগে না; জরুরি ফলব্যাক হিসেবে ব্যবহৃত হয়।",
+  },
+  supabase: {
+    provider: "supabase",
+    labelBn: "Supabase Storage",
+    shortLabel: "Supabase",
+    responseName: "supabase",
+    envVars: ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"],
+    descriptionBn: "নিজস্ব Supabase Storage বাকেট (মাদরাসার কোটার ভেতর গণনা হয়)।",
+  },
+};
+
+export interface UploadProviderConfigStatus {
+  provider: UploadStorageProvider;
+  configured: boolean;
+  envVars: string[];
+  noteBn: string;
+}
+
+export function normalizeUploadStorageProvider(
+  raw: unknown,
+  fallback: UploadStorageProvider = "r2"
+): UploadStorageProvider {
+  const clean = String(raw ?? "").trim().toLowerCase();
+  if (clean === "r2" || clean === "cloudflare" || clean === "cloudflare_r2") return "r2";
+  if (clean === "iili" || clean === "iili.io" || clean === "freeimage") return "iili";
+  if (clean === "imgbb" || clean === "ibb") return "imgbb";
+  if (clean === "catbox" || clean === "catbox.moe") return "catbox";
+  if (clean === "supabase" || clean === "supabase_storage") return "supabase";
+  return fallback;
+}
+
+export function parseSingleUploadStorageProviderStrict(
+  raw: unknown
+): UploadStorageProvider | null {
+  const clean = String(raw ?? "").trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === "r2" || clean === "cloudflare" || clean === "cloudflare_r2") return "r2";
+  if (clean === "iili" || clean === "iili.io" || clean === "freeimage") return "iili";
+  if (clean === "imgbb" || clean === "ibb") return "imgbb";
+  if (clean === "catbox" || clean === "catbox.moe") return "catbox";
+  if (clean === "supabase" || clean === "supabase_storage") return "supabase";
+  return null;
+}
+
+export function normalizeUploadFallbackOrder(
+  raw: unknown,
+  fallback: readonly UploadStorageProvider[] = DEFAULT_UPLOAD_FALLBACK_ORDER
+): UploadStorageProvider[] {
+  let items: unknown[] = [];
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (typeof raw === "string") {
+    items = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } else {
+    return [...fallback];
+  }
+
+  const deduped: UploadStorageProvider[] = [];
+  for (const item of items) {
+    const parsed = parseSingleUploadStorageProviderStrict(item);
+    if (parsed && !deduped.includes(parsed)) {
+      deduped.push(parsed);
+    }
+  }
+  return deduped.length > 0 ? deduped : [...fallback];
+}
+
+export function mergeUploadStorageSettings(
+  partial?: Partial<UploadStorageSettings> | null
+): UploadStorageSettings {
+  const p = partial || {};
+  return {
+    provider: normalizeUploadStorageProvider(p.provider, DEFAULT_UPLOAD_STORAGE_SETTINGS.provider),
+    fallbackEnabled:
+      typeof p.fallbackEnabled === "boolean"
+        ? p.fallbackEnabled
+        : DEFAULT_UPLOAD_STORAGE_SETTINGS.fallbackEnabled,
+    fallbackOrder:
+      p.fallbackOrder !== undefined
+        ? normalizeUploadFallbackOrder(p.fallbackOrder, DEFAULT_UPLOAD_FALLBACK_ORDER)
+        : [...DEFAULT_UPLOAD_FALLBACK_ORDER],
+  };
+}
+
+function parseBoolSetting(raw: unknown, fallback: boolean): boolean {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "string") {
+    const s = raw.trim().toLowerCase();
+    if (s === "true" || s === "1" || s === "yes") return true;
+    if (s === "false" || s === "0" || s === "no") return false;
+  }
+  if (typeof raw === "number") return raw !== 0;
+  return fallback;
+}
+
+export function parseUploadStorageSettingsRows(
+  rows: Array<{ key?: unknown; value?: unknown }> | null | undefined
+): UploadStorageSettings {
+  const map = new Map<string, unknown>();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row && typeof row.key === "string") {
+      map.set(row.key, row.value);
+    }
+  }
+
+  return {
+    provider: map.has(UPLOAD_STORAGE_SETTING_KEYS.PROVIDER)
+      ? normalizeUploadStorageProvider(
+          map.get(UPLOAD_STORAGE_SETTING_KEYS.PROVIDER),
+          DEFAULT_UPLOAD_STORAGE_SETTINGS.provider
+        )
+      : DEFAULT_UPLOAD_STORAGE_SETTINGS.provider,
+    fallbackEnabled: map.has(UPLOAD_STORAGE_SETTING_KEYS.FALLBACK_ENABLED)
+      ? parseBoolSetting(
+          map.get(UPLOAD_STORAGE_SETTING_KEYS.FALLBACK_ENABLED),
+          DEFAULT_UPLOAD_STORAGE_SETTINGS.fallbackEnabled
+        )
+      : DEFAULT_UPLOAD_STORAGE_SETTINGS.fallbackEnabled,
+    fallbackOrder: map.has(UPLOAD_STORAGE_SETTING_KEYS.FALLBACK_ORDER)
+      ? normalizeUploadFallbackOrder(
+          map.get(UPLOAD_STORAGE_SETTING_KEYS.FALLBACK_ORDER),
+          DEFAULT_UPLOAD_FALLBACK_ORDER
+        )
+      : [...DEFAULT_UPLOAD_FALLBACK_ORDER],
+  };
+}
+
+/**
+ * Resolves the ordered list of storage providers to attempt for an upload:
+ * - Primary `settings.provider` is ALWAYS attempted first.
+ * - If `settings.fallbackEnabled === false`, ONLY `[settings.provider]` is returned.
+ * - If `settings.fallbackEnabled === true`, appends deduplicated `settings.fallbackOrder`
+ *   excluding the primary provider.
+ */
+export function resolveUploadProviderChain(
+  settings: UploadStorageSettings
+): UploadStorageProvider[] {
+  const primary = normalizeUploadStorageProvider(settings.provider, "r2");
+  if (!settings.fallbackEnabled) {
+    return [primary];
+  }
+  const order = normalizeUploadFallbackOrder(settings.fallbackOrder, DEFAULT_UPLOAD_FALLBACK_ORDER);
+  const chain: UploadStorageProvider[] = [primary];
+  for (const candidate of order) {
+    if (!chain.includes(candidate)) {
+      chain.push(candidate);
+    }
+  }
+  return chain;
+}
+

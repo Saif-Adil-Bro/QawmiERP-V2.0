@@ -373,9 +373,8 @@ export async function uploadImageAuto(
   const normalizedType = normalizeUploadType(type, "general");
   const opts: UploadImageOptions =
     typeof preferredProviderOrOptions === "string"
-      ? { preferredProvider: preferredProviderOrOptions }
+      ? {}
       : preferredProviderOrOptions || {};
-  const preferredProvider = opts.preferredProvider || "auto";
 
   // 1. Strict client-side WhatsApp-style compression & format conversion
   const compressed = await compressImageFile(file, normalizedType);
@@ -388,7 +387,6 @@ export async function uploadImageAuto(
     const formData = new FormData();
     formData.append("file", compressed.file);
     formData.append("type", normalizedType);
-    formData.append("provider", preferredProvider);
     if (opts.publicAdmissionTenant) {
       formData.append("publicAdmission", "1");
       formData.append("madrasaIdentifier", opts.publicAdmissionTenant);

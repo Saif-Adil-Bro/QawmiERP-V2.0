@@ -404,7 +404,7 @@ describe("Batch 30 — Rate limit windows, fail-soft quota & full upload pipelin
           in: () => b,
           then: (resolve: any) =>
             Promise.resolve({
-              data: [{ bytes: 800 * KB }, { bytes: 150 * KB }],
+              data: [{ total_bytes: 950 * KB }],
               error: null,
             }).then(resolve),
         };

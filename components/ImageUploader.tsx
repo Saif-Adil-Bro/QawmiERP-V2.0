@@ -46,7 +46,6 @@ export default function ImageUploader({
   const [url, setUrl] = useState<string>(initialVal || "");
   const [preview, setPreview] = useState<string | null>(initialVal || null);
   const [uploading, setUploading] = useState<boolean>(false);
-  const [preferredProvider, setPreferredProvider] = useState<"auto" | "iili.io" | "imgbb">("auto");
   
   // Detect provider from existing URL if present
   const detectInitialProvider = (val: string) => {
@@ -127,10 +126,10 @@ export default function ImageUploader({
     };
     reader.readAsDataURL(file);
 
-    // Client-side WhatsApp-style compression + upload via /api/upload-image (R2 / fallback)
+    // Client-side WhatsApp-style compression + upload via /api/upload-image (storage controlled by platform admin)
     setUploading(true);
     try {
-      const res = await uploadImageAuto(file, type, preferredProvider);
+      const res = await uploadImageAuto(file, type);
       if (res.success && res.url) {
         updateUrl(res.url);
         setPreview(res.url);
@@ -178,26 +177,12 @@ export default function ImageUploader({
           </label>
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
             <Cloud className="w-3 h-3 text-indigo-500" />
-            <span>iili.io / ImgBB</span>
+            <span>ক্লাউড স্টোরেজ</span>
           </span>
         </div>
 
         {/* Tab switch between File and Direct URL */}
         <div className="flex items-center gap-2">
-          {/* Provider selector */}
-          <div className="hidden sm:flex items-center gap-1 text-[11px] text-slate-500 mr-1">
-            <span>সার্ভার:</span>
-            <select
-              value={preferredProvider}
-              onChange={(e) => setPreferredProvider(e.target.value as any)}
-              className="bg-slate-50 border border-slate-200 rounded px-1.5 py-0.5 text-[11px] text-slate-700 font-medium focus:outline-none"
-            >
-              <option value="auto">iili.io (স্বয়ংক্রিয়)</option>
-              <option value="imgbb">ImgBB</option>
-              <option value="iili.io">iili.io শুধুমাত্র</option>
-            </select>
-          </div>
-
           <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs">
             <button
               type="button"
@@ -267,7 +252,7 @@ export default function ImageUploader({
                 <div className="flex flex-col items-center justify-center py-2">
                   <Loader2 className="w-7 h-7 text-emerald-600 animate-spin mb-2" />
                   <p className="text-xs font-bold text-emerald-700 animate-pulse">
-                    স্বয়ংক্রিয়ভাবে iili.io / ImgBB ক্লাউডে আপলোড হচ্ছে...
+                    ছবি কমপ্রেস ও ক্লাউডে আপলোড হচ্ছে...
                   </p>
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     আপলোড সম্পন্ন হলে ডিজিটাল আইডি কার্ড ও সার্টিফিকেটের জন্য স্থায়ী ক্লাউড লিংক প্রস্তুত হবে
@@ -308,7 +293,7 @@ export default function ImageUploader({
             />
           </div>
           <p className="text-[11px] text-slate-500">
-            iili.io, ImgBB বা যেকোনো সরাসরি পাবলিক ইমেজ লিংক পেস্ট করুন
+            যেকোনো সরাসরি পাবলিক ইমেজ লিংক (https://) পেস্ট করুন
           </p>
         </div>
       )}
