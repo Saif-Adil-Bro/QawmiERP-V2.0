@@ -316,6 +316,7 @@ html.js-reveal-ready .bento-grid .reveal-on-scroll:nth-child(5) { transition-del
   font-family: "Hind Siliguri", "Noto Sans Bengali", system-ui, sans-serif;
   font-weight: 600;
   font-size: 0.92rem;
+  line-height: 1.25;
   padding: 0.62rem 1.2rem;
   min-height: var(--touch-min);
   border-radius: var(--radius-sm);
@@ -332,7 +333,7 @@ html.js-reveal-ready .bento-grid .reveal-on-scroll:nth-child(5) { transition-del
 .btn:active { transform: scale(0.97); }
 .btn-whatsapp { background: #128c4a; color: #ffffff; box-shadow: 0 10px 22px -10px rgba(18, 140, 74, 0.55); }
 .btn-whatsapp:hover { background: #0e7a3f; color: #ffffff; }
-.btn-lg { padding: 0.82rem 1.45rem; font-size: 0.98rem; }
+.btn-lg { padding: 0.82rem 1.45rem; font-size: 0.98rem; min-height: 52px; }
 .btn-full { width: 100%; margin-top: 1.15rem; }
 
 .btn-primary {
@@ -464,6 +465,7 @@ html.js-reveal-ready .bento-grid .reveal-on-scroll:nth-child(5) { transition-del
   margin-top: 1.65rem;
   display: flex;
   flex-wrap: wrap;
+  align-items: stretch;
   gap: 0.85rem;
 }
 .hero-note {
@@ -1800,6 +1802,13 @@ html.js-reveal-ready .bento-grid .reveal-on-scroll:nth-child(5) { transition-del
   line-height: 1.25;
 }
 .cta-inner p { margin: 0.45rem 0 0; color: #d1fae5; }
+.cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.85rem;
+}
+.cta-actions .btn { flex: 0 1 auto; }
 
 /* ===== FOOTER ===== */
 .site-footer {
