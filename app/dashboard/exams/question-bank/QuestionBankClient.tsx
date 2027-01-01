@@ -5,6 +5,7 @@ import { saveQuestion, deleteQuestion, updateQuestion } from "@/app/actions/ques
 import { Plus, Trash2, Loader2, Save, Printer, FileText, Type, X, Globe, Building2, BookOpen, Clock, Award, Check, Pencil, CheckSquare, RotateCcw, ArrowUp, ArrowDown, CheckCircle2, Sparkles, Scroll, Scale, HelpCircle, Columns, Layers, FileSpreadsheet, Tag, Gauge, ListChecks } from "lucide-react";
 import SpecializedQuestionView, { getQuestionTypeBadge, getDifficultyBadge } from "@/components/exams/SpecializedQuestionView";
 import BulkImportModal from "@/components/exams/BulkImportModal";
+import AiQuestionBuilderModal from "@/components/exams/AiQuestionBuilderModal";
 import QuestionWordEditorModal from "@/components/exams/QuestionWordEditorModal";
 
 // Helper function to detect Arabic script in text
@@ -44,8 +45,9 @@ export default function QuestionBankClient({
   const [chapterFilter, setChapterFilter] = useState("");
   const [difficultyFilter, setDifficultyFilter] = useState("");
 
-  // Bulk Import Modal state
+  // Bulk Import & AI Question Builder Modal state
   const [showBulkModal, setShowBulkModal] = useState(false);
+  const [showAiBuilderModal, setShowAiBuilderModal] = useState(false);
 
   // Word-style Editor Modal state
   const [isWordEditorOpen, setIsWordEditorOpen] = useState(false);
@@ -710,6 +712,7 @@ export default function QuestionBankClient({
               <option value="Sher">📖 شعر وتوضيح (নযম ও শের)</option>
               <option value="Masala">⚖️ مسألة فقهية (ফিকহি মাসআলা)</option>
               <option value="MCQ">🔘 বহুনির্বাচনী (MCQ)</option>
+              <option value="TrueFalse">✓✗ সত্য-মিথ্যা (True/False)</option>
             </select>
           </div>
           <div>
@@ -754,6 +757,15 @@ export default function QuestionBankClient({
             ফিল্টার অনুসারে <span className="font-bold text-slate-800">{toBengaliNumerals(filteredQuestions.length)}</span> টি প্রশ্ন দেখানো হচ্ছে (মোট {toBengaliNumerals(questions.length)} টির মধ্যে)
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAiBuilderModal(true)}
+              className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white px-3.5 py-2 rounded-lg transition flex items-center gap-2 text-xs sm:text-sm font-semibold shadow-xs cursor-pointer"
+              title="অধ্যায় ও বিষয়বস্তু থেকে AI খসড়া প্রশ্ন তৈরি, যাচাই ও সেভ করুন"
+            >
+              <Sparkles className="w-4 h-4 text-amber-200" />
+              <span>AI প্রশ্ন বিল্ডার</span>
+            </button>
             <button
               type="button"
               onClick={handleOpenWordEditor}
@@ -2044,6 +2056,20 @@ export default function QuestionBankClient({
         onClose={() => setShowBulkModal(false)}
         onSuccess={() => {
           setShowBulkModal(false);
+          window.location.reload();
+        }}
+      />
+
+      {/* AI Question Builder Modal (Batch 31C: Draft Review -> Existing bulkSaveQuestions) */}
+      <AiQuestionBuilderModal
+        isOpen={showAiBuilderModal}
+        classes={classes}
+        subjects={subjects}
+        defaultClassId={classFilter || undefined}
+        defaultSubjectId={subjectFilter || undefined}
+        onClose={() => setShowAiBuilderModal(false)}
+        onSuccess={() => {
+          setShowAiBuilderModal(false);
           window.location.reload();
         }}
       />

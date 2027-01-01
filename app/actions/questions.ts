@@ -4,6 +4,12 @@ import { writeGuard } from "@/lib/action-authorization";
 import { createClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
+import { generateAiQuestionDrafts } from "@/lib/ai/provider-server";
+import {
+  aiQuestionBuilderRequestSchema,
+  type AiQuestionBuilderRequest,
+  type AiQuestionDraftItem,
+} from "@/lib/ai/question-builder";
 
 const QUESTION_SELECT_WITH_SAMPLE_COLS =
   "id, madrasa_id, class_id, subject_id, question_type, question_text, options, marks, chapter, difficulty, is_sample, created_at";
@@ -1432,4 +1438,146 @@ export async function removeSampleQuestionsForSubject(
   revalidatePath(`/dashboard/exams/question-bank`);
   return { success: true, deletedCount: deleted?.length ?? sampleIds.length };
 }
+
+export interface GenerateAiQuestionDraftsActionResult {
+  ok: boolean;
+  drafts?: AiQuestionDraftItem[];
+  meta?: {
+    classId: string;
+    className: string;
+    subjectId: string;
+    subjectName: string;
+    provider: string;
+    providerLabel: string;
+    model: string;
+    usesOwnKey: boolean;
+    showProviderBadge: boolean;
+    remainingBuilderQuota: number | null;
+  };
+  code?: string;
+  error?: string;
+}
+
+/**
+ * Batch 31C (Spec §6) — Generates strictly Zod-validated DRAFT exam questions
+ * inside the existing Question Bank module.
+ * - Guarded by `writeGuard("questions")` (permission + tenant + subscription read-only).
+ * - Verifies `classId` and `subjectId` belong to the caller's madrasa.
+ * - Sends ONLY academic context (class/subject/chapter/topic) to AI — ZERO student data.
+ * - NEVER writes to `question_bank` or auto-publishes; teacher reviews/edits/removes
+ *   drafts and saves explicitly via existing `bulkSaveQuestions`.
+ */
+export async function generateAiQuestionDraftsAction(
+  input: AiQuestionBuilderRequest
+): Promise<GenerateAiQuestionDraftsActionResult> {
+  const authz = await writeGuard("questions");
+  if (!authz.allowed) {
+    return {
+      ok: false,
+      code: authz.errorCode || "FORBIDDEN",
+      error:
+        authz.error ||
+        (authz.fallback as any)?.error ||
+        "প্রশ্নব্যাংকে AI প্রশ্ন তৈরির অনুমতি আপনার নেই।",
+    };
+  }
+  if (!authz.madrasaId || !authz.userId) {
+    return {
+      ok: false,
+      code: "TENANT_REQUIRED",
+      error: "মাদরাসা বা ব্যবহারকারীর পরিচয় পাওয়া যায়নি।",
+    };
+  }
+
+  const parsed = aiQuestionBuilderRequestSchema.safeParse({
+    ...input,
+    count: Number(input?.count),
+    marksPerQuestion:
+      input?.marksPerQuestion !== undefined &&
+      (input.marksPerQuestion as unknown) !== ""
+        ? Number(input.marksPerQuestion)
+        : undefined,
+  });
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: "VALIDATION_ERROR",
+      error:
+        parsed.error.issues[0]?.message ||
+        "প্রশ্ন তৈরির ইনপুট তথ্য সঠিক নয়।",
+    };
+  }
+
+  const madrasaId = authz.madrasaId;
+  const req = parsed.data;
+  const supabase = await createClient();
+
+  // Strictly verify tenant ownership of class & subject and fetch official academic names only
+  const [classRes, subjectRes] = await Promise.all([
+    supabase
+      .from("classes")
+      .select("id, name")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", req.classId)
+      .maybeSingle(),
+    supabase
+      .from("subjects")
+      .select("id, name")
+      .eq("madrasa_id", madrasaId)
+      .eq("id", req.subjectId)
+      .maybeSingle(),
+  ]);
+
+  if (!classRes?.data) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      error: "নির্বাচিত জামাতটি আপনার মাদরাসায় পাওয়া যায়নি।",
+    };
+  }
+  if (!subjectRes?.data) {
+    return {
+      ok: false,
+      code: "NOT_FOUND",
+      error: "নির্বাচিত বিষয়টি আপনার মাদরাসায় পাওয়া যায়নি।",
+    };
+  }
+
+  const className = String((classRes.data as any).name || "জামাত").trim();
+  const subjectName = String((subjectRes.data as any).name || "বিষয়").trim();
+
+  const generated = await generateAiQuestionDrafts({
+    madrasaId,
+    userId: authz.userId,
+    className,
+    subjectName,
+    request: req,
+  });
+
+  if (!generated.ok) {
+    return {
+      ok: false,
+      code: generated.code,
+      error: generated.error,
+    };
+  }
+
+  return {
+    ok: true,
+    drafts: generated.drafts,
+    meta: {
+      classId: req.classId,
+      className,
+      subjectId: req.subjectId,
+      subjectName,
+      provider: generated.provider,
+      providerLabel: generated.providerLabel,
+      model: generated.model,
+      usesOwnKey: generated.usesOwnKey,
+      showProviderBadge: generated.showProviderBadge,
+      remainingBuilderQuota: generated.remainingBuilderQuota,
+    },
+  };
+}
+
 

@@ -86,6 +86,9 @@ export function getQuestionTypeBadge(type: string) {
       return { label: "مسألة فقهية (ফিকহি মাসআলা)", color: "bg-emerald-100 text-emerald-800 border-emerald-300" };
     case "MCQ":
       return { label: "বহুনির্বাচনী (MCQ)", color: "bg-cyan-100 text-cyan-800 border-cyan-300" };
+    case "TrueFalse":
+    case "true_false":
+      return { label: "সত্য-মিথ্যা (True/False)", color: "bg-teal-100 text-teal-800 border-teal-300" };
     case "Short":
       return { label: "সংক্ষিপ্ত প্রশ্ন (Short)", color: "bg-slate-100 text-slate-800 border-slate-300" };
     case "Broad":
@@ -364,15 +367,50 @@ export default function SpecializedQuestionView({
         >
           {(options.mcq_options || question.options || []).map((opt: string, i: number) => {
             const isOptPureArabic = isPureArabicText(opt);
+            const isMarkedCorrect =
+              !isPrint &&
+              typeof options.correct_option_index === "number" &&
+              options.correct_option_index === i;
             return (
-              <div key={i} className="flex items-center gap-1.5 text-slate-900 print:text-black">
+              <div
+                key={i}
+                className={`flex items-center gap-1.5 text-slate-900 print:text-black ${
+                  isMarkedCorrect
+                    ? "px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 font-semibold print:bg-transparent print:border-0 print:px-0 print:py-0"
+                    : ""
+                }`}
+              >
                 <span className="font-bold text-slate-950 print:text-black">
                   {getSubQuestionLabel(i, isOptPureArabic || isArabicMode)}
                 </span>
                 <span>{opt}</span>
+                {isMarkedCorrect && (
+                  <span className="text-[10px] font-extrabold text-emerald-700 print:hidden">
+                    ✓
+                  </span>
+                )}
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* --- F. সত্য-মিথ্যা (True/False) --- */}
+      {(qType === "TrueFalse" || qType === "true_false") && (
+        <div
+          dir={isArabicMode ? "rtl" : "ltr"}
+          className={`flex flex-wrap items-center gap-3 pt-2 text-xs sm:text-sm ${
+            isArabicMode ? "pr-4 sm:pr-6" : "pl-4 sm:pl-6"
+          }`}
+        >
+          <span className="text-slate-700 print:text-black font-semibold">
+            {isArabicMode ? "[ صحيح / خطأ ]" : options.language === "en" ? "[ True / False ]" : "[ সত্য / মিথ্যা ]"}
+          </span>
+          {!isPrint && options.correct_answer && (
+            <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-bold print:hidden">
+              সঠিক উত্তর: {String(options.correct_answer)}
+            </span>
+          )}
         </div>
       )}
 

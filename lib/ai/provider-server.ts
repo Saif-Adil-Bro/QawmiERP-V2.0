@@ -42,6 +42,14 @@ import {
   type ResolveAiPlanResult,
   type ResolvedAiEndpoint,
 } from "@/lib/ai/providers";
+import {
+  AI_DEFAULT_MARKS_BY_TYPE,
+  aiQuestionBuilderRequestSchema,
+  buildAiQuestionBuilderPrompts,
+  parseAndValidateAiQuestionDrafts,
+  type AiQuestionBuilderRequest,
+  type AiQuestionDraftItem,
+} from "@/lib/ai/question-builder";
 
 /**
  * ============================================================================
@@ -1871,5 +1879,286 @@ export async function createAiAssistantStreamResponse(
   });
 }
 
+// =============================================================================
+// 9. AI Question Builder Draft Generator (Batch 31C, Spec §6 — Zero Auto-Save)
+// =============================================================================
+
+export interface GenerateAiQuestionDraftsParams {
+  madrasaId: string;
+  userId: string;
+  className: string;
+  subjectName: string;
+  request: AiQuestionBuilderRequest;
+}
+
+export interface GenerateAiQuestionDraftsDeps {
+  dbClient?: any;
+  env?: Record<string, string | undefined>;
+  now?: Date;
+  createModel?: (endpoint: ResolvedAiEndpoint) => Promise<any>;
+  generateTextFn?: (options: {
+    model: any;
+    system: string;
+    prompt: string;
+    temperature?: number;
+  }) => Promise<{
+    text: string;
+    usage?: { inputTokens?: number | null; outputTokens?: number | null };
+    totalUsage?: { inputTokens?: number | null; outputTokens?: number | null };
+  }>;
+  recordUsage?: (entry: {
+    madrasaId: string;
+    userId?: string | null;
+    feature: AiFeatureKind;
+    provider: AiProviderKind;
+    model: string;
+    usesOwnKey: boolean;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    success: boolean;
+    errorCode?: string | null;
+  }) => Promise<void>;
+  logger?: { warn?: (...args: any[]) => void; error?: (...args: any[]) => void };
+}
+
+export type GenerateAiQuestionDraftsResult =
+  | {
+      ok: true;
+      drafts: AiQuestionDraftItem[];
+      provider: AiProviderKind;
+      providerLabel: string;
+      model: string;
+      usesOwnKey: boolean;
+      showProviderBadge: boolean;
+      remainingBuilderQuota: number | null;
+    }
+  | {
+      ok: false;
+      code: string;
+      error: string;
+    };
+
+/**
+ * Generates strictly Zod-validated DRAFT exam questions using Batch 31A's provider
+ * abstraction and `feature="question_builder"` quota metering.
+ * - NEVER writes to `question_bank` or publishes anything (human-in-the-loop review required).
+ * - Prompt contains ONLY academic subject/class/chapter context — ZERO student data.
+ * - Own madrasa API key failures NEVER fall back to platform keys (Spec §5/§6).
+ * - Logs metadata ONLY to `ai_usage_log` (NO prompt or generated question text).
+ */
+export async function generateAiQuestionDrafts(
+  params: GenerateAiQuestionDraftsParams,
+  deps?: GenerateAiQuestionDraftsDeps
+): Promise<GenerateAiQuestionDraftsResult> {
+  const parsedReq = aiQuestionBuilderRequestSchema.safeParse(params.request);
+  if (!parsedReq.success) {
+    const firstIssue = parsedReq.error.issues[0]?.message;
+    return {
+      ok: false,
+      code: "VALIDATION_ERROR",
+      error: firstIssue || "প্রশ্ন তৈরির ইনপুট তথ্য সঠিক নয়।",
+    };
+  }
+  const req = parsedReq.data;
+
+  const plan = await resolveEffectiveAiProvider(params.madrasaId, {
+    dbClient: deps?.dbClient,
+    env: deps?.env,
+  });
+  if (!plan.ok) {
+    return {
+      ok: false,
+      code: plan.code,
+      error: plan.error,
+    };
+  }
+
+  const quota = await checkAiQuotaForRequest(
+    {
+      madrasaId: params.madrasaId,
+      userId: params.userId,
+      feature: "question_builder",
+      usesOwnKey: plan.primary.usesOwnKey,
+      platformSettings: plan.platformSettings,
+      madrasaOverrides: plan.madrasaOverrides,
+      now: deps?.now,
+    },
+    { dbClient: deps?.dbClient }
+  );
+
+  if (!quota.allowed) {
+    return {
+      ok: false,
+      code: quota.code || "AI_BUILDER_QUOTA_EXCEEDED",
+      error:
+        quota.error ||
+        "আজকের জন্য AI প্রশ্ন বিল্ডার কোটা পূর্ণ হয়েছে। আগামীকাল চেষ্টা করুন অথবা নিজস্ব API কী যুক্ত করুন।",
+    };
+  }
+
+  const defaultMarks =
+    req.marksPerQuestion ?? AI_DEFAULT_MARKS_BY_TYPE[req.questionType];
+  const { systemPrompt, userPrompt } = buildAiQuestionBuilderPrompts({
+    className: params.className,
+    subjectName: params.subjectName,
+    chapterOrTopic: req.chapterOrTopic,
+    questionType: req.questionType,
+    count: req.count,
+    difficulty: req.difficulty,
+    language: req.language,
+    defaultMarks,
+  });
+
+  const createModel =
+    deps?.createModel ||
+    ((ep: ResolvedAiEndpoint) => createResolvedAiChatModel(ep));
+  const recordUsage =
+    deps?.recordUsage ||
+    ((entry) => recordAiUsage(entry, { dbClient: deps?.dbClient }));
+  const logger = deps?.logger || console;
+
+  const generateTextFn =
+    deps?.generateTextFn ||
+    (async (opts: {
+      model: any;
+      system: string;
+      prompt: string;
+      temperature?: number;
+    }) => {
+      const aiSdk = await import("ai");
+      return aiSdk.generateText(opts);
+    });
+
+  // Enforce own-key isolation: madrasa's own API key NEVER falls back to platform key
+  const attempts: ResolvedAiEndpoint[] = [plan.primary];
+  if (!plan.primary.usesOwnKey && plan.fallback) {
+    attempts.push(plan.fallback);
+  }
+
+  let lastFailure: {
+    ep: ResolvedAiEndpoint;
+    code: string;
+    error: string;
+    errorCodeForLog: string;
+  } | null = null;
+
+  for (let idx = 0; idx < attempts.length; idx++) {
+    const ep = attempts[idx];
+    const hasNextFallback = idx < attempts.length - 1;
+
+    try {
+      const model = await createModel(ep);
+      const gen = await generateTextFn({
+        model,
+        system: systemPrompt,
+        prompt: userPrompt,
+        temperature: 0.4,
+      });
+
+      const validated = parseAndValidateAiQuestionDrafts(gen?.text || "", {
+        questionType: req.questionType,
+        count: req.count,
+        difficulty: req.difficulty,
+        language: req.language,
+        chapterOrTopic: req.chapterOrTopic,
+        defaultMarks,
+      });
+
+      if (validated.ok) {
+        const usage = gen?.totalUsage || gen?.usage;
+        await recordUsage({
+          madrasaId: params.madrasaId,
+          userId: params.userId,
+          feature: "question_builder",
+          provider: ep.provider,
+          model: ep.model,
+          usesOwnKey: ep.usesOwnKey,
+          inputTokens:
+            typeof usage?.inputTokens === "number" ? usage.inputTokens : null,
+          outputTokens:
+            typeof usage?.outputTokens === "number" ? usage.outputTokens : null,
+          success: true,
+          errorCode: null,
+        });
+
+        const nextRemainingBuilder =
+          quota.remainingBuilder === null
+            ? null
+            : Math.max(0, quota.remainingBuilder - 1);
+
+        return {
+          ok: true,
+          drafts: validated.drafts,
+          provider: ep.provider,
+          providerLabel: ep.providerLabel,
+          model: ep.model,
+          usesOwnKey: ep.usesOwnKey,
+          showProviderBadge: plan.showProviderBadge,
+          remainingBuilderQuota: nextRemainingBuilder,
+        };
+      }
+
+      lastFailure = {
+        ep,
+        code: validated.code,
+        error: validated.error,
+        errorCodeForLog: "INVALID_AI_OUTPUT",
+      };
+
+      if (hasNextFallback) {
+        logger.warn?.(
+          `[ai-question-builder] primary provider ${ep.provider} returned invalid JSON schema; retrying fallback ${attempts[idx + 1].provider}`
+        );
+        continue;
+      }
+    } catch (err) {
+      const safeCode = extractSafeAiErrorCode(err);
+      lastFailure = {
+        ep,
+        code: safeCode,
+        error: formatSafeAiProviderErrorBn(err, ep.providerLabel),
+        errorCodeForLog: safeCode,
+      };
+
+      if (hasNextFallback) {
+        logger.warn?.(
+          `[ai-question-builder] primary provider ${ep.provider} failed (${safeCode}); retrying fallback ${attempts[idx + 1].provider}`
+        );
+        continue;
+      }
+      logger.error?.(
+        `[ai-question-builder] provider ${ep.provider} failed (${safeCode})`
+      );
+    }
+  }
+
+  const finalFail = lastFailure || {
+    ep: plan.primary,
+    code: "PROVIDER_ERROR",
+    error: "AI প্রশ্ন খসড়া তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।",
+    errorCodeForLog: "PROVIDER_ERROR",
+  };
+
+  await recordUsage({
+    madrasaId: params.madrasaId,
+    userId: params.userId,
+    feature: "question_builder",
+    provider: finalFail.ep.provider,
+    model: finalFail.ep.model,
+    usesOwnKey: finalFail.ep.usesOwnKey,
+    inputTokens: null,
+    outputTokens: null,
+    success: false,
+    errorCode: finalFail.errorCodeForLog,
+  });
+
+  return {
+    ok: false,
+    code: finalFail.code,
+    error: finalFail.error,
+  };
+}
+
 export { normalizeAiProviderKind, AI_DEFAULT_ENDPOINTS, AI_DEFAULT_MODELS };
+
 
