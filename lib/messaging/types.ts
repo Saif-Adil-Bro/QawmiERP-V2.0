@@ -132,10 +132,34 @@ export type MessagingResult<T> =
 
 export function normalizeConversationType(raw: unknown): ConversationType | null {
   if (typeof raw !== "string") return null;
-  const upper = raw.trim().toUpperCase();
+  // Case- and separator-tolerant: "guardian-teacher", "Guardian Teacher"
+  // and "GUARDIAN_TEACHER" are the same type; anything else is rejected.
+  const upper = raw.trim().toUpperCase().replace(/[\s-]+/g, "_");
   if (upper === "GUARDIAN_TEACHER" || upper === "TEACHER") return "GUARDIAN_TEACHER";
   if (upper === "GUARDIAN_OFFICE" || upper === "OFFICE") return "GUARDIAN_OFFICE";
   return null;
+}
+
+/**
+ * Conversation type for find-or-create. An explicit valid type wins; an
+ * explicit invalid type is rejected (null). A missing/empty type is
+ * inferred from the request shape only — a chosen teacher means
+ * GUARDIAN_TEACHER, no teacher means GUARDIAN_OFFICE, and a teacher actor
+ * always opens GUARDIAN_TEACHER as themselves. Inference never widens
+ * access: student-link, teacher-eligibility and access-control checks
+ * run unchanged on the resolved type.
+ */
+export function resolveConversationType(
+  raw: unknown,
+  hints: { teacherUserId?: unknown; actorKind?: string },
+): ConversationType | null {
+  if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+    return normalizeConversationType(raw);
+  }
+  if (hints.actorKind === "teacher") return "GUARDIAN_TEACHER";
+  const teacherUserId =
+    typeof hints.teacherUserId === "string" ? hints.teacherUserId.trim() : "";
+  return teacherUserId ? "GUARDIAN_TEACHER" : "GUARDIAN_OFFICE";
 }
 
 export function buildConversationThreadKey(

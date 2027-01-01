@@ -1149,7 +1149,7 @@ export async function getStudentReportCard(examId: string, classId?: string) {
   for (const cohort of new Set(report.map(s=>s.class_id).filter(Boolean))) {
     for (const [id,rank] of rankSummaries(report.filter(s=>s.class_id===cohort)).ranks) ranks.set(id,rank);
   }
-  return report.map(({own,summary,...s})=>({...s, badgeClass:summary.badgeClass, merit_position:ranks.get(s.id) ?? null}));
+  return report.map(({own,summary,grading_rules,...s})=>({...s, badgeClass:summary.badgeClass, merit_position:ranks.get(s.id) ?? null}));
 }
 
 export async function getExamGradingConfig(explicitMadrasaId?: string): Promise<ExamGradingConfig> {

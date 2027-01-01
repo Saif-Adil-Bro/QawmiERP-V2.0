@@ -961,4 +961,87 @@ describe("FOLLOWUP167 — Messaging Core (Batch 25A) & Gate-Pass pickup_person 4
     );
     expect(badOverride.status).toBe(400);
   });
+
+  it("conversation type contract: exact/alias/case accepted, missing type inferred, invalid type rejected, guards unchanged", async () => {
+    const convRoute = await import("@/app/api/mobile/conversations/route");
+    who = { id: "u-g1", role: "guardian", linked: ["s1"], fullName: "অভিভাবক এক" };
+
+    // Missing type + chosen teacher -> GUARDIAN_TEACHER (the APK bug:
+    // no type was sent and guardian messaging was rejected outright)
+    const inferredTeacher = await convRoute.POST(
+      makeReq("/api/mobile/conversations", "POST", {
+        student_id: "s1",
+        teacher_user_id: "u-t1",
+      }),
+    );
+    expect(inferredTeacher.status).toBe(201);
+    expect((await inferredTeacher.json()).data.type).toBe("GUARDIAN_TEACHER");
+
+    // Missing type + no teacher -> GUARDIAN_OFFICE
+    const inferredOffice = await convRoute.POST(
+      makeReq("/api/mobile/conversations", "POST", { student_id: "s1" }),
+    );
+    expect(inferredOffice.status).toBe(201);
+    expect((await inferredOffice.json()).data.type).toBe("GUARDIAN_OFFICE");
+
+    // Case/separator/alias variants resolve to the same threads (200)
+    for (const type of ["guardian_teacher", "Guardian-Teacher", "TEACHER"]) {
+      const res = await convRoute.POST(
+        makeReq("/api/mobile/conversations", "POST", {
+          student_id: "s1",
+          type,
+          teacher_user_id: "u-t1",
+        }),
+      );
+      expect(res.status).toBe(200);
+    }
+    const aliasKey = await convRoute.POST(
+      makeReq("/api/mobile/conversations", "POST", {
+        student_id: "s1",
+        conversation_type: "office",
+      }),
+    );
+    expect(aliasKey.status).toBe(200);
+    expect(tables.conversations.filter((c) => c.student_id === "s1").length).toBe(2);
+
+    // Explicit invalid type is still rejected
+    const invalid = await convRoute.POST(
+      makeReq("/api/mobile/conversations", "POST", {
+        student_id: "s1",
+        type: "GUARDIAN_ADMIN",
+        teacher_user_id: "u-t1",
+      }),
+    );
+    expect(invalid.status).toBe(400);
+
+    // Inference does not widen access: unlinked child still forbidden,
+    // ineligible teacher (u-t2 teaches c2, child is in c1) still rejected
+    const unlinked = await convRoute.POST(
+      makeReq("/api/mobile/conversations", "POST", { student_id: "s2" }),
+    );
+    expect(unlinked.status).toBe(403);
+    const ineligible = await convRoute.POST(
+      makeReq("/api/mobile/conversations", "POST", {
+        student_id: "s1",
+        teacher_user_id: "u-t2",
+      }),
+    );
+    expect(ineligible.status).toBe(400);
+
+    // Thread list GET works unfiltered and with alias type filters
+    const listAll = await convRoute.GET(makeReq("/api/mobile/conversations"));
+    expect(listAll.status).toBe(200);
+    expect((await listAll.json()).data.length).toBe(2);
+    const listTeacher = await convRoute.GET(
+      makeReq("/api/mobile/conversations?type=teacher"),
+    );
+    expect(listTeacher.status).toBe(200);
+    const listTeacherBody = await listTeacher.json();
+    expect(listTeacherBody.data.length).toBe(1);
+    expect(listTeacherBody.data[0].type).toBe("GUARDIAN_TEACHER");
+    const listBad = await convRoute.GET(
+      makeReq("/api/mobile/conversations?type=GUARDIAN_ADMIN"),
+    );
+    expect(listBad.status).toBe(400);
+  });
 });

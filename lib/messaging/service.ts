@@ -15,6 +15,7 @@ import {
   MAX_MESSAGE_BODY_LENGTH,
   MESSAGING_NEW_MESSAGE_EVENT,
   normalizeConversationType,
+  resolveConversationType,
   validateAttachmentUrl,
   validateClientMessageId,
   type ConversationParticipantView,
@@ -780,7 +781,13 @@ export async function findOrCreateConversation(
     subject?: unknown;
   },
 ): Promise<MessagingResult<{ conversation: ConversationSummary; created: boolean }>> {
-  const convType = normalizeConversationType(input.type);
+  // Missing/empty type is inferred from the request shape (chosen
+  // teacher -> GUARDIAN_TEACHER, otherwise GUARDIAN_OFFICE); an explicit
+  // invalid type still fails validation below.
+  const convType = resolveConversationType(input.type, {
+    teacherUserId: input.teacherUserId,
+    actorKind: actor.kind,
+  });
   if (!convType) {
     return {
       ok: false,

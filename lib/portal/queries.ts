@@ -1,5 +1,6 @@
 import { parseRoutineItem } from "../routine-helper";
 import { extractHolidayRefId, stripHolidayRefTag } from "../holidays";
+import { routineTeacherName } from "./snapshot-contract";
 
 export const PORTAL_NOTICES_LIMIT = 50;
 export const PORTAL_LOGS_LIMIT = 200;
@@ -97,7 +98,7 @@ export async function routines(
       const q = db
         .from("routines")
         .select(
-          "*, classes(id,name), subjects(id,name), teachers(id,first_name,last_name)",
+          "*, classes(id,name), subjects(id,name), teachers(id,first_name,last_name,madrasa_id)",
         )
         .eq("madrasa_id", tenant)
         .in("class_id", classIds)
@@ -112,8 +113,14 @@ export async function routines(
   );
   return data.map((r) => {
     const item = parseRoutineItem(r);
+    // Mobile contract: every slot carries its teacher's name (or null).
+    // routineTeacherName also guards display_subtitle, which
+    // parseRoutineItem fills from the same join without a tenant check.
+    const teacherName = routineTeacherName(r, tenant);
     return {
       ...item,
+      teacher_name: teacherName,
+      display_subtitle: teacherName ?? "",
       class_name: r.classes?.name,
       subject_name: r.subjects?.name || item.display_title,
     };
