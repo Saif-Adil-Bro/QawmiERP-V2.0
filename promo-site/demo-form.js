@@ -159,7 +159,7 @@
       phone: data.phone,
       email: data.email,
       reply_to: data.email,
-      contact_email: "MuslimsLibrary@proton.me",
+      contact_email: "muslimslibrary@proton.me",
       student_count: data.student_count || "জানানো হয়নি",
       message: data.message || "-",
       whatsapp_number: "01600989555"

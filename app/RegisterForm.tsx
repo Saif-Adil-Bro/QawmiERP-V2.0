@@ -353,11 +353,11 @@ export default function RegisterForm({
               </a>
 
               <a
-                href="mailto:MuslimsLibrary@proton.me"
+                href="mailto:muslimslibrary@proton.me"
                 className="flex items-center justify-center gap-2 w-full rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 px-4 py-2.5 text-xs sm:text-sm font-semibold transition break-all"
               >
                 <Mail className="h-4 w-4 shrink-0 text-slate-600" />
-                <span>ইমেইল করুন — MuslimsLibrary@proton.me</span>
+                <span>ইমেইল করুন — muslimslibrary@proton.me</span>
               </a>
             </div>
           </div>
