@@ -601,7 +601,7 @@ describe("FOLLOWUP153 — Zakat, Donors, Sponsors, Mahfil, Qurbani & Online Dona
     fd.set("donor_id", DONOR_1);
     fd.set("amount", "1200");
     fd.set("fund_id", "fund-general");
-    fd.set("donation_date", "2026-04-02");
+    fd.set("donation_date", `${year}-01-01`);
     fd.set("receipt_no", `ZR-${year}-999999`);
 
     const webRes: any = await addDonation(null, fd);
@@ -616,7 +616,7 @@ describe("FOLLOWUP153 — Zakat, Donors, Sponsors, Mahfil, Qurbani & Online Dona
       donor_id: DONOR_1,
       amount: 800,
       fund_id: "fund-general",
-      donation_date: "2026-04-02",
+      donation_date: `${year}-01-01`,
       receipt_no: `ZR-${year}-888888`,
     };
     const mobileRes = await check({
