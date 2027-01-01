@@ -1592,4 +1592,284 @@ export async function getPlatformAiUsageSummary(
   }
 }
 
+// =============================================================================
+// 8. Chat Assistant Streaming Runner with Safe Errors, Fallback & Usage Log (31B)
+// =============================================================================
+
+/**
+ * Extracts a short, non-sensitive error code for `ai_usage_log.error_code`.
+ * NEVER returns raw response bodies, API keys, or custom URLs.
+ */
+export function extractSafeAiErrorCode(err: unknown): string {
+  const errObj = err as any;
+  const msg = String(errObj?.message || "");
+  if (msg.startsWith("SSRF_BLOCKED:")) return "SSRF_BLOCKED";
+  if (msg === "SSRF_REDIRECT_BLOCKED") return "SSRF_REDIRECT_BLOCKED";
+  if (errObj?.name === "TimeoutError" || /timeout|aborted/i.test(msg)) {
+    return "TIMEOUT";
+  }
+  const statusCode = Number(errObj?.statusCode || errObj?.status || 0);
+  if (statusCode >= 400 && statusCode < 600) {
+    return `HTTP_${Math.trunc(statusCode)}`;
+  }
+  return "PROVIDER_ERROR";
+}
+
+export interface AiAssistantStreamExecutionParams {
+  plan: {
+    primary: ResolvedAiEndpoint;
+    fallback: ResolvedAiEndpoint | null;
+    showProviderBadge: boolean;
+  };
+  madrasaId: string;
+  userId: string;
+  systemPrompt: string;
+  modelMessages: any[];
+  tools: Record<string, any>;
+  maxSteps?: number;
+}
+
+export interface AiAssistantStreamDeps {
+  dbClient?: any;
+  createModel?: (endpoint: ResolvedAiEndpoint) => Promise<any>;
+  recordUsage?: (entry: {
+    madrasaId: string;
+    userId?: string | null;
+    feature: AiFeatureKind;
+    provider: AiProviderKind;
+    model: string;
+    usesOwnKey: boolean;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    success: boolean;
+    errorCode?: string | null;
+  }) => Promise<void>;
+  streamTextFn?: (options: any) => any;
+  logger?: { warn?: (...args: any[]) => void; error?: (...args: any[]) => void };
+}
+
+/**
+ * Streams a chat assistant reply using Batch 31A's resolved provider plan:
+ * - Preserves `tools` and `stepCountIs(maxSteps)` (default 5).
+ * - If primary fails BEFORE any response content is flushed AND it is a platform key
+ *   with `plan.fallback` enabled, retries ONCE transparently on `plan.fallback`.
+ * - Own madrasa API keys (`usesOwnKey: true`) NEVER fall back to platform keys (Spec §5).
+ * - Maps all upstream/provider errors to safe Bengali (`formatSafeAiProviderErrorBn`)
+ *   and NEVER exposes raw `responseBody`, API keys, or custom URLs.
+ * - Logs exactly 1 metadata-only metering row to `ai_usage_log` (ZERO prompt/answer text).
+ */
+export async function createAiAssistantStreamResponse(
+  params: AiAssistantStreamExecutionParams,
+  deps?: AiAssistantStreamDeps
+): Promise<Response> {
+  const aiSdk = await import("ai");
+  const streamTextFn = deps?.streamTextFn || aiSdk.streamText;
+  const createModel =
+    deps?.createModel || ((ep: ResolvedAiEndpoint) => createResolvedAiChatModel(ep));
+  const recordUsage =
+    deps?.recordUsage ||
+    ((entry) => recordAiUsage(entry, { dbClient: deps?.dbClient }));
+  const logger = deps?.logger || console;
+  const maxSteps =
+    typeof params.maxSteps === "number" && params.maxSteps >= 1
+      ? Math.trunc(params.maxSteps)
+      : 5;
+
+  // Enforce Spec §5 invariant: madrasa's own API key NEVER falls back to platform key
+  const attempts: ResolvedAiEndpoint[] = [params.plan.primary];
+  if (!params.plan.primary.usesOwnKey && params.plan.fallback) {
+    attempts.push(params.plan.fallback);
+  }
+
+  const stream = aiSdk.createUIMessageStream({
+    execute: async ({ writer }) => {
+      for (let idx = 0; idx < attempts.length; idx++) {
+        const ep = attempts[idx];
+        const hasNextFallback = idx < attempts.length - 1;
+        const bufferedLeadingChunks: any[] = [];
+        let flushed = false;
+        let attemptFailed = false;
+        let attemptError: unknown = null;
+        const finishUsage: {
+          inputTokens: number | null;
+          outputTokens: number | null;
+        } = { inputTokens: null, outputTokens: null };
+
+        const flushBuffered = () => {
+          if (flushed) return;
+          flushed = true;
+          for (const b of bufferedLeadingChunks) {
+            writer.write(b);
+          }
+          bufferedLeadingChunks.length = 0;
+        };
+
+        try {
+          const model = await createModel(ep);
+          const result = streamTextFn({
+            model,
+            system: params.systemPrompt,
+            messages: params.modelMessages,
+            tools: params.tools,
+            stopWhen: aiSdk.stepCountIs(maxSteps),
+            onFinish: (ev: any) => {
+              const u = ev?.totalUsage || ev?.usage;
+              if (u && typeof u === "object") {
+                finishUsage.inputTokens =
+                  typeof u.inputTokens === "number" ? u.inputTokens : null;
+                finishUsage.outputTokens =
+                  typeof u.outputTokens === "number" ? u.outputTokens : null;
+              }
+            },
+            onError: ({ error }: { error: unknown }) => {
+              attemptFailed = true;
+              attemptError = error;
+            },
+          });
+
+          const uiStream = result.toUIMessageStream({
+            onError: (err: unknown) => {
+              attemptFailed = true;
+              attemptError = err;
+              return formatSafeAiProviderErrorBn(err, ep.providerLabel);
+            },
+          });
+
+          for await (const chunk of uiStream) {
+            if (chunk?.type === "error") {
+              attemptFailed = true;
+              const safeErrorCode = extractSafeAiErrorCode(attemptError);
+              if (!flushed && hasNextFallback) {
+                logger.warn?.(
+                  `[ai-chat] primary provider ${ep.provider} failed (${safeErrorCode}); retrying fallback ${attempts[idx + 1].provider}`
+                );
+                break;
+              }
+
+              logger.error?.(
+                `[ai-chat] provider ${ep.provider} stream failed (${safeErrorCode})`
+              );
+              flushBuffered();
+              const safeMessage = formatSafeAiProviderErrorBn(
+                attemptError ?? chunk.errorText,
+                ep.providerLabel
+              );
+              writer.write({ type: "error", errorText: safeMessage } as any);
+              await recordUsage({
+                madrasaId: params.madrasaId,
+                userId: params.userId,
+                feature: "assistant",
+                provider: ep.provider,
+                model: ep.model,
+                usesOwnKey: ep.usesOwnKey,
+                inputTokens: null,
+                outputTokens: null,
+                success: false,
+                errorCode: safeErrorCode,
+              });
+              return;
+            }
+
+            // Buffer leading start frames until first real content arrives so fallback is seamless
+            if (
+              !flushed &&
+              (chunk?.type === "start" || chunk?.type === "start-step")
+            ) {
+              bufferedLeadingChunks.push(chunk);
+              continue;
+            }
+
+            flushBuffered();
+            writer.write(chunk);
+          }
+
+          if (!attemptFailed) {
+            flushBuffered();
+            await recordUsage({
+              madrasaId: params.madrasaId,
+              userId: params.userId,
+              feature: "assistant",
+              provider: ep.provider,
+              model: ep.model,
+              usesOwnKey: ep.usesOwnKey,
+              inputTokens: finishUsage.inputTokens,
+              outputTokens: finishUsage.outputTokens,
+              success: true,
+              errorCode: null,
+            });
+            return;
+          }
+
+          // Primary failed cleanly and hasNextFallback -> loop continues to fallback
+          if (!hasNextFallback) {
+            const safeErrorCode = extractSafeAiErrorCode(attemptError);
+            await recordUsage({
+              madrasaId: params.madrasaId,
+              userId: params.userId,
+              feature: "assistant",
+              provider: ep.provider,
+              model: ep.model,
+              usesOwnKey: ep.usesOwnKey,
+              inputTokens: null,
+              outputTokens: null,
+              success: false,
+              errorCode: safeErrorCode,
+            });
+            return;
+          }
+        } catch (err) {
+          const safeErrorCode = extractSafeAiErrorCode(err);
+          if (!flushed && hasNextFallback) {
+            logger.warn?.(
+              `[ai-chat] primary provider ${ep.provider} threw (${safeErrorCode}); retrying fallback ${attempts[idx + 1].provider}`
+            );
+            continue;
+          }
+
+          logger.error?.(
+            `[ai-chat] provider ${ep.provider} execution error (${safeErrorCode})`
+          );
+          flushBuffered();
+          writer.write({
+            type: "error",
+            errorText: formatSafeAiProviderErrorBn(err, ep.providerLabel),
+          } as any);
+          await recordUsage({
+            madrasaId: params.madrasaId,
+            userId: params.userId,
+            feature: "assistant",
+            provider: ep.provider,
+            model: ep.model,
+            usesOwnKey: ep.usesOwnKey,
+            inputTokens: null,
+            outputTokens: null,
+            success: false,
+            errorCode: safeErrorCode,
+          });
+          return;
+        }
+      }
+    },
+    onError: (err: unknown) => {
+      const safeErrorCode = extractSafeAiErrorCode(err);
+      logger.error?.(`[ai-chat] outer UI stream error (${safeErrorCode})`);
+      return formatSafeAiProviderErrorBn(err);
+    },
+  });
+
+  const headers: Record<string, string> = {
+    "Cache-Control": "no-store",
+  };
+  if (params.plan.showProviderBadge) {
+    headers["X-AI-Provider"] = params.plan.primary.provider;
+    headers["X-AI-Model"] = params.plan.primary.model;
+  }
+
+  return aiSdk.createUIMessageStreamResponse({
+    stream,
+    headers,
+  });
+}
+
 export { normalizeAiProviderKind, AI_DEFAULT_ENDPOINTS, AI_DEFAULT_MODELS };
+

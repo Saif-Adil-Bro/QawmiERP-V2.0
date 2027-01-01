@@ -21,9 +21,11 @@ import {
   AI_HISTORY_SYNC_EVENT,
   type AiChatConversation,
   readLocalConversations,
+  readLocalHistoryOwner,
   toConversationSummary,
   upsertConversationInList,
 } from "@/lib/ai/chat-history";
+import { browserSession } from "@/lib/offline-auth";
 import {
   deleteAiConversation,
   formatBanglaDateTime,
@@ -63,12 +65,26 @@ export function AiAssistantPageClient() {
 
   const refreshHistory = useCallback(async () => {
     try {
-      const local = readLocalConversations();
-      if (local.length > 0) {
-        setConversations(local);
+      // Only show optimistic localStorage rows when owner matches the current browser session
+      const session = browserSession();
+      const expectedOwner =
+        session?.madrasaId && session?.userId
+          ? `${session.madrasaId}:${session.userId}`
+          : null;
+      const storedOwner = readLocalHistoryOwner();
+      if (expectedOwner && storedOwner === expectedOwner) {
+        const local = readLocalConversations();
+        if (local.length > 0) {
+          setConversations(local);
+        }
       }
-      const { conversations: merged } = await loadAiConversations();
+
+      const { conversations: merged, ownerChanged } = await loadAiConversations();
       setConversations(merged);
+      if (ownerChanged) {
+        setSelectedConversation(null);
+        setConversationLoadVersion((v) => v + 1);
+      }
     } finally {
       setLoadingHistory(false);
     }
@@ -304,9 +320,13 @@ export function AiAssistantPageClient() {
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                        <button
+                          type="button"
+                          onClick={() => handleReopenConversation(conv)}
+                          className="text-left text-sm font-extrabold text-slate-900 dark:text-white hover:text-emerald-700 dark:hover:text-emerald-400 leading-snug line-clamp-2 transition cursor-pointer"
+                        >
                           {summary.title}
-                        </h3>
+                        </button>
                         <button
                           type="button"
                           onClick={() => setPendingDelete(conv)}

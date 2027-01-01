@@ -34,12 +34,15 @@ import {
   type AiChatConversation,
   type StoredActionState,
   deriveConversationTitle,
+  formatChatClientErrorBn,
   generateConversationId,
-  readActiveConversationId,
   readLocalConversations,
+  readSessionActiveConversationId,
+  resolveInitialSessionConversation,
   sanitizeActionStates,
   sanitizeStoredMessages,
   writeActiveConversationId,
+  writeSessionActiveConversationId,
 } from "@/lib/ai/chat-history";
 import {
   loadAiConversations,
@@ -270,6 +273,7 @@ export function ErpAiAssistant({
         setMessages([]);
         setActionStates({});
         writeActiveConversationId(null);
+        writeSessionActiveConversationId(null);
         return;
       }
 
@@ -288,11 +292,14 @@ export function ErpAiAssistant({
       setMessages(safeMsgs);
       setActionStates(safeActions);
       writeActiveConversationId(conv.id);
+      writeSessionActiveConversationId(conv.id);
     },
     [markHistoricalNavigations, setMessages]
   );
 
-  // Hydrate initial conversation on mount (floating or embedded without explicit initialConversation)
+  // Hydrate initial conversation on mount:
+  // - New browser session / login change auto-opens a clean empty chat while keeping prior chats in History (Spec §5).
+  // - Same session resumes the active thread across page navigations until "নতুন চ্যাট" or session end.
   useEffect(() => {
     let cancelled = false;
     async function hydrate() {
@@ -303,24 +310,28 @@ export function ErpAiAssistant({
           return;
         }
 
-        // Fast local load first
+        const sessionActiveId = readSessionActiveConversationId();
         const local = readLocalConversations();
-        const activeId = readActiveConversationId();
-        const localActive =
-          (activeId ? local.find((c) => c.id === activeId) : null) ||
-          local[0] ||
-          null;
-        if (localActive && !cancelled) {
+        const localActive = resolveInitialSessionConversation({
+          sessionActiveId,
+          conversations: local,
+        });
+        if (!cancelled) {
           applyConversation(localActive);
         }
 
-        // Sync from server in background
-        const { conversations } = await loadAiConversations();
+        // Sync own-user history from server & reconcile owner identity
+        const { conversations, ownerChanged } = await loadAiConversations();
         if (cancelled) return;
-        const freshActiveId = readActiveConversationId();
-        const serverMatch = freshActiveId
-          ? conversations.find((c) => c.id === freshActiveId)
-          : conversations[0];
+        if (ownerChanged) {
+          applyConversation(null);
+          return;
+        }
+        const serverMatch = resolveInitialSessionConversation({
+          sessionActiveId,
+          conversations,
+          ownerChanged,
+        });
         if (serverMatch && !localActive) {
           applyConversation(serverMatch);
         }
@@ -344,14 +355,19 @@ export function ErpAiAssistant({
     applyConversation(initialConversation ?? null);
   }, [isEmbedded, initialConversation, conversationLoadVersion, applyConversation]);
 
-  // Keep floating panel in sync if the active conversation was deleted on the History page
+  // Keep panel in sync if the active conversation was deleted on the History page or owner changed
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleSync = () => {
       const currentId = activeConvIdRef.current;
       const local = readLocalConversations();
       const stillExists = local.some((c) => c.id === currentId);
-      if (!stillExists && messages.length > 0 && !isLoadingRef.current) {
+      if (
+        !stillExists &&
+        lastSavedSignatureRef.current !== "" &&
+        messages.length > 0 &&
+        !isLoadingRef.current
+      ) {
         applyConversation(null);
       }
     };
@@ -1150,7 +1166,7 @@ export function ErpAiAssistant({
 
         {error && (
           <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
-            {error.message || "দুঃখিত, এই মুহূর্তে উত্তর আনা সম্ভব হয়নি।"}
+            {formatChatClientErrorBn(error)}
           </div>
         )}
 

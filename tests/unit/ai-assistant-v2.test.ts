@@ -274,16 +274,37 @@ describe("FOLLOWUP70: Rebuilt ERP knowledge base, prompt grounding, and model de
     );
   });
 
-  it("preserves openrouter/free default and wires currentPath in /api/ai/chat/route.ts", () => {
+  it("preserves openrouter/free default via provider abstraction and wires currentPath in /api/ai/chat/route.ts", async () => {
     const chatRoutePath = path.join(process.cwd(), "app/api/ai/chat/route.ts");
     const source = fs.readFileSync(chatRoutePath, "utf8");
     assert.ok(
-      source.includes('process.env.AI_MODEL_NAME?.trim() || "openrouter/free"'),
-      "Default model MUST remain openrouter/free"
+      source.includes("resolveEffectiveAiProvider"),
+      "Chat route must resolve models via Batch 31A/31B provider abstraction"
     );
     assert.ok(
       source.includes("currentPath"),
       "Chat route must extract and forward currentPath to buildSystemPrompt"
     );
+    assert.ok(
+      !source.includes("err?.responseBody"),
+      "Chat route must NEVER return raw upstream responseBody to clients"
+    );
+
+    const { AI_DEFAULT_MODELS, DEFAULT_AI_PLATFORM_SETTINGS, resolveAiProviderPlan } =
+      await import("@/lib/ai/providers");
+    assert.equal(
+      AI_DEFAULT_MODELS.openrouter,
+      "openrouter/free",
+      "Default OpenRouter model MUST remain openrouter/free"
+    );
+    const orPlan = resolveAiProviderPlan({
+      platformSettings: { ...DEFAULT_AI_PLATFORM_SETTINGS, defaultProvider: "openrouter" },
+      madrasaSetting: null,
+      env: { OPENROUTER_API_KEY: "sk-or-test-key-1234" },
+    });
+    assert.equal(orPlan.ok, true);
+    if (orPlan.ok) {
+      assert.equal(orPlan.primary.model, "openrouter/free");
+    }
   });
 });

@@ -6,10 +6,14 @@ import {
   mergeConversationLists,
   readActiveConversationId,
   readLocalConversations,
+  readLocalHistoryOwner,
+  readSessionActiveConversationId,
+  reconcileLocalHistoryOwner,
   removeConversationFromList,
   upsertConversationInList,
   writeActiveConversationId,
   writeLocalConversations,
+  writeSessionActiveConversationId,
 } from "./chat-history";
 
 const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
@@ -35,34 +39,88 @@ export function formatBanglaDateTime(iso: string): string {
 }
 
 /**
- * Load user's AI conversations from server (tenant+user scoped), merged safely with
- * localStorage fallback so nothing breaks if the DB table is not yet migrated.
+ * Load user's AI conversations from server (tenant+user scoped), verifying owner
+ * identity BEFORE merging localStorage so switching logins on the same browser
+ * can never leak or merge another user's local chat history (Spec §5).
  */
 export async function loadAiConversations(): Promise<{
   conversations: AiChatConversation[];
   source: "server" | "local";
+  ownerKey: string | null;
+  ownerChanged: boolean;
 }> {
-  const local = readLocalConversations();
+  const localBefore = readLocalConversations();
+  const storedOwnerBefore = readLocalHistoryOwner();
   try {
     const res = await fetch("/api/ai/history", {
       method: "GET",
       cache: "no-store",
     });
+    if (res.status === 401 || res.status === 403) {
+      return {
+        conversations: [],
+        source: "local",
+        ownerKey: null,
+        ownerChanged: false,
+      };
+    }
     if (!res.ok) {
-      return { conversations: local, source: "local" };
+      return {
+        conversations: localBefore,
+        source: "local",
+        ownerKey: storedOwnerBefore,
+        ownerChanged: false,
+      };
     }
     const data = await res.json();
-    if (data?.fallbackToLocal) {
-      return { conversations: local, source: "local" };
+    const ownerKey =
+      typeof data?.ownerKey === "string" && data.ownerKey.trim()
+        ? data.ownerKey.trim()
+        : null;
+
+    let ownerChanged = false;
+    let hadStoredOwner = Boolean(storedOwnerBefore);
+    if (ownerKey) {
+      const rec = reconcileLocalHistoryOwner(ownerKey);
+      ownerChanged = rec.ownerChanged;
+      hadStoredOwner = rec.hadStoredOwner;
     }
+
+    const effectiveLocal = ownerChanged ? [] : readLocalConversations();
+
+    if (data?.fallbackToLocal) {
+      return {
+        conversations: effectiveLocal,
+        source: "local",
+        ownerKey,
+        ownerChanged,
+      };
+    }
+
     const serverList: AiChatConversation[] = Array.isArray(data?.conversations)
       ? data.conversations
       : [];
-    const merged = mergeConversationLists(serverList, local);
+
+    // When server DB is active and localStorage had no verified owner tag yet,
+    // treat serverList as authoritative so untagged legacy data from another user cannot merge in.
+    const localToMerge =
+      ownerKey && !hadStoredOwner && !ownerChanged ? [] : effectiveLocal;
+    const merged = mergeConversationLists(serverList, localToMerge);
     writeLocalConversations(merged);
-    return { conversations: merged, source: "server" };
+    dispatchAiHistorySync();
+    return {
+      conversations: merged,
+      source: "server",
+      ownerKey,
+      ownerChanged,
+    };
   } catch {
-    return { conversations: local, source: "local" };
+    return {
+      conversations: localBefore,
+      source: "local",
+      ownerKey: storedOwnerBefore,
+      ownerChanged: false,
+    };
   }
 }
 
@@ -77,6 +135,7 @@ export async function saveAiConversation(
   const updatedLocal = upsertConversationInList(currentLocal, conv);
   writeLocalConversations(updatedLocal);
   writeActiveConversationId(conv.id);
+  writeSessionActiveConversationId(conv.id);
   dispatchAiHistorySync();
 
   try {
@@ -93,6 +152,9 @@ export async function saveAiConversation(
     });
     if (res.ok) {
       const data = await res.json();
+      if (typeof data?.ownerKey === "string" && data.ownerKey.trim()) {
+        reconcileLocalHistoryOwner(data.ownerKey.trim());
+      }
       if (data?.saved && data?.conversation) {
         const synced = upsertConversationInList(
           readLocalConversations(),
@@ -120,6 +182,9 @@ export async function deleteAiConversation(
   writeLocalConversations(nextLocal);
   if (readActiveConversationId() === id) {
     writeActiveConversationId(null);
+  }
+  if (readSessionActiveConversationId() === id) {
+    writeSessionActiveConversationId(null);
   }
   dispatchAiHistorySync();
 

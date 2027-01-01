@@ -168,6 +168,31 @@ export function sanitizePostgrestOrInput(raw: string): string {
     .slice(0, 60);
 }
 
+/**
+ * Batch 31B (Spec §5): Sensitive student PII keys that must NEVER enter LLM prompts
+ * through ERP tool outputs (phone/mobile, NID/national ID, birth certificate, address).
+ */
+const AI_SENSITIVE_STUDENT_PII_KEY_PATTERN =
+  /^(phone|mobile|parent_?phone|guardian_?phone|father_?phone|mother_?phone|emergency_?phone|contact_?phone|whatsapp_?number|nid|nid_?no|nid_?number|national_?id|father_?nid|mother_?nid|guardian_?nid|birth_?cert(?:ificate)?(?:_?no|_?number)?|birth_?reg(?:istration)?(?:_?no|_?number)?|address|present_?address|permanent_?address|home_?address|guardian_?address)$/i;
+
+/**
+ * Recursively strips sensitive student PII fields (phone, NID, birth certificate,
+ * address) from any AI tool output before it is returned to the LLM context.
+ */
+export function stripSensitiveStudentPiiForAi<T>(value: T, depth = 0): T {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSensitiveStudentPiiForAi(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (AI_SENSITIVE_STUDENT_PII_KEY_PATTERN.test(k)) continue;
+    clean[k] = stripSensitiveStudentPiiForAi(v, depth + 1);
+  }
+  return clean as T;
+}
+
 function getAllCtxRoles(ctx: ServerPermissionContext): string[] {
   const list = [
     ctx?.role,
@@ -482,25 +507,25 @@ export function createErpTools(ctx: ServerPermissionContext) {
           return total > 0 && Number(r.marks_obtained || 0) / total >= 0.33;
         }).length;
 
-        return {
+        return stripSensitiveStudentPiiForAi({
           exam: matchedExam || null,
           subjectsCount: (subjects || []).length,
           totalRecords: rows.length,
           passCount,
           avgPercentage,
           results: rows.slice(0, 20),
-        };
+        });
       },
     }),
 
     searchStudents: tool({
       description:
-        "মাদ্রাসার শিক্ষার্থীদের নাম, রোল/স্টুডেন্ট আইডি বা অভিভাবকের মোবাইল নম্বর দিয়ে খুঁজুন।",
+        "মাদ্রাসার শিক্ষার্থীদের নাম বা রোল/স্টুডেন্ট আইডি দিয়ে খুঁজুন।",
       inputSchema: z.object({
         query: z
           .string()
           .min(1)
-          .describe("শিক্ষার্থীর নাম, রোল নম্বর বা ফোন নম্বর"),
+          .describe("শিক্ষার্থীর নাম বা রোল নম্বর"),
         limit: z.number().int().min(1).max(15).optional().default(8),
       }),
       execute: async ({ query, limit }) => {
@@ -521,7 +546,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
         let dbQuery = adminClient
           .from("students")
           .select(
-            "id, first_name, last_name, roll_number, parent_phone, father_name, class_id, classes(name)"
+            "id, first_name, last_name, roll_number, father_name, class_id, classes(name)"
           )
           .eq("madrasa_id", madrasaId);
 
@@ -531,13 +556,12 @@ export function createErpTools(ctx: ServerPermissionContext) {
 
         const { data, error } = await dbQuery
           .or(
-            `first_name.ilike.%${q}%,last_name.ilike.%${q}%,roll_number.ilike.%${q}%,parent_phone.ilike.%${q}%`
+            `first_name.ilike.%${q}%,last_name.ilike.%${q}%,roll_number.ilike.%${q}%`
           )
           .limit(limit ?? 8);
 
         if (error) return { error: error.message };
-        const allowUnmasked = canViewUnmaskedField(ctx.summary, "students", "phone");
-        return {
+        return stripSensitiveStudentPiiForAi({
           count: data?.length || 0,
           students: (data || []).map((s: any) => ({
             id: s.id,
@@ -545,14 +569,9 @@ export function createErpTools(ctx: ServerPermissionContext) {
             rollNumber: s.roll_number || "-",
             className: s.classes?.name || "অনির্ধারিত",
             fatherName: s.father_name || "-",
-            phone: s.parent_phone
-              ? allowUnmasked
-                ? s.parent_phone
-                : maskPhoneNumber(s.parent_phone)
-              : "-",
             profileUrl: `/dashboard/students/${s.id}`,
           })),
-        };
+        });
       },
     }),
 
@@ -737,7 +756,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
             .limit(limit ?? 8);
 
           if (error) return { error: error.message };
-          return {
+          return stripSensitiveStudentPiiForAi({
             mode,
             payments: (data || []).map((p: any) => ({
               receiptNo: p.receipt_no,
@@ -749,7 +768,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
                 "অজানা",
               rollNumber: p.students?.roll_number || "-",
             })),
-          };
+          });
         }
 
         const { data, error } = await adminClient
@@ -762,7 +781,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
           .limit(limit ?? 8);
 
         if (error) return { error: error.message };
-        return {
+        return stripSensitiveStudentPiiForAi({
           mode,
           dues: (data || []).map((f: any) => ({
             id: f.id,
@@ -781,7 +800,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
               "অজানা",
             rollNumber: f.students?.roll_number || "-",
           })),
-        };
+        });
       },
     }),
 
@@ -899,14 +918,14 @@ export function createErpTools(ctx: ServerPermissionContext) {
 
         const totalDue = dues.reduce((sum, d) => sum + d.dueAmount, 0);
 
-        return {
+        return stripSensitiveStudentPiiForAi({
           className: className || null,
           billingPeriod: targetPeriod || null,
           count: dues.length,
           totalDue,
           totalOverdueAmount: totalDue,
           dues: dues.slice(0, 25),
-        };
+        });
       },
     }),
 
@@ -945,7 +964,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
               .eq("date", targetDate),
             adminClient
               .from("students")
-              .select("id, first_name, last_name, roll_number, parent_phone, class_id")
+              .select("id, first_name, last_name, roll_number, class_id")
               .eq("madrasa_id", madrasaId),
           ]);
 
@@ -976,14 +995,13 @@ export function createErpTools(ctx: ServerPermissionContext) {
                 ? `${s.first_name || ""} ${s.last_name || ""}`.trim()
                 : "অজানা শিক্ষার্থী",
               rollNumber: s?.roll_number || "-",
-              parentPhone: s?.parent_phone || "-",
               classId: s?.class_id || null,
               date: r.date,
             };
           })
           .filter(Boolean);
 
-        return {
+        return stripSensitiveStudentPiiForAi({
           date: targetDate,
           count: absentStudents.length,
           students: absentStudents,
@@ -1000,7 +1018,7 @@ export function createErpTools(ctx: ServerPermissionContext) {
             : {}),
           ...(attendanceSummary.note ? { note: attendanceSummary.note } : {}),
           summary: attendanceSummary,
-        };
+        });
       },
     }),
 
@@ -1038,19 +1056,13 @@ export function createErpTools(ctx: ServerPermissionContext) {
             classId,
             limit: scopedClassIds !== null ? 200 : limit ?? 15,
           });
-          const allowUnmasked = canViewUnmaskedField(ctx.summary, "students", "phone");
           const filtered =
             scopedClassIds !== null
               ? rawRisks.filter((r) => r.class_id && scopedClassIds.includes(String(r.class_id)))
               : rawRisks;
-          const risks = filtered.slice(0, limit ?? 15).map((r) => ({
-            ...r,
-            parent_phone: r.parent_phone
-              ? allowUnmasked
-                ? r.parent_phone
-                : maskPhoneNumber(r.parent_phone)
-              : null,
-          }));
+          const risks = stripSensitiveStudentPiiForAi(
+            filtered.slice(0, limit ?? 15)
+          );
           return {
             count: risks.length,
             risks,
@@ -1078,11 +1090,13 @@ export function createErpTools(ctx: ServerPermissionContext) {
           };
         }
         try {
-          const anomalies = await fetchFinancialAnomalies(madrasaId, {
-            status,
-            severity,
-            limit: limit ?? 15,
-          });
+          const anomalies = stripSensitiveStudentPiiForAi(
+            await fetchFinancialAnomalies(madrasaId, {
+              status,
+              severity,
+              limit: limit ?? 15,
+            })
+          );
           return {
             count: anomalies.length,
             anomalies,
@@ -1115,7 +1129,9 @@ export function createErpTools(ctx: ServerPermissionContext) {
             }
           );
           const visible=requests.filter(r=>canReadApproval(r,[ctx.role,...ctx.roles],ctx.summary.effectivePermissions));
-          const sliced = visible.slice(0, limit ?? 15).map(publicApproval);
+          const sliced = stripSensitiveStudentPiiForAi(
+            visible.slice(0, limit ?? 15).map(publicApproval)
+          );
           return {
             count: sliced.length,
             totalPending: visible.length,

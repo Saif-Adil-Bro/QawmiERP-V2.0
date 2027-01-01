@@ -8,6 +8,8 @@ export const MAX_AI_ACTION_STATES = 60;
 
 export const AI_CONVERSATIONS_STORAGE_KEY = "qawmi_ai_conversations_v2";
 export const AI_ACTIVE_CONVERSATION_KEY = "qawmi_ai_active_conversation_id";
+export const AI_HISTORY_OWNER_KEY = "qawmi_ai_history_owner_v2";
+export const AI_SESSION_ACTIVE_CONVERSATION_KEY = "qawmi_ai_session_active_conv_id";
 export const AI_LEGACY_CHAT_STORAGE_KEY = "qawmi_ai_chat_history";
 export const AI_LEGACY_ACTION_STORAGE_KEY = "qawmi_ai_action_states";
 export const AI_HISTORY_SYNC_EVENT = "qawmi:ai-history-updated";
@@ -370,7 +372,6 @@ export function readLocalConversations(): AiChatConversation[] {
           updatedAt: nowIso,
         };
         writeLocalConversations([migrated]);
-        writeActiveConversationId(migrated.id);
         return [migrated];
       }
     }
@@ -418,6 +419,171 @@ export function writeActiveConversationId(id: string | null): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+/**
+ * Reads the active conversation ID scoped strictly to the CURRENT browser session
+ * (`sessionStorage`). A brand new session/tab/login always starts with `null` so a
+ * clean empty chat opens automatically while prior chats remain in History (Spec §5).
+ */
+export function readSessionActiveConversationId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const id = window.sessionStorage.getItem(AI_SESSION_ACTIVE_CONVERSATION_KEY);
+    return id && id.trim() ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSessionActiveConversationId(id: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (id && id.trim()) {
+      window.sessionStorage.setItem(AI_SESSION_ACTIVE_CONVERSATION_KEY, id.trim());
+    } else {
+      window.sessionStorage.removeItem(AI_SESSION_ACTIVE_CONVERSATION_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function readLocalHistoryOwner(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const owner = window.localStorage.getItem(AI_HISTORY_OWNER_KEY);
+    return owner && owner.trim() ? owner.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalHistoryOwner(ownerKey: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (ownerKey && ownerKey.trim()) {
+      window.localStorage.setItem(AI_HISTORY_OWNER_KEY, ownerKey.trim());
+    } else {
+      window.localStorage.removeItem(AI_HISTORY_OWNER_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Wipes all locally cached AI chat conversations, legacy keys, owner tag, and
+ * current-session active conversation ID (called on logout or user/tenant switch).
+ */
+export function clearLocalAiHistory(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(AI_CONVERSATIONS_STORAGE_KEY);
+    window.localStorage.removeItem(AI_ACTIVE_CONVERSATION_KEY);
+    window.localStorage.removeItem(AI_HISTORY_OWNER_KEY);
+    window.localStorage.removeItem(AI_LEGACY_CHAT_STORAGE_KEY);
+    window.localStorage.removeItem(AI_LEGACY_ACTION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    window.sessionStorage.removeItem(AI_SESSION_ACTIVE_CONVERSATION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  dispatchAiHistorySync();
+}
+
+/**
+ * Verifies that locally stored AI conversations belong to `ownerKey` (`madrasaId:userId`).
+ * If another user/tenant previously used this browser without explicit logout, immediately
+ * wipes the stale local cache and session pointer so another user's history can NEVER leak.
+ */
+export function reconcileLocalHistoryOwner(ownerKey: string): {
+  ownerChanged: boolean;
+  previousOwner: string | null;
+  hadStoredOwner: boolean;
+} {
+  const cleanOwner = String(ownerKey || "").trim();
+  if (!cleanOwner || typeof window === "undefined") {
+    return { ownerChanged: false, previousOwner: null, hadStoredOwner: false };
+  }
+
+  const previousOwner = readLocalHistoryOwner();
+  if (previousOwner && previousOwner !== cleanOwner) {
+    try {
+      window.localStorage.removeItem(AI_CONVERSATIONS_STORAGE_KEY);
+      window.localStorage.removeItem(AI_ACTIVE_CONVERSATION_KEY);
+      window.localStorage.removeItem(AI_LEGACY_CHAT_STORAGE_KEY);
+      window.localStorage.removeItem(AI_LEGACY_ACTION_STORAGE_KEY);
+      window.sessionStorage.removeItem(AI_SESSION_ACTIVE_CONVERSATION_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    writeLocalHistoryOwner(cleanOwner);
+    dispatchAiHistorySync();
+    return { ownerChanged: true, previousOwner, hadStoredOwner: true };
+  }
+
+  if (!previousOwner) {
+    writeLocalHistoryOwner(cleanOwner);
+    return { ownerChanged: false, previousOwner: null, hadStoredOwner: false };
+  }
+
+  return { ownerChanged: false, previousOwner, hadStoredOwner: true };
+}
+
+/**
+ * Pure session-start selector (Spec §5):
+ * - On a new session (`sessionActiveId === null`) or login/owner change (`ownerChanged === true`),
+ *   returns `null` so a clean empty chat opens automatically while older conversations remain in History.
+ * - Within an active session where the user already opened/started a conversation, returns that exact thread.
+ */
+export function resolveInitialSessionConversation(input: {
+  sessionActiveId: string | null;
+  conversations: AiChatConversation[];
+  ownerChanged?: boolean;
+}): AiChatConversation | null {
+  if (input.ownerChanged) return null;
+  const activeId = String(input.sessionActiveId || "").trim();
+  if (!activeId) return null;
+  return input.conversations.find((c) => c.id === activeId) ?? null;
+}
+
+/**
+ * Formats chat request / transport errors into clean Bengali text (parses JSON
+ * `{ error }` payloads returned on 429 quota or 503 service-disabled responses).
+ */
+export function formatChatClientErrorBn(err: unknown): string {
+  const fallback = "দুঃখিত, এই মুহূর্তে উত্তর আনা সম্ভব হয়নি।";
+  const raw =
+    typeof err === "string"
+      ? err.trim()
+      : err && typeof err === "object" && typeof (err as any).message === "string"
+        ? String((err as any).message).trim()
+        : "";
+  if (!raw) return fallback;
+
+  if (raw.startsWith("{") && raw.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.error === "string" && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+      if (typeof parsed?.message === "string" && parsed.message.trim()) {
+        return parsed.message.trim();
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // Never show raw technical stack/HTML/secret-looking payloads to users
+  if (/<html|<body|<!doctype/i.test(raw) || raw.length > 400) {
+    return fallback;
+  }
+  return raw;
 }
 
 export function dispatchAiHistorySync(): void {

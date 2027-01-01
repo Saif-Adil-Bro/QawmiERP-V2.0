@@ -1,3 +1,4 @@
+import { clearLocalAiHistory } from "./ai/chat-history";
 import { studentRoles, teacherRoles } from "./portal/rules";
 import { Preferences } from "@capacitor/preferences";
 
@@ -67,15 +68,18 @@ export async function saveOfflineAuthSession(
       !sameAccount,
   );
 
-  // If tenant or signed-in user changed on this device, clear previous local Dexie cache immediately
-  if (accountChanged && typeof indexedDB !== "undefined") {
-    try {
-      const { clearOfflineDataForOwners } = await import("./offlineDb");
-      await clearOfflineDataForOwners(sessionOwnerKeys(previous), {
-        includeQueues: tenantChanged,
-      });
-    } catch {
-      // Non-fatal in environments without IndexedDB
+  // If tenant or signed-in user changed on this device, clear previous local Dexie cache & AI chat history immediately
+  if (accountChanged) {
+    clearLocalAiHistory();
+    if (typeof indexedDB !== "undefined") {
+      try {
+        const { clearOfflineDataForOwners } = await import("./offlineDb");
+        await clearOfflineDataForOwners(sessionOwnerKeys(previous), {
+          includeQueues: tenantChanged,
+        });
+      } catch {
+        // Non-fatal in environments without IndexedDB
+      }
     }
     try {
       window.localStorage.removeItem("qawmi_last_full_pull_at");
@@ -149,6 +153,7 @@ export async function clearOfflineAuthSession(): Promise<void> {
 
   const current = browserSession();
   const owners = sessionOwnerKeys(current);
+  clearLocalAiHistory();
   try {
     window.localStorage.removeItem(AUTH_PREF_KEY);
     window.localStorage.removeItem("qawmi_access_token");
@@ -194,6 +199,7 @@ export async function reconcileOfflineTenantSession(active: {
   if (!tenantChanged && !userChanged) return false;
 
   const prevOwners = sessionOwnerKeys(previous);
+  clearLocalAiHistory();
   try {
     window.localStorage.removeItem(AUTH_PREF_KEY);
     window.localStorage.removeItem("qawmi_access_token");

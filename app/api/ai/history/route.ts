@@ -89,6 +89,7 @@ export async function GET(req: Request) {
     if ("error" in auth) return auth.error;
 
     const { user, madrasaId } = auth;
+    const ownerKey = `${madrasaId}:${user.id}`;
     const url = new URL(req.url);
     const idParam = url.searchParams.get("id");
 
@@ -117,6 +118,7 @@ export async function GET(req: Request) {
         if (isMissingTableError(error)) {
           return Response.json({
             conversation: null,
+            ownerKey,
             fallbackToLocal: true,
           });
         }
@@ -128,6 +130,7 @@ export async function GET(req: Request) {
 
       return Response.json({
         conversation: data ? rowToConversation(data) : null,
+        ownerKey,
         fallbackToLocal: false,
       });
     }
@@ -146,6 +149,7 @@ export async function GET(req: Request) {
       if (isMissingTableError(error)) {
         return Response.json({
           conversations: [],
+          ownerKey,
           fallbackToLocal: true,
         });
       }
@@ -161,6 +165,7 @@ export async function GET(req: Request) {
 
     return Response.json({
       conversations,
+      ownerKey,
       fallbackToLocal: false,
     });
   } catch (err) {
@@ -183,6 +188,7 @@ export async function POST(req: Request) {
     if ("error" in auth) return auth.error;
 
     const { user, madrasaId } = auth;
+    const ownerKey = `${madrasaId}:${user.id}`;
     const rawBody = await req.json().catch(() => null);
     const parsed = UPSERT_CONVERSATION_SCHEMA.safeParse(rawBody);
     if (!parsed.success) {
@@ -224,6 +230,7 @@ export async function POST(req: Request) {
       if (isMissingTableError(lookupError)) {
         return Response.json({
           saved: false,
+          ownerKey,
           fallbackToLocal: true,
         });
       }
@@ -265,7 +272,7 @@ export async function POST(req: Request) {
 
       if (error) {
         if (isMissingTableError(error)) {
-          return Response.json({ saved: false, fallbackToLocal: true });
+          return Response.json({ saved: false, ownerKey, fallbackToLocal: true });
         }
         return Response.json(
           { error: "চ্যাট সংরক্ষণ করতে সমস্যা হয়েছে।" },
@@ -295,7 +302,7 @@ export async function POST(req: Request) {
 
       if (error) {
         if (isMissingTableError(error)) {
-          return Response.json({ saved: false, fallbackToLocal: true });
+          return Response.json({ saved: false, ownerKey, fallbackToLocal: true });
         }
         return Response.json(
           { error: "চ্যাট সংরক্ষণ করতে সমস্যা হয়েছে।" },
@@ -332,6 +339,7 @@ export async function POST(req: Request) {
 
     return Response.json({
       saved: true,
+      ownerKey,
       fallbackToLocal: false,
       conversation: savedRow ? rowToConversation(savedRow) : null,
     });
@@ -352,6 +360,7 @@ export async function DELETE(req: Request) {
     if ("error" in auth) return auth.error;
 
     const { user, madrasaId } = auth;
+    const ownerKey = `${madrasaId}:${user.id}`;
     const url = new URL(req.url);
     const idParam = url.searchParams.get("id");
     const parsedId = UUID_SCHEMA.safeParse(idParam);
@@ -372,7 +381,7 @@ export async function DELETE(req: Request) {
 
     if (error) {
       if (isMissingTableError(error)) {
-        return Response.json({ deleted: true, fallbackToLocal: true });
+        return Response.json({ deleted: true, ownerKey, fallbackToLocal: true });
       }
       return Response.json(
         { error: "কথোপকথন মুছে ফেলতে সমস্যা হয়েছে।" },
@@ -380,7 +389,7 @@ export async function DELETE(req: Request) {
       );
     }
 
-    return Response.json({ deleted: true, fallbackToLocal: false });
+    return Response.json({ deleted: true, ownerKey, fallbackToLocal: false });
   } catch (err) {
     if (isMissingTableError(err)) {
       return Response.json({ deleted: true, fallbackToLocal: true });

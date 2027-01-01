@@ -1,11 +1,17 @@
-import { streamText, convertToModelMessages, stepCountIs, type UIMessage } from "ai";
-import { createOpenAI } from "@ai-sdk/openai";
+import { convertToModelMessages, type UIMessage } from "ai";
 import { getAuthUser, createAdminClient } from "@/lib/supabase/server";
 import { getAuthMadrasaId } from "@/app/actions/students";
 import { loadServerPermissions } from "@/lib/permissions-server";
 import { buildSystemPrompt } from "@/lib/ai/erp-knowledge-base";
 import { normalizeRoutePath } from "@/lib/ai/page-help";
 import { createErpTools } from "@/lib/ai/erp-tools";
+import {
+  checkAiQuotaForRequest,
+  createAiAssistantStreamResponse,
+  extractSafeAiErrorCode,
+  formatSafeAiProviderErrorBn,
+  resolveEffectiveAiProvider,
+} from "@/lib/ai/provider-server";
 
 export const maxDuration = 60;
 
@@ -35,75 +41,101 @@ export async function POST(req: Request) {
       );
     }
 
-    const apiKey = process.env.OPENROUTER_API_KEY?.trim();
-    if (!apiKey) {
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return Response.json(
+        { error: "অনুরোধের ফরম্যাট সঠিক নয়।" },
+        { status: 400 }
+      );
+    }
+
+    const adminClient = await createAdminClient();
+    const [plan, madrasaLookup] = await Promise.all([
+      resolveEffectiveAiProvider(madrasaId, { dbClient: adminClient }),
+      adminClient
+        .from("madrasas")
+        .select("name")
+        .eq("id", madrasaId)
+        .maybeSingle(),
+    ]);
+
+    if (!plan.ok) {
       return Response.json(
         {
-          error:
-            "AI সার্ভিস কনফিগার করা হয়নি। অনুগ্রহ করে .env.local ফাইলে OPENROUTER_API_KEY সেট করুন (OpenRouter থেকে ফ্রি API Key পাওয়া যায়)।",
+          error: plan.error,
+          code: plan.code,
         },
         { status: 503 }
       );
     }
 
-    const adminClient = await createAdminClient();
-    const { data: madrasaRow } = await adminClient
-      .from("madrasas")
-      .select("name")
-      .eq("id", madrasaId)
-      .maybeSingle();
-
-    const body = await req.json();
-    const messages: UIMessage[] = Array.isArray(body?.messages) ? body.messages : [];
-    const currentPath =
-      typeof body?.currentPath === "string"
-        ? normalizeRoutePath(body.currentPath)
-        : "";
-
-    const baseURL = process.env.AI_BASE_URL?.trim() || "https://openrouter.ai/api/v1";
-    const modelName =
-      process.env.AI_MODEL_NAME?.trim() || "openrouter/free";
-
-    const openrouter = createOpenAI({
-      baseURL,
-      apiKey,
-      headers: {
-        "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://qawmierp.com",
-        "X-Title": "QawmiERP AI Assistant",
+    const quota = await checkAiQuotaForRequest(
+      {
+        madrasaId,
+        userId: user.id,
+        feature: "assistant",
+        usesOwnKey: plan.primary.usesOwnKey,
+        platformSettings: plan.platformSettings,
+        madrasaOverrides: plan.madrasaOverrides,
       },
-    });
+      { dbClient: adminClient }
+    );
+
+    if (!quota.allowed) {
+      return Response.json(
+        {
+          error:
+            quota.error ||
+            "আজকের দৈনিক AI ব্যবহারের সীমা পূর্ণ হয়েছে। আগামীকাল আবার চেষ্টা করুন।",
+          code: quota.code || "AI_QUOTA_EXCEEDED",
+        },
+        { status: 429 }
+      );
+    }
+
+    const messages: UIMessage[] = Array.isArray((body as any).messages)
+      ? (body as any).messages
+      : [];
+    const currentPath =
+      typeof (body as any).currentPath === "string"
+        ? normalizeRoutePath((body as any).currentPath)
+        : "";
 
     const systemPrompt = buildSystemPrompt({
       userName: permCtx.profile.fullName || user.email || "ব্যবহারকারী",
       role: permCtx.role,
-      madrasaName: (madrasaRow as any)?.name || undefined,
+      madrasaName: (madrasaLookup?.data as any)?.name || undefined,
       currentPath: currentPath || undefined,
     });
 
     const tools = createErpTools(permCtx);
+    const modelMessages = await convertToModelMessages(messages);
 
-    const result = streamText({
-      model: openrouter.chat(modelName),
-      system: systemPrompt,
-      messages: await convertToModelMessages(messages),
-      tools,
-      stopWhen: stepCountIs(5),
-    });
-
-    return result.toUIMessageStreamResponse({
-      onError: (err: any) => {
-        console.error("AI stream error:", err?.responseBody || err);
-        const detail = err?.responseBody || err?.message;
-        return typeof detail === "string" && detail
-          ? detail
-          : "এআই রেসপন্স তৈরি করতে সমস্যা হয়েছে।";
+    return await createAiAssistantStreamResponse(
+      {
+        plan: {
+          primary: plan.primary,
+          fallback: plan.fallback,
+          showProviderBadge: plan.showProviderBadge,
+        },
+        madrasaId,
+        userId: user.id,
+        systemPrompt,
+        modelMessages,
+        tools,
+        maxSteps: 5,
       },
-    });
-  } catch (err: any) {
-    console.error("AI Chat API error:", err);
+      { dbClient: adminClient }
+    );
+  } catch (err: unknown) {
+    console.error(
+      "[ai-chat] route error:",
+      extractSafeAiErrorCode(err)
+    );
     return Response.json(
-      { error: err?.message || "এআই সহায়ক থেকে উত্তর আনতে সমস্যা হয়েছে।" },
+      { error: formatSafeAiProviderErrorBn(err) },
       { status: 500 }
     );
   }
 }
+
