@@ -49,6 +49,28 @@ Every endpoint returns a uniform envelope:
 
 ---
 
+## 2.5 Madrasa Lookup (Pre-Login)
+
+`x-api-key` only — no `Authorization` token (the user has not picked a madrasa yet).
+Only **active** madrasas are returned, and only `{ name, slug, logo_url }`.
+Rate limit: 30 requests/minute/IP (`429 RATE_LIMITED` + `Retry-After` header).
+
+### `GET /api/mobile/madrasa-lookup?slug=<slug>` — verify a slug
+```json
+{ "success": true, "data": { "name": "জামিয়া ইসলামিয়া", "slug": "jamia-islamia", "logo_url": "https://…/logo.png" }, "message": "Success" }
+```
+Errors: `400 INVALID_SLUG` (bad pattern / reserved slug), `404 MADRASA_NOT_FOUND`
+(unknown slug or inactive madrasa), `401 INVALID_API_KEY`.
+
+### `GET /api/mobile/madrasa-lookup?q=<name fragment>` — search by name
+`q` needs at least 2 characters; slug fragments also match. Max 10 results.
+```json
+{ "success": true, "data": [{ "name": "জামিয়া ইসলামিয়া", "slug": "jamia-islamia", "logo_url": null }], "meta": { "count": 1, "limit": 10 }, "message": "Success" }
+```
+Errors: `400 INVALID_QUERY` (q too short/long), `400 MISSING_QUERY` (neither `slug` nor `q`).
+
+---
+
 ## 3. Authentication Endpoints
 
 ### `POST /api/mobile/auth/login`
