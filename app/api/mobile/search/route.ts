@@ -79,8 +79,14 @@ export async function GET(req: NextRequest) {
     }
     return mobileSuccess(
       {
-        students: studentsRes.data || [],
-        teachers: teachersRes.data || [],
+        students: (studentsRes.data || []).map((s: any) => ({
+          ...s,
+          full_name: [s.first_name, s.last_name].filter(Boolean).join(" ").trim(),
+        })),
+        teachers: (teachersRes.data || []).map((t: any) => ({
+          ...t,
+          full_name: [t.first_name, t.last_name].filter(Boolean).join(" ").trim(),
+        })),
         classes: classesRes.data || [],
         books: booksRes.data || [],
         donors: donorsRes.data || [],

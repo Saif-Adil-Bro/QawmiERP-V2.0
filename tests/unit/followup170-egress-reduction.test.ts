@@ -720,7 +720,7 @@ describe("FOLLOWUP170 (Batch 28) — Supabase Egress Reduction Regression Suite"
         late,
         leave,
         total,
-        percentage: total ? Math.round((present * 100) / total) : null,
+        percentage: present + absent + late ? Math.round((present * 100) / (present + absent + late)) : null,
       };
 
       expect(sqlMapped).toEqual(jsStats);
@@ -730,7 +730,7 @@ describe("FOLLOWUP170 (Batch 28) — Supabase Egress Reduction Regression Suite"
         late: 1,
         leave: 1,
         total: 6,
-        percentage: 50,
+        percentage: 60,
       });
 
       const attSrc = readSrc("app/actions/attendance.ts");

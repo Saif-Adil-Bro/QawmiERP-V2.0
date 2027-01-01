@@ -104,11 +104,12 @@ export function attendanceStats(rows: { status: string }[]) {
       stats[status.toLowerCase() as "present" | "absent" | "late" | "leave"]++;
       stats.total++;
     }
+  // Leave is approved absence: it stays in the counts/total but never
+  // drags the rate down (denominator = present + absent + late).
+  const counted = stats.present + stats.absent + stats.late;
   return {
     ...stats,
-    percentage: stats.total
-      ? Math.round((stats.present * 100) / stats.total)
-      : null,
+    percentage: counted ? Math.round((stats.present * 100) / counted) : null,
   };
 }
 

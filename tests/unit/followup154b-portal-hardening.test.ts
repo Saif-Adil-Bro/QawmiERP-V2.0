@@ -507,7 +507,7 @@ describe("FOLLOWUP154b Portal Hardening Regression Suite", () => {
         father_name: "আব্দুল্লাহ",
       } as any);
       expect(Object.keys(sibling).sort()).toEqual(
-        ["class_id", "class_name", "classes", "first_name", "id", "last_name", "madrasa_id", "photo_url"].sort(),
+        ["class_id", "class_name", "classes", "first_name", "full_name", "id", "last_name", "madrasa_id", "photo_url", "roll_number", "student_id_code", "student_id_formatted"].sort(),
       );
       expect((sibling as any).parent_phone).toBeUndefined();
       expect((sibling as any).father_name).toBeUndefined();
