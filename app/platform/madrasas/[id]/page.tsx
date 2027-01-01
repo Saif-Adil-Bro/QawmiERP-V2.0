@@ -18,11 +18,13 @@ import {
 import { getPlatformMadrasaDetail } from "@/lib/platform-admin-server";
 import { getPlatformBlockedModulesForMadrasa } from "@/lib/module-access-server";
 import { getPlatformMadrasaSubscriptionDetail } from "@/lib/subscription-server";
+import { getAiPlatformSettings, getMadrasaAiSettingsPublic } from "@/lib/ai/provider-server";
 import { PLATFORM_STATUS_LABEL_BN } from "@/lib/platform-admin";
 import { getRequestHostRole } from "@/lib/subdomain-server";
 import { getSubdomainBaseDomain } from "@/lib/subdomain";
 import PlatformStatusToggle from "./PlatformStatusToggle";
 import PlatformSubscriptionPanel from "./PlatformSubscriptionPanel";
+import PlatformMadrasaAiQuotaPanel from "./PlatformMadrasaAiQuotaPanel";
 import PlatformModuleAccessPanel from "./PlatformModuleAccessPanel";
 
 function formatDateBn(iso: string | null): string {
@@ -45,13 +47,21 @@ export default async function PlatformMadrasaDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [hostRole, detail, platformBlockedModules, subscriptionDetail] =
-    await Promise.all([
-      getRequestHostRole(),
-      getPlatformMadrasaDetail(id),
-      getPlatformBlockedModulesForMadrasa(id),
-      getPlatformMadrasaSubscriptionDetail(id),
-    ]);
+  const [
+    hostRole,
+    detail,
+    platformBlockedModules,
+    subscriptionDetail,
+    madrasaAiRes,
+    aiPlatformRes,
+  ] = await Promise.all([
+    getRequestHostRole(),
+    getPlatformMadrasaDetail(id),
+    getPlatformBlockedModulesForMadrasa(id),
+    getPlatformMadrasaSubscriptionDetail(id),
+    getMadrasaAiSettingsPublic(id),
+    getAiPlatformSettings(),
+  ]);
   if (!detail) {
     notFound();
   }
@@ -197,6 +207,14 @@ export default async function PlatformMadrasaDetailPage({
       <PlatformSubscriptionPanel
         madrasaId={madrasa.id}
         detail={subscriptionDetail}
+      />
+
+      {/* Batch 31A: Per-Madrasa AI Quota Overrides (Platform Level) */}
+      <PlatformMadrasaAiQuotaPanel
+        madrasaId={madrasa.id}
+        settings={madrasaAiRes.settings}
+        platformDefaults={aiPlatformRes.settings}
+        schemaReady={madrasaAiRes.schemaReady}
       />
 
       {/* Module Access Control (Platform Level) */}

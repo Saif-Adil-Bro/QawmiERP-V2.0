@@ -530,6 +530,14 @@ export default function SettingsClient({
             <span>মেনু কাস্টমাইজ</span>
           </Link>
 
+          <Link
+            href="/dashboard/settings/ai"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 rounded-xl border border-violet-200/80 transition shadow-xs"
+          >
+            <Sparkles className="w-4 h-4 text-violet-600" />
+            <span>AI সেটিংস</span>
+          </Link>
+
           <button
             type="button"
             onClick={() => setShowApiGuide(!showApiGuide)}

@@ -24,6 +24,11 @@ import {
   updateUploadStoragePlatformSettings,
 } from "@/lib/upload-server";
 import type { UploadStorageProvider } from "@/lib/upload-limits";
+import {
+  updateAiPlatformSettings,
+  updateMadrasaAiQuotaOverrides,
+} from "@/lib/ai/provider-server";
+import type { AiPlatformSettings } from "@/lib/ai/providers";
 import type {
   BillingCycle,
   ExpiryBehavior,
@@ -539,5 +544,71 @@ export async function updateUploadStoragePlatformSettingsAction(input: {
   revalidatePlatformSubscriptionPaths();
   return { success: true, settings: res.settings };
 }
+
+/**
+ * Batch 31A: Platform-admin-only action to update global AI default provider,
+ * model names, custom endpoint, fallback toggle, and daily quotas.
+ */
+export async function updateAiPlatformSettingsAction(
+  settings: Partial<AiPlatformSettings>
+) {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return { success: false, status: 404, error: "Not found" };
+  }
+
+  const res = await updateAiPlatformSettings({
+    actor: auth.actor,
+    settings,
+  });
+
+  if (!res.ok) {
+    return {
+      success: false,
+      status: res.schemaMissing ? 503 : 400,
+      error: res.error || "AI সেটিংস সংরক্ষণ করা যায়নি।",
+    };
+  }
+
+  revalidatePlatformSubscriptionPaths();
+  return { success: true, settings: res.settings };
+}
+
+/**
+ * Batch 31A: Platform-admin-only action to set per-madrasa daily AI quota overrides.
+ */
+export async function updateMadrasaAiQuotaOverridesAction(input: {
+  madrasaId: string;
+  quotaMadrasaDailyOverride: number | null;
+  quotaUserDailyOverride: number | null;
+  quotaBuilderDailyOverride: number | null;
+}) {
+  const auth = await requirePlatformAdmin();
+  if (!auth.authorized || !auth.actor) {
+    return { success: false, status: 404, error: "Not found" };
+  }
+
+  const res = await updateMadrasaAiQuotaOverrides({
+    actor: auth.actor,
+    madrasaId: input.madrasaId,
+    overrides: {
+      quotaMadrasaDailyOverride: input.quotaMadrasaDailyOverride,
+      quotaUserDailyOverride: input.quotaUserDailyOverride,
+      quotaBuilderDailyOverride: input.quotaBuilderDailyOverride,
+    },
+  });
+
+  if (!res.ok) {
+    return {
+      success: false,
+      status: res.schemaMissing ? 503 : 400,
+      error: res.error || "AI কোটা ওভাররাইড সংরক্ষণ করা যায়নি।",
+    };
+  }
+
+  revalidatePlatformSubscriptionPaths(input.madrasaId);
+  return { success: true, settings: res.settings };
+}
+
 
 

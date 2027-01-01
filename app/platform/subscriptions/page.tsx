@@ -16,8 +16,14 @@ import {
   getUploadProviderConfigStatus,
   getUploadStoragePlatformSettings,
 } from "@/lib/upload-server";
+import {
+  getAiPlatformSettings,
+  getAiProviderConfigStatus,
+  getPlatformAiUsageSummary,
+} from "@/lib/ai/provider-server";
 import PlatformGlobalSettingsPanel from "./PlatformGlobalSettingsPanel";
 import PlatformUploadStoragePanel from "./PlatformUploadStoragePanel";
+import PlatformAiSettingsPanel from "./PlatformAiSettingsPanel";
 import PlatformSubscriptionsTableClient from "./PlatformSubscriptionsTableClient";
 
 export default async function PlatformSubscriptionsPage({
@@ -32,15 +38,19 @@ export default async function PlatformSubscriptionsPage({
   const expiringDays =
     expiringRaw === 7 || expiringRaw === 14 || expiringRaw === 30 ? expiringRaw : null;
 
-  const [{ schemaReady, rows, summary, settings }, uploadStorageRes] = await Promise.all([
-    getPlatformSubscriptionsList({
-      q: q || undefined,
-      status: statusFilter || "all",
-      expiringDays,
-    }),
-    getUploadStoragePlatformSettings(),
-  ]);
+  const [{ schemaReady, rows, summary, settings }, uploadStorageRes, aiSettingsRes, aiUsageSummary] =
+    await Promise.all([
+      getPlatformSubscriptionsList({
+        q: q || undefined,
+        status: statusFilter || "all",
+        expiringDays,
+      }),
+      getUploadStoragePlatformSettings(),
+      getAiPlatformSettings(),
+      getPlatformAiUsageSummary(),
+    ]);
   const uploadProviderStatuses = getUploadProviderConfigStatus();
+  const aiConfigStatus = getAiProviderConfigStatus();
 
   const buildHref = (next: { status?: string; expiring?: number | null; q?: string }) => {
     const params = new URLSearchParams();
@@ -175,6 +185,15 @@ export default async function PlatformSubscriptionsPage({
         initialSettings={uploadStorageRes.settings}
         providerStatuses={uploadProviderStatuses}
         schemaReady={uploadStorageRes.schemaReady}
+      />
+
+      {/* Batch 31A: Platform AI Provider, Quota & Usage Settings */}
+      <PlatformAiSettingsPanel
+        initialSettings={aiSettingsRes.settings}
+        providerStatuses={aiConfigStatus.providers}
+        encryptionSecretConfigured={aiConfigStatus.encryptionSecretConfigured}
+        usageSummary={aiUsageSummary}
+        schemaReady={aiSettingsRes.schemaReady}
       />
 
       {/* Filters & Search */}

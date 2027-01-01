@@ -452,10 +452,11 @@ const BACKUP_SENSITIVE_ROOT_KEYS = new Set([
   "user_mfa_settings_fallback",
   "step_up_verifications_fallback",
   "security_audit_secrets",
+  "madrasa_ai_settings",
 ]);
 
 const BACKUP_SENSITIVE_FIELD_REGEX =
-  /^(password_hash|totp_secret_encrypted|totp_secret|recovery_codes_hashes|recovery_codes|mfa_secret|sslcommerz_store_pass|bkash_password|bkash_app_secret|shurjopay_password|aamarpay_signature_key|apiKey|api_key|signing_secret|webhook_secret|client_secret|private_key|signature_key|access_key|secret_key|auth_token|refresh_token)$/i;
+  /^(password_hash|totp_secret_encrypted|totp_secret|recovery_codes_hashes|recovery_codes|mfa_secret|sslcommerz_store_pass|bkash_password|bkash_app_secret|shurjopay_password|aamarpay_signature_key|apiKey|api_key|api_key_encrypted|ai_api_key|ai_api_key_encrypted|gemini_api_key|openrouter_api_key|ai_settings_secret|signing_secret|webhook_secret|client_secret|private_key|signature_key|access_key|secret_key|auth_token|refresh_token)$/i;
 
 function sanitizeBackupValue(value: unknown, keyName?: string): unknown {
   if (keyName && BACKUP_SENSITIVE_ROOT_KEYS.has(keyName)) {
