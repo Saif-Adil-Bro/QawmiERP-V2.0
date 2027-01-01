@@ -18,7 +18,10 @@ export async function GET(req: NextRequest) {
     const limitParam = searchParams.get("limit");
     const studentId =
       searchParams.get("student_id") || searchParams.get("studentId") || undefined;
-    const type = searchParams.get("type") || undefined;
+    const type =
+      searchParams.get("type") ||
+      searchParams.get("conversation_type") ||
+      undefined;
 
     const limit = limitParam ? Number(limitParam) : 20;
     if (limitParam && (!Number.isFinite(limit) || limit < 1)) {
@@ -84,7 +87,9 @@ export async function POST(req: NextRequest) {
     // Client-supplied sender_id / user_id / madrasa_id / role are intentionally ignored.
     const res = await findOrCreateConversation(auth.db, auth.actor, {
       studentId: rawStudentId.trim(),
-      type: body.type,
+      // `conversation_type` accepted as an alias key; a missing type is
+      // inferred server-side from teacher_user_id presence.
+      type: body.type ?? body.conversation_type ?? body.conversationType,
       teacherUserId: rawTeacherUserId,
       subject: body.subject,
     });

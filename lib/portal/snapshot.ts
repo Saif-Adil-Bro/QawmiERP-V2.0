@@ -22,6 +22,69 @@ import {
 import { notices, routines, childLogs, rows, PORTAL_NOTICES_LIMIT, PORTAL_LOGS_LIMIT } from "./queries";
 import { portalExams, studentExam } from "./exams";
 import { studentLedger } from "./ledger";
+import { getMadrasaMetadata } from "@/lib/sessions";
+import {
+  examResultGrade,
+  projectClassTeacher,
+  projectExamSummary,
+  resolveMadrasaAddress,
+  routineSubjectSerials,
+  sortBySubjectSerial,
+  studentAdmissionDetail,
+  subjectSerialFor,
+  type PortalClassTeacher,
+} from "./snapshot-contract";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * নিগরান/জিম্মাদার of the active child's class. The teachers lookup is
+ * tenant-scoped and reads name + designation only (never phone);
+ * projectClassTeacher re-verifies tenant and falls back to this tenant's
+ * metadata assignment. Fail-soft: a lookup hiccup must not break the
+ * snapshot, and an unresolvable assignment is null, never invented.
+ */
+async function resolvePortalClassTeacher(
+  i: Identity,
+  child: Record<string, any>,
+  meta: Record<string, any>,
+): Promise<PortalClassTeacher> {
+  const classRow = Array.isArray(child.classes)
+    ? child.classes[0]
+    : child.classes;
+  const metaEntry = child.class_id
+    ? meta?.class_teachers?.[child.class_id]
+    : undefined;
+  const candidateIds = [
+    classRow?.class_teacher_id,
+    classRow?.in_charge_teacher_id,
+    metaEntry?.teacher_id,
+  ]
+    .map((v) => (typeof v === "string" ? v.trim() : ""))
+    // Non-UUID ids (staff-directory aliases) would make the uuid column
+    // query error out wholesale; the metadata fallback covers those.
+    .filter((v) => UUID_RE.test(v));
+  let teacherRows: Record<string, any>[] = [];
+  if (candidateIds.length) {
+    try {
+      const { data } = await i.db
+        .from("teachers")
+        .select("id,first_name,last_name,designation,madrasa_id")
+        .eq("madrasa_id", i.tenant)
+        .in("id", [...new Set(candidateIds)]);
+      if (Array.isArray(data)) teacherRows = data;
+    } catch {
+      // keep the metadata fallback in projectClassTeacher
+    }
+  }
+  return projectClassTeacher({
+    tenant: i.tenant,
+    classRow,
+    metaEntry,
+    teacherRows,
+  });
+}
 
 function sanitizePortalStudentRecord<T extends Record<string, any>>(student: T): T {
   return sanitizeStudentPortalChild(student);
@@ -75,20 +138,48 @@ export async function portalSnapshot(
     role: i.userRow.role,
     full_name: i.userRow.full_name,
   };
-  // Madrasa identity for portal headers/drawers (logo included).
+  // Madrasa identity for portal headers/drawers (logo + address included).
   // Fail-soft: a lookup hiccup must not break the whole snapshot.
-  let madrasa: { id: string; name: string | null; logo_url: string | null } = {
+  let madrasa: {
+    id: string;
+    name: string | null;
+    address: string | null;
+    logo_url: string | null;
+  } = {
     id: i.tenant,
     name: null,
+    address: null,
     logo_url: null,
   };
   try {
-    const { data } = await i.db
+    let { data, error } = await i.db
       .from("madrasas")
-      .select("id,name,logo_url")
+      .select("id,name,address,logo_url")
       .eq("id", i.tenant)
       .maybeSingle();
-    if (data) madrasa = { id: data.id, name: data.name ?? null, logo_url: data.logo_url ?? null };
+    if (error) {
+      // Older schemas may lack the address column; retry without it so
+      // name/logo still resolve, then fall back to metadata below.
+      ({ data } = await i.db
+        .from("madrasas")
+        .select("id,name,logo_url")
+        .eq("id", i.tenant)
+        .maybeSingle());
+    }
+    if (data) {
+      madrasa = {
+        id: data.id,
+        name: data.name ?? null,
+        address: resolveMadrasaAddress(data.address, null),
+        logo_url: data.logo_url ?? null,
+      };
+    }
+    if (!madrasa.address) {
+      // Same strict, request-cached metadata load linkedStudents /
+      // teacherScope already perform for this tenant.
+      const meta = await getMadrasaMetadata(i.tenant, true).catch(() => null);
+      madrasa.address = resolveMadrasaAddress(null, meta as any);
+    }
   } catch {
     // keep the id-only fallback above
   }
@@ -198,13 +289,25 @@ export async function portalSnapshot(
     meta,
     isAdminPreview,
   } = await linkedStudents(i, requested);
-  const child = rawChild ? sanitizePortalStudentRecord(rawChild) : null;
+  const sanitizedChild = rawChild ? sanitizePortalStudentRecord(rawChild) : null;
+  // Admission detail belongs to the active linked child only; siblings
+  // keep the narrow projection without these fields (privacy).
+  const child = sanitizedChild
+    ? { ...sanitizedChild, ...studentAdmissionDetail(sanitizedChild, meta, i.tenant) }
+    : null;
   const students = rawStudents.map((st) =>
     child && st.id === child.id
-      ? sanitizePortalStudentRecord(st)
+      ? { ...sanitizePortalStudentRecord(st), ...studentAdmissionDetail(st, meta, i.tenant) }
       : projectStudentPortalSibling(st),
   );
-  if (!child) return { ...base, is_admin_preview: Boolean(isAdminPreview), students };
+  if (!child)
+    return {
+      ...base,
+      is_admin_preview: Boolean(isAdminPreview),
+      students,
+      class_teacher: null as PortalClassTeacher,
+    };
+  const classTeacher = await resolvePortalClassTeacher(i, child, meta);
   const ids = [child.id],
     classIds = child.class_id ? [child.class_id] : [];
   const [attendance, hifz, kitab_logs, timetable, news, exams, ledger, health] =
@@ -229,52 +332,62 @@ export async function portalSnapshot(
     ]);
   const results = [],
     summaries = [];
+  // Subject serial follows the class routine (explicit serial field if a
+  // routine row carries one, else first appearance in the week).
+  const subjectSerials = routineSubjectSerials(timetable);
   for (const ex of exams.filter((e) => e.is_published === true)) {
-    const { summary, merit, rawResults } = await studentExam(
+    const { summary, merit, rawResults, gradingRules } = await studentExam(
       i.db,
       i.tenant,
       ex,
       child.id,
       meta,
     );
-    // Mobile contract: each result row carries its exam title + subject
-    // grade (raw exam_results rows have neither), else clients show a
-    // generic "পরীক্ষা" with no grade.
-    const gradeBySubject = new Map(
-      (summary.subjects || []).map((s: any) => [s.subjectName, s.gradeLabel]),
+    // Mobile contract: each result row carries its exam title, subject
+    // grade and routine serial (raw exam_results rows have none of
+    // these). Grade is computed per row: the summary only covers
+    // exam_subjects definitions, so a subject outside them (e.g.
+    // প্রাক্টিকাল) used to arrive gradeless.
+    const examRows = sortBySubjectSerial(
+      rawResults.map((r: any) => {
+        const summarySubject = (summary.subjects || []).find(
+          (s: any) =>
+            String(s.subjectName || "").trim() ===
+            String(r.subject_name || "").trim(),
+        );
+        const totalMarks =
+          Number(r.total_marks) > 0
+            ? Number(r.total_marks)
+            : Number(summarySubject?.totalMarks) > 0
+              ? Number(summarySubject.totalMarks)
+              : 100;
+        const obtained =
+          r.marks_obtained === null || r.marks_obtained === undefined || r.marks_obtained === ""
+            ? null
+            : Number(r.marks_obtained);
+        return {
+          ...r,
+          exam_name: ex.title ?? null,
+          total_marks: totalMarks,
+          percentage:
+            obtained !== null && Number.isFinite(obtained) && totalMarks > 0
+              ? Number(((obtained / totalMarks) * 100).toFixed(2))
+              : null,
+          grade: examResultGrade(r, summary.subjects, gradingRules),
+          subject_serial: subjectSerialFor(subjectSerials, r),
+        };
+      }),
     );
-    results.push(
-      ...rawResults.map((r: any) => ({
-        ...r,
-        exam_name: ex.title ?? null,
-        grade: r.grade ?? gradeBySubject.get(r.subject_name) ?? null,
+    results.push(...examRows);
+    const subjects = sortBySubjectSerial(
+      (summary.subjects || []).map((s: any) => ({
+        ...s,
+        subject_serial: subjectSerialFor(subjectSerials, s),
       })),
     );
-    summaries.push({
-      id: `${child.id}_${ex.id}`,
-      student_id: child.id,
-      exam_id: ex.id,
-      exam_title: ex.title,
-      exam_year: ex.year,
-      has_marks: summary.hasMarks,
-      is_published: true,
-      total_obtained: summary.totalObtained,
-      total_max: summary.totalMax,
-      percentage: summary.percentage,
-      gpa: summary.gpa,
-      grade_label: summary.gradeLabel,
-      grade_color: summary.gradeColor,
-      is_passed: summary.isPassed,
-      status_label: summary.statusLabel,
-      failed_subject_count: summary.failedSubjectCount,
-      subjects: summary.subjects,
-      merit_position: merit.meritPosition,
-      merit_label: merit.formattedPosition,
-      formatted_merit: merit.formattedPosition,
-      total_candidates: merit.totalCandidates,
-      summary,
-      merit,
-    });
+    summaries.push(
+      projectExamSummary({ childId: child.id, exam: ex, summary, merit, subjects }),
+    );
   }
   const classes = child.classes ? [child.classes] : [];
   const boundedPayments = ledger.payments.slice(0, PORTAL_LOGS_LIMIT);
@@ -284,6 +397,7 @@ export async function portalSnapshot(
     students,
     classes,
     active_student: child,
+    class_teacher: classTeacher,
     ...health,
     attendance: attendance.slice(0, PORTAL_LOGS_LIMIT),
     ...hifz,

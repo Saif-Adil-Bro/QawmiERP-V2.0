@@ -20,6 +20,7 @@ import { checkMadrasaPlatformAccess } from "@/lib/platform-admin-server";
 import { getEffectiveSubscriptionForMadrasa } from "@/lib/subscription-server";
 import { linkedIds, selected, studentRoles, teacherRoles } from "./rules";
 import { rows, routines } from "./queries";
+import { routineTeacherName } from "./snapshot-contract";
 import { logAuditEvent } from "@/lib/audit-log";
 
 const STUDENT_PORTAL_EXCLUDED_FIELDS = [
@@ -504,8 +505,8 @@ export async function teacherSchedule(i: Identity, s: TeacherScope, profile = fa
   const teacherUuidKeys = s.teacherUuidKeys;
   let routineUnavailable = false;
   const visible =
-    profile && teacherUuidKeys.length ? await rows(()=>i.db.from("routines").select("*, classes(id,name), subjects(id,name)").eq("madrasa_id",i.tenant).in("teacher_id",teacherUuidKeys).order("start_time"))
-        .then(rs=>rs.map(r=>({...parseRoutineItem(r),class_name:r.classes?.name,subject_name:r.subjects?.name})))
+    profile && teacherUuidKeys.length ? await rows(()=>i.db.from("routines").select("*, classes(id,name), subjects(id,name), teachers(id,first_name,last_name,madrasa_id)").eq("madrasa_id",i.tenant).in("teacher_id",teacherUuidKeys).order("start_time"))
+        .then(rs=>rs.map(r=>{const teacherName=routineTeacherName(r,i.tenant);return {...parseRoutineItem(r),teacher_name:teacherName,display_subtitle:teacherName??"",class_name:r.classes?.name,subject_name:r.subjects?.name};}))
         .catch(()=>{routineUnavailable=true;return [];}) : teacherUuidKeys.length > 0 && s.classes.length > 0
       ? await routines(
           i.db,

@@ -210,6 +210,9 @@ export const examReport = cache(
           (m) => m.is_compulsory && m.is_failed,
         ).length,
         failed_total_count: summary.failedSubjectCount,
+        // The exam's configured grade scale, so raw result rows outside
+        // the exam_subjects definitions can still be graded per row.
+        grading_rules: bundle.gradingConfig.rules,
       };
     });
   },
@@ -239,5 +242,10 @@ export async function studentExam(
         ? "প্রযোজ্য নয়"
         : "অপেক্ষমাণ",
   };
-  return { summary, merit, rawResults: own?.own || [] };
+  return {
+    summary,
+    merit,
+    rawResults: own?.own || [],
+    gradingRules: own?.grading_rules ?? null,
+  };
 }
