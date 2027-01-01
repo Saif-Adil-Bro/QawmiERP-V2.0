@@ -1,9 +1,20 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mergeJsonStore } from "@/lib/madrasa-store";
-import { getStructuredMadrasaSetting } from "@/lib/structured-config";
+import {
+  getStructuredMadrasaSetting,
+  saveStructuredMadrasaSetting,
+} from "@/lib/structured-config";
+import {
+  isFcmConfigured,
+  sanitizeFcmData,
+  sendFcmV1ToToken,
+} from "@/lib/notifications/fcm";
 import { hasSmsReceipt, type SMSGatewayConfig } from "@/lib/sms-gateway";
 import type { EmailProviderPreference } from "@/lib/email-sender";
-import { isConfidentialOrOtpEvent } from "@/lib/notifications/policy";
+import {
+  isConfidentialOrOtpEvent,
+  isPushUnsafeEvent,
+} from "@/lib/notifications/policy";
 import {
   isTelegramBotConfigured,
   resolveTelegramChatIds,
@@ -84,25 +95,107 @@ async function resolveDeviceTokens(input: ChannelSendInput): Promise<string[]> {
     }
 
     const { data, error } = await query.limit(50);
-    if (!error && Array.isArray(data)) {
+    if (!error && Array.isArray(data) && data.length > 0) {
       return data
         .map((r: any) => String(r.token || r.device_token || "").trim())
         .filter(Boolean);
     }
   } catch {
-    // ignore missing table / lookup failure
+    // ignore missing table / lookup failure — fallback store below
   }
-  return [];
+
+  // Fallback store: tokens registered while notification_device_tokens was
+  // missing live in the structured madrasa setting (see push-tokens route).
+  try {
+    const fb = await getStructuredMadrasaSetting<any[]>(
+      input.madrasaId,
+      "notifications",
+      "notification_device_tokens",
+    );
+    const list = Array.isArray(fb.value) ? fb.value : [];
+    return list
+      .filter((t: any) => {
+        if (!t || t.is_active === false) return false;
+        if (input.recipientUserId) return String(t.user_id || "") === input.recipientUserId;
+        return String(t.student_id || "") === input.recipientStudentId;
+      })
+      .map((t: any) => String(t.token || t.device_token || "").trim())
+      .filter(Boolean)
+      .slice(0, 50);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Deletes dead registration tokens (FCM UNREGISTERED / sender mismatch) from
+ * both stores, scoped to the madrasa. Fail-soft: cleanup errors never block
+ * delivery reporting.
+ */
+export async function deleteInvalidDeviceTokens(
+  madrasaId: string,
+  tokens: string[],
+): Promise<void> {
+  const dead = [...new Set(tokens.map((t) => String(t || "").trim()).filter(Boolean))];
+  if (!madrasaId || dead.length === 0) return;
+  try {
+    const admin = await createAdminClient();
+    await admin
+      .from("notification_device_tokens")
+      .delete()
+      .eq("madrasa_id", madrasaId)
+      .in("token", dead);
+  } catch {
+    // ignore missing table / delete failure
+  }
+  try {
+    const fb = await getStructuredMadrasaSetting<any[]>(
+      madrasaId,
+      "notifications",
+      "notification_device_tokens",
+    );
+    const list = Array.isArray(fb.value) ? fb.value : [];
+    if (list.length === 0) return;
+    const next = list.filter(
+      (t: any) => !dead.includes(String(t?.token || t?.device_token || "").trim()),
+    );
+    if (next.length !== list.length) {
+      await saveStructuredMadrasaSetting(
+        madrasaId,
+        "notifications",
+        "notification_device_tokens",
+        next,
+      );
+    }
+  } catch {
+    // ignore fallback cleanup failure
+  }
 }
 
 export async function sendPushNotification(input: ChannelSendInput): Promise<ChannelSendResult> {
-  const fcmKey = (process.env.FCM_SERVER_KEY || "").trim();
-  if (!fcmKey) {
+  // OTP / secret / confidential payloads never go to push (lock-screen preview).
+  if (
+    isPushUnsafeEvent(input.event, {
+      confidential: input.confidential,
+      metadata: input.metadata,
+    })
+  ) {
     return {
       ok: false,
       channel: "push",
       provider: "fcm",
-      error: "FCM_SERVER_KEY is not configured",
+      error: "Confidential/OTP notifications are not permitted on push",
+    };
+  }
+
+  // Fail-soft: no Firebase service account configured -> skip push, the
+  // orchestrator continues with telegram/whatsapp/sms/email/in_app.
+  if (!isFcmConfigured()) {
+    return {
+      ok: false,
+      channel: "push",
+      provider: "fcm",
+      error: "FCM service account is not configured",
     };
   }
 
@@ -116,70 +209,46 @@ export async function sendPushNotification(input: ChannelSendInput): Promise<Cha
     };
   }
 
-  try {
-    const res = await fetch("https://fcm.googleapis.com/fcm/send", {
-      signal: AbortSignal.timeout(12000),
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `key=${fcmKey}`,
-      },
-      body: JSON.stringify({
-        registration_ids: tokens,
-        notification: {
-          title: input.subject || "কওমি ইআরপি নোটিফিকেশন",
-          body: input.body,
-        },
-        data: {
-          event: input.event || "notification",
-          ...(input.metadata || {}),
-        },
-      }),
-    });
+  const title = input.subject || "কওমি ইআরপি নোটিফিকেশন";
+  const data = sanitizeFcmData(input.event, input.metadata);
+  let firstMessageId: string | undefined;
+  let firstResponse: unknown;
+  let lastError = "FCM delivery failed for all tokens";
+  const invalidTokens: string[] = [];
 
-    const text = await res.text();
-    let parsed: any = text;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      // keep raw text
+  for (const token of tokens) {
+    const res = await sendFcmV1ToToken({ token, title, body: input.body, data });
+    if (res.ok) {
+      if (!firstMessageId && !firstResponse) {
+        firstMessageId = res.messageId;
+        firstResponse = res.response;
+      }
+    } else {
+      if (res.invalidToken) invalidTokens.push(token);
+      if (res.error) lastError = res.error;
     }
+  }
 
-    if (!res.ok || (input.event === "STUDENT_HEALTH_ALERT" && !(Number(parsed?.success) > 0))) {
-      return {
-        ok: false,
-        channel: "push",
-        provider: "fcm",
-        error: `FCM HTTP ${res.status}`,
-        response: parsed,
-      };
-    }
+  if (invalidTokens.length > 0) {
+    await deleteInvalidDeviceTokens(input.madrasaId, invalidTokens);
+  }
 
-    if (parsed && typeof parsed === "object" && Number(parsed.failure || 0) > 0 && Number(parsed.success || 0) === 0) {
-      return {
-        ok: false,
-        channel: "push",
-        provider: "fcm",
-        error: "FCM delivery failed for all tokens",
-        response: parsed,
-      };
-    }
-
+  if (firstMessageId !== undefined || firstResponse !== undefined) {
     return {
       ok: true,
       channel: "push",
       provider: "fcm",
-      messageId: parsed?.results?.[0]?.message_id || parsed?.multicast_id?.toString(),
-      response: parsed,
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      channel: "push",
-      provider: "fcm",
-      error: err?.message || "FCM request failed",
+      messageId: firstMessageId,
+      response: firstResponse,
     };
   }
+
+  return {
+    ok: false,
+    channel: "push",
+    provider: "fcm",
+    error: lastError,
+  };
 }
 
 export async function sendTelegramNotification(input: ChannelSendInput): Promise<ChannelSendResult> {

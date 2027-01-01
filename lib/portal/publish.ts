@@ -94,6 +94,25 @@ export async function publishExam(
     revalidatePath("/portal");
 
     if (isPublished) {
+      // Guardian push (Batch B) — fail-soft, never blocks publishing.
+      // No marks/amounts in the payload; guardians see details after login.
+      try {
+        const { broadcastPushNotification, RESULT_PUBLISHED_EVENT } =
+          await import("@/lib/notifications/broadcast");
+        await broadcastPushNotification({
+          madrasaId,
+          event: RESULT_PUBLISHED_EVENT,
+          subject: "পরীক্ষার ফলাফল প্রকাশিত হয়েছে",
+          body: examRow?.title
+            ? `${examRow.title} (${examRow.year})-এর ফলাফল প্রকাশিত হয়েছে। পোর্টালে লগইন করে দেখুন।`
+            : "পরীক্ষার ফলাফল প্রকাশিত হয়েছে। পোর্টালে লগইন করে দেখুন।",
+          audience: "guardians",
+          actorId: user.id,
+          metadata: { examId, link: "/portal/exams" },
+        });
+      } catch {
+        // push is best-effort; result is already published
+      }
       try {
         const { dispatchWebhookEvent } =
           await import("@/lib/webhooks/dispatcher");
