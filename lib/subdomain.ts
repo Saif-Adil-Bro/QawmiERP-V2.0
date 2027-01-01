@@ -582,6 +582,10 @@ export function evaluateSpecialHostRequest(params: {
   const normPath = normalizePathname(params.pathname);
 
   if (classified.role === "signup") {
+    // Sole public API exception: promo demo-request intake (no tenant data).
+    if (normPath === "/api/demo-request") {
+      return { role: "signup", action: "pass" };
+    }
     if (isApiPath(normPath)) {
       return { role: "signup", action: "not-found-api" };
     }

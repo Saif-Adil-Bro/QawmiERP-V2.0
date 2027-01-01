@@ -15,7 +15,8 @@
       href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css?v=108" />
+    <link rel="stylesheet" href="./styles.css?v=109" />
+      <link rel="stylesheet" href="./demo-form.css?v=2" />
   </head>
   <body>
     <a class="skip-link" href="#main-content">মূল বিষয়বস্তুতে যান</a>
@@ -134,11 +135,11 @@
                     <path d="M5 12h14M13 5l7 7-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                   </svg>
                 </a>
-                <a class="btn btn-secondary btn-lg" href="https://signup.qawmierp.shop" target="_blank" rel="noopener">
+                <a class="btn btn-secondary btn-lg" href="#demo-request">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                     <path d="M8 5v14l11-7L8 5z" fill="currentColor"/>
                   </svg>
-                  ডেমো পেতে সাইন আপ করুন
+                  ফ্রি ডেমো চাই
                 </a>
                 <a class="btn btn-whatsapp btn-lg" href="https://wa.me/8801600989555" target="_blank" rel="noopener">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 01-12.4 7.5L3 21l2-5.4A8.5 8.5 0 1121 11.5z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M9 9.5c.5 2.5 3 5 5.5 5.5l1.5-1.5 3 1.5c-.5 1.5-1.5 2-3 1.8C11.5 16 8 12.5 7.2 8 7 6.5 7.5 5.5 9 5l1.5 3L9 9.5z" fill="currentColor"/></svg>
@@ -958,6 +959,54 @@
               <a class="btn btn-whatsapp btn-full" href="https://wa.me/8801600989555?text=%E0%A6%86%E0%A6%B8%E0%A6%B8%E0%A6%BE%E0%A6%B2%E0%A6%BE%E0%A6%AE%E0%A7%81%20%E0%A6%86%E0%A6%B2%E0%A6%BE%E0%A6%87%E0%A6%95%E0%A7%81%E0%A6%AE%2C%20%E0%A6%AE%E0%A6%BE%E0%A6%B2%E0%A7%8D%E0%A6%9F%E0%A6%BF-%E0%A6%AC%E0%A7%8D%E0%A6%B0%E0%A6%BE%E0%A6%9E%E0%A7%8D%E0%A6%9A%20%E0%A6%AA%E0%A7%8D%E0%A6%AF%E0%A6%BE%E0%A6%95%E0%A7%87%E0%A6%9C%E0%A7%87%E0%A6%B0%20%E0%A6%AB%E0%A7%8D%E0%A6%B0%E0%A6%BF%20%E0%A6%A1%E0%A7%87%E0%A6%AE%E0%A7%8B%20%E0%A6%86%E0%A6%B0%20%E0%A6%95%E0%A7%8B%E0%A6%9F%E0%A7%87%E0%A6%B6%E0%A6%A8%20%E0%A6%9A%E0%A6%BE%E0%A6%87" target="_blank" rel="noopener">ফ্রি ডেমো / কোটেশন নিন</a>
             </article>
           </div>
+
+          <!-- ===== DEMO REQUEST FORM (EmailJS) ===== -->
+          <div class="demo-form-wrap reveal-on-scroll" id="demo-request">
+            <h3>ফ্রি ডেমো চাই</h3>
+            <p class="demo-form-lead">নিচের তথ্য দিন, আমরা যোগাযোগ করে ডেমো দেখিয়ে দেব। কথা বলার সময়: সকাল ৯টা – রাত ৯টা।</p>
+            <form id="demoRequestForm" novalidate>
+              <div class="demo-form-grid">
+                <label>মাদরাসার নাম *
+                  <input name="madrasa_name" type="text" required autocomplete="organization" placeholder="যেমন: জামিয়া ইসলামিয়া মাদরাসা" />
+                </label>
+                <label>যোগাযোগের ব্যক্তি *
+                  <input name="contact_person" type="text" required autocomplete="name" placeholder="আপনার নাম" />
+                </label>
+                <label>মোবাইল / WhatsApp *
+                  <input name="phone" type="tel" required autocomplete="tel" inputmode="tel" placeholder="01XXXXXXXXX" />
+                </label>
+                <label>Email *
+                  <input name="email" type="email" required autocomplete="email" placeholder="you@example.com" />
+                </label>
+                <label>ছাত্রসংখ্যা
+                  <select name="student_count">
+                    <option value="">বেছে নিন</option>
+                    <option>১০০-এর কম</option>
+                    <option>১০০–৩০০</option>
+                    <option>৩০০+</option>
+                  </select>
+                </label>
+                <div class="demo-form-wide demo-presets">
+                  <span class="demo-presets-label">আপনি কী চান?</span>
+                  <div class="demo-preset-chips" role="group" aria-label="বার্তা বেছে নিন">
+                    <button type="button" class="demo-chip" data-preset="আসসালামু আলাইকুম, আমি QawmiERP-এর ফ্রি ডেমো দেখতে চাই।">ডেমো দেখতে চাই</button>
+                    <button type="button" class="demo-chip" data-preset="আসসালামু আলাইকুম, আমি QawmiERP-এর দাম জানতে চাই।">দাম জানতে চাই</button>
+                    <button type="button" class="demo-chip" data-preset="আসসালামু আলাইকুম, আমি আমাদের মাদরাসায় QawmiERP চালু করতে চাই।">মাদরাসায় চালু করতে চাই</button>
+                  </div>
+                </div>
+                <label class="demo-form-wide">বার্তা
+                  <textarea name="message" id="demoMessage" rows="3" placeholder="উপর থেকে বেছে নিন, অথবা নিজে লিখুন"></textarea>
+                </label>
+              </div>
+              <input name="company_website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" class="demo-honeypot" />
+              <p class="demo-form-error" id="demoFormError" role="alert" hidden></p>
+              <p class="demo-form-success" id="demoFormSuccess" role="status" hidden></p>
+              <div class="demo-form-actions">
+                <button class="btn btn-primary btn-lg" type="submit" id="demoSubmitBtn">ডেমোর আবেদন পাঠান</button>
+                <a class="btn btn-whatsapp btn-lg" id="demoWhatsAppFallback" href="https://wa.me/8801600989555" target="_blank" rel="noopener" hidden>WhatsApp-এ পাঠান</a>
+              </div>
+            </form>
+          </div>
           <p class="pricing-note">কথা বলার সময়: সকাল ৯টা – রাত ৯টা · WhatsApp / ফোন: <a class="text-link" href="tel:+8801600989555">01600989555</a></p>
         </div>
       </section>
@@ -1001,7 +1050,7 @@
                   </svg>
                 </button>
               </h3>
-              <div class="faq-panel" id="faq2"><div class="faq-panel-inner"><p>ডেমো পেতে সাইন আপ করুন (<a class="text-link" href="https://signup.qawmierp.shop" target="_blank" rel="noopener">signup.qawmierp.shop</a>); আবেদন জমা দিলে অ্যাডমিন অনুমোদন দেবেন; অনুমোদনের পর আপনার মাদ্রাসার নিজস্ব সাবডোমেইন ও লগইন জানিয়ে দেওয়া হবে।</p></div>
+              <div class="faq-panel" id="faq2"><div class="faq-panel-inner"><p>ফ্রি ডেমো চাই (<a class="text-link" href="https://signup.qawmierp.shop" target="_blank" rel="noopener">signup.qawmierp.shop</a>); আবেদন জমা দিলে অ্যাডমিন অনুমোদন দেবেন; অনুমোদনের পর আপনার মাদ্রাসার নিজস্ব সাবডোমেইন ও লগইন জানিয়ে দেওয়া হবে।</p></div>
               </div>
             </div>
 
@@ -1177,6 +1226,7 @@
       </svg>
     </button>
 
-    <script src="./script.js?v=108"></script>
+    <script src="./script.js?v=109"></script>
+    <script src="./demo-form.js?v=2"></script>
   </body>
 </html>

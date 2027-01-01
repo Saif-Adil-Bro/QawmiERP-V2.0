@@ -19,6 +19,19 @@ import type { SignupApplicationStatus } from "@/lib/signup-applications";
 
 export const SIGNUPS_SHEET_TITLE = "Signups";
 
+export const DEMO_REQUESTS_SHEET_TITLE = "DemoRequests";
+
+export const DEMO_REQUESTS_SHEET_HEADERS = [
+  "জমার সময়",
+  "মাদ্রাসার নাম",
+  "যোগাযোগের ব্যক্তি",
+  "মোবাইল",
+  "ইমেইল",
+  "ছাত্রসংখ্যা",
+  "বার্তা",
+  "উৎস",
+] as const;
+
 export const SIGNUPS_SHEET_HEADERS = [
   "জমার সময়",
   "মাদ্রাসার নাম",
@@ -87,6 +100,32 @@ export interface GoogleSheetsSyncResult {
   skipped?: boolean;
   rowNumber?: number;
   reason?: string;
+}
+
+export interface DemoRequestSheetRowInput {
+  submittedAt?: Date | string | number;
+  madrasaName: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  studentCount?: string;
+  message?: string;
+  source?: string;
+}
+
+export function buildDemoRequestSheetRow(
+  input: DemoRequestSheetRowInput
+): [string, string, string, string, string, string, string, string] {
+  return [
+    formatDhakaDateTime(input.submittedAt ?? new Date()),
+    String(input.madrasaName ?? ""),
+    String(input.contactPerson ?? ""),
+    String(input.phone ?? ""),
+    String(input.email ?? ""),
+    String(input.studentCount ?? ""),
+    String(input.message ?? ""),
+    String(input.source ?? "qawmierp.shop demo form"),
+  ];
 }
 
 export interface GoogleSheetsRuntimeDeps {
@@ -330,7 +369,7 @@ function buildStatusCellFormatRequest(
   };
 }
 
-function buildSheetSetupRequests(sheetId: number): any[] {
+function buildSheetSetupRequests(sheetId: number, headerCount: number = SIGNUPS_SHEET_HEADERS.length): any[] {
   const requests: any[] = [
     // Freeze header row
     {
@@ -352,7 +391,7 @@ function buildSheetSetupRequests(sheetId: number): any[] {
           startRowIndex: 0,
           endRowIndex: 1,
           startColumnIndex: 0,
-          endColumnIndex: SIGNUPS_SHEET_HEADERS.length,
+          endColumnIndex: headerCount,
         },
         cell: {
           userEnteredFormat: {
@@ -420,7 +459,7 @@ function buildSheetSetupRequests(sheetId: number): any[] {
             sheetId,
             startRowIndex: 0,
             startColumnIndex: 0,
-            endColumnIndex: SIGNUPS_SHEET_HEADERS.length,
+            endColumnIndex: headerCount,
           },
         },
       },
@@ -451,13 +490,16 @@ function buildSheetSetupRequests(sheetId: number): any[] {
  * clean formatting if absent). When `createIfMissing` is false, returns `null` if
  * the tab does not exist yet.
  */
-async function resolveSignupsSheetId(
+async function resolveSheetId(
   spreadsheetId: string,
   accessToken: string,
   fetchFn: typeof fetch,
-  createIfMissing: boolean
+  createIfMissing: boolean,
+  title: string = SIGNUPS_SHEET_TITLE,
+  headers: readonly string[] = SIGNUPS_SHEET_HEADERS
 ): Promise<number | null> {
-  const cached = cachedSheetIds.get(spreadsheetId);
+  const cacheKey = `${spreadsheetId}:${title}`;
+  const cached = cachedSheetIds.get(cacheKey);
   if (typeof cached === "number") {
     return cached;
   }
@@ -472,7 +514,7 @@ async function resolveSignupsSheetId(
   const sheets: Array<{ properties?: { sheetId?: number; title?: string } }> =
     Array.isArray(meta?.sheets) ? meta.sheets : [];
   const existing = sheets.find(
-    (s) => s?.properties?.title === SIGNUPS_SHEET_TITLE
+    (s) => s?.properties?.title === title
   );
 
   let sheetId: number | null =
@@ -496,10 +538,10 @@ async function resolveSignupsSheetId(
             {
               addSheet: {
                 properties: {
-                  title: SIGNUPS_SHEET_TITLE,
+                  title,
                   gridProperties: {
                     rowCount: 1000,
-                    columnCount: SIGNUPS_SHEET_HEADERS.length,
+                    columnCount: headers.length,
                     frozenRowCount: 1,
                   },
                 },
@@ -512,13 +554,13 @@ async function resolveSignupsSheetId(
 
     const createdId = addRes?.replies?.[0]?.addSheet?.properties?.sheetId;
     if (typeof createdId !== "number") {
-      throw new Error("Failed to determine sheetId after creating Signups tab");
+      throw new Error(`Failed to determine sheetId after creating ${title} tab`);
     }
     sheetId = createdId;
     needsHeaderAndFormatting = true;
   } else if (createIfMissing) {
     // Check whether header row is already populated
-    const headerRange = encodeURIComponent(`${SIGNUPS_SHEET_TITLE}!A1:H1`);
+    const headerRange = encodeURIComponent(`${title}!A1:H1`);
     const headerRes = await sheetsRequest(
       fetchFn,
       accessToken,
@@ -536,7 +578,7 @@ async function resolveSignupsSheetId(
   }
 
   if (needsHeaderAndFormatting && sheetId !== null) {
-    const headerRange = encodeURIComponent(`${SIGNUPS_SHEET_TITLE}!A1:H1`);
+    const headerRange = encodeURIComponent(`${title}!A1:H1`);
     await sheetsRequest(
       fetchFn,
       accessToken,
@@ -546,7 +588,7 @@ async function resolveSignupsSheetId(
       {
         method: "PUT",
         body: JSON.stringify({
-          values: [[...SIGNUPS_SHEET_HEADERS]],
+          values: [[...headers]],
         }),
       }
     );
@@ -558,14 +600,14 @@ async function resolveSignupsSheetId(
       {
         method: "POST",
         body: JSON.stringify({
-          requests: buildSheetSetupRequests(sheetId),
+          requests: buildSheetSetupRequests(sheetId, headers.length),
         }),
       }
     );
   }
 
   if (sheetId !== null) {
-    cachedSheetIds.set(spreadsheetId, sheetId);
+    cachedSheetIds.set(cacheKey, sheetId);
   }
   return sheetId;
 }
@@ -639,7 +681,7 @@ export async function appendSignupToGoogleSheet(
 
     const fetchFn = deps?.fetchFn || fetch;
     const accessToken = await getAccessToken(config.credentials, deps);
-    const sheetId = await resolveSignupsSheetId(
+    const sheetId = await resolveSheetId(
       config.spreadsheetId,
       accessToken,
       fetchFn,
@@ -742,7 +784,7 @@ export async function appendSignupToGoogleSheet(
     const sid = String(
       (deps?.env || process.env).GOOGLE_SHEETS_SPREADSHEET_ID || ""
     ).trim();
-    if (sid) cachedSheetIds.delete(sid);
+    if (sid) for (const k of [...cachedSheetIds.keys()]) if (k.startsWith(`${sid}:`)) cachedSheetIds.delete(k);
 
     console.error("[google-sheets] Failed to append signup application row", {
       applicationId: params.applicationId,
@@ -779,7 +821,7 @@ export async function syncSignupStatusToGoogleSheet(
 
     const fetchFn = deps?.fetchFn || fetch;
     const accessToken = await getAccessToken(config.credentials, deps);
-    const sheetId = await resolveSignupsSheetId(
+    const sheetId = await resolveSheetId(
       config.spreadsheetId,
       accessToken,
       fetchFn,
@@ -881,7 +923,7 @@ export async function syncSignupStatusToGoogleSheet(
     const sid = String(
       (deps?.env || process.env).GOOGLE_SHEETS_SPREADSHEET_ID || ""
     ).trim();
-    if (sid) cachedSheetIds.delete(sid);
+    if (sid) for (const k of [...cachedSheetIds.keys()]) if (k.startsWith(`${sid}:`)) cachedSheetIds.delete(k);
 
     console.error("[google-sheets] Failed to sync signup status", {
       applicationId: params.applicationId,
@@ -889,5 +931,51 @@ export async function syncSignupStatusToGoogleSheet(
       error: err?.message || "Unknown error",
     });
     return { ok: false, reason: err?.message || "status_sync_failed" };
+  }
+}
+
+/**
+ * Appends one demo-request row to the "DemoRequests" tab of the same
+ * spreadsheet as signups (created with headers if absent; Signups tab is
+ * never touched). Never throws.
+ */
+export async function appendDemoRequestToGoogleSheet(
+  params: DemoRequestSheetRowInput,
+  deps?: GoogleSheetsRuntimeDeps
+): Promise<GoogleSheetsSyncResult> {
+  if (typeof window !== "undefined") {
+    return { ok: false, skipped: true, reason: "browser_context" };
+  }
+  try {
+    const config = readSheetsConfig(deps?.env);
+    if (!config) return { ok: false, skipped: true, reason: "not_configured" };
+    const fetchFn = deps?.fetchFn || fetch;
+    const accessToken = await getAccessToken(config.credentials, deps);
+    const sheetId = await resolveSheetId(
+      config.spreadsheetId,
+      accessToken,
+      fetchFn,
+      true,
+      DEMO_REQUESTS_SHEET_TITLE,
+      DEMO_REQUESTS_SHEET_HEADERS
+    );
+    if (sheetId === null) return { ok: false, reason: "sheet_unavailable" };
+    const row = buildDemoRequestSheetRow(params);
+    const appendRange = encodeURIComponent(`${DEMO_REQUESTS_SHEET_TITLE}!A:H`);
+    const appendRes = await sheetsRequest(
+      fetchFn,
+      accessToken,
+      `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(
+        config.spreadsheetId
+      )}/values/${appendRange}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+      { method: "POST", body: JSON.stringify({ values: [row] }) }
+    );
+    const rowNumber = parseRowNumberFromRange(appendRes?.updates?.updatedRange);
+    return { ok: true, rowNumber: rowNumber ?? undefined };
+  } catch (err: any) {
+    console.error("[google-sheets] Failed to append demo request row", {
+      error: err?.message || "Unknown error",
+    });
+    return { ok: false, reason: err?.message || "append_failed" };
   }
 }
