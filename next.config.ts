@@ -9,6 +9,10 @@ const nextConfig: NextConfig = {
     ? { output: EXPORT_MODE, trailingSlash: true }
     : {}),
   reactStrictMode: true,
+  // Heavy server-only packages stay out of the Turbopack bundle graph;
+  // they are runtime dependencies and load from node_modules. This
+  // cut local build peak RSS by ~200MB (2GB host, deploys #15/#16).
+  serverExternalPackages: ['ai', '@ai-sdk/openai', '@google/genai', 'nodemailer', 'postgres', 'jszip', 'qrcode', 'drizzle-orm', 'xlsx', '@supabase/supabase-js', '@supabase/ssr', 'zod'],
   typescript: {
     // Type checking runs separately (`npm run lint` = tsc --noEmit) in the
     // verification workflow. Running it inside `next build` OOM-killed the
@@ -27,9 +31,13 @@ const nextConfig: NextConfig = {
       ? {
           cpus: 1,
           webpackMemoryOptimizations: true,
-          // No separate webpack build worker process: one less Node heap
-          // competing for the 2GB plan limit (deploy #15 failed in build).
-          webpackBuildWorker: false,
+          // `next build` is Turbopack by default in Next 16, so the
+          // webpack* options above do not affect it. Writing the
+          // Turbopack filesystem cache cost ~175MB peak RSS and ~30s
+          // locally; a fresh deploy never reuses it. Measured
+          // 2027-01-01: peak 2500MB -> 2122MB with this + the
+          // serverExternalPackages list (deploys #15/#16 died in build).
+          turbopackFileSystemCacheForBuild: false,
         }
       : {}),
   },
