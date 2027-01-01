@@ -24,7 +24,13 @@ const nextConfig: NextConfig = {
     // Low-memory hosts (e.g. 2GB shared) set LOW_MEMORY_BUILD=true to keep
     // the production build inside the plan limit.
     ...(process.env.LOW_MEMORY_BUILD === 'true'
-      ? { cpus: 1, webpackMemoryOptimizations: true }
+      ? {
+          cpus: 1,
+          webpackMemoryOptimizations: true,
+          // No separate webpack build worker process: one less Node heap
+          // competing for the 2GB plan limit (deploy #15 failed in build).
+          webpackBuildWorker: false,
+        }
       : {}),
   },
   images: {
