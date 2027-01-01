@@ -1,5 +1,6 @@
 "use server";
 
+import { isFcmConfigured } from "@/lib/notifications/fcm";
 import { revalidatePath } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { writeGuard } from "@/lib/action-authorization";
@@ -338,7 +339,7 @@ function readGatewayStatusSummary(): NotificationGatewayStatusSummary {
       resendConfigured: isResendConfigured(),
     },
     push: {
-      configured: Boolean((process.env.FCM_SERVER_KEY || "").trim()),
+      configured: isFcmConfigured(),
     },
     whatsapp: {
       configured: Boolean(

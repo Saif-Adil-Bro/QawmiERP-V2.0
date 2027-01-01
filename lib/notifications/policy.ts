@@ -71,16 +71,39 @@ export function isConfidentialOrOtpEvent(
 }
 
 /**
+ * OTP / secret / confidential events must never go to push either (lock-screen
+ * preview + third-party relay). Single deliberate exception: STUDENT_HEALTH_ALERT
+ * is an existing guardian flow where staff explicitly choose push for a
+ * server-verified linked guardian user — that behaviour is preserved.
+ */
+export function isPushUnsafeEvent(
+  event?: string | null,
+  opts?: { confidential?: boolean; metadata?: Record<string, unknown> | null },
+): boolean {
+  if (String(event || "").trim().toUpperCase() === "STUDENT_HEALTH_ALERT") {
+    return false;
+  }
+  return isConfidentialOrOtpEvent(event, opts);
+}
+
+/**
  * Removes channels that are disallowed for a given event (e.g., strips `telegram`
- * for confidential/OTP events even when explicitly requested or configured first).
+ * for confidential/OTP events even when explicitly requested or configured first,
+ * and strips `push` for OTP/secret/confidential events — see isPushUnsafeEvent).
  */
 export function stripUnsafeChannelsForEvent(
   chain: NotificationChannel[],
   event?: string | null,
   opts?: { confidential?: boolean; metadata?: Record<string, unknown> | null },
 ): NotificationChannel[] {
-  if (!isConfidentialOrOtpEvent(event, opts)) return [...chain];
-  return chain.filter((ch) => ch !== "telegram");
+  let next = [...chain];
+  if (isConfidentialOrOtpEvent(event, opts)) {
+    next = next.filter((ch) => ch !== "telegram");
+  }
+  if (isPushUnsafeEvent(event, opts)) {
+    next = next.filter((ch) => ch !== "push");
+  }
+  return next;
 }
 
 export function normalizeNotificationSettings(raw: unknown): MadrasaNotificationSettings {

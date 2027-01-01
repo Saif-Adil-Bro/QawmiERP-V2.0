@@ -61,6 +61,34 @@ export async function addNotice(formData: FormData) {
     newValue: { title, target_audience, class_id },
   });
 
+  // Guardian/teacher push (Batch B) — fail-soft, never blocks the publish.
+  // No confidential content: title + portal link only.
+  try {
+    const { broadcastPushNotification, NOTICE_PUBLISHED_EVENT } = await import(
+      "@/lib/notifications/broadcast"
+    );
+    await broadcastPushNotification({
+      madrasaId: finalMadrasaId,
+      event: NOTICE_PUBLISHED_EVENT,
+      subject: "নতুন নোটিশ",
+      body: title,
+      audience:
+        target_audience === "Teachers"
+          ? "teachers"
+          : target_audience === "Students"
+            ? "guardians"
+            : "all",
+      classId: class_id,
+      actorId: user.id,
+      metadata: {
+        noticeId: insertedNotice?.id || "",
+        link: "/portal/notices",
+      },
+    });
+  } catch {
+    // push is best-effort; notice is already published
+  }
+
   revalidatePath("/dashboard/communication/notices");
   revalidatePath("/portal/notices");
   revalidatePath("/portal");
