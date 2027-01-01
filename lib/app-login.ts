@@ -28,7 +28,7 @@ export async function completeAppLogin(
     const db = await createAdminClient();
     const { data: row, error } = await db
       .from("users")
-      .select("*,madrasas!madrasa_id(id,name,contact_email)")
+      .select("*,madrasas!madrasa_id(id,name,contact_email,logo_url)")
       .eq("id", session.user.id)
       .maybeSingle();
     if (error) throw new Error("Profile unavailable");

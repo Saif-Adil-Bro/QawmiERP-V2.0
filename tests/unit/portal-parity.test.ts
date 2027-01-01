@@ -308,7 +308,7 @@ describe("Cross-portal parity", () => {
           status,
         })),
       ),
-    ).toMatchObject({ total: 4, percentage: 25 });
+    ).toMatchObject({ total: 4, percentage: 33 });
     expect(validDate("2026-02-30")).toBe(false);
   });
   it("does not invent records or display another class or student’s homework/holidays", () => {

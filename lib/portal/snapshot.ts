@@ -39,6 +39,7 @@ function projectSnapshotTeacher(
       first_name: teacherRow.first_name ?? null,
       last_name: teacherRow.last_name ?? null,
       name: fullName || display.name,
+      full_name: fullName || display.name,
       designation: teacherRow.designation ?? display.designation ?? null,
       photo_url: teacherRow.photo_url ?? null,
     };
@@ -47,7 +48,9 @@ function projectSnapshotTeacher(
     return {
       id: staffRow.id,
       name: display.name,
+      full_name: display.name,
       designation: display.designation,
+      photo_url: staffRow.photo_url ?? null,
     };
   }
   return null;
@@ -72,11 +75,29 @@ export async function portalSnapshot(
     role: i.userRow.role,
     full_name: i.userRow.full_name,
   };
+  // Madrasa identity for portal headers/drawers (logo included).
+  // Fail-soft: a lookup hiccup must not break the whole snapshot.
+  let madrasa: { id: string; name: string | null; logo_url: string | null } = {
+    id: i.tenant,
+    name: null,
+    logo_url: null,
+  };
+  try {
+    const { data } = await i.db
+      .from("madrasas")
+      .select("id,name,logo_url")
+      .eq("id", i.tenant)
+      .maybeSingle();
+    if (data) madrasa = { id: data.id, name: data.name ?? null, logo_url: data.logo_url ?? null };
+  } catch {
+    // keep the id-only fallback above
+  }
   const base = {
     version: 1,
     portal,
     is_admin_preview: false,
     profile,
+    madrasa,
     students: [] as any[],
     classes: [] as any[],
     active_student: null as any,
@@ -216,7 +237,19 @@ export async function portalSnapshot(
       child.id,
       meta,
     );
-    results.push(...rawResults);
+    // Mobile contract: each result row carries its exam title + subject
+    // grade (raw exam_results rows have neither), else clients show a
+    // generic "পরীক্ষা" with no grade.
+    const gradeBySubject = new Map(
+      (summary.subjects || []).map((s: any) => [s.subjectName, s.gradeLabel]),
+    );
+    results.push(
+      ...rawResults.map((r: any) => ({
+        ...r,
+        exam_name: ex.title ?? null,
+        grade: r.grade ?? gradeBySubject.get(r.subject_name) ?? null,
+      })),
+    );
     summaries.push({
       id: `${child.id}_${ex.id}`,
       student_id: child.id,

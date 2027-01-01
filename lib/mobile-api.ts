@@ -274,7 +274,7 @@ export async function authenticateMobileRequest(
 
     const { data: userRow, error: profileError } = await adminClient
       .from("users")
-      .select("*, madrasas!madrasa_id(id, name, contact_email)")
+      .select("*, madrasas!madrasa_id(id, name, contact_email, logo_url)")
       .eq("id", user.id).eq("madrasa_id",session.madrasa_id)
       .maybeSingle();
     if (profileError) return {ok:false,response:mobileError("প্রোফাইল যাচাই করা যায়নি।",503,"PROFILE_UNAVAILABLE")};

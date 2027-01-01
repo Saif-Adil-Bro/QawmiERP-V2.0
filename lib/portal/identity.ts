@@ -42,6 +42,13 @@ const STUDENT_PORTAL_EXCLUDED_FIELDS = [
   "password_hash",
 ] as const;
 
+export function studentFullName(s: Record<string, any>): string {
+  return (
+    String(s?.full_name || "").trim() ||
+    [s?.first_name, s?.last_name].filter(Boolean).join(" ").trim()
+  );
+}
+
 export function sanitizeStudentPortalChild<T extends Record<string, any>>(
   student: T,
 ): T {
@@ -50,6 +57,11 @@ export function sanitizeStudentPortalChild<T extends Record<string, any>>(
   for (const key of STUDENT_PORTAL_EXCLUDED_FIELDS) {
     delete clone[key];
   }
+  // Mobile contract aliases: clients read full_name / student_id_code,
+  // the row itself carries first/last name + student_id_formatted.
+  clone.full_name = studentFullName(clone);
+  clone.student_id_code =
+    clone.student_id_formatted ?? clone.student_id_code ?? clone.student_id ?? null;
   return clone as T;
 }
 
@@ -63,6 +75,11 @@ export function projectStudentPortalSibling(s: Record<string, any>) {
     madrasa_id: s.madrasa_id,
     first_name: s.first_name ?? null,
     last_name: s.last_name ?? null,
+    full_name: studentFullName(s),
+    roll_number: s.roll_number ?? null,
+    student_id_formatted: s.student_id_formatted ?? s.student_id ?? null,
+    student_id_code:
+      s.student_id_formatted ?? s.student_id_code ?? s.student_id ?? null,
     class_id: s.class_id ?? null,
     class_name: resolvedClassName,
     classes: s.classes
@@ -610,6 +627,7 @@ export async function teacherStudents(
           branch_id: branch_id ?? null,
           first_name,
           last_name,
+          full_name: [first_name, last_name].filter(Boolean).join(" ").trim(),
           class_id,
           class_name: resolvedClassName,
           classes: classes || { id: class_id, name: resolvedClassName },
@@ -617,6 +635,7 @@ export async function teacherStudents(
           roll_number,
           student_id: computedId,
           student_id_formatted: computedId,
+          student_id_code: computedId,
           student_status,
           photo_url,
           guardian_name,

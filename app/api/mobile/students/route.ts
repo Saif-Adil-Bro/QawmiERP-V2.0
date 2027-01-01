@@ -26,7 +26,11 @@ const { GET, POST } = createMobileTableHandlers({
       "students",
       "phone",
     );
-    return allowUnmasked ? row : maskStudentSensitiveFields(row, false);
+    const presented = {
+      ...row,
+      full_name: [row.first_name, row.last_name].filter(Boolean).join(" ").trim(),
+    };
+    return allowUnmasked ? presented : maskStudentSensitiveFields(presented, false);
   },
   beforeWrite: guardMobileStudentWrite,
   afterCreate: async (row, ctx, db) => {

@@ -9,6 +9,10 @@ const { GET, POST } = createMobileTableHandlers({
   writeModule: "teachers",
   createPermissions: ["teacher.create"],
   select: "id, madrasa_id, first_name, last_name, phone, email, designation, created_at",
+  presentRow: (row) => ({
+    ...row,
+    full_name: [row.first_name, row.last_name].filter(Boolean).join(" ").trim(),
+  }),
   searchColumns: ["first_name", "last_name", "phone", "email", "designation"],
   filterColumns: ["designation"],
   defaultSort: "created_at",

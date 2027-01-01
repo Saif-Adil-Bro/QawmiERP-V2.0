@@ -529,7 +529,11 @@ export async function getAttendanceReport(
           late,
           leave,
           total,
-          percentage: total ? Math.round((present * 100) / total) : null,
+          // Leave excluded from the denominator (attendanceStats parity).
+          percentage:
+            present + absent + late
+              ? Math.round((present * 100) / (present + absent + late))
+              : null,
         });
       }
       return map;
