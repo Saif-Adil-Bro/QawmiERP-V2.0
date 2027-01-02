@@ -5,7 +5,7 @@ import {
   mobileSuccess,
   parsePagination,
 } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import {
   formatCardNumber,
   generateVerificationToken,
@@ -45,7 +45,11 @@ export async function GET(req: NextRequest) {
 
   try {
     const { page, limit, search, searchParams } = parsePagination(req);
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    // Web ID cards live in merged madrasa metadata (legacy registration_no
+    // blob wins over the dedicated column); read the same source as web.
+    // readJsonStore("meta") alone sees only the dedicated column and can
+    // miss issued cards when the two stores diverge.
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     let items: StudentIDCard[] = Array.isArray(store.id_cards) ? store.id_cards : [];
 
     if (portalIds) {
@@ -157,7 +161,7 @@ export async function POST(req: NextRequest) {
       className = clsRow.name || "";
     }
 
-    const store = await readJsonStore(tenant, "meta");
+    const store = await getMadrasaMetadata(tenant, true);
     const cards: StudentIDCard[] = Array.isArray(store.id_cards) ? [...store.id_cards] : [];
     const currentSession = Array.isArray(store.sessions)
       ? store.sessions.find((s: any) => s?.is_current)
@@ -176,7 +180,7 @@ export async function POST(req: NextRequest) {
     const yearShort = todayStr.slice(2, 4) || "26";
     const prefix = (await getMadrasaPrefixById(tenant).catch(() => "")) || "QM";
 
-    const profile = (store.student_profiles || {})[student.id] || {};
+    const profile: any = (store.student_profiles || {})[student.id] || {};
     const studentCode = normalizeStudentIdCode(
       profile.student_id || profile.student_id_code || student.roll_number,
       counter,
@@ -241,7 +245,7 @@ export async function POST(req: NextRequest) {
     store.id_cards = [newCard, ...cards];
     store.id_card_counter = counter;
 
-    const saved = await writeJsonStore(tenant, "meta", store);
+    const saved = await saveMadrasaMetadata(tenant, store);
     if (!saved) {
       return mobileError("আইডি কার্ড সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }

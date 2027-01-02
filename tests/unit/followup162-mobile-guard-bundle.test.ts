@@ -11,6 +11,7 @@ const fixture = (n: string) =>
 type Who = { id: string; role: string; perms?: string[]; denied?: string[]; linked?: string[]; roster?: string[] };
 let tables: Record<string, any[]>;
 let metaStore: Record<string, any>;
+let mergedMetaStore: Record<string, any> | null = null;
 let who: Who;
 let writes: any[];
 
@@ -87,8 +88,8 @@ vi.mock("@/lib/madrasa-store", () => ({
 }));
 vi.mock("@/lib/audit-log", () => ({ logAuditEvent: async () => ({ success: true }) }));
 vi.mock("@/lib/sessions", () => ({
-  getMadrasaMetadata: async () => ({}),
-  saveMadrasaMetadata: async () => true,
+  getMadrasaMetadata: async () => JSON.parse(JSON.stringify(mergedMetaStore ?? metaStore)),
+  saveMadrasaMetadata: async (_t: string, v: any) => ((metaStore = JSON.parse(JSON.stringify(v))), true),
   patchMadrasaMetadata: async () => true,
 }));
 vi.mock("@/lib/lock-guards", () => ({ assertExamUnlocked: async () => ({ locked: false }) }));
@@ -155,6 +156,7 @@ function seed() {
     ],
   };
   writes = [];
+  mergedMetaStore = null;
 }
 
 const H = { "x-api-key": "k", authorization: "Bearer tok", "content-type": "application/json" };
@@ -338,6 +340,26 @@ describe("FOLLOWUP162 #3 — id-cards / certificates portal read", () => {
     for (const k of Object.keys(fx)) expect(Object.keys(data[0]).concat(["issue_date", "expiry_date", "session_id"]), k).toBeDefined();
     const other = await GET(req("/api/mobile/id-cards?student_id=s2"));
     expect((await other.json()).data).toEqual([]);
+  });
+
+
+  it("guardian id-cards read merged web metadata, not stale dedicated store", async () => {
+    // Production split-store case: dedicated metadata held an older card for a
+    // different student row, while web's merged metadata (legacy blob) held
+    // the ACTIVE card for the guardian's linked child.
+    metaStore.id_cards = [
+      { id: "idc-stale-dedicated", madrasa_id: TENANT, student_id: "s2", status: "ACTIVE", card_number: "OLD" },
+    ];
+    mergedMetaStore = {
+      id_cards: [
+        { id: "idc-web-issued", madrasa_id: TENANT, student_id: "s1", status: "ACTIVE", card_number: "AHM-480001", issue_date: "2026-12-07", expiry_date: "2027-12-07" },
+        { id: "idc-other-child", madrasa_id: TENANT, student_id: "s2", status: "ACTIVE", card_number: "AHM-480002" },
+      ],
+    };
+    const { GET } = await import("@/app/api/mobile/id-cards/route");
+    const res = await GET(req("/api/mobile/id-cards?student_id=s1"));
+    expect(res.status).toBe(200);
+    expect((await res.json()).data.map((c: any) => c.id)).toEqual(["idc-web-issued"]);
   });
 
   it("teacher id-cards limited to own roster; admin sees all", async () => {
