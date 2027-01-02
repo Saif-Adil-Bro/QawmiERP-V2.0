@@ -390,13 +390,68 @@ export function normalizeStudentIdCode(rawInput?: any, fallbackCounter = 1): str
   return String(480000 + cnt);
 }
 
+function normalizeCertificatePrefix(prefix?: string | null): string {
+  const p = String(prefix || "").trim().toUpperCase().replace(/[-\s]+$/, "");
+  return p || "CERT";
+}
+
 /**
- * Format Certificate Number (e.g. CERT-480001)
+ * Extracts the trailing serial from an issued certificate number for the
+ * given prefix (e.g. CERT-00007 -> 7, CERT-2026-000125 -> 125,
+ * legacy student-derived CERT-480001 -> 480001). Numbers issued under a
+ * different prefix do not belong to this series and return null.
  */
-export function formatCertificateNumber(prefix: string, year: string, counter: number, studentIdCode?: string): string {
-  const p = prefix ? prefix.trim().toUpperCase() : "CERT";
-  const stdCode = normalizeStudentIdCode(studentIdCode, counter);
-  return `${p}-${stdCode}`;
+export function parseCertificateSerial(
+  certificateNumber?: string | null,
+  prefix?: string | null
+): number | null {
+  const raw = String(certificateNumber || "").trim().toUpperCase();
+  if (!raw) return null;
+  const p = normalizeCertificatePrefix(prefix);
+  if (!raw.startsWith(`${p}-`) && !raw.startsWith(`${p}/`)) return null;
+  const match = raw.match(/(\d+)$/);
+  if (!match) return null;
+  const serial = Number.parseInt(match[1], 10);
+  return Number.isFinite(serial) && serial > 0 ? serial : null;
+}
+
+/**
+ * Next certificate serial: max(existing issued serials, stored counter) + 1.
+ * The stored counter keeps deleted/voided numbers from ever being reused;
+ * legacy numbers (including duplicates already issued) are never renumbered,
+ * they only raise the floor so new certificates cannot collide with them.
+ */
+export function nextCertificateSerial(
+  existing: Array<{ certificate_number?: string | null } | string | null | undefined>,
+  storedCounter?: number | null,
+  prefix?: string | null
+): number {
+  let max = typeof storedCounter === "number" && storedCounter > 0 ? Math.trunc(storedCounter) : 0;
+  for (const item of existing || []) {
+    const number = typeof item === "string" ? item : item?.certificate_number;
+    const serial = parseCertificateSerial(number, prefix);
+    if (serial !== null && serial > max) max = serial;
+  }
+  return max + 1;
+}
+
+/**
+ * Format Certificate Number as prefix + zero-padded serial (e.g. CERT-00001).
+ * The serial is per-certificate, never derived from the student ID — one
+ * student holding two certificates must get two different numbers.
+ * `year`/`studentIdCode` are accepted for call-site compatibility and ignored.
+ */
+export function formatCertificateNumber(
+  prefix: string,
+  year: string,
+  counter: number,
+  studentIdCode?: string
+): string {
+  void year;
+  void studentIdCode;
+  const p = normalizeCertificatePrefix(prefix);
+  const serial = typeof counter === "number" && counter > 0 ? Math.trunc(counter) : 1;
+  return `${p}-${String(serial).padStart(5, "0")}`;
 }
 
 /**

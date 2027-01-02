@@ -6,7 +6,7 @@ import {
   parsePagination,
   type MobileAuthContext,
 } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { mobileLeavesBeforeCreate, presentMobileLeaveRow } from "@/lib/mobile-hr-guard";
 import { teacherRoles } from "@/lib/portal/rules";
 
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const { page, limit } = parsePagination(req);
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const keys = ownKeys(auth.ctx, store);
     const own = (Array.isArray(store.leave_applications) ? store.leave_applications : []).filter(
       (l: any) =>
@@ -82,7 +82,7 @@ export async function POST(req: NextRequest) {
       return mobileError("শুরুর ও শেষের তারিখ আবশ্যক।", 400, "VALIDATION_ERROR");
     }
 
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const items: any[] = Array.isArray(store.leave_applications) ? store.leave_applications : [];
     const check = await mobileLeavesBeforeCreate({ body, ctx: auth.ctx, items, store });
     if (check?.error) return check.error;
@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
       updated_at: now,
     };
     store.leave_applications = [item, ...items];
-    if (!(await writeJsonStore(auth.ctx.madrasaId, "meta", store))) {
+    if (!(await saveMadrasaMetadata(auth.ctx.madrasaId, store))) {
       return mobileError("তথ্য সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }
     return mobileSuccess(presentMobileLeaveRow(item, auth.ctx), "Created successfully", undefined, 201, req);

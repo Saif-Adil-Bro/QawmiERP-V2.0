@@ -5,7 +5,7 @@ import {
   mobileSuccess,
   parsePagination,
 } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
 import type { TransportVehicle } from "@/lib/transport-utils";
 
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const { page, limit, from, to, search } = parsePagination(req);
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     let items: TransportVehicle[] = Array.isArray(store.transport_vehicles)
       ? store.transport_vehicles
       : [];
@@ -118,12 +118,12 @@ export async function POST(req: NextRequest) {
       createdAt: now,
     };
 
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta", true);
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId, true);
     const items: TransportVehicle[] = Array.isArray(store.transport_vehicles)
       ? store.transport_vehicles
       : [];
     store.transport_vehicles = [newItem, ...items];
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("গাড়ির তথ্য সংরক্ষণ করা যায়নি।", 500, "STORE_WRITE_FAILED");
     }

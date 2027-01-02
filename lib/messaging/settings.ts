@@ -1,5 +1,5 @@
 import { getStructuredMadrasaSetting, saveStructuredMadrasaSetting } from "@/lib/structured-config";
-import { readJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { teacherRoles } from "@/lib/portal/rules";
 import {
   DEFAULT_MESSAGING_ACCESS_CONTROL,
@@ -174,7 +174,7 @@ export async function loadAdminMessagingControlOverview(
         .select("teacher_id, class_id, madrasa_id")
         .eq("madrasa_id", madrasaId),
     ).catch(() => ({ data: [] })),
-    Promise.resolve(readJsonStore(madrasaId, "meta")).catch(() => ({})),
+    Promise.resolve(getMadrasaMetadata(madrasaId)).catch(() => ({})),
   ]);
 
   const classRows = (Array.isArray(classesRes?.data) ? classesRes.data : []).filter(

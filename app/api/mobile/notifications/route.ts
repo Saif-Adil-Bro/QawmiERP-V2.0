@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { authenticateMobileRequest, mobileError, mobileSuccess, parsePagination } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 
 export const dynamic = "force-dynamic";
 
@@ -67,7 +67,7 @@ export async function GET(req: NextRequest) {
   if (!auth.ok) return auth.response;
 
   const { page, limit } = parsePagination(req);
-  const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+  const store = await getMadrasaMetadata(auth.ctx.madrasaId);
   const rawNotifs: any[] = Array.isArray(store.system_notifications)
     ? store.system_notifications
     : [];
@@ -109,7 +109,7 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     if (!store.notification_read_ids) store.notification_read_ids = {};
     const current: string[] = Array.isArray(store.notification_read_ids[auth.ctx.userId])
       ? store.notification_read_ids[auth.ctx.userId]
@@ -137,7 +137,7 @@ export async function PATCH(req: NextRequest) {
       return mobileError("notification_id বা mark_all: true আবশ্যক।", 400, "VALIDATION_ERROR");
     }
 
-    await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     return mobileSuccess({ updated: true }, "নোটিফিকেশন আপডেট হয়েছে।");
   } catch (err: any) {
     return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");

@@ -149,10 +149,11 @@ function seed() {
       { id: "idc-1", madrasa_id: TENANT, student_id: "s1", status: "ACTIVE", card_number: "A" },
       { id: "idc-2", madrasa_id: TENANT, student_id: "s2", status: "ACTIVE", card_number: "B" },
     ],
-    issued_certificates: [
-      { id: "cert-1", madrasa_id: TENANT, student_id: "s1", student_name: "আলি", type: "TESTIMONIAL" },
-      { id: "cert-2", madrasa_id: TENANT, student_id: "s2", student_name: "বেলাল", type: "TESTIMONIAL" },
-      { id: "cert-x", madrasa_id: OTHER, student_id: "s1", student_name: "other-tenant", type: "TESTIMONIAL" },
+    certificates: [
+      { id: "cert-1", madrasa_id: TENANT, student_id: "s1", certificate_number: "CERT-480001", certificate_type_title: "অধ্যয়নরত প্রত্যয়নপত্র", status: "ISSUED", snapshot: { student_name: "আলি" } },
+      { id: "cert-draft", madrasa_id: TENANT, student_id: "s1", certificate_number: "CERT-480003", certificate_type_title: "খসড়া", status: "DRAFT", snapshot: { student_name: "আলি" } },
+      { id: "cert-2", madrasa_id: TENANT, student_id: "s2", certificate_number: "CERT-480002", certificate_type_title: "চারিত্রিক সনদপত্র", status: "ISSUED", snapshot: { student_name: "বেলাল" } },
+      { id: "cert-x", madrasa_id: OTHER, student_id: "s1", certificate_number: "CERT-999999", certificate_type_title: "other-tenant", status: "ISSUED", snapshot: { student_name: "other-tenant" } },
     ],
   };
   writes = [];
@@ -387,12 +388,47 @@ describe("FOLLOWUP162 #3 — id-cards / certificates portal read", () => {
     expect((await (await GET(req("/api/mobile/certificates"))).json()).data).toEqual([]);
   });
 
+  it("guardian certificates read merged web metadata (meta.certificates), not stale dedicated store; legacy duplicates unchanged", async () => {
+    metaStore.certificates = [
+      { id: "cert-stale", madrasa_id: TENANT, student_id: "s2", certificate_number: "CERT-00001", status: "ISSUED", snapshot: { student_name: "বেলাল" } },
+    ];
+    mergedMetaStore = {
+      certificates: [
+        { id: "cert-web-1", madrasa_id: TENANT, student_id: "s1", certificate_number: "CERT-480001", certificate_type_title: "অধ্যয়নরত প্রত্যয়নপত্র", status: "ISSUED", snapshot: { student_name: "আলি" } },
+        { id: "cert-web-2", madrasa_id: TENANT, student_id: "s1", certificate_number: "CERT-480001", certificate_type_title: "চারিত্রিক সনদপত্র", status: "ISSUED", snapshot: { student_name: "আলি" } },
+        { id: "cert-web-other", madrasa_id: TENANT, student_id: "s2", certificate_number: "CERT-480002", status: "ISSUED", snapshot: { student_name: "বেলাল" } },
+      ],
+    };
+    const { GET } = await import("@/app/api/mobile/certificates/route");
+    const res = await GET(req("/api/mobile/certificates?student_id=s1"));
+    expect(res.status).toBe(200);
+    const { data } = await res.json();
+    expect(data.map((c: any) => c.id)).toEqual(["cert-web-1", "cert-web-2"]);
+    // Legacy duplicate numbers are shown as issued, never renumbered on read.
+    expect(data.map((c: any) => c.certificate_number)).toEqual(["CERT-480001", "CERT-480001"]);
+    expect(data[0].student_name).toBe("আলি");
+    expect(data[0].type).toBe("অধ্যয়নরত প্রত্যয়নপত্র");
+  });
+
+  it("admin mobile certificate create gets next sequential serial, not student-derived", async () => {
+    who = { id: "u-a1", role: "admin", perms: ["certificates.create", "certificates.issue"] };
+    const cert = await import("@/app/api/mobile/certificates/route");
+    const res = await cert.POST(req("/api/mobile/certificates", "POST", { student_id: "s1", type: "চারিত্রিক সনদপত্র" }));
+    expect(res.status).toBe(201);
+    const { data } = await res.json();
+    // Existing max serial is CERT-480003 (draft counts as issued series), so next is 480004.
+    expect(data.certificate_number).toBe("CERT-480004");
+    expect(metaStore.certificate_counter).toBe(480004);
+    const res2 = await cert.POST(req("/api/mobile/certificates", "POST", { student_id: "s1", type: "অধ্যয়নরত প্রত্যয়নপত্র" }));
+    expect((await res2.json()).data.certificate_number).toBe("CERT-480005");
+  });
+
   it("writes stay portal-closed for guardians", async () => {
     const cert = await import("@/app/api/mobile/certificates/route");
     expect((await cert.POST(req("/api/mobile/certificates", "POST", { student_id: "s1", type: "TESTIMONIAL" }))).status).toBe(403);
     const cards = await import("@/app/api/mobile/id-cards/route");
     expect((await cards.POST(req("/api/mobile/id-cards", "POST", { student_id: "s1" }))).status).toBe(403);
     expect(metaStore.id_cards).toHaveLength(2);
-    expect(metaStore.issued_certificates).toHaveLength(3);
+    expect(metaStore.certificates).toHaveLength(4);
   });
 });

@@ -4,7 +4,7 @@ import { mobileHolidaysBeforeUpdate } from "@/lib/mobile-hr-guard";
 export const dynamic = "force-dynamic";
 
 const { GET, PATCH, PUT, DELETE } = createMobileMetadataItemHandlers({
-  storeKey: "holidays",
+  storeKey: "academic_holidays",
   module: "holidaysRead",
   writeModule: "holidays",
   deleteModule: "holidays",

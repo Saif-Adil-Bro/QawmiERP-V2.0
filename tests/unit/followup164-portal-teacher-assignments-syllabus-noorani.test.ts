@@ -70,6 +70,11 @@ vi.mock("@/lib/madrasa-store", () => ({
   writeJsonStore: async (_t: string, _k: string, v: any) => ((metaStore = JSON.parse(JSON.stringify(v))), true),
   mergeJsonStore: async () => true,
 }));
+vi.mock("@/lib/sessions", () => ({
+  getMadrasaMetadata: async () => JSON.parse(JSON.stringify(metaStore)),
+  saveMadrasaMetadata: async (_t: string, v: any) => ((metaStore = JSON.parse(JSON.stringify(v))), true),
+  patchMadrasaMetadata: async () => true,
+}));
 vi.mock("@/lib/audit-log", () => ({ logAuditEvent: async () => ({ success: true }) }));
 vi.mock("@/lib/module-scope", () => ({
   getModuleClassScope: async () => null,

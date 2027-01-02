@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { logAuditEvent } from "@/lib/audit-log";
 import { mobileError, type MobileAuthContext, type MobileWriteCheck } from "@/lib/mobile-api";
-import { readJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { decodeRoutineMeta } from "@/lib/routine-helper";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { normalizeKitabBookTitle } from "@/lib/syllabus";
@@ -408,7 +408,7 @@ export async function resolveMobileTeacherScope(
       if (r?.class_id) allowedClassIds.add(String(r.class_id));
     }
     try {
-      const meta = await readJsonStore(tenant, "meta");
+      const meta = await getMadrasaMetadata(tenant);
       const ctMap = (meta as any)?.class_teachers || {};
       for (const [cid, tid] of Object.entries(ctMap)) {
         if (String(tid) === teacherId) allowedClassIds.add(String(cid));
@@ -538,7 +538,7 @@ export const guardMobileSession: MobileWriteCheck = async ({
       );
     }
 
-    const meta = await readJsonStore(tenant, "meta");
+    const meta = await getMadrasaMetadata(tenant);
     const enrollments = Array.isArray(meta.enrollments) ? meta.enrollments : [];
     const syllabuses = Array.isArray(meta.syllabuses) ? meta.syllabuses : [];
     const linkedEnrollments = enrollments.filter(
@@ -707,7 +707,7 @@ export const guardMobileClass: MobileWriteCheck = async ({
     if (checks.some((c) => c.error)) {
       return mobileError("জামাতের যুক্ত রেকর্ড যাচাই করা যায়নি।", 503, "LINK_CHECK_FAILED");
     }
-    const meta = await readJsonStore(tenant, "meta");
+    const meta = await getMadrasaMetadata(tenant);
     const metaLinked =
       (Array.isArray(meta.enrollments)
         ? meta.enrollments.filter((e: any) => String(e?.class_id) === String(id)).length
@@ -891,7 +891,7 @@ export const guardMobileSubject: MobileWriteCheck = async ({
     if (checks.some((c) => c.error)) {
       return mobileError("বিষয়ের যুক্ত রেকর্ড যাচাই করা যায়নি।", 503, "LINK_CHECK_FAILED");
     }
-    const meta = await readJsonStore(tenant, "meta");
+    const meta = await getMadrasaMetadata(tenant);
     const metaLinked = Array.isArray(meta.syllabuses)
       ? meta.syllabuses.filter((s: any) => String(s?.subject_id) === String(id)).length
       : 0;

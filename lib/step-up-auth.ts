@@ -22,6 +22,7 @@ import {
 import QRCode from "qrcode";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { readJsonStore, mergeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { isMissingTableError, logAuditEvent } from "@/lib/audit-log";
 import { DEFAULT_SMS_GATEWAY_CONFIG, type SMSGatewayConfig } from "@/lib/sms-gateway";
 import { maskEmailAddress, maskPhoneNumber } from "@/lib/pii-masking";
@@ -1448,7 +1449,7 @@ async function deliverSmsOtp(
   otpCode: string
 ): Promise<{ delivered: boolean; note?: string }> {
   try {
-    const meta = await readJsonStore(madrasaId, "meta");
+    const meta = await getMadrasaMetadata(madrasaId);
     const config: SMSGatewayConfig = {
       ...DEFAULT_SMS_GATEWAY_CONFIG,
       ...(meta?.sms_gateway || {}),

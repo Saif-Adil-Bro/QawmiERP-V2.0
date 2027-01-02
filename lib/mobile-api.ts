@@ -9,6 +9,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { assertActiveAccount, type ServerPermissionContext } from "@/lib/permissions-server";
 import { canReadSchoolFinance, canReadZakatOrFundraising, MODULE_POLICIES, type ModuleKey } from "@/lib/action-authorization";
 import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import {
   applyActiveFilter,
   fromIncludingDeleted,
@@ -1255,6 +1256,33 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
   return { GET, PATCH: updateHandler, PUT: updateHandler, DELETE };
 }
 
+/**
+ * Metadata-backed mobile modules must read/write the SAME merged madrasa
+ * metadata as web (`getMadrasaMetadata`: dedicated column merged under the
+ * legacy registration_no blob, legacy wins). Reading only the dedicated
+ * column (`readJsonStore(..., "meta")`) misses web-issued records whenever
+ * the two stores diverge (ID cards, certificates). Security store is
+ * unchanged.
+ */
+async function readMobileMetadataStore(
+  madrasaId: string,
+  kind: "meta" | "security"
+): Promise<Record<string, any>> {
+  return kind === "meta"
+    ? getMadrasaMetadata(madrasaId)
+    : readJsonStore(madrasaId, kind);
+}
+
+async function writeMobileMetadataStore(
+  madrasaId: string,
+  kind: "meta" | "security",
+  store: Record<string, any>
+): Promise<boolean> {
+  return kind === "meta"
+    ? saveMadrasaMetadata(madrasaId, store)
+    : writeJsonStore(madrasaId, kind, store);
+}
+
 export interface MetadataListConfig {
   storeKey: string;
   storeKind?: "meta" | "security";
@@ -1291,6 +1319,8 @@ export interface MetadataListConfig {
     field: string;
   };
   presentRow?: (row: any, ctx: MobileAuthContext) => any;
+  /** Extra row visibility filter applied after tenant/portal scoping. */
+  filterRow?: (row: any, ctx: MobileAuthContext) => boolean;
   beforeCreate?: (input: {
     db?: Awaited<ReturnType<typeof createAdminClient>>;
     body: Record<string, any>;
@@ -1351,12 +1381,15 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
 
     try {
       const { page, limit, search } = parsePagination(req);
-      const store = await readJsonStore(auth.ctx.madrasaId, kind);
+      const store = await readMobileMetadataStore(auth.ctx.madrasaId, kind);
       let items: any[] = (
         Array.isArray(store[config.storeKey]) ? store[config.storeKey] : []
       ).filter((item: any) => !item?.madrasa_id || item.madrasa_id === auth.ctx.madrasaId);
       if (portalIds && portalFilterField) {
         items = items.filter((item: any) => portalIds!.has(String(item?.[portalFilterField!] ?? "")));
+      }
+      if (config.filterRow) {
+        items = items.filter((item: any) => config.filterRow!(item, auth.ctx));
       }
 
       if (search && config.searchFields && config.searchFields.length > 0) {
@@ -1439,7 +1472,7 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
         }
       }
 
-      const store = await readJsonStore(auth.ctx.madrasaId, kind);
+      const store = await readMobileMetadataStore(auth.ctx.madrasaId, kind);
       const items: any[] = Array.isArray(store[config.storeKey])
         ? store[config.storeKey]
         : [];
@@ -1450,7 +1483,11 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
           db: auth.adminClient,
           body,
           ctx: auth.ctx,
-          items,
+          // Tenant-scoped view only; stray other-tenant rows never influence
+          // validation or serial allocation.
+          items: items.filter(
+            (item: any) => !item?.madrasa_id || item.madrasa_id === auth.ctx.madrasaId
+          ),
           store,
         });
         if (check?.error) return check.error;
@@ -1469,7 +1506,7 @@ export function createMobileMetadataHandlers(config: MetadataListConfig) {
       };
 
       store[config.storeKey] = [newItem, ...items];
-      const saved = await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      const saved = await writeMobileMetadataStore(auth.ctx.madrasaId, kind, store);
       if (!saved) {
         return mobileError("তথ্য সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
       }
@@ -1520,7 +1557,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
 
     try {
       const { id } = await context.params;
-      const store = await readJsonStore(auth.ctx.madrasaId, kind);
+      const store = await readMobileMetadataStore(auth.ctx.madrasaId, kind);
       const items: any[] = Array.isArray(store[config.storeKey])
         ? store[config.storeKey]
         : [];
@@ -1574,7 +1611,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       if (!body || typeof body !== "object") {
         return mobileError("Invalid JSON request body", 400, "INVALID_BODY");
       }
-      const store = await readJsonStore(auth.ctx.madrasaId, kind);
+      const store = await readMobileMetadataStore(auth.ctx.madrasaId, kind);
       const items: any[] = Array.isArray(store[config.storeKey])
         ? store[config.storeKey]
         : [];
@@ -1610,7 +1647,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
       };
       items[idx] = updated;
       store[config.storeKey] = items;
-      const saved = await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      const saved = await writeMobileMetadataStore(auth.ctx.madrasaId, kind, store);
       if (!saved) {
         return mobileError("তথ্য হালনাগাদ সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
       }
@@ -1652,7 +1689,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
 
     try {
       const { id } = await context.params;
-      const store = await readJsonStore(auth.ctx.madrasaId, kind);
+      const store = await readMobileMetadataStore(auth.ctx.madrasaId, kind);
       const items: any[] = Array.isArray(store[config.storeKey])
         ? store[config.storeKey]
         : [];
@@ -1677,7 +1714,7 @@ export function createMobileMetadataItemHandlers(config: MetadataListConfig) {
 
       items.splice(idx, 1);
       store[config.storeKey] = items;
-      const saved = await writeJsonStore(auth.ctx.madrasaId, kind, store);
+      const saved = await writeMobileMetadataStore(auth.ctx.madrasaId, kind, store);
       if (!saved) {
         return mobileError("মুছে ফেলার পরিবর্তন সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
       }

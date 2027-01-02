@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { authenticateMobileRequest, mobileError, mobileSuccess } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
 import {
   type AssetAllocation,
@@ -31,7 +31,7 @@ export async function GET(
 
   try {
     const { id } = await context.params;
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const { items } = mergeCanonicalAndLegacyInventoryItems(store);
     const found = items.find((i) => String(i.id) === id);
     if (!found) return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
@@ -67,7 +67,7 @@ async function updateHandler(
       );
     }
 
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const items = hydrateCanonicalInventoryItemsInPlace(store);
     if (items.length === 0) {
       return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
@@ -168,7 +168,7 @@ async function updateHandler(
     };
 
     store.inventory.items[idx] = updated;
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("সম্পদ হালনাগাদ সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }
@@ -207,7 +207,7 @@ export async function DELETE(
 
   try {
     const { id } = await context.params;
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const items = hydrateCanonicalInventoryItemsInPlace(store);
     if (items.length === 0) {
       return mobileError("সম্পদ খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
@@ -232,7 +232,7 @@ export async function DELETE(
 
     store.inventory.items = store.inventory.items.filter((i: AssetItem) => String(i.id) !== id);
     store.inventory.allocations = allocations.filter((a) => a.asset_id !== id);
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("সম্পদ মুছে ফেলা সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }

@@ -110,7 +110,8 @@ describe("Cross-tenant student ID prefix resolution & single-prefix normalizatio
       expect(formatCardNumber("48", 1, "AHM-MUSE-480025", "AHM")).toBe("AHM-480025");
       expect(formatCardNumber("48", 1, "480025")).toBe("QM-480025");
       expect(normalizeCertCode("AHM-MUSE-480025", 1)).toBe("480025");
-      expect(formatCertificateNumber("CERT", "48", 1, "AHM-MUSE-480025")).toBe("CERT-480025");
+      // Certificate numbers are per-certificate serials, never student-derived.
+      expect(formatCertificateNumber("CERT", "48", 1, "AHM-MUSE-480025")).toBe("CERT-00001");
     });
 
     it("resolveCanonicalStudentCode falls back to neutral QM instead of hardcoded tenant prefix", () => {

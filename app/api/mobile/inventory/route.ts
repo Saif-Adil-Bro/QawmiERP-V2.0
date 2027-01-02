@@ -5,7 +5,7 @@ import {
   mobileSuccess,
   parsePagination,
 } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
 import { toDhakaDateStringFrom } from "@/lib/date-utils";
 import {
@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
   if (!auth.ok) return auth.response;
 
   try {
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     let list = mergeCanonicalAndLegacyInventoryItems(store).items;
 
     const { page, limit, search, from, to } = parsePagination(req);
@@ -103,7 +103,7 @@ export async function POST(req: NextRequest) {
       return mobileError("সম্পদের অবস্থা (condition) সঠিক নয়।", 400, "VALIDATION_ERROR");
     }
 
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const canonicalItems = hydrateCanonicalInventoryItemsInPlace(store);
 
     const now = new Date().toISOString();
@@ -133,7 +133,7 @@ export async function POST(req: NextRequest) {
     };
 
     store.inventory.items.unshift(newItem);
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("সম্পদ সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }

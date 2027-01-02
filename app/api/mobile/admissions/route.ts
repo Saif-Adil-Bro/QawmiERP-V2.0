@@ -5,7 +5,7 @@ import {
   mobileSuccess,
   parsePagination,
 } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import {
   generateApplicationNumber,
   generateExamRollNumber,
@@ -94,7 +94,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const { page, limit, search } = parsePagination(req);
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     let items: any[] = Array.isArray(store.admissions) ? store.admissions : [];
 
     if (search) {
@@ -199,7 +199,7 @@ export async function POST(req: NextRequest) {
       return mobileError("নির্বাচিত জামাত এই প্রতিষ্ঠানের অন্তর্গত নয়।", 400, "INVALID_CLASS");
     }
 
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const items: AdmissionApplication[] = Array.isArray(store.admissions) ? store.admissions : [];
 
     // Monotonic sequence counter (never items.length + 1)
@@ -264,7 +264,7 @@ export async function POST(req: NextRequest) {
     store.admissions = [newItem, ...items];
     (store as any).admission_seq_counter = nextSeq;
 
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("ভর্তি আবেদন সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }
