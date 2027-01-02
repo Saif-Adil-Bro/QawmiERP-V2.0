@@ -136,7 +136,10 @@ export async function POST(req: NextRequest) {
 
     const { data: student, error: stuErr } = await auth.adminClient
       .from("students")
-      .select("id, first_name, last_name, roll_number, class_id, photo_url, student_status, classes(id, name)")
+      // NOTE: students has no student_status column (status lives in
+      // madrasa metadata student_profiles); selecting it made every
+      // scan fail with DB_QUERY_ERROR. deleted_at is the column.
+      .select("id, first_name, last_name, roll_number, class_id, photo_url, deleted_at, classes(id, name)")
       .eq("id", targetStudentId)
       .eq("madrasa_id", tenant)
       .maybeSingle();
@@ -152,9 +155,13 @@ export async function POST(req: NextRequest) {
         mode === "face" ? "STUDENT_NOT_FOUND" : "CARD_NOT_FOUND",
       );
     }
+    const metaStore = await getMadrasaMetadata(tenant).catch(() => null);
+    const profileStatus =
+      metaStore?.student_profiles?.[String(student.id)]?.student_status;
     if (
-      student.student_status &&
-      !["ACTIVE", "IRREGULAR"].includes(String(student.student_status))
+      student.deleted_at ||
+      (profileStatus &&
+        !["ACTIVE", "IRREGULAR"].includes(String(profileStatus).toUpperCase()))
     ) {
       return mobileError(
         "শিক্ষার্থীটি বর্তমানে সক্রিয় নয়।",
