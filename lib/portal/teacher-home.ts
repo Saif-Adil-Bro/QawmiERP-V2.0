@@ -334,3 +334,17 @@ export function parseIdCardQrToken(payload: unknown): string | null {
   if (/^https?:\/\//i.test(raw)) return null;
   return clean(raw);
 }
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Face-scan attendance sends the student id the phone matched on device.
+ * Only a well-formed UUID is accepted; scope/tenant are re-checked by the
+ * route, so this is purely input hygiene.
+ */
+export function parseFaceScanStudentId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  return UUID_RE.test(v) ? v.toLowerCase() : null;
+}

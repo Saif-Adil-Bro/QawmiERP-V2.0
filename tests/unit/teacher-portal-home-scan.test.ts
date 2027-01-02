@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   dayNameForDate,
+  parseFaceScanStudentId,
   parseIdCardQrToken,
   teacherExamRoutines,
   teacherHomeKpi,
@@ -103,5 +104,18 @@ describe("ID card QR token parsing", () => {
     expect(parseIdCardQrToken("https://evil.example/phish")).toBeNull();
     expect(parseIdCardQrToken("")).toBeNull();
     expect(parseIdCardQrToken(null)).toBeNull();
+  });
+});
+
+describe("face scan student id parsing", () => {
+  it("accepts UUIDs and rejects everything else", () => {
+    const id = "123e4567-e89b-12d3-a456-426614174000";
+    expect(parseFaceScanStudentId(id)).toBe(id);
+    expect(parseFaceScanStudentId(`  ${id.toUpperCase()} `)).toBe(id);
+    expect(parseFaceScanStudentId("s1")).toBeNull();
+    expect(parseFaceScanStudentId("")).toBeNull();
+    expect(parseFaceScanStudentId(null)).toBeNull();
+    expect(parseFaceScanStudentId(42)).toBeNull();
+    expect(parseFaceScanStudentId(`${id}; drop table`)).toBeNull();
   });
 });

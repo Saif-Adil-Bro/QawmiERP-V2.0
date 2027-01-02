@@ -6,14 +6,15 @@ import {
 } from "@/lib/mobile-api";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import { toDhakaDateString } from "@/lib/date-utils";
-import { parseIdCardQrToken } from "@/lib/portal/teacher-home";
+import { parseFaceScanStudentId, parseIdCardQrToken } from "@/lib/portal/teacher-home";
 import { resolvePortalTeacherStudentIds } from "@/lib/mobile-hr-guard";
 import type { StudentIDCard } from "@/lib/id-card-management";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Scan hajira: student ID-card QR -> today's attendance (Present).
+ * Scan hajira: student ID-card QR (or on-device face match, `mode: "face"`
+ * + `student_id`) -> today's attendance (Present).
  *
  * Web ID cards encode `{origin}/verify/{verification_id}`; the app sends
  * the raw scanned payload as `qr_payload` (a bare verification token is
@@ -54,56 +55,89 @@ export async function POST(req: NextRequest) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return mobileError("Invalid JSON request body", 400, "INVALID_BODY");
     }
-    const token = parseIdCardQrToken(
-      body.qr_payload ?? body.qrPayload ?? body.verification_id ?? body.token,
-    );
-    if (!token) {
-      return mobileError(
-        "QR কোডটি শিক্ষার্থীর আইডি কার্ডের নয়। আবার স্ক্যান করুন।",
-        400,
-        "INVALID_QR_PAYLOAD",
-      );
-    }
-
+    const mode = String(body.mode ?? "qr").trim().toLowerCase();
     const tenant = auth.ctx.madrasaId;
-    // ID cards live in merged madrasa metadata (same store the web ID
-    // card page and /verify read); never a dedicated column alone.
-    const store = await getMadrasaMetadata(tenant);
-    const cards: StudentIDCard[] = Array.isArray(store.id_cards)
-      ? store.id_cards
-      : [];
-    const card = cards.find(
-      (c) =>
-        typeof c?.verification_id === "string" &&
-        c.verification_id === token &&
-        (!c.madrasa_id || c.madrasa_id === tenant),
-    );
-    if (!card) {
-      return mobileError(
-        "এই QR কোডের শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।",
-        404,
-        "CARD_NOT_FOUND",
-      );
-    }
     const today = toDhakaDateString();
-    const cardStatus =
-      String(card.status || "").toUpperCase() === "ACTIVE" &&
-      card.expiry_date &&
-      card.expiry_date < today
-        ? "EXPIRED"
-        : String(card.status || "").toUpperCase();
-    if (cardStatus !== "ACTIVE") {
-      return mobileError(
-        "আইডি কার্ডটি সচল নয়। অফিসে যোগাযোগ করুন।",
-        409,
-        "CARD_NOT_ACTIVE",
+    let targetStudentId: string;
+    let studentIdCode: string | null = null;
+    let scanNote = "QR scan";
+
+    if (mode === "face") {
+      // Face scan: the phone matched the face ON DEVICE against the
+      // teacher's own roster; the server never trusts that match for
+      // scope — it re-checks own-class + tenant + active status below.
+      const faceStudentId = parseFaceScanStudentId(
+        body.student_id ?? body.studentId,
       );
+      if (!faceStudentId) {
+        return mobileError(
+          "শিক্ষার্থী শনাক্ত করা যায়নি।",
+          400,
+          "INVALID_STUDENT_ID",
+        );
+      }
+      if (teacherScopeIds && !teacherScopeIds.has(faceStudentId)) {
+        return mobileError(
+          "নির্ধারিত জামাতের বাইরের শিক্ষার্থীর হাজিরা দেওয়া যাবে না।",
+          403,
+          "CLASS_SCOPE_FORBIDDEN",
+        );
+      }
+      targetStudentId = faceStudentId;
+      scanNote = "Face scan";
+    } else if (mode === "qr") {
+      const token = parseIdCardQrToken(
+        body.qr_payload ?? body.qrPayload ?? body.verification_id ?? body.token,
+      );
+      if (!token) {
+        return mobileError(
+          "QR কোডটি শিক্ষার্থীর আইডি কার্ডের নয়। আবার স্ক্যান করুন।",
+          400,
+          "INVALID_QR_PAYLOAD",
+        );
+      }
+      // ID cards live in merged madrasa metadata (same store the web ID
+      // card page and /verify read); never a dedicated column alone.
+      const store = await getMadrasaMetadata(tenant);
+      const cards: StudentIDCard[] = Array.isArray(store.id_cards)
+        ? store.id_cards
+        : [];
+      const card = cards.find(
+        (c) =>
+          typeof c?.verification_id === "string" &&
+          c.verification_id === token &&
+          (!c.madrasa_id || c.madrasa_id === tenant),
+      );
+      if (!card) {
+        return mobileError(
+          "এই QR কোডের শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।",
+          404,
+          "CARD_NOT_FOUND",
+        );
+      }
+      const cardStatus =
+        String(card.status || "").toUpperCase() === "ACTIVE" &&
+        card.expiry_date &&
+        card.expiry_date < today
+          ? "EXPIRED"
+          : String(card.status || "").toUpperCase();
+      if (cardStatus !== "ACTIVE") {
+        return mobileError(
+          "আইডি কার্ডটি সচল নয়। অফিসে যোগাযোগ করুন।",
+          409,
+          "CARD_NOT_ACTIVE",
+        );
+      }
+      targetStudentId = String(card.student_id);
+      studentIdCode = card.snapshot?.student_id_code ?? null;
+    } else {
+      return mobileError("অবৈধ স্ক্যান মোড।", 400, "INVALID_SCAN_MODE");
     }
 
     const { data: student, error: stuErr } = await auth.adminClient
       .from("students")
       .select("id, first_name, last_name, roll_number, class_id, photo_url, student_status, classes(id, name)")
-      .eq("id", card.student_id)
+      .eq("id", targetStudentId)
       .eq("madrasa_id", tenant)
       .maybeSingle();
     if (stuErr) {
@@ -111,9 +145,11 @@ export async function POST(req: NextRequest) {
     }
     if (!student) {
       return mobileError(
-        "এই QR কোডের শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।",
+        mode === "face"
+          ? "শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।"
+          : "এই QR কোডের শিক্ষার্থী এই মাদরাসায় পাওয়া যায়নি।",
         404,
-        "CARD_NOT_FOUND",
+        mode === "face" ? "STUDENT_NOT_FOUND" : "CARD_NOT_FOUND",
       );
     }
     if (
@@ -147,7 +183,7 @@ export async function POST(req: NextRequest) {
       class_id: student.class_id ?? null,
       class_name: classRow?.name ?? null,
       photo_url: student.photo_url ?? null,
-      student_id_code: card.snapshot?.student_id_code ?? null,
+      student_id_code: studentIdCode,
     };
 
     const { data: existing, error: exErr } = await auth.adminClient
@@ -183,7 +219,7 @@ export async function POST(req: NextRequest) {
         student_id: student.id,
         date: today,
         status: "Present",
-        notes: "QR scan",
+        notes: scanNote,
       })
       .select("id, status, date, notes")
       .single();
