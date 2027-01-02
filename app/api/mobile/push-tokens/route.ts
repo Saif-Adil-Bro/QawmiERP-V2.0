@@ -3,8 +3,47 @@ import { authenticateMobileRequest, mobileError, mobileSuccess } from "@/lib/mob
 import { createClient, createAdminClient, getAuthUser } from "@/lib/supabase/server";
 import { isMissingTableError } from "@/lib/audit-log";
 import { getStructuredMadrasaSetting, saveStructuredMadrasaSetting } from "@/lib/structured-config";
+import { isFcmConfigured } from "@/lib/notifications/fcm";
+import { loadOwnActiveDeviceTokens } from "@/lib/notifications/push-diagnostics";
 
 const FALLBACK_TOKENS_KEY = "notification_device_tokens";
+
+/**
+ * GET /api/mobile/push-tokens — the signed-in user's own push-token status.
+ *
+ * Auth: x-api-key + Authorization: Bearer <jwt> (portal roles allowed).
+ *   data: {
+ *     tokenCount: number,     // caller's own active tokens (0 = none registered)
+ *     withStudent: number,    // of those, how many carry a student_id link
+ *     fcmConfigured: boolean, // service account env parses on the server
+ *   }
+ * Token values are never returned.
+ */
+export async function GET(req: NextRequest) {
+  const auth = await authenticateMobileRequest(req, {
+    requireWrite: false,
+    allowPortalRoles: true,
+  });
+  if (!auth.ok) return auth.response;
+
+  const tokens = await loadOwnActiveDeviceTokens(
+    auth.adminClient,
+    auth.ctx.madrasaId,
+    auth.ctx.userId,
+  );
+
+  return mobileSuccess(
+    {
+      tokenCount: tokens.length,
+      withStudent: tokens.filter((t) => t.studentId).length,
+      fcmConfigured: isFcmConfigured(),
+    },
+    "Success",
+    undefined,
+    200,
+    req,
+  );
+}
 
 export async function POST(req: NextRequest) {
   let userId = "";

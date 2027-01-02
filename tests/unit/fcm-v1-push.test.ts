@@ -86,6 +86,7 @@ import {
   parseFcmServiceAccount,
   resetFcmAccessTokenCache,
   sanitizeFcmData,
+  verifyFcmOAuthAccess,
 } from "@/lib/notifications/fcm";
 import { sendPushNotification } from "@/lib/notifications/channels";
 import {
@@ -192,6 +193,45 @@ describe("FCM OAuth2 JWT + access token cache", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
     const [, init] = fetchFn.mock.calls[0] as any[];
     expect(String(init.body)).toContain("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer");
+  });
+
+  it("verifyFcmOAuthAccess proves a fresh exchange and never leaks the token", async () => {
+    const env = { FCM_SERVICE_ACCOUNT_JSON: serviceAccountJson };
+    const okFetch = vi.fn(async () =>
+      jsonResponse(200, { access_token: "secret-access-token", expires_in: 3600 }),
+    );
+    const ok = await verifyFcmOAuthAccess({ env, fetchFn: okFetch as any });
+    expect(ok).toEqual({ configured: true, ok: true });
+    expect(JSON.stringify(ok)).not.toContain("secret-access-token");
+    // Fresh exchange every time: the cached token is not trusted as proof.
+    await verifyFcmOAuthAccess({ env, fetchFn: okFetch as any });
+    expect(okFetch).toHaveBeenCalledTimes(2);
+
+    const badFetch = vi.fn(async () =>
+      jsonResponse(400, { error: "invalid_grant", error_description: "secret detail" }),
+    );
+    const bad = await verifyFcmOAuthAccess({ env, fetchFn: badFetch as any });
+    expect(bad).toEqual({ configured: true, ok: false, errorCode: "invalid_grant" });
+    expect(JSON.stringify(bad)).not.toContain("secret detail");
+
+    expect(await verifyFcmOAuthAccess({ env: {} })).toEqual({
+      configured: false,
+      ok: false,
+      errorCode: "FCM_NOT_CONFIGURED",
+    });
+
+    const brokenKeyEnv = {
+      FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({
+        project_id: "qawmierp-test",
+        client_email: "fcm@qawmierp-test.iam.gserviceaccount.com",
+        private_key: "-----BEGIN PRIVATE KEY-----\nnot-a-real-key\n-----END PRIVATE KEY-----\n",
+      }),
+    };
+    const neverFetch = vi.fn();
+    expect(
+      await verifyFcmOAuthAccess({ env: brokenKeyEnv, fetchFn: neverFetch as any }),
+    ).toEqual({ configured: true, ok: false, errorCode: "JWT_SIGNING_FAILED" });
+    expect(neverFetch).not.toHaveBeenCalled();
   });
 
   it("fails soft (null, no throw) without env or on token endpoint error", async () => {
