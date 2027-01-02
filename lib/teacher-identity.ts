@@ -38,6 +38,9 @@ export function normalizeBengaliTeacherName(v: unknown): string {
   if (typeof v !== "string") return "";
   return v
     .normalize("NFC")
+    .replace(/[\u200c\u200d]/g, "")
+    .replace(/[—–\-_,.।]/g, " ")
+    .replace(/্(?=\s|$)/g, "")
     .replace(/য়/g, "য়")
     .replace(/ড়/g, "ড়")
     .replace(/ঢ়/g, "ঢ়")
@@ -143,6 +146,12 @@ export function resolveTeacherIdentity(
       if (phoneMatches.length === 1) ts = phoneMatches;
       else if (phoneMatches.length && linkedId && phoneMatches.every(t => hasSharedName(s,t)) &&
         new Set([s,...phoneMatches].map(r=>r.auth_user_id).filter(Boolean)).size <= 1) ts = phoneMatches;
+      else {
+        // Shared madrasa phone numbers are common; phone + unique name is
+        // still a strong bridge (name alone never is).
+        const named = phoneMatches.filter((t) => hasSharedName(s, t));
+        if (named.length === 1) ts = named;
+      }
     }
     if (!authUserId && !ts.length && extractTeacherCandidateNames(s).length > 0) {
       const nameMatches = teachers.filter((r) => hasSharedName(s, r));
@@ -171,6 +180,10 @@ export function resolveTeacherIdentity(
         (r) => normalizePhoneKey(r.contact?.phone || r.phone) === phone,
       );
       if (phoneMatches.length === 1) ss = phoneMatches;
+      else {
+        const named = phoneMatches.filter((r) => hasSharedName(t, r));
+        if (named.length === 1) ss = named;
+      }
     }
     if (!authUserId && !ss.length && extractTeacherCandidateNames(t).length > 0) {
       const nameMatches = staffMembers.filter((r) => hasSharedName(t, r));

@@ -105,6 +105,37 @@ describe("Canonical teacher profile", () => {
     ])
       expect(result.keys).toEqual([]);
   });
+  it("bridges split staff/teacher ids by shared phone + unique name (profile photo lives on staff)", () => {
+    const teacherRow = {
+      id: "teacher-uuid",
+      first_name: "আবু আয়মান —আব্দুল্লাহ",
+      last_name: "",
+      phone: "01600989555",
+      email: null,
+      auth_user_id: null,
+    };
+    const staffRow = {
+      id: "staff-uuid",
+      personal: {
+        full_name_bn: "আবু আয়মান —আব্দুল্লাহ্‌",
+        photo_url: "https://example.test/p.jpg",
+      },
+      contact: { phone: "01600989555", email: "ustad@example.test" },
+    };
+    const otherStaffSamePhone = {
+      id: "other-staff",
+      personal: { full_name_bn: "মুফতি মাসুম জামী" },
+      contact: { phone: "01600989555", email: "" },
+    };
+    const res = resolveTeacherIdentity(
+      [teacherRow],
+      [staffRow, otherStaffSamePhone],
+      { linkedId: "teacher-uuid", authUserId: "auth-1" },
+    );
+    expect(res.teacher?.id).toBe("teacher-uuid");
+    expect(res.staff?.id).toBe("staff-uuid");
+    expect(res.keys).toContain("staff-uuid");
+  });
   it("only claims a single exact email inside the tenant and conditionally updates an unbound row", async () => {
     const q: any = {
       select: () => q,
