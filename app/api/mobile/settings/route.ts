@@ -5,6 +5,10 @@ import {
   mobileSuccess,
 } from "@/lib/mobile-api";
 import { readJsonStore } from "@/lib/madrasa-store";
+import {
+  fetchMadrasaLogoUrl,
+  sanitizeMadrasaLogoUrl,
+} from "@/lib/madrasa-logo";
 
 export const dynamic = "force-dynamic";
 const headerFields = [
@@ -30,9 +34,16 @@ export async function GET(req: NextRequest) {
     ]);
     if (error || !madrasa) throw Error();
     const str = (v: unknown) => (typeof v === "string" ? v : null);
+    // Column alone is usually empty — web settings store the logo in
+    // metadata. Resolve column -> meta -> website config (own tenant).
+    const logoUrl = await fetchMadrasaLogoUrl(
+      auth.adminClient,
+      auth.ctx.madrasaId,
+      { columnLogoUrl: (madrasa as any).logo_url },
+    );
     return mobileSuccess(
       {
-        madrasa,
+        madrasa: { ...madrasa, logo_url: logoUrl },
         settings: {
           madrasa_prefix: str(meta.madrasa_prefix),
           active_session_id: str(meta.active_session_id),
@@ -66,6 +77,18 @@ export async function PATCH(req: NextRequest) {
     )
       return mobileError(
         "শুধু প্রতিষ্ঠানের যোগাযোগের তথ্য পরিবর্তন করা যাবে।",
+        400,
+        "INVALID_SETTINGS",
+      );
+    // A logo the resolver would drop on read (data:/broken/unsafe URL)
+    // must not be stored as if it saved successfully. Empty = clear.
+    if (
+      typeof body.logo_url === "string" &&
+      body.logo_url.trim() &&
+      !sanitizeMadrasaLogoUrl(body.logo_url)
+    )
+      return mobileError(
+        "লোগোর লিংকটি সঠিক নয়। https লিংক দিন।",
         400,
         "INVALID_SETTINGS",
       );
