@@ -83,7 +83,12 @@ export async function GET(req: NextRequest) {
 
   const enriched = allNotifs.map((n) => ({
     ...(portal ? portalProject(n) : n),
-    is_read: readIds.has(String(n.id)) || Boolean(n.is_read),
+    // n.is_read is a single global flag (admin web list); honouring it
+    // for portal users marked everyone's notifications read. Portal
+    // read state is per-user via notification_read_ids only.
+    is_read: portal
+      ? readIds.has(String(n.id))
+      : readIds.has(String(n.id)) || Boolean(n.is_read),
   }));
 
   const total = enriched.length;
@@ -139,7 +144,7 @@ export async function PATCH(req: NextRequest) {
 
     await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     return mobileSuccess({ updated: true }, "নোটিফিকেশন আপডেট হয়েছে।");
-  } catch (err: any) {
-    return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
+  } catch {
+    return mobileError("সার্ভার ত্রুটি হয়েছে।", 500, "INTERNAL_ERROR");
   }
 }

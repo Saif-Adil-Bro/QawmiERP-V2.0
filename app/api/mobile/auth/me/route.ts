@@ -27,6 +27,40 @@ export async function GET(req: NextRequest) {
     joinedMadrasa,
   ).catch(() => joinedMadrasa || null);
 
+  // Teacher header fields (photo/designation) + madrasa address,
+  // fail-soft: settings/home headers need them and the users row has
+  // neither. Address column may not exist on older schemas.
+  let teacherDto: { photo_url: string | null; designation: string | null } | null =
+    null;
+  let madrasaAddress: string | null = null;
+  try {
+    const teacherId = auth.ctx.userRow?.teacher_id;
+    const [teacherRes, madrasaRes] = await Promise.all([
+      teacherId
+        ? auth.adminClient
+            .from("teachers")
+            .select("photo_url, designation")
+            .eq("id", teacherId)
+            .eq("madrasa_id", auth.ctx.madrasaId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      auth.adminClient
+        .from("madrasas")
+        .select("address")
+        .eq("id", auth.ctx.madrasaId)
+        .maybeSingle(),
+    ]);
+    if (teacherRes.data) {
+      teacherDto = {
+        photo_url: teacherRes.data.photo_url ?? null,
+        designation: teacherRes.data.designation ?? null,
+      };
+    }
+    madrasaAddress = madrasaRes.data?.address ?? null;
+  } catch {
+    // keep nulls
+  }
+
   return mobileSuccess(
     {
       user: {
@@ -43,8 +77,13 @@ export async function GET(req: NextRequest) {
         permissions: auth.ctx.permissions,
         is_portal_user: auth.ctx.isPortalUser,
         madrasa_id: auth.ctx.madrasaId,
+        teacher_id: auth.ctx.userRow?.teacher_id ?? null,
+        photo_url: teacherDto?.photo_url ?? null,
+        designation: teacherDto?.designation ?? null,
       },
-      madrasa: madrasa || null,
+      madrasa: madrasa
+        ? { ...madrasa, address: madrasaAddress }
+        : null,
     },
     "Authenticated",
     undefined,

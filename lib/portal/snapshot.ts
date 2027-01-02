@@ -20,7 +20,16 @@ import {
   portalHolidays,
 } from "./rules";
 import { notices, routines, childLogs, rows, PORTAL_NOTICES_LIMIT, PORTAL_LOGS_LIMIT } from "./queries";
-import { portalExams, studentExam } from "./exams";
+import { portalExams, publicationFlags, studentExam } from "./exams";
+import { published } from "./rules";
+import { toDhakaDateString } from "@/lib/date-utils";
+import {
+  dayNameForDate,
+  teacherExamRoutines,
+  teacherHomeKpi,
+  teacherMarksSummary,
+  teacherTodayRoutine,
+} from "./teacher-home";
 import { studentLedger } from "./ledger";
 import { getMadrasaMetadata } from "@/lib/sessions";
 import { fetchMadrasaLogoUrl, sanitizeMadrasaLogoUrl } from "@/lib/madrasa-logo";
@@ -114,7 +123,7 @@ function projectSnapshotTeacher(
       name: display.name,
       full_name: display.name,
       designation: display.designation,
-      photo_url: staffRow.photo_url ?? null,
+      photo_url: staffRow.photo_url ?? staffRow.personal?.photo_url ?? null,
     };
   }
   return null;
@@ -247,8 +256,11 @@ export async function portalSnapshot(
       ),
     ]);
     const ids = students.map((s) => s.id);
-    const [attendance, hifz, kitab_logs, listeners] = await Promise.all([
+    const todayYmd = toDhakaDateString();
+    const [attendance, todayAttendance, hifz, kitab_logs, listeners] =
+      await Promise.all([
       childLogs(i.db, i.tenant, "attendance", ids),
+      childLogs(i.db, i.tenant, "attendance", ids, todayYmd),
       readHifz(i.db, i.tenant, students, s.meta.student_profiles),
       childLogs(i.db, i.tenant, "kitab_logs", ids),
       rows(() =>
@@ -266,6 +278,98 @@ export async function portalSnapshot(
       subjects.push(...entry.subjects);
     }
     const teacher = projectSnapshotTeacher(s.teacher, s.staff, s.display);
+    // Teacher home DTOs: typed projections of the already-scoped rows
+    // above (today routine, KPI, pending counts, marks summary, upcoming
+    // exam routine, notice class names). Fail-soft: a projection hiccup
+    // must not break the whole snapshot.
+    const lockedExams = await withExamLocks(i.tenant, exams, s.meta);
+    let examFlags: Record<string, any> = {};
+    try {
+      examFlags = await publicationFlags(i.db, i.tenant, s.meta);
+    } catch {
+      examFlags = { ...(s.meta.published_exams || {}) };
+    }
+    const teacherExams = lockedExams.map((e: any) => ({
+      ...e,
+      is_published: published(examFlags, e),
+      published_at: examFlags[e.id]?.published_at ?? null,
+    }));
+    let examRoutineRows: any[] = [];
+    try {
+      if (s.classes.length) {
+        examRoutineRows = await rows(
+          () =>
+            i.db
+              .from("exam_routines")
+              .select(
+                "id,exam_id,class_id,subject_id,exam_date,start_time,end_time,room_number, subject:subjects(id,name), class:classes(id,name), exam:exams(id,title)",
+              )
+              .eq("madrasa_id", i.tenant)
+              .in("class_id", s.classes.map((c) => c.id))
+              .gte("exam_date", todayYmd)
+              .order("exam_date"),
+          true,
+          "id",
+          100,
+        );
+      }
+    } catch {
+      examRoutineRows = [];
+    }
+    const marksSummary = teacherMarksSummary({
+      exams: teacherExams,
+      subjects,
+      marks,
+      students,
+      classes: s.classes,
+    });
+    const ownLeaveKeys = new Set(
+      [i.user.id, s.teacher?.id, s.staff?.id, i.userRow.teacher_id]
+        .filter(Boolean)
+        .map(String),
+    );
+    const leavePending = (
+      Array.isArray(s.meta.leave_applications)
+        ? s.meta.leave_applications
+        : []
+    ).filter(
+      (l: any) =>
+        [l?.applicant_user_id, l?.applicant_id, l?.staff_id].some(
+          (k) => k && ownLeaveKeys.has(String(k)),
+        ) &&
+        ["pending", "PENDING", "Pending"].includes(String(l?.status || "")),
+    ).length;
+    const classNameById = new Map(
+      s.classes.map((c: any) => [String(c.id), c.name ?? null]),
+    );
+    const teacherNotices = news
+      .slice(0, PORTAL_NOTICES_LIMIT)
+      .map((n: any) => ({
+        ...n,
+        class_name: n.class_id
+          ? (classNameById.get(String(n.class_id)) ?? null)
+          : null,
+      }));
+    const home = {
+      date: todayYmd,
+      day_of_week: dayNameForDate(todayYmd),
+      madrasa,
+      teacher,
+      today_routine: teacherTodayRoutine(schedule.routines, todayYmd),
+      kpi: teacherHomeKpi({ students, attendance: todayAttendance, todayYmd }),
+      pending: {
+        marks_entry_pending: marksSummary.reduce(
+          (sum, r) => sum + (r.is_locked ? 0 : r.pending_count),
+          0,
+        ),
+        leave_pending: leavePending,
+        attendance_unmarked: teacherHomeKpi({
+          students,
+          attendance: todayAttendance,
+          todayYmd,
+        }).unmarked,
+      },
+    };
     return {
       ...base,
       is_admin_preview: Boolean(s.isAdminPreview),
@@ -284,8 +388,18 @@ export async function portalSnapshot(
       students,
       classes: s.classes,
       routines: schedule.routines,
-      notices: news.slice(0, PORTAL_NOTICES_LIMIT),
-      exams: await withExamLocks(i.tenant, exams, s.meta),
+      notices: teacherNotices,
+      exams: teacherExams,
+      home,
+      today_routine: home.today_routine,
+      kpi: home.kpi,
+      marks_summary: marksSummary,
+      result_summary: marksSummary,
+      exam_routines: teacherExamRoutines({
+        rows: examRoutineRows,
+        classIds: s.classes.map((c) => c.id),
+        todayYmd,
+      }),
       attendance: attendance.slice(0, PORTAL_LOGS_LIMIT),
       ...hifz,
       hifz_listeners: listeners,
