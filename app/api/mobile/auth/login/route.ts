@@ -15,6 +15,8 @@ import {
 import { resolveRequestSubdomainScope } from "@/lib/subdomain-server";
 import { DEMO_ADMIN_EMAIL } from "@/lib/demo-data";
 import { ensureDemoMadrasaExists } from "@/app/actions/demo-seed";
+import { enrichMadrasaLogo } from "@/lib/madrasa-logo";
+import { createAdminClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -129,7 +131,7 @@ export async function POST(req: NextRequest) {
       return mobileError(
         isStudentLogin
           ? GENERIC_STUDENT_LOGIN_ERROR
-          : error?.message || "লগইন ব্যর্থ হয়েছে।",
+          : "ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।",
         401,
         "INVALID_CREDENTIALS"
       );
@@ -139,6 +141,15 @@ export async function POST(req: NextRequest) {
     if (!login.ok) {await recordFailedLogin(targetEmail,"mobile",tenant);return mobileError(login.message, login.status, login.code); }
     const {row:userRow, perms} = login;
     const {role, roles, madrasaId} = perms;
+    // Logo usually lives in metadata, not the madrasas.logo_url column
+    // the join reads — same enrichment auth/me already does, so the app
+    // header shows the real logo right after login.
+    const joinedMadrasa = Array.isArray((userRow as any)?.madrasas)
+      ? (userRow as any).madrasas[0]
+      : (userRow as any)?.madrasas;
+    const madrasaDto = await createAdminClient()
+      .then((db) => enrichMadrasaLogo(db, madrasaId, joinedMadrasa))
+      .catch(() => joinedMadrasa || null);
     const permissions = perms.summary.effectivePermissions;
 
     return mobileSuccess(
@@ -158,20 +169,24 @@ export async function POST(req: NextRequest) {
           roles,
           permissions,
           madrasa_id: madrasaId,
+          teacher_id: (userRow as any)?.teacher_id ?? null,
+          is_portal_user: [role, ...roles].some((r) =>
+            ["teacher","hifz_teacher","hifz_supervisor","ustad","parent","guardian","student","guardian_student"].includes(String(r).toLowerCase()),
+          ),
           student_id_code:
             studentIdCode || data.user.user_metadata?.student_id_code || null,
           is_default_password: Boolean(
             data.user.user_metadata?.is_default_password ?? false
           ),
         },
-        madrasa: (userRow as any)?.madrasas || null,
+        madrasa: madrasaDto || null,
       },
       "লগইন সফল হয়েছে।",
       undefined,
       200,
       req
     );
-  } catch (err: any) {
-    return mobileError(err?.message || "সার্ভার ত্রুটি হয়েছে।", 500, "INTERNAL_ERROR");
+  } catch {
+    return mobileError("সার্ভার ত্রুটি হয়েছে।", 500, "INTERNAL_ERROR");
   }
 }

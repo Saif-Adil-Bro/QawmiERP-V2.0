@@ -29,6 +29,12 @@ const { GET, POST } = createMobileTableHandlers({
     const presented = {
       ...row,
       full_name: [row.first_name, row.last_name].filter(Boolean).join(" ").trim(),
+      // classes join is the source of truth; the denormalized
+      // students.class_name column goes stale after a class rename/move.
+      class_name:
+        (Array.isArray(row.classes) ? row.classes[0]?.name : row.classes?.name) ??
+        row.class_name ??
+        null,
     };
     return allowUnmasked ? presented : maskStudentSensitiveFields(presented, false);
   },

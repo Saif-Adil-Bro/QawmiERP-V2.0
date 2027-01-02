@@ -93,8 +93,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Offline queue retries / double-taps can send the same student
+    // twice; last record wins instead of inserting duplicate rows.
+    const dedupedRecords = [
+      ...new Map(
+        records.map((r) => [String(r.student_id).trim(), r]),
+      ).values(),
+    ];
     const uniqueStudentIds = Array.from(
-      new Set(records.map((r) => String(r.student_id).trim()).filter(Boolean))
+      new Set(dedupedRecords.map((r) => String(r.student_id).trim()).filter(Boolean))
     );
     const { data: ownedStudents, error: stuErr } = await auth.adminClient
       .from("students")
@@ -102,7 +109,7 @@ export async function POST(req: NextRequest) {
       .eq("madrasa_id", auth.ctx.madrasaId)
       .in("id", uniqueStudentIds);
 
-    if (stuErr) return mobileError(stuErr.message, 400, "STUDENT_QUERY_ERROR");
+    if (stuErr) return mobileError("শিক্ষার্থী যাচাই করা যায়নি।", 500, "STUDENT_QUERY_ERROR");
 
     const ownedMap = new Map<string, any>(
       (ownedStudents || []).map((s: any) => [String(s.id), s])
@@ -148,14 +155,14 @@ export async function POST(req: NextRequest) {
       .eq("date", date)
       .in("student_id", uniqueStudentIds);
 
-    if (existingErr) return mobileError(existingErr.message, 400, "ATTENDANCE_QUERY_ERROR");
+    if (existingErr) return mobileError("হাজিরা যাচাই করা যায়নি।", 500, "ATTENDANCE_QUERY_ERROR");
 
     const existingByStudent = new Map<string, any>(
       (existingRows || []).map((r: any) => [String(r.student_id), r])
     );
 
     if (!canApprove) {
-      const blockedLeave = records.some((r) => {
+      const blockedLeave = dedupedRecords.some((r) => {
         const prev = existingByStudent.get(String(r.student_id).trim());
         return Boolean(prev?.leave_request_id && String(r.status).trim() !== "Leave");
       });
@@ -176,7 +183,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const validRows = records.map((r) => {
+    const validRows = dedupedRecords.map((r) => {
       const sid = String(r.student_id).trim();
       const st = String(r.status).trim();
       const prev = existingByStudent.get(sid);
@@ -205,7 +212,7 @@ export async function POST(req: NextRequest) {
       .insert(validRows)
       .select("*");
 
-    if (error) return mobileError(error.message, 400, "ATTENDANCE_SAVE_ERROR");
+    if (error) return mobileError("হাজিরা সংরক্ষণ হয়নি।", 500, "ATTENDANCE_SAVE_ERROR");
 
     // Guardian push on status change only — fail-soft, never blocks the save.
     try {
@@ -233,7 +240,7 @@ export async function POST(req: NextRequest) {
       201,
       req
     );
-  } catch (err: any) {
-    return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
+  } catch {
+    return mobileError("সার্ভার ত্রুটি হয়েছে।", 500, "INTERNAL_ERROR");
   }
 }

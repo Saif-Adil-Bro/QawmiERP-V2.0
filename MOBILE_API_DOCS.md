@@ -152,7 +152,17 @@ Supports **Email** OR **Student ID / Roll / Phone** login.
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/mobile/portal/student?student_id=...` | Aggregated Student/Parent portal payload: `students`, `active_student`, `attendance`, `fees`, `exam_results`, `hifz_logs`, `kitab_logs`, `notices`. |
-| `GET` | `/api/mobile/portal/teacher` | Aggregated Teacher portal payload: `teacher`, `assigned_subjects`, `routines`, `classes`, `notices`. |
+| `GET` | `/api/mobile/portal/teacher` | Aggregated Teacher portal payload: `madrasa {id,name,address,logo_url}`, `teacher {id,name,full_name,designation,photo_url}`, `assigned_subjects`, `routines`, `classes`, `notices[]` (with `class_name`), `exams[]` (with `is_published`, `is_locked`), plus typed home DTOs below. |
+| `POST` | `/api/mobile/portal/teacher/scan-attendance` | Scan hajira. Body `{ qr_payload }` = raw ID-card QR (`{origin}/verify/{verification_id}`; bare token also accepted, card number never). Marks today `Present` for own-class students only. `201 {already_marked:false,date,status,student{id,full_name,roll_number,class_id,class_name,photo_url,student_id_code},attendance}`; duplicate scan `200 {already_marked:true,status:<existing>,...}` (never overwrites). Errors: `400 INVALID_QR_PAYLOAD`, `404 CARD_NOT_FOUND`, `409 CARD_NOT_ACTIVE`/`STUDENT_NOT_ACTIVE`, `403 CLASS_SCOPE_FORBIDDEN`. |
+
+Teacher snapshot home DTOs (all scoped to the teacher's own classes):
+
+- `home {date, day_of_week, madrasa, teacher, today_routine[], kpi, pending}`; also top-level `today_routine`, `kpi` aliases.
+- `today_routine[] {id,class_id,class_name,subject_id,subject_name,day_of_week,start_time,end_time,room,item_type}` — today's slots only (Dhaka date), sorted by `start_time`.
+- `kpi {date,total_students,present,absent,late,leave,marked,unmarked,attendance_percentage}` — own roster, today.
+- `home.pending {marks_entry_pending, leave_pending, attendance_unmarked}`.
+- `marks_summary[]` (= `result_summary[]`) `{exam_id,exam_name,exam_status,is_published,is_locked,class_id,class_name,subject_name,total_marks,pass_marks,total_students,entered_count,pending_count,average_marks,highest_marks,lowest_marks,pass_count}` — own class/subject grants only.
+- `exam_routines[] {id,exam_id,exam_name,class_id,class_name,subject_id,subject_name,exam_date,start_time,end_time,room_number}` — upcoming (date >= today), own classes. Portal teachers may also `GET /api/mobile/exam-routines` (own-class scoped; writes stay exam-admin only).
 
 ---
 
