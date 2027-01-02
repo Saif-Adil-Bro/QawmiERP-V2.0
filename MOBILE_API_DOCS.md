@@ -141,6 +141,9 @@ Supports **Email** OR **Student ID / Roll / Phone** login.
 | `GET` | `/api/mobile/search?q=query` | Universal search across `students`, `teachers`, `classes`, `books`, `donors`. |
 | `GET` | `/api/mobile/notifications?page=1&limit=20` | Paginated system notifications with `unread_count` in `meta`. |
 | `PATCH` | `/api/mobile/notifications` | Body `{ "notification_id": "..." }` or `{ "mark_all": true }`. |
+| `POST` | `/api/mobile/push-tokens` | Register/refresh own FCM device token. Body `{ "token": "...", "platform": "android", "studentId": "..."? }`. |
+| `GET` | `/api/mobile/push-tokens` | Own push-token status: `data: { tokenCount, withStudent, fcmConfigured }` (`withStudent` = own active tokens carrying a `student_id`). Token values are never returned. |
+| `POST` | `/api/mobile/push-tokens/test` | Push diagnostic: fresh FCM OAuth check + test push ("পরীক্ষামূলক নোটিফিকেশন") to own active tokens only. `data: { fcmConfigured, oauthOk, oauthErrorCode?, tokenCount, sent, failed, errors: [code...] }`. `tokenCount: 0` = no device registered. Rate limited: 3/min/user, then `429 PUSH_TEST_RATE_LIMITED` with `details.retryAfterSec`. |
 | `POST` | `/api/mobile/upload` | Multipart `file` or JSON `{ "imageBase64": "...", "filename": "..." }`. Returns `{ "url": "https://..." }`. |
 | `GET` | `/api/mobile/settings` | Returns `madrasa` profile and `settings`. |
 | `PATCH` | `/api/mobile/settings` | Updates `madrasa` fields and `settings` object. |

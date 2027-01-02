@@ -135,7 +135,93 @@ interface CachedToken {
 }
 
 let cachedToken: CachedToken | null = null;
-let inFlight: Promise<string | null> | null = null;
+let inFlight: Promise<FcmTokenExchangeResult> | null = null;
+
+interface FcmTokenExchangeResult {
+  accessToken: string | null;
+  /** Sanitized machine code only — never a secret, token, or raw message. */
+  errorCode?: string;
+}
+
+/**
+ * Diagnostic result for the service-account OAuth2 exchange. Deliberately
+ * carries no access token, private key, or raw Google error message — only
+ * whether it worked and a short sanitized error code (e.g. "invalid_grant",
+ * "OAUTH_HTTP_400", "JWT_SIGNING_FAILED") that is safe to return to clients.
+ */
+export interface FcmOAuthVerifyResult {
+  configured: boolean;
+  ok: boolean;
+  errorCode?: string;
+}
+
+const SAFE_ERROR_CODE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function sanitizeErrorCode(raw: unknown, fallback: string): string {
+  const code = String(raw || "").trim();
+  return SAFE_ERROR_CODE_RE.test(code) ? code : fallback;
+}
+
+/**
+ * Performs one real OAuth2 token exchange with the service account and
+ * caches the token on success. The token itself stays inside this module;
+ * callers of the diagnostic path only ever see ok / errorCode.
+ */
+async function exchangeFcmAccessToken(
+  sa: FcmServiceAccount,
+  fetchFn: FetchFn,
+  nowMs: number,
+): Promise<FcmTokenExchangeResult> {
+  const cacheKey = `${sa.projectId}:${sa.clientEmail}`;
+  let assertion: string;
+  try {
+    assertion = buildFcmServiceAccountJwt(sa, Math.floor(nowMs / 1000));
+  } catch {
+    // Malformed / mismatched private key — signing never reached Google.
+    return { accessToken: null, errorCode: "JWT_SIGNING_FAILED" };
+  }
+  try {
+    const res = await fetchFn(OAUTH_TOKEN_URL, {
+      method: "POST",
+      signal: AbortSignal.timeout(12000),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion,
+      }).toString(),
+    });
+    const parsed: any = await res.json().catch(() => null);
+    if (!res.ok) {
+      return {
+        accessToken: null,
+        errorCode: sanitizeErrorCode(
+          parsed?.error,
+          `OAUTH_HTTP_${res.status}`,
+        ),
+      };
+    }
+    const accessToken = String(parsed?.access_token || "").trim();
+    if (!accessToken) {
+      return { accessToken: null, errorCode: "OAUTH_NO_ACCESS_TOKEN" };
+    }
+    const expiresInSec = Number(parsed?.expires_in || 3600);
+    cachedToken = {
+      cacheKey,
+      accessToken,
+      expiresAtMs: nowMs + Math.max(60, expiresInSec) * 1000,
+    };
+    return { accessToken };
+  } catch (err: any) {
+    const name = String(err?.name || "");
+    return {
+      accessToken: null,
+      errorCode:
+        name === "TimeoutError" || name === "AbortError"
+          ? "OAUTH_TIMEOUT"
+          : "OAUTH_NETWORK_ERROR",
+    };
+  }
+}
 
 /** Test/ops helper: drop the cached OAuth2 access token. */
 export function resetFcmAccessTokenCache(): void {
@@ -165,42 +251,46 @@ export async function getFcmAccessToken(opts?: {
   ) {
     return cachedToken.accessToken;
   }
-  if (inFlight) return inFlight;
+  if (inFlight) return (await inFlight).accessToken;
 
   const fetchFn = opts?.fetchFn ?? fetch;
-  inFlight = (async (): Promise<string | null> => {
-    try {
-      const assertion = buildFcmServiceAccountJwt(
-        sa,
-        Math.floor(nowMs / 1000),
-      );
-      const res = await fetchFn(OAUTH_TOKEN_URL, {
-        method: "POST",
-        signal: AbortSignal.timeout(12000),
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-          assertion,
-        }).toString(),
-      });
-      if (!res.ok) return null;
-      const parsed: any = await res.json().catch(() => null);
-      const accessToken = String(parsed?.access_token || "").trim();
-      if (!accessToken) return null;
-      const expiresInSec = Number(parsed?.expires_in || 3600);
-      cachedToken = {
-        cacheKey,
-        accessToken,
-        expiresAtMs: nowMs + Math.max(60, expiresInSec) * 1000,
-      };
-      return accessToken;
-    } catch {
-      return null;
-    } finally {
+  inFlight = exchangeFcmAccessToken(sa, fetchFn, nowMs).finally(() => {
+    inFlight = null;
+  });
+  return (await inFlight).accessToken;
+}
+
+/**
+ * Diagnostic: proves the configured service account can actually obtain an
+ * OAuth2 access token from Google right now. Always performs a fresh
+ * exchange (the cached token is not trusted as proof, though a successful
+ * exchange refreshes the cache). Returns only ok / a sanitized error code —
+ * the access token and key material never leave this module. Never throws.
+ */
+export async function verifyFcmOAuthAccess(opts?: {
+  env?: EnvLike;
+  fetchFn?: FetchFn;
+  nowMs?: number;
+}): Promise<FcmOAuthVerifyResult> {
+  const sa = parseFcmServiceAccount(opts?.env ?? process.env);
+  if (!sa) {
+    return { configured: false, ok: false, errorCode: "FCM_NOT_CONFIGURED" };
+  }
+  const nowMs = opts?.nowMs ?? Date.now();
+  const fetchFn = opts?.fetchFn ?? fetch;
+  if (!inFlight) {
+    inFlight = exchangeFcmAccessToken(sa, fetchFn, nowMs).finally(() => {
       inFlight = null;
-    }
-  })();
-  return inFlight;
+    });
+  }
+  const result = await inFlight;
+  return result.accessToken
+    ? { configured: true, ok: true }
+    : {
+        configured: true,
+        ok: false,
+        errorCode: result.errorCode || "OAUTH_FAILED",
+      };
 }
 
 const SENSITIVE_DATA_KEY_RE =
@@ -264,7 +354,22 @@ export interface FcmSendResult {
   /** Token is dead — caller should delete it from storage. */
   invalidToken?: boolean;
   error?: string;
+  /** Sanitized machine code (e.g. UNREGISTERED) safe to surface to clients. */
+  errorCode?: string;
   response?: unknown;
+}
+
+/** Extracts a sanitized FCM error code from an HTTP v1 error payload. */
+export function fcmSendErrorCode(status: number, parsed: any): string {
+  const err = parsed?.error;
+  const details: any[] = Array.isArray(err?.details) ? err.details : [];
+  const detailCode = details
+    .map((d) => String(d?.errorCode || ""))
+    .find(Boolean);
+  return sanitizeErrorCode(
+    detailCode || err?.status,
+    `FCM_HTTP_${status}`,
+  );
 }
 
 /** Sends one FCM HTTP v1 message to one device token. Never throws. */
@@ -279,7 +384,11 @@ export async function sendFcmV1ToToken(
 ): Promise<FcmSendResult> {
   const sa = parseFcmServiceAccount(opts?.env ?? process.env);
   if (!sa) {
-    return { ok: false, error: "FCM service account is not configured" };
+    return {
+      ok: false,
+      error: "FCM service account is not configured",
+      errorCode: "FCM_NOT_CONFIGURED",
+    };
   }
   const fetchFn = opts?.fetchFn ?? fetch;
   try {
@@ -289,7 +398,11 @@ export async function sendFcmV1ToToken(
       nowMs: opts?.nowMs,
     });
     if (!accessToken) {
-      return { ok: false, error: "FCM OAuth2 access token request failed" };
+      return {
+        ok: false,
+        error: "FCM OAuth2 access token request failed",
+        errorCode: "OAUTH_FAILED",
+      };
     }
     const res = await fetchFn(
       `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/messages:send`,
@@ -325,6 +438,7 @@ export async function sendFcmV1ToToken(
         ok: false,
         invalidToken: isInvalidFcmTokenError(res.status, parsed),
         error: `FCM HTTP ${res.status}`,
+        errorCode: fcmSendErrorCode(res.status, parsed),
         response: parsed,
       };
     }
@@ -334,6 +448,14 @@ export async function sendFcmV1ToToken(
       response: parsed,
     };
   } catch (err: any) {
-    return { ok: false, error: err?.message || "FCM request failed" };
+    const name = String(err?.name || "");
+    return {
+      ok: false,
+      error: err?.message || "FCM request failed",
+      errorCode:
+        name === "TimeoutError" || name === "AbortError"
+          ? "FCM_TIMEOUT"
+          : "FCM_NETWORK_ERROR",
+    };
   }
 }
