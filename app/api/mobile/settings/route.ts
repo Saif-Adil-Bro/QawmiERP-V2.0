@@ -4,7 +4,7 @@ import {
   mobileError,
   mobileSuccess,
 } from "@/lib/mobile-api";
-import { readJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import {
   fetchMadrasaLogoUrl,
   sanitizeMadrasaLogoUrl,
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
         .select("id,name,address,contact_email,contact_phone:phone,logo_url")
         .eq("id", auth.ctx.madrasaId)
         .single(),
-      readJsonStore(auth.ctx.madrasaId, "meta", true),
+      getMadrasaMetadata(auth.ctx.madrasaId, true),
     ]);
     if (error || !madrasa) throw Error();
     const str = (v: unknown) => (typeof v === "string" ? v : null);

@@ -4,7 +4,7 @@ import {
   mobileError,
   mobileSuccess,
 } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { toDhakaDateString } from "@/lib/date-utils";
 
 export const dynamic = "force-dynamic";
@@ -67,7 +67,7 @@ export async function GET(
 
   try {
     const { id } = await context.params;
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const items: any[] = Array.isArray(store.admissions) ? store.admissions : [];
     const found = items.find((i) => String(i?.id) === String(id));
     if (!found) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
@@ -104,7 +104,7 @@ async function updateHandler(
       }
     }
 
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const items: any[] = Array.isArray(store.admissions) ? store.admissions : [];
     const idx = items.findIndex((i) => String(i?.id) === String(id));
     if (idx === -1) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
@@ -156,7 +156,7 @@ async function updateHandler(
     items[idx] = updated;
     store.admissions = items;
 
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("ভর্তি আবেদন হালনাগাদ সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }
@@ -179,7 +179,7 @@ export async function DELETE(
 
   try {
     const { id } = await context.params;
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId);
     const items: any[] = Array.isArray(store.admissions) ? store.admissions : [];
     const idx = items.findIndex((i) => String(i?.id) === String(id));
     if (idx === -1) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
@@ -194,7 +194,7 @@ export async function DELETE(
 
     items.splice(idx, 1);
     store.admissions = items;
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("মুছে ফেলার পরিবর্তন সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }

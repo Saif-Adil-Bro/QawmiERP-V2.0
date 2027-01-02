@@ -1,5 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { mergeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import {
   getStructuredMadrasaSetting,
   saveStructuredMadrasaSetting,
@@ -646,15 +646,16 @@ export async function sendInAppNotification(input: ChannelSendInput): Promise<Ch
       metadata: input.metadata || {},
     };
 
-    const updated = await mergeJsonStore(input.madrasaId, "meta", (current) => {
-      const existing = Array.isArray(current.system_notifications)
-        ? current.system_notifications
-        : [];
-      return {
-        ...current,
-        system_notifications: [record, ...existing].slice(0, 200),
-      };
-    });
+    // Same merged metadata source as web/mobile notification readers;
+    // writing only the dedicated column would be shadowed by the legacy blob.
+    const currentMeta = await getMadrasaMetadata(input.madrasaId);
+    const existing = Array.isArray(currentMeta.system_notifications)
+      ? currentMeta.system_notifications
+      : [];
+    currentMeta.system_notifications = [record, ...existing].slice(0, 200);
+    const updated = (await saveMadrasaMetadata(input.madrasaId, currentMeta))
+      ? currentMeta
+      : null;
 
     if (!updated) {
       return {

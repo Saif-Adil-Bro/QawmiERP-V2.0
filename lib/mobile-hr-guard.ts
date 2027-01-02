@@ -12,6 +12,7 @@ import {
 } from "@/lib/permissions";
 import { MODULE_POLICIES, type ModuleKey } from "@/lib/action-authorization";
 import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { toDhakaDateString } from "@/lib/date-utils";
 import { attendanceStatuses } from "@/lib/portal/rules";
 import { canViewUnmaskedField, maskPhoneNumber } from "@/lib/pii-masking";
@@ -1579,7 +1580,7 @@ export const mobileMealsBeforeWrite: MobileWriteCheck = async ({
     return mobileError("নির্বাচিত শিক্ষার্থী এই প্রতিষ্ঠানের নয়।", 404, "TENANT_MISMATCH");
   }
 
-  const meta = await readJsonStore(tenant, "meta");
+  const meta = await getMadrasaMetadata(tenant);
   if (!isStudentActiveBoardingInStore(targetStudentId, meta)) {
     return mobileError(
       "শুধুমাত্র সক্রিয় আবাসিক শিক্ষার্থীর মিল এন্ট্রি সংরক্ষণ করা যাবে।",

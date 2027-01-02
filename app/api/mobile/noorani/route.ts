@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { authenticateMobileRequest, mobileError, mobileSuccess } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { NOORANI_TAKHTIS, MAKHRAJ_LIST } from "@/lib/noorani-utils";
 import {
   getModuleClassScope,
@@ -53,7 +53,7 @@ export async function GET(req: NextRequest) {
     return mobileError("পোর্টালের নির্দিষ্ট API ব্যবহার করুন।", 403, "PORTAL_SCOPE_REQUIRED");
   }
 
-  const store = await readJsonStore(tenant, "meta");
+  const store = await getMadrasaMetadata(tenant);
   const progressMap = (store.noorani_progress || {}) as Record<string, any>;
   const curriculum = { takhtis: NOORANI_TAKHTIS, makharij: MAKHRAJ_LIST };
 
@@ -162,7 +162,7 @@ export async function POST(req: NextRequest) {
         .eq("id", studentId)
         .maybeSingle(),
       getModuleClassScope(tenant, "noorani"),
-      readJsonStore(tenant, "meta"),
+      getMadrasaMetadata(tenant),
     ]);
 
     if (stErr) return mobileError("শিক্ষার্থী যাচাই করা যায়নি।", 503, "LOOKUP_FAILED");
@@ -236,7 +236,7 @@ export async function POST(req: NextRequest) {
       updated_at: new Date().toISOString(),
     };
     store.noorani_progress = progressMap;
-    const saved = await writeJsonStore(tenant, "meta", store);
+    const saved = await saveMadrasaMetadata(tenant, store);
     if (!saved) {
       return mobileError("নূরানী অগ্রগতি সংরক্ষণ করতে ব্যর্থ হয়েছে।", 500, "STORE_WRITE_FAILED");
     }

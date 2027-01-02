@@ -80,6 +80,7 @@ describe("FOLLOWUP143+144 — Part A: Mobile dashboard review/ledger finance com
     }));
     vi.doMock("@/lib/fee-store", () => ({ getFeeMetadata: vi.fn(async () => ({})) }));
     vi.doMock("@/lib/madrasa-store", () => ({ readJsonStore: vi.fn(async () => ({})) }));
+    vi.doMock("@/lib/sessions", () => ({ getMadrasaMetadata: vi.fn(async () => ({})), saveMadrasaMetadata: vi.fn(async () => true) }));
 
     const { GET } = await import("@/app/api/mobile/dashboard/route");
     const res = await GET(

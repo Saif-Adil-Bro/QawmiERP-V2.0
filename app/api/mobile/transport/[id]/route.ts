@@ -4,7 +4,7 @@ import {
   mobileError,
   mobileSuccess,
 } from "@/lib/mobile-api";
-import { readJsonStore, writeJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata, saveMadrasaMetadata } from "@/lib/sessions";
 import { logAuditEvent } from "@/lib/audit-log";
 import type {
   StudentTransportAssignment,
@@ -44,7 +44,7 @@ export async function GET(
   if (!auth.ok) return auth.response;
 
   const { id } = await context.params;
-  const store = await readJsonStore(auth.ctx.madrasaId, "meta");
+  const store = await getMadrasaMetadata(auth.ctx.madrasaId);
   const items: TransportVehicle[] = Array.isArray(store.transport_vehicles)
     ? store.transport_vehicles
     : [];
@@ -76,7 +76,7 @@ async function handleUpdate(
       return mobileError("id cannot be modified", 400, "VALIDATION_ERROR");
     }
 
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta", true);
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId, true);
     const items: TransportVehicle[] = Array.isArray(store.transport_vehicles)
       ? [...store.transport_vehicles]
       : [];
@@ -145,7 +145,7 @@ async function handleUpdate(
 
     items[idx] = updated;
     store.transport_vehicles = items;
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("গাড়ির তথ্য হালনাগাদ সংরক্ষণ করা যায়নি।", 500, "STORE_WRITE_FAILED");
     }
@@ -198,7 +198,7 @@ export async function DELETE(
 
   try {
     const { id } = await context.params;
-    const store = await readJsonStore(auth.ctx.madrasaId, "meta", true);
+    const store = await getMadrasaMetadata(auth.ctx.madrasaId, true);
     const items: TransportVehicle[] = Array.isArray(store.transport_vehicles)
       ? store.transport_vehicles
       : [];
@@ -221,7 +221,7 @@ export async function DELETE(
       }
     }
 
-    const saved = await writeJsonStore(auth.ctx.madrasaId, "meta", store);
+    const saved = await saveMadrasaMetadata(auth.ctx.madrasaId, store);
     if (!saved) {
       return mobileError("গাড়ি মুছে ফেলা সংরক্ষণ করা যায়নি।", 500, "STORE_WRITE_FAILED");
     }

@@ -1,5 +1,5 @@
 import { isMissingTableError } from "@/lib/audit-log";
-import { readJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { dispatchNotification } from "@/lib/notifications/orchestrator";
 import { teacherRoles } from "@/lib/portal/rules";
 import {
@@ -527,7 +527,7 @@ async function resolveEligibleTeachersForClass(
         .select("id, madrasa_id, full_name, role, teacher_id")
         .eq("madrasa_id", madrasaId),
     ).catch(() => ({ data: [] })),
-    Promise.resolve(readJsonStore(madrasaId, "meta")).catch(() => ({})),
+    Promise.resolve(getMadrasaMetadata(madrasaId)).catch(() => ({})),
   ]);
 
   const classRow =

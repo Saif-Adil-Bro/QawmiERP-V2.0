@@ -8,7 +8,7 @@ import {
   getDashboardExamPassSummary,
 } from "@/lib/dashboard-summaries";
 import { getFeeMetadata } from "@/lib/fee-store";
-import { readJsonStore } from "@/lib/madrasa-store";
+import { getMadrasaMetadata } from "@/lib/sessions";
 import { computeRosterAttendanceTruth } from "@/lib/attendance-truth";
 
 export const dynamic = "force-dynamic";
@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
               }),
           })
         : null,
-      readJsonStore(madrasaId, "meta"),
+      getMadrasaMetadata(madrasaId),
     ]);
 
     const activeRoster = rosterStudents || [];

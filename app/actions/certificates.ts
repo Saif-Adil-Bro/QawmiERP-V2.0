@@ -19,6 +19,7 @@ import {
   DEFAULT_CERTIFICATE_TEMPLATES,
   generateCertificateToken,
   formatCertificateNumber,
+  nextCertificateSerial,
   normalizeStudentIdCode,
   maskCertificateFatherName,
   checkCertificateVerifyRateLimit,
@@ -139,35 +140,8 @@ export async function getCertificatesData(options?: {
     let templates: CertificateTemplateConfig[] = meta.certificate_templates || DEFAULT_CERTIFICATE_TEMPLATES;
     let auditLogs: CertificateAuditLog[] = meta.certificate_audit_logs || [];
 
-    // Normalize IDs to standard format (e.g. CERT-480001 / 480001)
-    let isModified = false;
-    certificates = certificates.map((cert, idx) => {
-      const stdCode = normalizeStudentIdCode(
-        cert.snapshot?.student_id_code || cert.certificate_number || cert.snapshot?.roll_number,
-        idx + 1
-      );
-      const prefix = meta.certificate_prefix || "CERT";
-      const stdCertNum = `${prefix}-${stdCode}`;
-      if (cert.certificate_number !== stdCertNum || cert.snapshot?.student_id_code !== stdCode) {
-        isModified = true;
-      }
-      return {
-        ...cert,
-        certificate_number: stdCertNum,
-        snapshot: {
-          ...cert.snapshot,
-          student_id_code: stdCode,
-        },
-      };
-    });
-
-    if (isModified) {
-      meta.certificates = certificates;
-      const saved = await saveMadrasaMetadata(madrasaId, meta);
-      if (!saved) {
-        console.warn("Failed to persist normalized certificate numbers for madrasa:", madrasaId);
-      }
-    }
+    // Issued certificate numbers are never renumbered on read; legacy
+    // duplicates stay as issued, new serials continue from max+1.
 
     // Security Filter: If user is restricted (parent or teacher without global view perm), filter certificates & audit logs by allowed student IDs
     const allCerts: StudentCertificate[] = scope.isUnrestricted
@@ -198,9 +172,9 @@ export async function getCertificatesData(options?: {
       const q = options.search.toLowerCase().trim();
       certificates = certificates.filter(
         (c) =>
-          c.certificate_number.toLowerCase().includes(q) ||
-          c.snapshot.student_name.toLowerCase().includes(q) ||
-          c.snapshot.student_id_code.toLowerCase().includes(q) ||
+          (c.certificate_number || "").toLowerCase().includes(q) ||
+          (c.snapshot?.student_name || "").toLowerCase().includes(q) ||
+          (c.snapshot?.student_id_code || "").toLowerCase().includes(q) ||
           c.snapshot.roll_number?.toLowerCase().includes(q)
       );
     }
@@ -328,8 +302,10 @@ export async function issueStudentCertificate(payload: {
     const certs: StudentCertificate[] = meta.certificates || [];
     const types: CertificateTypeConfig[] = meta.certificate_types || DEFAULT_CERTIFICATE_TYPES;
     const auditLogs: CertificateAuditLog[] = meta.certificate_audit_logs || [];
-    let counter = (meta.certificate_counter || 0) + 1;
     const prefix = meta.certificate_prefix || "CERT";
+    // Per-certificate sequential serial: max(existing, stored counter) + 1.
+    // Never derived from the student ID, never reuses an issued number.
+    const counter = nextCertificateSerial(certs, meta.certificate_counter, prefix);
 
     // Target Certificate Type
     const certType = types.find((t) => t.id === payload.certificate_type_id) || types[0];
