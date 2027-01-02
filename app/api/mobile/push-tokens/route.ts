@@ -8,6 +8,40 @@ import { loadOwnActiveDeviceTokens } from "@/lib/notifications/push-diagnostics"
 
 const FALLBACK_TOKENS_KEY = "notification_device_tokens";
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The app's selected-student value is not guaranteed to be a students.id
+ * UUID: older builds/session leftovers can carry the human student code
+ * (e.g. "AHM-480001") or a child from another login. Writing that straight
+ * into the UUID/FK student_id column made the whole upsert fail with a
+ * 500 ("invalid input syntax for type uuid" / FK violation), so the device
+ * never registered at all. A bad student link must never block push
+ * registration: keep it only when it is a real student of this madrasa,
+ * otherwise register the token without the link (attendance push then
+ * falls back to user-scoped tokens).
+ */
+async function resolveStudentLink(
+  adminClient: any,
+  madrasaId: string,
+  rawStudentId: string | null,
+): Promise<string | null> {
+  if (!rawStudentId || !UUID_RE.test(rawStudentId)) return null;
+  try {
+    const { data, error } = await adminClient
+      .from("students")
+      .select("id")
+      .eq("id", rawStudentId)
+      .eq("madrasa_id", madrasaId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return String(data.id);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * GET /api/mobile/push-tokens — the signed-in user's own push-token status.
  *
@@ -96,7 +130,8 @@ export async function POST(req: NextRequest) {
   const platform = String(body.platform || "android").trim().toLowerCase() || "android";
   const deviceId = body.deviceId ? String(body.deviceId).trim() : null;
   const deviceName = body.deviceName ? String(body.deviceName).trim() : null;
-  const studentId = body.studentId ? String(body.studentId).trim() : null;
+  const rawStudentId = body.studentId ? String(body.studentId).trim() : null;
+  const studentId = await resolveStudentLink(adminClient, madrasaId, rawStudentId);
   const nowIso = new Date().toISOString();
 
   const record = {
@@ -112,11 +147,22 @@ export async function POST(req: NextRequest) {
     updated_at: nowIso,
   };
 
-  const { data, error } = await adminClient
+  let { data, error } = await adminClient
     .from("notification_device_tokens")
     .upsert(record, { onConflict: "madrasa_id,token" })
     .select("id, platform, token, device_id, is_active, last_seen_at")
     .maybeSingle();
+
+  // Belt and braces: a student-link FK/uuid failure (22P02/23503) retries
+  // once without the link instead of failing registration outright.
+  if (error && record.student_id && ["22P02", "23503"].includes(error.code)) {
+    record.student_id = null;
+    ({ data, error } = await adminClient
+      .from("notification_device_tokens")
+      .upsert(record, { onConflict: "madrasa_id,token" })
+      .select("id, platform, token, device_id, is_active, last_seen_at")
+      .maybeSingle());
+  }
 
   if (!error) {
     return mobileSuccess(
@@ -160,5 +206,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  return mobileError(error.message || "টোকেন সংরক্ষণ ব্যর্থ হয়েছে।", 500, "DB_ERROR");
+  return mobileError(
+    error.message || "টোকেন সংরক্ষণ ব্যর্থ হয়েছে।",
+    500,
+    "DB_ERROR",
+    { pgCode: error.code || null },
+  );
 }
