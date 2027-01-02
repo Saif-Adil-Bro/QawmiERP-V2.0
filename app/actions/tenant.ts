@@ -621,17 +621,35 @@ export async function updateMadrasaDetails(formData: FormData) {
       contact_phone: phone,
       weekend_days: weekendDays,
       registration_no: JSON.stringify(metadataPayload),
+      // Keep the logo_url column in sync with meta.logo_url: mobile
+      // surfaces resolve column -> meta -> website config, and a stale
+      // column would otherwise shadow a logo changed here (or resurrect
+      // a cleared one). Empty string clears both stores together.
+      logo_url: finalLogoUrl || null,
     };
     if (email) {
       updatePayload.contact_email = email;
     }
 
     // Perform update with adminClient to bypass RLS and guarantee persistence
-    const { data: updatedRows, error: updateErr } = await adminClient
+    let { data: updatedRows, error: updateErr } = await adminClient
       .from("madrasas")
       .update(updatePayload)
       .eq("id", madrasaId)
       .select();
+    if (
+      updateErr &&
+      /column|schema cache|does not exist/i.test(String(updateErr.message || ""))
+    ) {
+      // Older schema without the logo_url column: metadata remains the
+      // logo store and the resolver reads it from there.
+      const { logo_url: _droppedLogoUrl, ...withoutLogoColumn } = updatePayload;
+      ({ data: updatedRows, error: updateErr } = await adminClient
+        .from("madrasas")
+        .update(withoutLogoColumn)
+        .eq("id", madrasaId)
+        .select());
+    }
 
     // Sync default monthly fee & boarding default fund to fee_types (B05 / B19)
     try {

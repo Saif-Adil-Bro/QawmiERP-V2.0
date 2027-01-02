@@ -3,6 +3,7 @@ import { createAdminClient } from "./supabase/admin";
 import { loadServerPermissions } from "./permissions-server";
 import { registerUserSession, type SessionChannel } from "./session-manager";
 import { checkMadrasaPlatformAccess } from "./platform-admin-server";
+import { enrichMadrasaLogo } from "./madrasa-logo";
 
 /** Call at password-grant issuance only. Refresh never creates or extends an app session. */
 export async function completeAppLogin(
@@ -91,6 +92,20 @@ export async function completeAppLogin(
           headers?.get("user-agent") ||
           (channel === "mobile" ? "QawmiERP Mobile App" : null),
       });
+      // Resolve the madrasa logo through column -> meta -> website config:
+      // the join above reads only the column, but web settings store the
+      // logo in metadata, so login responses carried no logo at all.
+      // Fail-soft — a logo lookup hiccup must never block a valid login.
+      try {
+        const joined = Array.isArray((row as any)?.madrasas)
+          ? (row as any).madrasas[0]
+          : (row as any)?.madrasas;
+        if (joined && row?.madrasa_id) {
+          (row as any).madrasas = await enrichMadrasaLogo(db, row.madrasa_id, joined);
+        }
+      } catch {
+        // keep the column value from the join
+      }
       return { ok: true, perms, row } as const;
     }
     await client.auth.signOut({ scope: "local" });

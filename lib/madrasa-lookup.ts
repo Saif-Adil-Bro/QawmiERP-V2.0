@@ -2,6 +2,11 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizePlatformStatus } from "@/lib/platform-admin";
 import { RESERVED_WEBSITE_SLUGS, validateWebsiteSlug } from "@/lib/public-website";
 import { RESERVED_SUBDOMAIN_LABELS } from "@/lib/subdomain";
+import {
+  metaLogoUrlFromStores,
+  resolveMadrasaLogoUrl,
+  websiteLogoUrlFromSettingValue,
+} from "@/lib/madrasa-logo";
 
 /**
  * Pre-login madrasa lookup for the mobile app (slug verify + name search).
@@ -52,21 +57,11 @@ export function validateMadrasaLookupSlug(raw: string): {
   return { valid: true, normalized: check.normalized };
 }
 
-function sanitizeLogoUrl(raw: unknown): string | null {
-  const s = String(raw || "").trim();
-  if (!s) return null;
-  if (s.startsWith("/")) return s;
-  try {
-    const u = new URL(s);
-    if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
-  } catch {
-    // not a URL — drop it rather than leaking an arbitrary string
-  }
-  return null;
-}
-
 interface LookupCandidate extends MadrasaLookupResult {
   madrasaId: string;
+  /** Raw logo sources, resolved through lib/madrasa-logo. */
+  columnLogoUrl: unknown;
+  websiteLogoUrl: unknown;
 }
 
 /**
@@ -76,9 +71,8 @@ interface LookupCandidate extends MadrasaLookupResult {
  * same as `checkMadrasaPlatformAccess`).
  */
 async function loadActiveMadrasaCandidates(
-  dbClient?: any
+  db: any
 ): Promise<LookupCandidate[]> {
-  const db = dbClient || (await createAdminClient());
 
   const { data: settingRows, error: settingsError } = await db
     .from("madrasa_settings")
@@ -89,10 +83,17 @@ async function loadActiveMadrasaCandidates(
   if (settingsError) throw settingsError;
   if (!Array.isArray(settingRows) || settingRows.length === 0) return [];
 
-  const slugByMadrasaId = new Map<string, { slug: string; logoUrl: string | null }>();
+  const slugByMadrasaId = new Map<string, { slug: string; logoUrl: unknown }>();
   for (const row of settingRows as any[]) {
     const madrasaId = String(row?.madrasa_id || "");
-    const val = row?.setting_value;
+    let val = row?.setting_value;
+    if (typeof val === "string") {
+      try {
+        val = JSON.parse(val);
+      } catch {
+        continue;
+      }
+    }
     if (!madrasaId || !val || typeof val !== "object") continue;
     const check = validateMadrasaLookupSlug(String(val.slug || ""));
     if (!check.valid) continue;
@@ -101,7 +102,7 @@ async function loadActiveMadrasaCandidates(
     if (!slugByMadrasaId.has(madrasaId)) {
       slugByMadrasaId.set(madrasaId, {
         slug: check.normalized,
-        logoUrl: sanitizeLogoUrl(val.logo_url),
+        logoUrl: websiteLogoUrlFromSettingValue(val),
       });
     }
   }
@@ -137,7 +138,14 @@ async function loadActiveMadrasaCandidates(
       madrasaId,
       name: String(row?.name || "").trim(),
       slug: slugInfo.slug,
-      logo_url: slugInfo.logoUrl || sanitizeLogoUrl(row?.logo_url),
+      columnLogoUrl: row?.logo_url,
+      websiteLogoUrl: slugInfo.logoUrl,
+      // Provisional: column -> website config. The metadata source is
+      // filled in by enrichCandidateLogos for returned candidates only.
+      logo_url: resolveMadrasaLogoUrl({
+        columnLogoUrl: row?.logo_url,
+        websiteLogoUrl: slugInfo.logoUrl,
+      }),
     });
   }
   return candidates;
@@ -145,6 +153,57 @@ async function loadActiveMadrasaCandidates(
 
 function toPublicResult(candidate: LookupCandidate): MadrasaLookupResult {
   return { name: candidate.name, slug: candidate.slug, logo_url: candidate.logo_url };
+}
+
+/**
+ * Fills the metadata logo source (meta.logo_url) for the candidates that
+ * are actually being returned (1 slug match / at most 10 search results)
+ * and still have no usable column or website-config logo. This is the
+ * common production case: web settings store the logo only in metadata,
+ * so column + website config are both empty and the app showed the
+ * fallback icon on the madrasa picker. Bounded to the returned rows and
+ * fail-soft — a logo lookup error keeps the fallback, never fails lookup.
+ * Only logo fields are selected; the metadata blob never leaves here.
+ */
+async function enrichCandidateLogos(
+  db: any,
+  candidates: LookupCandidate[]
+): Promise<void> {
+  const missing = candidates.filter((c) => !c.logo_url);
+  if (missing.length === 0) return;
+  try {
+    const ids = missing.map((c) => c.madrasaId);
+    let { data, error } = await db
+      .from("madrasas")
+      .select("id, meta_logo:metadata->>logo_url, registration_no")
+      .in("id", ids);
+    if (
+      error &&
+      /column|schema cache|does not exist/i.test(String(error.message || ""))
+    ) {
+      ({ data, error } = await db
+        .from("madrasas")
+        .select("id, registration_no")
+        .in("id", ids));
+    }
+    if (error || !Array.isArray(data)) return;
+    const metaById = new Map<string, unknown>();
+    for (const row of data as any[]) {
+      metaById.set(
+        String(row?.id || ""),
+        metaLogoUrlFromStores(row?.meta_logo, row?.registration_no)
+      );
+    }
+    for (const candidate of missing) {
+      candidate.logo_url = resolveMadrasaLogoUrl({
+        columnLogoUrl: candidate.columnLogoUrl,
+        metaLogoUrl: metaById.get(candidate.madrasaId),
+        websiteLogoUrl: candidate.websiteLogoUrl,
+      });
+    }
+  } catch {
+    // keep the provisional (null) logo
+  }
 }
 
 /**
@@ -156,9 +215,12 @@ export async function lookupMadrasaBySlug(
   normalizedSlug: string,
   dbClient?: any
 ): Promise<MadrasaLookupResult | null> {
-  const candidates = await loadActiveMadrasaCandidates(dbClient);
+  const db = dbClient || (await createAdminClient());
+  const candidates = await loadActiveMadrasaCandidates(db);
   const match = candidates.find((c) => c.slug === normalizedSlug);
-  return match ? toPublicResult(match) : null;
+  if (!match) return null;
+  await enrichCandidateLogos(db, [match]);
+  return toPublicResult(match);
 }
 
 /**
@@ -174,7 +236,8 @@ export async function searchMadrasasByName(
   const query = String(rawQuery || "").trim().toLowerCase();
   if (query.length < MADRASA_LOOKUP_MIN_QUERY_LENGTH) return [];
 
-  const candidates = await loadActiveMadrasaCandidates(dbClient);
+  const db = dbClient || (await createAdminClient());
+  const candidates = await loadActiveMadrasaCandidates(db);
   const ranked = candidates
     .map((candidate) => {
       const name = candidate.name.toLowerCase();
@@ -194,7 +257,9 @@ export async function searchMadrasasByName(
     )
     .slice(0, MADRASA_LOOKUP_SEARCH_LIMIT);
 
-  return ranked.map((entry) => toPublicResult(entry.candidate));
+  const results = ranked.map((entry) => entry.candidate);
+  await enrichCandidateLogos(db, results);
+  return results.map(toPublicResult);
 }
 
 /**

@@ -23,6 +23,7 @@ import { notices, routines, childLogs, rows, PORTAL_NOTICES_LIMIT, PORTAL_LOGS_L
 import { portalExams, studentExam } from "./exams";
 import { studentLedger } from "./ledger";
 import { getMadrasaMetadata } from "@/lib/sessions";
+import { fetchMadrasaLogoUrl, sanitizeMadrasaLogoUrl } from "@/lib/madrasa-logo";
 import {
   examResultGrade,
   projectClassTeacher,
@@ -171,15 +172,27 @@ export async function portalSnapshot(
         id: data.id,
         name: data.name ?? null,
         address: resolveMadrasaAddress(data.address, null),
-        logo_url: data.logo_url ?? null,
+        logo_url: sanitizeMadrasaLogoUrl(data.logo_url),
       };
     }
-    if (!madrasa.address) {
-      // Same strict, request-cached metadata load linkedStudents /
-      // teacherScope already perform for this tenant.
-      const meta = await getMadrasaMetadata(i.tenant, true).catch(() => null);
-      madrasa.address = resolveMadrasaAddress(null, meta as any);
+    // The logo usually lives in metadata (meta.logo_url), not the column —
+    // web settings write it only there, so a column-only read left the app
+    // with the fallback icon. Load the same strict, request-cached metadata
+    // linkedStudents / teacherScope already perform for this tenant when
+    // either the address or a usable column logo is missing, then resolve
+    // column -> meta -> website config through the shared resolver.
+    let meta: Record<string, any> | null = null;
+    if (!madrasa.address || !madrasa.logo_url) {
+      meta = await getMadrasaMetadata(i.tenant, true).catch(() => null);
+      if (!madrasa.address) {
+        madrasa.address = resolveMadrasaAddress(null, meta as any);
+      }
     }
+    madrasa.logo_url = await fetchMadrasaLogoUrl(i.db, i.tenant, {
+      columnLogoUrl: madrasa.logo_url,
+      metaLogoUrl: meta?.logo_url,
+      metaKnown: meta !== null,
+    });
   } catch {
     // keep the id-only fallback above
   }
