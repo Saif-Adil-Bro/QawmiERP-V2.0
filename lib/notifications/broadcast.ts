@@ -46,12 +46,12 @@ export interface BroadcastPushSummary {
 const MAX_RECIPIENTS = 1000;
 const CONCURRENCY = 10;
 
-interface TokenOwner {
+export interface TokenOwner {
   userId: string | null;
   studentId: string | null;
 }
 
-async function loadTokenOwners(madrasaId: string): Promise<TokenOwner[]> {
+export async function loadTokenOwners(madrasaId: string): Promise<TokenOwner[]> {
   try {
     const admin = await createAdminClient();
     const { data, error } = await admin

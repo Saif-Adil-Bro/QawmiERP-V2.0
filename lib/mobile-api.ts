@@ -609,7 +609,9 @@ export type MobileWriteCheck = (input: {
 
 export interface TableCrudConfig {
   afterCreate?: (row:any,ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
-  afterUpdate?: (row:any,ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
+  afterUpdate?: (row:any,ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>,previousRow?:any)=>Promise<boolean | void>;
+  /** Opt-in: fetch the row before update and pass it to afterUpdate as previousRow. */
+  capturePreviousRow?: boolean;
   afterDelete?: (deleted:{id:string},ctx:MobileAuthContext,db?:Awaited<ReturnType<typeof createAdminClient>>)=>Promise<boolean | void>;
   beforeRead?: (input:{req:NextRequest; db:Awaited<ReturnType<typeof createAdminClient>>;tenant:string;id?:string;config:TableCrudConfig})=>Promise<NextResponse|undefined>;
   beforeWrite?: MobileWriteCheck;
@@ -1152,6 +1154,17 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       });
       if (blocked) return blocked;
 
+      let previousRow: any = null;
+      if (config.capturePreviousRow) {
+        let prevQuery = auth.adminClient
+          .from(config.table)
+          .select(config.detailSelect || config.select || "*")
+          .eq("id", id);
+        if (tenantCol) prevQuery = prevQuery.eq(tenantCol, auth.ctx.madrasaId);
+        const prevRes = await prevQuery.maybeSingle();
+        previousRow = prevRes.data || null;
+      }
+
       const runUpdate = async (filterActive: boolean) => {
         let query = auth.adminClient
           .from(config.table)
@@ -1178,7 +1191,7 @@ export function createMobileTableItemHandlers(config: TableCrudConfig) {
       if (error) return mobileError(error.message, 400, "DB_UPDATE_ERROR");
       if (!data) return mobileError("রেকর্ড খুঁজে পাওয়া যায়নি।", 404, "NOT_FOUND");
 
-      const synced = await config.afterUpdate?.(data, auth.ctx, auth.adminClient);
+      const synced = await config.afterUpdate?.(data, auth.ctx, auth.adminClient, previousRow);
       return mobileSuccess(config.presentRow?config.presentRow(data,auth.ctx):data, synced===false?"Updated; ledger sync needs review":"Updated successfully", undefined, 200, req);
     } catch (err: any) {
       return mobileError(err?.message || "Server error", 500, "INTERNAL_ERROR");
