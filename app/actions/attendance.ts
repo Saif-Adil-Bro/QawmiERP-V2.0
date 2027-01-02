@@ -251,6 +251,26 @@ export async function saveAttendance(
     newValue: { date, count: attendanceData.length },
   });
 
+  // Guardian push on status change only — fail-soft, never blocks the save.
+  try {
+    const { notifyAttendanceGuardians } = await import(
+      "@/lib/notifications/attendance-push"
+    );
+    await notifyAttendanceGuardians({
+      madrasaId: finalMadrasaId,
+      date,
+      actorId: __authz.user?.id || null,
+      entries: attendanceData.map((record) => ({
+        studentId: record.student_id,
+        status: record.status,
+        previousStatus:
+          existingByStudent.get(String(record.student_id))?.status ?? null,
+      })),
+    });
+  } catch {
+    // push is best-effort; attendance is already saved
+  }
+
   revalidatePath("/dashboard");
   revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/students");

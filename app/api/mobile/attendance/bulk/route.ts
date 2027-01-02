@@ -207,6 +207,25 @@ export async function POST(req: NextRequest) {
 
     if (error) return mobileError(error.message, 400, "ATTENDANCE_SAVE_ERROR");
 
+    // Guardian push on status change only — fail-soft, never blocks the save.
+    try {
+      const { notifyAttendanceGuardians } = await import(
+        "@/lib/notifications/attendance-push"
+      );
+      await notifyAttendanceGuardians({
+        madrasaId: auth.ctx.madrasaId,
+        date,
+        actorId: auth.ctx.userId || null,
+        entries: validRows.map((r) => ({
+          studentId: r.student_id,
+          status: r.status,
+          previousStatus: existingByStudent.get(r.student_id)?.status ?? null,
+        })),
+      });
+    } catch {
+      // push is best-effort; attendance is already saved
+    }
+
     return mobileSuccess(
       { savedCount: data?.length || 0, date, records: data || [] },
       "হাজিরা সফলভাবে সংরক্ষিত হয়েছে।",
