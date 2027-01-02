@@ -114,7 +114,13 @@ function projectSnapshotTeacher(
       name: fullName || display.name,
       full_name: fullName || display.name,
       designation: teacherRow.designation ?? display.designation ?? null,
-      photo_url: teacherRow.photo_url ?? null,
+      // teachers table has no photo column in practice; the uploaded
+      // profile photo lives on the staff record (personal.photo_url).
+      photo_url:
+        teacherRow.photo_url ||
+        staffRow?.photo_url ||
+        staffRow?.personal?.photo_url ||
+        null,
     };
   }
   if (staffRow) {

@@ -344,25 +344,32 @@ export async function teacherScope(
   // Never pass a metadata alias to a UUID column. The directory/assignment
   // source of truth is membership in this tenant's SQL teachers, not ID syntax.
   const teacherUuidKeys = teachers.filter(t=>targetKeys.has(t.id)).map(t=>t.id);
+  // Legacy split identity: class-teacher/subject assignments were sometimes
+  // written with the verified staff record's UUID instead of the SQL teacher
+  // UUID (same person, two ids). Keys here only come from a staff/teacher
+  // record already matched by linked id, auth id, or verified email — never
+  // by name — so also look assignments up by those UUID-shaped keys.
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const assignmentKeys = [...new Set(keys.filter((k) => uuidRe.test(k)))];
   // Hardened tenant isolation: require strict tenant match on classes/teacher_subjects without global null fallback.
   const [allClasses, rawAssignments, direct] = await Promise.all([
     rows(() => db.from("classes").select("*").eq("madrasa_id", tenant).order("name")),
-    teacherUuidKeys.length > 0
+    assignmentKeys.length > 0
       ? rows(() =>
           db
             .from("teacher_subjects")
             .select("*, subjects(id,name,code), classes(id,name)")
             .eq("madrasa_id", tenant)
-            .in("teacher_id", teacherUuidKeys),
+            .in("teacher_id", assignmentKeys),
         )
       : [],
-    !profile && teacherUuidKeys.length > 0
+    !profile && assignmentKeys.length > 0
       ? rows(() =>
           db
             .from("routines")
             .select("id,class_id")
             .eq("madrasa_id", tenant)
-            .in("teacher_id", teacherUuidKeys),
+            .in("teacher_id", assignmentKeys),
         )
       : [],
   ]);
@@ -480,6 +487,7 @@ export async function teacherScope(
     inCharge,
     keys,
     teacherUuidKeys,
+    assignmentKeys,
     isAdminPreview: isAdminPreview && classIds.size === 0,
   };
 }
@@ -502,7 +510,8 @@ export const webTeacher = async (allowAdmin = false) => {
 export type TeacherScope = Awaited<ReturnType<typeof teacherScope>>;
 export async function teacherSchedule(i: Identity, s: TeacherScope, profile = false) {
   // A class/subject assignment grants roster access, not every slot on its timetable.
-  const teacherUuidKeys = s.teacherUuidKeys;
+  // assignmentKeys also covers legacy staff-UUID assignment rows (see teacherScope).
+  const teacherUuidKeys = s.assignmentKeys?.length ? s.assignmentKeys : s.teacherUuidKeys;
   let routineUnavailable = false;
   const visible =
     profile && teacherUuidKeys.length ? await rows(()=>i.db.from("routines").select("*, classes(id,name), subjects(id,name), teachers(id,first_name,last_name,madrasa_id)").eq("madrasa_id",i.tenant).in("teacher_id",teacherUuidKeys).order("start_time"))
